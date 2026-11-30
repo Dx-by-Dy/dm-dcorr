@@ -60,8 +60,8 @@ The terms of the project, in the order they build on each other. The source file
 | Entry of the cache | A chunk in the cache: a page, a mask of the sectors written, a state (dirty, writing, failed) | Holds the data until it is written back |
 | Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits |
 | Write back | Writing an entry to the lower device: the leading metadata sector with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new |
-| Street | A contiguous range of dirty sectors of the cache, written below as one FUA write of its leading metadata sectors, then one data bio; inside one chunk for now | Aggregation: neighbouring dirty sectors cost one pair of lower writes |
-| Job | `struct cache_job`: the lower writes of a street of one entry, the leading metadata sector with FUA, then the data | The unit the worker sends; the jobs of one metadata sector go one at a time |
+| Street | A run of dirty sectors of neighbouring chunks of one region, at most 128 chunks and `max_sectors` of the lower device, written below as one FUA write of its leading metadata sectors, then one data bio | Aggregation: neighbouring dirty sectors cost one pair of lower writes |
+| Job | `struct cache_job`: the lower writes of a street, its leading metadata sectors with FUA, then its data | The unit the worker sends; jobs whose metadata sectors overlap go one at a time |
 | Lower read | `struct lower_read`: a read of the lower device for a read from above that the cache does not serve, with the check of its CRCs | Lives in the per-bio data of the read, so nothing on the I/O path allocates |
 | In flight | At most 4096 lower reads and jobs per device | Bounds the load, as a bio-based device has no request queue |
 | First write back | The write back of a chunk whose bit is clear | Writes the whole chunk, zeros around what was written, and does not settle |
@@ -252,13 +252,18 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
 1. A write is copied into the entry of its chunk in the cache and completes at once. It waits in `dcorr_map` while
    the entry is under write back, or while no entry is free. A write to a read only range fails.
 2. The worker writes the entry back later: by age, under pressure, or for a flush, a FUA write or a suspend. It
-   waits first until no read of the chunk is in flight.
-3. If the chunk was written back since the last flush, or its bit is clear while a clear of a discard is not yet
-   synced, the worker syncs first: a barrier. If the two copies of its metadata differ in the sectors to be written, after a
-   crash or a failed write back, the chunk is read and settled. A chunk whose bit is clear is not read: it is
-   written whole, zeros around what was written from above.
-4. One job per street: it computes the CRCs, puts them into the leading copy of the metadata area in
-   RAM, writes the leading metadata sector from there with FUA, and only then the data.
+   takes its dirty neighbours in the region with it, before they are due, as long as a street goes on across the
+   border of two chunks, and cuts the run into streets: a clean sector, the border of the region and the limit,
+   128 chunks and `max_sectors` of the lower device, end one. A chunk whose bit is clear is written whole, zeros
+   around what was written from above, so it never breaks a street.
+3. Before the first street of each chunk, the worker waits until no read of the chunk is in flight. If a chunk of
+   the street was written back since the last flush, or its bit is clear while a clear of a discard is not yet
+   synced, the worker syncs first, once for the street: a barrier. If the two copies of the metadata of a chunk
+   differ in the sectors to be written, after a crash or a failed write back, the chunk is read and settled. A
+   chunk whose bit is clear is not read.
+4. One job per street: when it starts, it computes the CRCs from the pages of the entries, puts them into the
+   leading copy of the metadata area in RAM, writes the range of leading metadata sectors from there with FUA,
+   and only then the data, in one bio over the pages. A failed street fails all its chunks.
 5. Once a job succeeds, the bit of a first write back is set in RAM. After the next flush of the lower device the
    bit and the trailing copy follow, see [Flushes](#flushes). Until then the trailing copy has the CRC of the old
    data and the leading one that of the new, so after a crash each sector reads its old or its new data.
@@ -366,8 +371,10 @@ Only reads from the lower device and write backs reach the lower device, and the
   one version of a sector and the CRC of another, and fail.
 - New reads of the clean sectors of an entry under write back wait in `dcorr_map`, so the reads of a chunk end. Reads
   of its dirty sectors are copied from the cache.
-- The jobs of the chunks of one metadata sector go one at a time, as each writes that sector from the same memory:
-  a second one would change it under the first. The end of one starts the next, without a worker waiting.
+- Jobs whose ranges of metadata sectors overlap go one at a time, as each writes those sectors from the same
+  memory: a second one would change it under the first. The jobs in flight are in a tree of ranges that do not
+  overlap; a job that overlaps one waits on it, and the end of one places those that waited again, without a
+  worker waiting.
 
 The cache has one spinlock, held only for a lookup and a copy of at most one chunk, never across I/O. The worker
 waits for no job or no write back in flight without it, before a sync or a discard, and then takes it once: the
@@ -413,7 +420,7 @@ of a group, a power of two from `16M` to `4G`, `1G` by default. `dump` prints th
 A table whose superblock another device of the driver uses, or with two targets on one, is refused with `EBUSY`
 ([D25](DECISIONS.md#d25-one-device-of-the-driver-per-format)); a reload of the same device is taken.
 
-**`dmsetup status`** prints 26 counters after `<start> <length> dcorr`, in this order. In the driver they are the
+**`dmsetup status`** prints 27 counters after `<start> <length> dcorr`, in this order. In the driver they are the
 fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty` and `failed`, which are states of
 the cache; `dcorr_status` prints them:
 
@@ -442,9 +449,10 @@ the cache; `dcorr_status` prints them:
 | 21 | `discarded_chunks` | Whole chunks they covered |
 | 22 | `read_errors` | Reads of data from the lower device that failed |
 | 23 | `crc_mismatches` | Sectors read from the lower device that matched neither CRC of their chunk |
-| 24 | `write_errors` | Write backs that failed, at the leading metadata sector or at the data, or before it, as the leading sector could not be written from RAM |
+| 24 | `write_errors` | Streets that failed to write back, at the leading metadata sectors or at the data, or before them, as a leading sector could not be written from RAM |
 | 25 | `metadata_read_errors` | Sectors of a copy of the metadata that failed to read, counted at each read of the area |
 | 26 | `flush_errors` | Flushes of the lower device that failed |
+| 27 | `streets` | Streets written back: write back jobs sent |
 
 The first error that any of `trail_errors`, `settle_mismatches`, `read_only_blocks`, `single_blocks`,
 `bad_superblocks`, `bitmap_write_errors` and counters 22 to 26 counts raises a device mapper event, see

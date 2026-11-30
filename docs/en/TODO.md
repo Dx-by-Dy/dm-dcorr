@@ -91,7 +91,7 @@ in a run, **From reading** means it was only found in the code.
 - **Nothing tells the user in person of a failing drive.** By decision (D22): the driver counts the errors and
   raises a device mapper event at the first one, but something has to wait for it. An idea of the user, to think
   over: a daemon that reads SMART and the counters of the driver and warns.
-- **`dmsetup status` gives the counters as 26 bare numbers.** Their meaning is only their place in the line,
+- **`dmsetup status` gives the counters as 27 bare numbers.** Their meaning is only their place in the line,
   described in [the interface](ARCHITECTURE.md#interface). An idea of the user on 2026-11-17: a command of
   `dcorrsetup`, as `dcorrsetup status NAME`, that reads the status of the device and prints each counter with
   its name, grouped (waits, cache, metadata, bitmap, errors), the errors that are not zero first. Until then
@@ -134,12 +134,10 @@ Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 1. **Test base.** Data, corruption, filesystem, fio, target, durability, crash, lower device error
    and lifecycle tests are in place, known bugs are strict `xfail` or `known_hang`, `make check` is
    clean. What is left: mark the commit before the cache.
-2. **Streets.** Neighbouring chunks written back as one bio, as decided in D12 of `DECISIONS.md`. After the format,
-   as it may change what a write back writes, and before the baseline, so that the cache is measured with them.
-3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, for the commit before
+2. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, for the commit before
    the cache, `7337848`, and for the cache, with the memory a load takes through the driver against the lower
    device: on the debug kernel KASAN and kmemleak hold freed bios back, 100 to 535 MiB under `fio` with 1 MiB
    requests, as device mapper makes a clone per 4 KiB.
-4. **Correction.** Settle the open questions of `ARCHITECTURE.md`, design the code and the format,
+3. **Correction.** Settle the open questions of `ARCHITECTURE.md`, design the code and the format,
    implement recovery.
-5. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline.
+4. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline.

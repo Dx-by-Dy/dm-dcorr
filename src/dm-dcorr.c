@@ -442,7 +442,7 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
     {
     case STATUSTYPE_INFO:
         cache_counters(dc->cache, &dirty, &failed);
-        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
                (unsigned long long)atomic64_read(&stats->map_waits),
                (unsigned long long)atomic64_read(&stats->free_waits),
                (unsigned long long)atomic64_read(&stats->busy_waits),
@@ -467,7 +467,8 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
                (unsigned long long)atomic64_read(&stats->crc_mismatches),
                (unsigned long long)atomic64_read(&stats->write_errors),
                (unsigned long long)atomic64_read(&stats->metadata_read_errors),
-               (unsigned long long)atomic64_read(&stats->flush_errors));
+               (unsigned long long)atomic64_read(&stats->flush_errors),
+               (unsigned long long)atomic64_read(&stats->streets));
         break;
     case STATUSTYPE_TABLE:
         DMEMIT("%s", dc->lower->name);

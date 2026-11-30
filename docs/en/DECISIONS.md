@@ -244,6 +244,16 @@ it, with no read to fill it; dirty neighbours join before they are due by age; t
 failed street fails all its chunks. The limits and a scheme without the queue are tuned in the optimization stage.
 On 2026-11-16 device mapper integration was put before them (D21).
 
+On 2026-11-30, the choices of the user before they were written: the longest street is the smaller of `max_sectors`
+of the lower device and 128 chunks, cut at the border of a chunk, and a split of its bios further below is let
+be, as each piece of the metadata stays FUA and the data waits for all of it; only a dirty neighbour that carries
+the street on joins, not a failed one; the jobs in flight are kept in a tree of ranges of metadata sectors that do
+not overlap, and a job that overlaps one waits on it and is placed again when it ends; a street takes one place
+among the reads and jobs in flight; its CRCs are computed when its job starts, straight into the leading copy in
+RAM; a street with a leading sector that may not be written from RAM fails whole; a chunk waits for its reads and
+is settled once, at its first street, and a street takes one barrier for all its chunks; `write_errors` counts
+streets, and a 27th counter, `streets`, counts the streets written back.
+
 ## D13. The threat model
 
 **Why a choice was needed.** Whether zeroed ranges, lost and misdirected writes are real threats for a degrading

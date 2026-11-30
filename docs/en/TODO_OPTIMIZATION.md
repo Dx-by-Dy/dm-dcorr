@@ -34,12 +34,11 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 
 ## Write back and flushes
 
-- **A write back is two requests in a row.** By decision (D10): the leading metadata sector is a FUA write, and the
-  data waits for it, so every chunk costs the latency of two writes and a FUA. Fix: streets (D12), with one FUA
-  write of a range of the metadata area before the data of the street; or the leading copies of a batch, then a
-  flush, then its data.
-- **Streets, once written, are to be tuned**: the longest street, whether neighbours not yet due by age join, and
-  the scheme without the queue of streets sharing a metadata sector (D12).
+- **A write back is two requests in a row.** By decision (D10): the leading metadata sectors of a street are a FUA
+  write, and its data waits for it, so every street costs the latency of two writes and a FUA. Fix: the leading
+  copies of a batch of streets, then a flush, then their data.
+- **Streets are to be tuned**: the longest street, whether neighbours not yet due by age join, and the scheme
+  without the queue of jobs whose metadata sectors overlap (D12).
 - **Two flushes of the lower device per flush from above.** By decision, for simplicity: the second makes the
   trailing copies durable before a chunk can be written back again. The flush from above completes after the
   first. Fix: leave the trailing copies to the next flush, with a state for chunks whose trailing copy is written
@@ -58,7 +57,7 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **The settle is synchronous in the worker.** It happens only for chunks whose copies differ, after a crash or a
   failed write back, before their write back or after a read that matched only the leading copy. Fix, if it matters: settle them in the background after activation.
 - **The trailing copies are written one range at a time, synchronously, in the worker.** Each range of an area is
-  a request of its own. Fix: send them all, then wait, as streets will do for the data.
+  a request of its own. Fix: send them all, then wait, as a street does for its data.
 
 ## Metadata in RAM
 

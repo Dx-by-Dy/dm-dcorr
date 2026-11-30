@@ -66,6 +66,12 @@ static void metadata_add_sectors(struct bio *bio, struct page *const *pages, uns
     }
 }
 
+/// @brief Adds the leading metadata sectors [first, end) of an area in RAM to a bio
+void metadata_lead_add_to_bio(struct metadata_area *area, struct bio *bio, unsigned int first, unsigned int end)
+{
+    metadata_add_sectors(bio, area->pages[METADATA_LEAD], first, end);
+}
+
 /// @brief Reads or writes the sectors [first, end) of a copy of an area from or to the given pages
 /// @return 0, or the error of the request
 int metadata_io(struct metadata_area *area, enum metadata_copy copy, struct page *const *pages,

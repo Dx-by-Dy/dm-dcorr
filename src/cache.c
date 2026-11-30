@@ -628,6 +628,8 @@ static void cache_free(struct cache *cache)
     }
 
     kvfree(cache->job_table);
+    kvfree(cache->gather);
+    kvfree(cache->gather_masks);
     kvfree(cache->entries);
     kfree(cache);
 }
@@ -659,9 +661,14 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     cache->dc = dc;
     cache->stats = &dc->stats;
 
+    cache->street_sectors = clamp_t(unsigned int, queue_max_sectors(bdev_get_queue(dc->lower->bdev)),
+                                    DCORR_CHUNK_SECTORS, CACHE_STREET_CHUNKS * DCORR_CHUNK_SECTORS);
+
     cache->entries = kvcalloc(CACHE_ENTRIES, sizeof(*cache->entries), GFP_KERNEL);
+    cache->gather = kvcalloc(DCORR_REGION_CHUNKS, sizeof(*cache->gather), GFP_KERNEL);
+    cache->gather_masks = kvcalloc(DCORR_REGION_CHUNKS, sizeof(*cache->gather_masks), GFP_KERNEL);
     cache->wq = alloc_ordered_workqueue("dcorr_write_back", WQ_MEM_RECLAIM);
-    if (!cache->entries || !cache->wq || cache_alloc_jobs(cache))
+    if (!cache->entries || !cache->gather || !cache->gather_masks || !cache->wq || cache_alloc_jobs(cache))
         goto error;
 
     for (unsigned long i = 0; i < CACHE_ENTRIES; i++)

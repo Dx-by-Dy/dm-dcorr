@@ -37,6 +37,13 @@
 /// @brief Chunks that reads may hand to the worker to settle before it runs, see cache_queue_settle
 #define CACHE_SETTLES 64
 
+/// @brief Most chunks a street may touch, so the segments of the data bio of a job
+#define CACHE_STREET_CHUNKS 128
+
+/// @brief Most pages the leading metadata sectors of a street lie on, so the segments of its metadata bio
+#define CACHE_STREET_META_PAGES \
+    (DIV_ROUND_UP((CACHE_STREET_CHUNKS / DCORR_CHUNKS_PER_METADATA_SECTOR + 1) * SECTOR_SIZE, PAGE_SIZE) + 1)
+
 /// @brief Free entries below which the worker writes back under pressure
 #define CACHE_START_FREE (CACHE_ENTRIES * (100 - CACHE_START_PERCENT) / 100)
 
@@ -89,8 +96,14 @@ struct cache_entry
     /// @brief Bit i is set if sector i of the chunk holds data written from above
     u8 mask;
 
-    /// @brief Write back jobs of the entry not yet done
+    /// @brief Write back jobs of the entry not yet done: the streets it is in
     u8 jobs;
+
+    /// @brief Its bit in the bitmap of written chunks was clear when the write back took it, so it is written whole
+    bool unwritten;
+
+    /// @brief Made ready for this write back, at its first street, see cache_prepare_street
+    bool prepared;
 
     /// @brief State of the entry
     enum cache_state state;
@@ -182,6 +195,15 @@ struct cache
 
     /// @brief CACHE_JOBS jobs
     struct cache_job *job_table;
+
+    /// @brief DCORR_REGION_CHUNKS places where the worker gathers the chunks of streets, see cache_gather
+    struct cache_entry **gather;
+
+    /// @brief The masks of the gathered chunks, taken when they are gathered, see cache_next_street
+    u8 *gather_masks;
+
+    /// @brief Most sectors of a street: max_sectors of the lower device, at most CACHE_STREET_CHUNKS chunks
+    unsigned int street_sectors;
 
     /// @brief Ordered workqueue of the worker, separate from the completions
     struct workqueue_struct *wq;

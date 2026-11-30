@@ -87,6 +87,9 @@ struct dcorr_stats
 
     /// @brief Flushes of the lower device that failed
     atomic64_t flush_errors;
+
+    /// @brief Streets written back: write back jobs sent, each over a run of dirty sectors of neighbouring chunks
+    atomic64_t streets;
 };
 
 #endif

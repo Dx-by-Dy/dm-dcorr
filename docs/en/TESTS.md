@@ -1,6 +1,6 @@
 # Driver tests
 
-391 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+401 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 391 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 350 tests
+deploy/vm.sh test                                     # all 401 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 360 tests
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -142,7 +142,7 @@ metadata, happen every time.
 | `test_a_read_of_a_partly_dirty_chunk` | 1 | One dirty sector comes from the cache, the other seven from the lower device |
 | `test_a_dirty_sector_reads_while_a_clean_one_is_damaged` | 1 | A damaged clean sector fails, the dirty one and the sectors before it read |
 | `test_writes_larger_than_the_cache_go_through` | 1 | `slow`: 96 MiB through a cache of 64 MiB, without a flush in between, all read back. Whether writes wait for free entries depends on the speed of the lower device here |
-| `test_writes_larger_than_the_cache_wait_for_free_entries` | 1 | `slow`: the same over `dm-delay` holding every lower write back 5 ms: no write has waited a quarter of the cache in, writes have waited for free entries at the end, and all reads back |
+| `test_writes_larger_than_the_cache_wait_for_free_entries` | 1 | `slow`: the same over `dm-delay` holding every lower write back 1 s, as a street of up to 128 chunks is two writes: no write has waited a quarter of the cache in, writes have waited for free entries at the end, and all reads back |
 | `test_a_write_back_waits_for_a_read_in_flight` | 1 | Data delayed: a read of the chunk waits for its data while the chunk is written and flushed: the read gets the old data without an error, then the new data reads |
 | `test_the_write_backs_of_a_chunk_wait_for_its_metadata` | 1 | Metadata delayed: sectors 1 and 5 written back by two lower writes, which wait for the metadata area: after the flush the whole chunk reads |
 | `test_the_write_backs_of_chunks_sharing_a_metadata_sector_wait_for_its_metadata` | 1 | Metadata delayed: a sector of the chunk and the whole next chunk, whose entries share the sector: after the flush both read |
@@ -221,6 +221,25 @@ is started again from the state of a replay, and the entries of both run in a ro
 | `test_a_discard_cut_anywhere_reads_old_or_zeros` | 1 | Four chunks written and flushed, the two in the middle discarded and flushed: a crash at every entry leaves each of those old or zeros, both seen, zeros after the flush, the neighbours unchanged |
 | `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` | 1 | The trap of a discard: a first crash after the data leaves copies of the metadata that differ, checked on the lower device, as a read would settle them, for a chunk in region 1, which udev does not read; then the chunk is discarded and one sector written back by age: one barrier, no read to settle, and a second crash at every entry leaves what the first left, zeros, or the sector with zeros around it. Without the sync before that write back, the first entry already leaves a chunk that does not read |
 | `test_ext4_survives_a_crash_at_any_flush` | 1 | `slow`: the same at every flush after `mkfs`, and at every fourth FUA write: each write back writes its leading metadata sector with FUA, about 270 points besides 60 flushes, too many to check all in 10 minutes. Before the cache it failed at once, as ext4 writes its superblock, a piece of a chunk, with FUA |
+
+### `test_streets.py`: streets (10 tests)
+
+A street is written back as one FUA write of its leading metadata sectors and one write of its data. The tests
+read the log of `dm-log-writes`, as `test_crash.py` does, the stack on `dm-dust` of `test_lower_errors.py`, and the
+bios queued on the test disk with the requests it completed, from the `block_bio_queue` and `block_rq_complete`
+trace events. On the code before streets every test of their shape fails: 16 chunks were 16 writes of 8 sectors,
+a failed sector failed one chunk.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_sequential_write_is_one_street` | 2 | 16 chunks in a row, written for the first time or again: one FUA write of their 2 leading metadata sectors, logged before one write of their 128 sectors of data, and `streets` grows by one |
+| `test_a_clean_sector_breaks_a_street` | 1 | Over 4 chunks already written, sectors 0 to 19 and 21 to 31: two writes of data, of 20 and 11 sectors, and two writes of their shared metadata sector |
+| `test_the_border_of_a_region_breaks_a_street` | 1 | 4 chunks across the border of regions 0 and 1: two writes of 2 chunks |
+| `test_the_limit_breaks_a_street` | 2 | Two chunks more than the limit: a write of the limit and one of 2 chunks; the limit is 128 chunks over the disk of the VM, and 16 chunks once `max_sectors_kb` of the device below is lowered to 64 |
+| `test_a_crash_inside_a_street_leaves_each_sector_old_or_new` | 1 | 16 chunks, then 123 sectors of them anew: a crash at every entry between the two flushes, and with the data write cut after 1, half and all but one of its sectors, leaves every sector readable, old or new |
+| `test_a_lower_error_inside_a_street_fails_all_its_chunks` | 1 | A data sector in the middle of a street of 16 chunks fails one write on `dm-dust`: the flush fails with all 16 chunks failed, and the next flush writes them back |
+| `test_a_street_takes_a_barrier_for_any_of_its_chunks` | 1 | Chunk 5 written back by age, then chunks 0 to 7 written and flushed: one barrier, though the first chunk of the street needs none |
+| `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable` | 1 | On the test disk, the data of a street is queued only after the FUA write of its leading metadata sectors has completed, its flush included; the log of `dm-log-writes` cannot show it, as it logs FUA writes at once and others at the next flush |
 
 ### `test_bitmap.py`: the bitmap of written chunks (30 tests)
 
@@ -580,6 +599,16 @@ The two copies as the two CRCs:
 | No settle after a read that matched only the leading copy (the code before 2026-11-21, `df18907`) | Failed: the old data put back passes, strict `xfail` in every run before | `test_old_data_put_back_fails_once_the_new_was_read` |
 | The trailing copy takes the whole entry of a chunk, not only the sectors written | Failed | `test_only_the_sectors_written_are_read_first` |
 | A trailing sector takes the CRCs of only the first chunk written back in it | Failed | `test_chunks_of_a_region_cut_between_flushes_read_old_or_new_each`; the tests of one chunk pass |
+
+Streets, on 2026-11-30, on `test_streets.py` and `test_crash.py`:
+
+| Change | Result | Where |
+| ------ | ------ | ----- |
+| The code before streets (`210ea34`), without the checks of the counter `streets` | Failed, 8 of 9 | Every test of their shape; `test_a_crash_inside_a_street_leaves_each_sector_old_or_new` passes every crash and fails only as there is no single write of data to cut; `test_a_street_takes_a_barrier_for_any_of_its_chunks` passes, as each chunk took its own barrier |
+| The limit ignores `max_sectors` of the lower device | Failed | `test_the_limit_breaks_a_street[max_sectors of the lower device]` |
+| The metadata of a street without FUA | Failed, 4 | Both cases of `test_a_sequential_write_is_one_street` and of `test_the_leading_copy_is_durable_before_the_data` |
+| The barrier checks only the first chunk of a street | Failed | `test_a_street_takes_a_barrier_for_any_of_its_chunks` |
+| The data sent first, the metadata once it has completed | Failed | `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable`; every test of `test_streets.py` and `test_crash.py` passed before it was added, the replays included |
 
 Waits, with the two tests that replaced the unstable test of memory:
 

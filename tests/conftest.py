@@ -88,6 +88,7 @@ STATUS_FIELDS = (
     "write_errors",
     "metadata_read_errors",
     "flush_errors",
+    "streets",
 )
 
 
@@ -118,7 +119,8 @@ def device_status(name=UPPER_NAME):
     crc_mismatches: sectors read from the lower device that matched neither CRC of their chunk;
     write_errors: write backs that failed, at the leading metadata sector or at the data;
     metadata_read_errors: sectors of a copy of the metadata that failed to read, at each read of it;
-    flush_errors: flushes of the lower device that failed.
+    flush_errors: flushes of the lower device that failed;
+    streets: streets written back, each a write back job over a run of dirty sectors of neighbouring chunks.
     """
     fields = run("dmsetup", "status", name).stdout.split()
     assert fields[2] == "dcorr", fields

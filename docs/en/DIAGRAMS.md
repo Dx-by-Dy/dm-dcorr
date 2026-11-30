@@ -283,16 +283,16 @@ Covered by [`test_crash.py`](../../tests/test_crash.py): `test_a_write_cut_betwe
 
 ```mermaid
 flowchart TD
-    start(["Entry picked for write back"]) --> since{"Chunk written back since the last flush?"}
-    since -- yes --> barrier["Barrier: wait for the jobs, sync"]
-    since -- no --> clear{"Bit clear while a clear of a discard is not yet synced?"}
+    start(["Street gathered for write back"]) --> since{"A chunk of it written back since the last flush?"}
+    since -- yes --> barrier["Barrier, once for the street: wait for the jobs, sync"]
+    since -- no --> clear{"A bit of one clear while a clear of a discard is not yet synced?"}
     clear -- yes --> barrier
     clear -- no --> unwritten
-    barrier --> unwritten{"Bit of the chunk clear?"}
+    barrier --> unwritten{"For each chunk: its bit clear?"}
     unwritten -- "yes, and the clears are synced" --> whole["First write back: whole chunk, zeros around the data, no settle"]
     unwritten -- no --> differ{"Copies differ in the sectors to write?"}
     unwritten -- "yes, but the sync failed: settled as written" --> differ
-    differ -- no --> jobs(["Send the jobs"])
+    differ -- no --> jobs(["Send the job of the street"])
     differ -- yes --> settle["Settle: read the chunk"]
     settle --> match{"Each such sector matches"}
     match -- "the leading copy" --> fua["Write that CRC into the trailing copy with FUA"]

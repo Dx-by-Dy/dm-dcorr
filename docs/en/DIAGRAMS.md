@@ -74,24 +74,27 @@ flowchart TD
     start(["Constructor"]) --> read0["Read the superblock of group 0"]
     read0 --> valid0{"Valid?"}
     valid0 -- yes --> read1["Read group 1 at the size of a group it records"]
-    valid0 -- no --> probe["Probe the start of group 1 for every size, from 16 MiB to 4 GiB: the first valid copy wins"]
+    valid0 -- no --> probe["Probe the start of group 1 for every size, from 4 GiB down to 16 MiB: the first valid copy wins, as a larger size lands on a header of the format, a smaller one in the data of group 0"]
     read1 --> pick{"Valid copies"}
     probe --> pick
     pick -- "none" --> refuse(["Refuse the table"])
     pick -- "one or two" --> take["Take the valid one with the larger generation, warn about the other"]
     take --> checks{"Size of the lower device and table length as formatted?"}
     checks -- no --> refuse
-    checks -- yes --> resume(["First resume: read the header of every group, check superblocks 2 and on, load the bitmap"])
+    checks -- yes --> claim{"Another device of the driver on the same UUID, not a reload of this one?"}
+    claim -- yes --> refuse
+    claim -- no --> resume(["First resume: read the header of every group, check superblocks 2 and on, load the bitmap"])
 ```
 
 Covered by [`test_superblock.py`](../../tests/test_superblock.py): `test_a_device_without_a_superblock_is_refused`,
 `test_one_damaged_copy_is_covered_by_the_other`, `test_both_damaged_copies_are_refused`,
-`test_group_1_is_found_for_each_size_when_group_0_is_damaged`, `test_the_copy_with_the_larger_generation_is_taken`,
-`test_a_device_of_another_size_is_refused`, `test_a_wrong_field_in_both_copies_is_refused`;
-[`test_target.py`](../../tests/test_target.py): `test_a_length_other_than_the_capacity_is_rejected`;
+`test_group_1_is_found_for_each_size_when_group_0_is_damaged`, `test_a_superblock_stored_as_data_does_not_win_the_probe`,
+`test_the_copy_with_the_larger_generation_is_taken`, `test_a_device_of_another_size_is_refused`,
+`test_a_wrong_field_in_both_copies_is_refused`; [`test_target.py`](../../tests/test_target.py):
+`test_a_length_other_than_the_capacity_is_rejected`, `test_a_second_device_on_the_same_lower_device_is_refused`,
+`test_a_copy_of_a_lower_device_in_use_is_refused`, `test_two_targets_of_one_table_on_one_lower_device_are_refused`;
+[`test_lifecycle.py`](../../tests/test_lifecycle.py): `test_table_reload_under_load`;
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_the_superblock_of_every_other_group_is_checked`.
-The probe takes a copy stored as data as well: [The probe takes a copy stored as
-data](#the-probe-takes-a-copy-stored-as-data).
 
 ## The write path
 
@@ -487,30 +490,3 @@ flowchart TD
 ```
 
 Pinned by `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`, for discard and write zeroes.
-
-### The probe takes a copy stored as data
-
-```mermaid
-flowchart TD
-    fmt["Formatted with groups of 32 MiB: group 1 starts at 32 MiB"] --> img["The image of a superblock of group 1 for groups of 16 MiB stored as data, at 16 MiB, inside group 0"]
-    img --> dmg["Group 0 damaged"]
-    dmg --> p16["The probe tries 16 MiB first: the image is valid for that place"]
-    p16 --> wrong["The layout of 16 MiB taken"]
-    wrong --> refused["The table length is not its capacity: refused"]
-    p16 -. "never read" .-> truecopy["The true copy at 32 MiB"]
-```
-
-Pinned by `test_a_superblock_stored_as_data_does_not_win_the_probe`. With a table for the layout of the image the
-device would come up over the wrong layout.
-
-### Two devices on one lower device
-
-```mermaid
-flowchart LR
-    a["Device A: its cache, metadata and bitmap in RAM"] -- "first write of chunk C, flush: the bit set" --> low[("One lower device")]
-    b["Device B: its bitmap read at its own resume, before"] -- "read of C" --> zeros["no bit for C in RAM: zeros, with no lower read and no error"]
-    a -. "each writes its own bitmap over the other" .- b
-```
-
-Pinned by `test_a_second_device_on_the_same_lower_device_is_refused_or_agrees`: device mapper takes the second
-table, so the second device reads zeros where the first wrote.

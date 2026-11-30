@@ -2,6 +2,7 @@
 #define DM_DCORR_H
 
 #include <linux/device-mapper.h>
+#include <linux/list.h>
 #include <linux/semaphore.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
@@ -36,6 +37,9 @@ struct dcorr_ctx
 
     /// @brief The layout and the salt, from the superblock of the lower device
     struct superblock_info sb;
+
+    /// @brief In the list of the targets of the module, by the UUID of their superblock, see dcorr_claim
+    struct list_head claim;
 
     /// @brief Work queue where the parts are submitted and completed
     struct workqueue_struct *transform_wq;

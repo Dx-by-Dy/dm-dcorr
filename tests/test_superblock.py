@@ -303,7 +303,7 @@ def test_one_damaged_copy_is_covered_by_the_other(lowers, group):
 @pytest.mark.parametrize("group_mib", [16, 32, 64, 1024], ids=lambda mib: f"{mib} MiB")
 def test_group_1_is_found_for_each_size_when_group_0_is_damaged(lowers, group_mib):
     """With group 0 gone the size of a group is not known: the start of group 1 is probed for each size,
-    from the smallest, and the smaller ones land inside group 0."""
+    from the largest; the larger ones land on the headers of other groups, the smaller ones inside group 0."""
     group_sectors = group_mib * 2048
     sectors = min(5 * group_sectors // 2, 2048 * 2048)
     lower = lowers(sectors, group_sectors=group_sectors)
@@ -322,17 +322,19 @@ def test_group_1_is_found_for_each_size_when_group_0_is_damaged(lowers, group_mi
 
 def test_a_format_with_larger_groups_wipes_group_1_of_the_smaller_sizes(lowers):
     """Formatted with groups of 16 MiB, then of 32 MiB: the copy of group 1 of the first format would lie
-    in the data of group 0 and be taken by the probe, so the second format wipes it."""
+    in the data of group 0, which the probe tries after group 1 of 32 MiB, so with both copies of the second
+    format damaged the probe would take the first format. The second format wipes it, and the device is
+    refused."""
     lower = lowers(64 * 2048)
     stale = lower.superblock(1)
     format_device(lower.path, force=True, group_sectors=32 * 2048)
     assert lower.read(16 * 2048, SUPERBLOCK_SECTORS) == bytes(SUPERBLOCK_SECTORS * 512)
     lower.group_sectors = 32 * 2048
     lower.damage(0)
+    lower.damage(1)
     taken, messages = created(lower)
-    assert taken, messages
-    assert logged(messages, f"superblock of group 1, generation 1, groups of {32 * 2048} sectors"), messages
-    dmsetup_remove(UPPER_NAME)
+    assert not taken
+    assert logged(messages, "no valid superblock"), messages
 
     # The positive control: put the stale copy back, and the probe takes it, with the layout of 16 MiB.
     device = BlockDevice(lower.path)
@@ -345,16 +347,16 @@ def test_a_format_with_larger_groups_wipes_group_1_of_the_smaller_sizes(lowers):
     assert logged(messages, f"groups of {16 * 2048} sectors"), messages
 
 
-@pytest.mark.xfail(strict=True, reason="A stale copy of group 1 in the data can win the probe")
 def test_a_superblock_stored_as_data_does_not_win_the_probe(lowers):
     """Formatted with groups of 32 MiB, the start of group 1 for groups of 16 MiB lies in the data of group 0.
     A superblock stored there as data, the image of one for this device with groups of 16 MiB, as a dump of the
-    lower device kept on it would hold, is valid for that place: with group 0 damaged the probe takes it, and
-    the device is refused, its length not that of the layout it gives, though group 1 at its own place is
-    valid. The probe has to prefer the copy that agrees with the other groups.
+    lower device kept on it would hold, is valid for that place. With group 0 damaged the probe tries the
+    larger size first and takes group 1 at its own place, so the image does not refuse the device, its length
+    not that of the layout the image gives.
 
-    test_a_format_with_larger_groups_wipes_group_1_of_the_smaller_sizes shows that the probe takes such a copy
-    written to the lower device; here it is written through the driver, and dcorrsetup cannot wipe it.
+    dcorrsetup dump probes as the driver does. test_a_format_with_larger_groups_wipes_group_1_of_the_smaller_sizes
+    shows that the probe takes such a copy when no larger one is valid; here it is written through the driver,
+    and dcorrsetup cannot wipe it.
     """
     group_sectors = 32 * 2048
     lower = lowers(64 * 2048, group_sectors=group_sectors)
@@ -375,6 +377,8 @@ def test_a_superblock_stored_as_data_does_not_win_the_probe(lowers):
     assert lower.read(place, SUPERBLOCK_SECTORS) == image, "the image is not at the start of group 1 of 16 MiB"
 
     lower.damage(0)
+    fields, _ = dump(lower.path)
+    assert (fields["group1_start"], fields["group_sectors"]) == (str(group_sectors), str(group_sectors)), fields
     taken, messages = created(lower)
     assert taken, messages
     assert logged(messages, f"superblock of group 1, generation 1, groups of {group_sectors} sectors"), messages

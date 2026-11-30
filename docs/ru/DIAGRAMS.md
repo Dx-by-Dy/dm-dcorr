@@ -75,24 +75,27 @@ flowchart TD
     start(["Конструктор"]) --> read0["Прочитать суперблок группы 0"]
     read0 --> valid0{"Годен?"}
     valid0 -- да --> read1["Прочитать группу 1 по размеру группы, записанному в нём"]
-    valid0 -- нет --> probe["Перебрать начало группы 1 для каждого размера, от 16 MiB до 4 GiB: побеждает первая годная копия"]
+    valid0 -- нет --> probe["Перебрать начало группы 1 для каждого размера, от 4 GiB вниз до 16 MiB: побеждает первая годная копия, так как больший размер попадает на заголовок формата, меньший — в данные группы 0"]
     read1 --> pick{"Годные копии"}
     probe --> pick
     pick -- "ни одной" --> refuse(["Отказать таблице"])
     pick -- "одна или две" --> take["Взять годную с большим поколением, предупредить о другой"]
     take --> checks{"Размер нижнего устройства и длина таблицы как при форматировании?"}
     checks -- нет --> refuse
-    checks -- да --> resume(["Первый resume: прочитать заголовок каждой группы, проверить суперблоки со 2-го, загрузить битовую карту"])
+    checks -- да --> claim{"Другое устройство драйвера с тем же UUID, не reload этого?"}
+    claim -- да --> refuse
+    claim -- нет --> resume(["Первый resume: прочитать заголовок каждой группы, проверить суперблоки со 2-го, загрузить битовую карту"])
 ```
 
 Покрыто [`test_superblock.py`](../../tests/test_superblock.py): `test_a_device_without_a_superblock_is_refused`,
 `test_one_damaged_copy_is_covered_by_the_other`, `test_both_damaged_copies_are_refused`,
-`test_group_1_is_found_for_each_size_when_group_0_is_damaged`, `test_the_copy_with_the_larger_generation_is_taken`,
-`test_a_device_of_another_size_is_refused`, `test_a_wrong_field_in_both_copies_is_refused`;
-[`test_target.py`](../../tests/test_target.py): `test_a_length_other_than_the_capacity_is_rejected`;
+`test_group_1_is_found_for_each_size_when_group_0_is_damaged`, `test_a_superblock_stored_as_data_does_not_win_the_probe`,
+`test_the_copy_with_the_larger_generation_is_taken`, `test_a_device_of_another_size_is_refused`,
+`test_a_wrong_field_in_both_copies_is_refused`; [`test_target.py`](../../tests/test_target.py):
+`test_a_length_other_than_the_capacity_is_rejected`, `test_a_second_device_on_the_same_lower_device_is_refused`,
+`test_a_copy_of_a_lower_device_in_use_is_refused`, `test_two_targets_of_one_table_on_one_lower_device_are_refused`;
+[`test_lifecycle.py`](../../tests/test_lifecycle.py): `test_table_reload_under_load`;
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_the_superblock_of_every_other_group_is_checked`.
-Поиск берёт и копию, сохранённую как данные: [Поиск берёт копию, сохранённую как
-данные](#поиск-берёт-копию-сохранённую-как-данные).
 
 ## Путь записи
 
@@ -490,30 +493,3 @@ flowchart TD
 ```
 
 Закреплено `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`, для discard и write zeroes.
-
-### Поиск берёт копию, сохранённую как данные
-
-```mermaid
-flowchart TD
-    fmt["Форматировано с группами по 32 MiB: группа 1 начинается с 32 MiB"] --> img["Образ суперблока группы 1 для групп по 16 MiB сохранён как данные, на 16 MiB, внутри группы 0"]
-    img --> dmg["Группа 0 повреждена"]
-    dmg --> p16["Поиск сначала пробует 16 MiB: образ годен для этого места"]
-    p16 --> wrong["Взята разметка 16 MiB"]
-    wrong --> refused["Длина таблицы не равна её ёмкости: отказ"]
-    p16 -. "не читается" .-> truecopy["Настоящая копия на 32 MiB"]
-```
-
-Закреплено `test_a_superblock_stored_as_data_does_not_win_the_probe`. С таблицей под разметку образа устройство
-поднялось бы на неверной разметке.
-
-### Два устройства на одном нижнем
-
-```mermaid
-flowchart LR
-    a["Устройство A: свои кэш, метаданные и битовая карта в RAM"] -- "первая запись чанка C, flush: бит поставлен" --> low[("Одно нижнее устройство")]
-    b["Устройство B: битовая карта прочитана при его resume, раньше"] -- "чтение C" --> zeros["в RAM нет бита C: нули, без чтения вниз и без ошибки"]
-    a -. "каждое пишет свою битовую карту поверх чужой" .- b
-```
-
-Закреплено `test_a_second_device_on_the_same_lower_device_is_refused_or_agrees`: device mapper принимает вторую
-таблицу, так что второе устройство читает нули там, где первое записало.

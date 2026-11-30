@@ -11,8 +11,17 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from conftest import FAULTY_NAME, LOWER_NAME, UPPER_NAME, create_dcorr, device_status, dmsetup_remove, make_lower
-from harness import DATA_SECTORS, BlockDevice, declare_hang, fio, layout, pattern, run
+from conftest import (
+    DEFAULT_LOWER_MIB,
+    FAULTY_NAME,
+    LOWER_NAME,
+    UPPER_NAME,
+    create_dcorr,
+    device_status,
+    dmsetup_remove,
+    make_lower,
+)
+from harness import DATA_SECTORS, BlockDevice, capacity, declare_hang, fio, format_device, layout, pattern, run
 
 FAULTS = "/sys/kernel/debug"
 IO_SECONDS = 15
@@ -165,6 +174,27 @@ def test_io_takes_nothing_from_slab_in_the_driver(stack, injection, operation):
         expected = old
     injection.disarm()
     assert stack.upper.read(0, SECTORS) == expected
+
+
+def test_a_constructor_that_fails_after_the_claim_gives_it_back(injection):
+    """The constructor claims the superblock before it builds the bitmap and the caches, see dcorr_claim, so
+    a failure after the claim has to give it back, or no device could use the lower device again until the
+    module is unloaded. The first allocation of cache_create fails, the last step of the constructor."""
+    sectors = DEFAULT_LOWER_MIB * 2048
+    path = make_lower(sectors)
+    table = f"0 {capacity(sectors)} dcorr {path}\n"
+    try:
+        format_device(path)
+        injection.arm("failslab", function_range("cache_create"))
+        outcome = injection.run(lambda: run("dmsetup", "create", UPPER_NAME, stdin=table, check=False))
+        assert outcome is not STUCK
+        assert injection.fired("failslab")
+        injection.disarm()
+        assert outcome.returncode != 0
+        assert run("dmsetup", "create", UPPER_NAME, stdin=table, check=False).returncode == 0
+    finally:
+        dmsetup_remove(UPPER_NAME)
+        dmsetup_remove(LOWER_NAME)
 
 
 @pytest.mark.slow

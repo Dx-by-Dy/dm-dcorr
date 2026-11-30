@@ -90,18 +90,25 @@ static bool superblock_same(const struct dcorr_superblock *a, const struct dcorr
 /// @brief Reads the copy of the superblock in the header of group 1 when the size of a group is not known
 /// @details
 /// Group 1 starts at the size of a group, so each size of the list is tried in
-/// turn, from the smallest, and the first valid copy is taken: it records the
+/// turn, from the largest, and the first valid copy is taken: it records the
 /// size that put it there.
+///
+/// The largest valid copy is the one the format wrote. Where group 1 of a
+/// larger size would start, the format put the header of one of its own
+/// groups, as a larger size with at least DCORR_MIN_GROUPS groups on the
+/// device leaves room for it; the copy there holds the number of that group,
+/// not 1. Where group 1 of a smaller size would start lies the data of group
+/// 0, which may hold anything, the image of a superblock as well.
 /// @return NULL if a valid copy was found and read into sb, or why none was
 static const char *superblock_probe(struct block_device *bdev, struct dcorr_superblock *sb,
                                     struct dcorr_layout *layout)
 {
     u64 lower_sectors = bdev_nr_sectors(bdev);
 
-    for (u64 size = DCORR_MIN_GROUP_SECTORS; size <= DCORR_MAX_GROUP_SECTORS; size <<= 1)
+    for (u64 size = DCORR_MAX_GROUP_SECTORS; size >= DCORR_MIN_GROUP_SECTORS; size >>= 1)
     {
         if (size + DCORR_SUPERBLOCK_SECTORS > lower_sectors)
-            break;
+            continue;
         if (bdev_rw_virt(bdev, size, sb, DCORR_SUPERBLOCK_BYTES, REQ_OP_READ))
             continue;
         if (!superblock_check(sb, 1, lower_sectors, size, layout))

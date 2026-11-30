@@ -213,7 +213,14 @@ group 1 of the smaller sizes, where an older format would have left a copy; noth
 The constructor reads the superblocks of groups 0 and 1, takes the valid one with the larger generation, warns
 about a copy that is not valid, and refuses the device when neither is, when its size is not the one formatted
 for, or when the length of the table is not the capacity. With group 0 not valid, the start of group 1 is probed
-for each size of a group.
+for each size of a group, from the largest: there the start of group 1 of a larger size is the header of another
+group of the format, and that of a smaller one lies in the data of group 0, which may hold the image of a
+superblock ([D24](DECISIONS.md#d24-the-probe-starts-from-the-largest-size-of-a-group)).
+
+One device of the driver uses a format: the constructor refuses a superblock whose UUID another target of the
+module holds, unless that target is of the same device in another table, as in a reload, and a second target of the
+same table too ([D25](DECISIONS.md#d25-one-device-of-the-driver-per-format)). Device mapper itself would take a
+second device over a lower device in use, and each would overwrite the bitmap of the other.
 
 On the first resume of the table the header of every group is read, one request each: the superblocks of groups 2
 and on are checked against the one taken, and a copy that is not valid or differs is counted and named in the log,
@@ -401,6 +408,8 @@ of a group, a power of two from `16M` to `4G`, `1G` by default. `dump` prints th
 
 **The table line** is `0 <capacity> dcorr <lower device>`; the length must be the capacity in the superblock.
 `dmsetup table` gives the lower device as major:minor, as every target does, so the line it prints loads again.
+A table whose superblock another device of the driver uses, or with two targets on one, is refused with `EBUSY`
+([D25](DECISIONS.md#d25-one-device-of-the-driver-per-format)); a reload of the same device is taken.
 
 **`dmsetup status`** prints 26 counters after `<start> <length> dcorr`, in this order. In the driver they are the
 fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty` and `failed`, which are states of

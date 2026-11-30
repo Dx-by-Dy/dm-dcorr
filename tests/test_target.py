@@ -4,10 +4,20 @@ import os
 
 import pytest
 
-from conftest import LOWER_NAME, OTHER_NAME, UPPER_NAME, dmsetup_remove, kernel_messages, make_lower
+from conftest import (
+    LOWER_NAME,
+    OTHER_LOWER_NAME,
+    OTHER_LOWER_OFFSET_MIB,
+    OTHER_NAME,
+    UPPER_NAME,
+    dmsetup_remove,
+    kernel_messages,
+    make_lower,
+)
 from harness import (
     DATA_SECTORS,
     SECTOR_SIZE,
+    TOOL,
     BlockDevice,
     capacity,
     format_device,
@@ -121,32 +131,63 @@ def test_the_limits_are_those_of_a_chunk_over_the_lower_device(lower):
     assert queue_limit(upper, "stable_writes") == 0
 
 
-@pytest.mark.xfail(strict=True, reason="Two devices can sit on one lower device")
-def test_a_second_device_on_the_same_lower_device_is_refused_or_agrees(lower):
+def superblock_uuid(path):
+    fields = dict(line.split("=", 1) for line in run(TOOL, "dump", path).stdout.splitlines() if "=" in line)
+    return fields["uuid"]
+
+
+def in_use(messages, name, path):
+    """Whether the driver logged that device `name` was refused, the superblock of `path` held by another."""
+    text = f"dcorr {name}: the superblock {superblock_uuid(path)} is in use by"
+    return any(text in message for message in messages)
+
+
+def test_a_second_device_on_the_same_lower_device_is_refused(lower):
     """Each device keeps its cache, its metadata and its bitmap in RAM and writes them from there, so two
-    devices over one lower device do not see each other's writes: a chunk first written through one reads as
-    zeros through the other, whose bitmap does not have its bit, and each overwrites the blocks of the bitmap
-    of the other. The second device has to be refused; if it is taken, it must at least read what the first
-    wrote and flushed.
-    """
+    devices over one lower device would not see each other's writes, and each would overwrite the bitmap of
+    the other. Device mapper takes the second table, so the driver refuses it, and takes it once the first
+    device is gone."""
     path, sectors = lower
     table = f"0 {capacity(sectors)} dcorr {path}"
     assert create(table).returncode == 0
     try:
-        if run("dmsetup", "create", OTHER_NAME, stdin=table + "\n", check=False).returncode != 0:
-            return
-        data = pattern("first device", DATA_SECTORS)
-        first = BlockDevice(f"/dev/mapper/{UPPER_NAME}")
-        second = BlockDevice(f"/dev/mapper/{OTHER_NAME}")
-        try:
-            first.write(0, data)
-            first.flush_settled()
-            assert second.read(0, DATA_SECTORS) == data, "the second device reads zeros where the first wrote"
-        finally:
-            first.close()
-            second.close()
+        with kernel_messages() as messages:
+            assert run("dmsetup", "create", OTHER_NAME, stdin=table + "\n", check=False).returncode != 0
+        assert in_use(messages, OTHER_NAME, path), messages
+        dmsetup_remove(UPPER_NAME)
+        assert run("dmsetup", "create", OTHER_NAME, stdin=table + "\n", check=False).returncode == 0
     finally:
         dmsetup_remove(OTHER_NAME)
+
+
+def test_a_copy_of_a_lower_device_in_use_is_refused(lower):
+    """A copy of the lower device holds the same format, so a device over it while the original is in use is
+    refused as well, as two devices on the same superblock: device mapper sees two lower devices, the driver
+    the UUID of the superblock. The copy formatted again, with a UUID of its own, is taken."""
+    path, sectors = lower
+    copy = make_lower(sectors, name=OTHER_LOWER_NAME, offset_mib=OTHER_LOWER_OFFSET_MIB)
+    try:
+        run("dd", f"if={path}", f"of={copy}", "bs=1M", "iflag=direct", "oflag=direct")
+        assert superblock_uuid(copy) == superblock_uuid(path)
+        assert create(f"0 {capacity(sectors)} dcorr {path}").returncode == 0
+        table = f"0 {capacity(sectors)} dcorr {copy}\n"
+        with kernel_messages() as messages:
+            assert run("dmsetup", "create", OTHER_NAME, stdin=table, check=False).returncode != 0
+        assert in_use(messages, OTHER_NAME, copy), messages
+        format_device(copy, force=True)
+        assert run("dmsetup", "create", OTHER_NAME, stdin=table, check=False).returncode == 0
+    finally:
+        dmsetup_remove(OTHER_NAME)
+        dmsetup_remove(OTHER_LOWER_NAME)
+
+
+def test_two_targets_of_one_table_on_one_lower_device_are_refused(lower):
+    """The exception of a reload, two tables of the same device, does not cover two targets of one table."""
+    path, sectors = lower
+    length = capacity(sectors)
+    with kernel_messages() as messages:
+        assert create(f"0 {length} dcorr {path}\n{length} {length} dcorr {path}").returncode != 0
+    assert in_use(messages, UPPER_NAME, path), messages
 
 
 def loop_device(image, sector_size=SECTOR_SIZE):

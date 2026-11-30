@@ -201,13 +201,15 @@ static int read_superblock(int fd, uint64_t lower_sectors, struct dcorr_superblo
                         : "read failed";
     }
 
-    // Without group 0 the size of a group is not known: the start of group 1 is probed for each one.
+    // Without group 0 the size of a group is not known: the start of group 1 is probed for each one, from the
+    // largest, as the driver does: the start of group 1 of a larger size is the header of another group of the
+    // format, and that of a smaller size lies in the data of group 0.
     if (reason[0])
         reason[1] = "no valid copy at the start of group 1 for any size of a group";
-    for (uint64_t size = DCORR_MIN_GROUP_SECTORS; reason[0] && size <= DCORR_MAX_GROUP_SECTORS; size <<= 1)
+    for (uint64_t size = DCORR_MAX_GROUP_SECTORS; reason[0] && size >= DCORR_MIN_GROUP_SECTORS; size >>= 1)
     {
         if (size + DCORR_SUPERBLOCK_SECTORS > lower_sectors)
-            break;
+            continue;
         start[1] = size;
         if (read_copy(fd, size, &sb[1]) && !superblock_check(&sb[1], 1, lower_sectors, size, &layout[1]))
         {
@@ -318,7 +320,8 @@ static int cmd_format(const char *path, bool force, uint64_t group_sectors)
     }
 
     // A copy of group 1 left by a format with smaller groups lies inside group 0, where the probe of the
-    // driver would take it with group 0 damaged. The larger sizes start groups of this format, written above.
+    // driver would take it with the copies of groups 0 and 1 of this format both damaged. The larger sizes
+    // start groups of this format, written above.
     static const uint8_t wipe[DCORR_SUPERBLOCK_BYTES];
 
     for (uint64_t size = DCORR_MIN_GROUP_SECTORS; size < layout.group_sectors; size <<= 1)

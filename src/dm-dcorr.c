@@ -1,4 +1,5 @@
 #include <linux/module.h>
+#include <linux/mutex.h>
 
 #include "dm-dcorr.h"
 #include "cache.h"
@@ -11,6 +12,68 @@
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Alexey Smirnov");
 MODULE_DESCRIPTION("Device mapper target that detects damaged data with a CRC64 per sector");
+
+/// @brief The targets of the module, see dcorr_claim
+static LIST_HEAD(dcorr_claims);
+/// @brief Guards dcorr_claims
+static DEFINE_MUTEX(dcorr_claims_lock);
+
+/// @brief Puts the target in the list of the module, unless another device holds the same superblock
+/// @details
+/// Device mapper opens a lower device for all its devices with one holder, so
+/// it would let two devices sit on one lower device, or on two that hold copies
+/// of one format. Each device keeps its cache, its metadata and its bitmap in
+/// RAM and writes them from there, so neither would see the writes of the
+/// other, and each would overwrite the bitmap of the other. A format is known
+/// by the UUID of its superblock, so a target is refused if another target
+/// with the same UUID is in the list, unless it belongs to the same mapped
+/// device and another table: a reload builds the new table while the old one
+/// is live, and device mapper never lets both take I/O. A second target of the
+/// same table is refused as well.
+///
+/// Expected execution context - the constructor of the target, may sleep.
+/// @param dc The context of the target, with its superblock read
+/// @return 0, or -EBUSY with ti->error set
+static int dcorr_claim(struct dcorr_ctx *dc)
+{
+    struct dm_table *table = dc->ti->table;
+    struct mapped_device *md = dm_table_get_md(table);
+    char holder[2 * BDEVNAME_SIZE + 8];
+    struct dcorr_ctx *other;
+    int r = 0;
+
+    mutex_lock(&dcorr_claims_lock);
+    list_for_each_entry(other, &dcorr_claims, claim)
+    {
+        if (memcmp(other->sb.uuid, dc->sb.uuid, sizeof(dc->sb.uuid)))
+            continue;
+        if (dm_table_get_md(other->ti->table) == md && other->ti->table != table)
+            continue;
+        // Named by its disk, and printed once the lock is released: the name dmsetup gives takes a lock of
+        // device mapper, never to be taken under this one.
+        snprintf(holder, sizeof(holder), "%s on %pg", dm_table_device_name(other->ti->table), other->lower->bdev);
+        r = -EBUSY;
+        break;
+    }
+    if (!r)
+        list_add(&dc->claim, &dcorr_claims);
+    mutex_unlock(&dcorr_claims_lock);
+
+    if (r)
+    {
+        DCORR_DEV_ERR(dc->ti, "the superblock %pUb is in use by device %s\n", dc->sb.uuid, holder);
+        dc->ti->error = "Another device of dcorr uses this superblock";
+    }
+    return r;
+}
+
+/// @brief Takes the target out of the list of the module, see dcorr_claim
+static void dcorr_unclaim(struct dcorr_ctx *dc)
+{
+    mutex_lock(&dcorr_claims_lock);
+    list_del(&dc->claim);
+    mutex_unlock(&dcorr_claims_lock);
+}
 
 /// @brief Refuses a write, a discard or a write zeroes that touches a read only range
 /// @details
@@ -150,8 +213,9 @@ static int dcorr_map(struct dm_target *ti, struct bio *bio)
 /// must be the capacity it records, as dcorrsetup table prints it.
 ///
 /// Sequentially allocates and initializes all resources: work queue,
-/// lower device, the superblock, the bitmap of written chunks, which
-/// reads the header of every group, the metadata cache and the data cache.
+/// lower device, the superblock and its claim, see dcorr_claim, the bitmap
+/// of written chunks, read on the first resume, the metadata cache and the
+/// data cache.
 ///
 /// On error at any stage, frees all previously allocated resources
 /// in reverse order of allocation.
@@ -238,13 +302,17 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         goto err_put_device;
     }
 
+    r = dcorr_claim(dc);
+    if (r)
+        goto err_put_device;
+
     dc->written = written_create(ti, dc->lower->bdev, &dc->sb, &dc->stats,
                                  dm_table_get_mode(ti->table) & BLK_OPEN_WRITE);
     if (IS_ERR(dc->written))
     {
         r = PTR_ERR(dc->written);
         DCORR_DEV_ERR(ti, "written_create failed, err=%d\n", r);
-        goto err_put_device;
+        goto err_unclaim;
     }
 
     dc->metadata = metadata_cache_create(ti, dc->lower->bdev, &dc->sb, &dc->stats, dc->written);
@@ -278,6 +346,8 @@ err_destroy_metadata:
     metadata_cache_destroy(dc->metadata);
 err_destroy_written:
     written_destroy(dc->written);
+err_unclaim:
+    dcorr_unclaim(dc);
 err_put_device:
     dm_put_device(ti, dc->lower);
 err_destroy_wq:
@@ -305,6 +375,7 @@ static void dcorr_dtr(struct dm_target *ti)
     destroy_workqueue(dc->transform_wq);
     metadata_cache_destroy(dc->metadata);
     written_destroy(dc->written);
+    dcorr_unclaim(dc);
     dm_put_device(ti, dc->lower);
     kfree(dc);
 }

@@ -1,6 +1,6 @@
 # Driver tests
 
-388 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+391 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 388 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 347 tests
+deploy/vm.sh test                                     # all 391 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 350 tests
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -94,8 +94,8 @@ A `-m` given to pytest replaces the default one, so `-m known_hang` runs those.
 
 **Known bugs.** A test for a known bug is a strict `xfail`, with the title of its `TODO.md` item as the
 reason: when the bug is fixed the test fails until the mark is removed. A bug that hangs the guest
-cannot be `xfail`, as it would end the run, so it gets `known_hang`. Eleven cases of eight tests are strict `xfail`,
-added on 2026-11-17 with their items; none is `known_hang`.
+cannot be `xfail`, as it would end the run, so it gets `known_hang`. Of the eleven cases of eight tests made strict
+`xfail` on 2026-11-17 with their items, three cases of two tests are left; none is `known_hang`.
 
 ## What is tested
 
@@ -351,7 +351,7 @@ are not checked. The
 tables of the device are small enough for `kmalloc`, so `/proc/vmallocinfo` does not show them; it showed the
 lock table, which is gone.
 
-### `test_target.py`: arguments, table and limits of the target (12 tests)
+### `test_target.py`: arguments, table and limits of the target (14 tests)
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
@@ -361,7 +361,9 @@ lock table, which is gone.
 | `test_table_shows_the_lower_device` | 1 | `dmsetup table` gives the lower device as major:minor, as every target. It was a strict `xfail` until stage 5 |
 | `test_the_table_loads_again_as_dmsetup_gives_it` | 1 | The line of `dmsetup table`, saved, creates the device again on the same data |
 | `test_target_may_start_after_sector_0` | 1 | With a table that puts the target after sector 0, its first sector lands on sector 0 of the lower device |
-| `test_a_second_device_on_the_same_lower_device_is_refused_or_agrees` | 1 | Strict `xfail`: a second device over the same lower device is taken, and reads zeros where the first wrote and flushed |
+| `test_a_second_device_on_the_same_lower_device_is_refused` | 1 | A second device over the lower device of the first is refused, the log names the UUID of the superblock in use; once the first is removed, it is taken. It was a strict `xfail` until 2026-11-30 |
+| `test_a_copy_of_a_lower_device_in_use_is_refused` | 1 | A copy of the lower device made with `dd`, the same UUID: a device over it is refused while the original is in use; the copy formatted again, with a UUID of its own, is taken |
+| `test_two_targets_of_one_table_on_one_lower_device_are_refused` | 1 | A table of two targets over one lower device is refused: the exception of a reload is for two tables of one device |
 | `test_the_limits_are_those_of_a_chunk_over_the_lower_device` | 1 | In sysfs: logical block 512, physical block and minimal I/O 4096, no optimal I/O, `max_hw_sectors_kb` of the lower device, no polling, no stable pages |
 | `test_a_lower_device_with_4k_logical_blocks_is_refused` | 1 | An image formatted and loaded over a loop device with sectors of 512 bytes, as a control, is refused over one with sectors of 4096, and the log says why |
 
@@ -381,9 +383,9 @@ the kernel log. The device is two groups of 16 MiB unless said otherwise.
 | `test_copies_with_the_numbers_swapped_are_refused` | 1 | Groups 0 and 1 with each other's number, as after misdirected writes |
 | `test_a_damaged_crc_is_refused` | 1 | A bit flipped in the reserved bytes of both, which only the CRC covers |
 | `test_one_damaged_copy_is_covered_by_the_other` | 2 | Group 0 or group 1 zeroed: the device comes up from the other with a warning, and the data written before in both groups reads |
-| `test_group_1_is_found_for_each_size_when_group_0_is_damaged` | 4 | Groups of 16, 32, 64 MiB and 1 GiB, group 0 zeroed: the probe finds group 1 at its size, past the smaller sizes inside group 0, and the data reads |
-| `test_a_format_with_larger_groups_wipes_group_1_of_the_smaller_sizes` | 1 | Formatted with 16 MiB, then with 32 MiB: the old copy of group 1 is zeroed and the probe finds the new one; the positive control: with the old copy put back, the probe takes it |
-| `test_a_superblock_stored_as_data_does_not_win_the_probe` | 1 | Strict `xfail`: groups of 32 MiB, the image of a superblock of group 1 for groups of 16 MiB written through the driver at its place, group 0 damaged: the probe takes the image and the device is refused |
+| `test_group_1_is_found_for_each_size_when_group_0_is_damaged` | 4 | Groups of 16, 32, 64 MiB and 1 GiB, group 0 zeroed: the probe finds group 1 at its size, from the largest: past the larger sizes on the headers of other groups, before the smaller ones inside group 0; the data reads |
+| `test_a_format_with_larger_groups_wipes_group_1_of_the_smaller_sizes` | 1 | Formatted with 16 MiB, then with 32 MiB: the old copy of group 1 is zeroed, and with both copies of the new format damaged the device is refused with no valid superblock; the positive control: with the old copy put back, the probe takes it |
+| `test_a_superblock_stored_as_data_does_not_win_the_probe` | 1 | Groups of 32 MiB, the image of a superblock of group 1 for groups of 16 MiB written through the driver at its place, group 0 damaged: `dcorrsetup dump` and the driver both take group 1 at 32 MiB, and the data reads. It was a strict `xfail` until 2026-11-30 |
 | `test_both_damaged_copies_are_refused` | 1 | Both copies zeroed |
 | `test_the_copy_with_the_larger_generation_is_taken` | 2 | Generation 2 in group 0 or in group 1 |
 | `test_copies_that_differ_in_the_same_generation_warn` | 2 | Another salt or UUID in group 1: a warning, group 0 taken |
@@ -418,7 +420,7 @@ the kernel log. The device is two groups of 16 MiB unless said otherwise.
 | `test_reads_and_writes_competing` | 3 | The same with `randrw`, `bs` of `512`, `4k`, `32k`, 8 jobs: no read gets a CRC error. With the cache a read rarely meets the write back of its chunk here, see `test_cache.py` |
 | `test_jobs_competing_beyond_the_worker_limit` | 6 | The same as the first with `32k/8`, `16k/32`, `1m/8`: more items than the workqueue runs at a time, which hangs if a worker ever sleeps on a chunk |
 
-### `test_memory.py`: I/O when memory is short (5 tests)
+### `test_memory.py`: I/O when memory is short (6 tests)
 
 Failures come from the kernel's fault injection (`failslab`), limited to one thread and to allocations whose
 stack passes through given code. How the driver uses memory is in [Memory](ARCHITECTURE.md#memory). The two tests of the
@@ -427,6 +429,7 @@ pool of metadata pages were removed with the pool: the I/O path takes no page an
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
 | `test_io_takes_nothing_from_slab_in_the_driver` | 2 | `read`, `write` and flush of 64 chunks while every slab allocation through the driver fails, for a write in any task, as the write back runs in the worker of the cache: no error and correct data |
+| `test_a_constructor_that_fails_after_the_claim_gives_it_back` | 1 | The first allocation of `cache_create`, the last step of the constructor, fails: the table is refused, and a table over the same lower device is taken next, so the claim of the superblock was given back |
 | `test_write_goes_on_with_only_the_bio_reserve` | 1 | `slow`: all new bios of the thread fail, and a write of 1 MiB must finish in 15 seconds |
 | `test_ordinary_load_does_not_wait` | 1 | `fio` `randrw` with `bs=128k`, `iodepth=16`, at most 512 parts: `dmsetup status` shows no wait for a place among the parts in flight |
 | `test_parts_in_flight_stay_under_the_limit` | 1 | `slow`: over `dm-delay` holding every lower read back 100 ms, with the chunks written and the metadata of the regions read first, `fio` asks for 32 reads of 1 MiB at a time, 8192 parts: the parts in flight, by `/sys/block/<device>/inflight` of the driver, come above half the limit of 4096 and not above it (with 64 for parts completing), and reads waited in `dcorr_map`. 4096 at most in a run. The statistics of `dm-delay` count a bio only once it is sent on after the delay, so they cannot be used |
@@ -708,3 +711,17 @@ Limits and write zeroes, stage 5:
 A read cut to 0 sectors by `dm_accept_partial_bio` makes device mapper send it again and again, until the
 write back by age frees the entry and the read goes to the lower device, with the right data. The read tests
 check that the chunk is still dirty after the read, so such a bug fails them.
+
+The fixes of the review on 2026-11-30, the probe from the largest size and one device per format, with
+`test_target.py`, `test_superblock.py`, `test_lifecycle.py`, `test_bitmap.py` and the new test of `test_memory.py`:
+
+| Change | Result | Where |
+| ------ | ------ | ----- |
+| The driver and `dcorrsetup` before them (`30af8f8`), with these tests | Failed, 4 | The three tests of a second device in `test_target.py`, `test_a_superblock_stored_as_data_does_not_win_the_probe` at the `dump` of `dcorrsetup`; the test of the claim after a failed constructor passes, as there is no claim to give back |
+| The probe of the driver from the smallest size | Failed | `test_a_superblock_stored_as_data_does_not_win_the_probe`: the image taken, and the table refused for its length |
+| The probe of `dcorrsetup` from the smallest size | Failed | `test_a_superblock_stored_as_data_does_not_win_the_probe`, at `dump` |
+| The claim lets a second target of the same table through | Failed | `test_two_targets_of_one_table_on_one_lower_device_are_refused` |
+| The claim refuses a reload of the same device | Failed, 3 | `test_table_reload_under_load`, both cases of `test_a_reload_keeps_the_bits_the_old_table_sets`; `test_module_unloads_only_without_devices` then errs on the device left behind |
+| The claim compares the lower block devices, not the UUIDs | Failed | `test_a_copy_of_a_lower_device_in_use_is_refused` |
+| No claim given back on a failure of the constructor | Exit code 3: KASAN slab-use-after-free in `dcorr_claim`, an oops, a hang | `test_a_constructor_that_fails_after_the_claim_gives_it_back` |
+| No claim given back in the destructor | Exit code 3, the same | `test_a_second_device_on_the_same_lower_device_is_refused` |

@@ -43,13 +43,6 @@ in a run, **From reading** means it was only found in the code.
   first resume, after the old one has written its bitmap on suspend; when that write fails, the new table reads
   the chunks first written since the last good flush as zeros, though their data is on the device. Fix: hand
   the bitmap in RAM from the old table to the new one, or refuse the resume.
-- **A stale copy of group 1 in the data can win the probe.** Confirmed at `8a153d4` by
-  `test_a_superblock_stored_as_data_does_not_win_the_probe`: with group 0 damaged the driver takes the first
-  valid copy of group 1 for any size of a group, from the smallest. `dcorrsetup format` wipes the starts of
-  group 1 of the smaller sizes, but data written later that holds the image of such a superblock for the same
-  device size, a dump of the lower device stored on it, is taken as well: the device is then refused, as its
-  length is not the capacity of that layout, though group 1 at its own place is valid. Fix, if it matters:
-  prefer the copy that agrees with other groups, or ask the user to name the size.
 - **The device cannot grow.** By decision on 2026-11-15: the size of the lower device must be the one it was
   formatted for. Fix: a feature of its own, adding groups of the same size, as `xfs_growfs` does, rewriting
   every superblock and one trailing copy of the bitmap.
@@ -82,12 +75,11 @@ in a run, **From reading** means it was only found in the code.
 
 ## Device Mapper integration
 
-- **Two devices can sit on one lower device.** Confirmed at `8a153d4` by
-  `test_a_second_device_on_the_same_lower_device_is_refused_or_agrees`: device mapper opens a lower device for
-  all its devices with one holder, so a second table over the same device is taken. Each device keeps its own
-  cache, metadata and bitmap in RAM and writes them from there, so a chunk first written through one reads as
-  zeros through the other, and each overwrites the bitmap of the other. Fix: refuse a second device with the
-  UUID of a superblock already in use, from a list kept by the module.
+- **A copy of a device cannot be used beside its original.** By decision on 2026-11-30: the constructor refuses a
+  device whose superblock has the UUID of another device of the driver (D25), as two devices on one format would
+  overwrite each other's bitmap; a copy of the lower device, made with `dd`, holds the same UUID, so it is refused
+  while the original is in use. Fix, if it matters: a command of `dcorrsetup` that gives a copy a UUID of its own,
+  rewriting the superblock of every group; the bitmap and the CRCs of data take the salt, not the UUID.
 - **The rate limit of a message is shared by all devices.** Confirmed at `8a153d4` by
   `test_a_flood_on_one_device_does_not_hide_the_errors_of_another`: the state of each limit is static at its
   place in the code, so a failing device that floods the log hides the first errors of the others for the rest

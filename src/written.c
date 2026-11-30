@@ -522,7 +522,7 @@ int written_write_first(struct written_map *map)
         set_bit(idx, map->dirty);
         atomic64_inc(&map->stats->bitmap_write_errors);
         dcorr_error(map->ti);
-        DCORR_DEV_ERR_LIMIT(map->ti, "block %llu of the bitmap of group %llu failed to write, err=%d\n",
+        DCORR_DEV_ERR_LIMIT(map->ti, DCORR_LIMIT_BITMAP_WRITE, "block %llu of the bitmap of group %llu failed to write, err=%d\n",
                             (unsigned long long)(idx % map->sb->layout.bitmap_blocks),
                             (unsigned long long)(idx / map->sb->layout.bitmap_blocks), map->ios[idx].error);
     }
@@ -564,7 +564,7 @@ unsigned int written_write_second(struct written_map *map)
             continue;
         atomic64_inc(&map->stats->bitmap_write_errors);
         dcorr_error(map->ti);
-        DCORR_DEV_ERR_LIMIT(map->ti, "%s copy of block %llu of the bitmap of group %llu failed to write, err=%d\n",
+        DCORR_DEV_ERR_LIMIT(map->ti, DCORR_LIMIT_BITMAP_COPY_WRITE, "%s copy of block %llu of the bitmap of group %llu failed to write, err=%d\n",
                             trail ? "trailing" : "leading", (unsigned long long)(idx % map->sb->layout.bitmap_blocks),
                             (unsigned long long)(idx / map->sb->layout.bitmap_blocks), io->error);
     }

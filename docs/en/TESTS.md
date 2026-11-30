@@ -95,7 +95,7 @@ A `-m` given to pytest replaces the default one, so `-m known_hang` runs those.
 **Known bugs.** A test for a known bug is a strict `xfail`, with the title of its `TODO.md` item as the
 reason: when the bug is fixed the test fails until the mark is removed. A bug that hangs the guest
 cannot be `xfail`, as it would end the run, so it gets `known_hang`. Of the eleven cases of eight tests made strict
-`xfail` on 2026-11-17 with their items, three cases of two tests are left; none is `known_hang`.
+`xfail` on 2026-11-17 with their items, two cases of one test are left; none is `known_hang`.
 
 ## What is tested
 
@@ -180,7 +180,7 @@ says one copy.
 | `test_a_chunk_from_another_device_is_detected` | 1 | The same data written in the same place on the device formatted again, then the metadata sectors of the old format put back: the chunk fails. Before that, the new device reads, as a control |
 | `test_every_damaged_sector_of_a_read_is_counted_and_logged` | 1 | Three sectors of the chunk damaged, the chunk read whole: `crc_mismatches` grows by 3, and the log names the device as `dmsetup` does, the logical sector of the read and of its first damaged sector |
 | `test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited` | 1 | 80 chunks with a damaged sector each, read one after another: `crc_mismatches` grows by 80, the log has at most 20 lines of them |
-| `test_a_flood_on_one_device_does_not_hide_the_errors_of_another` | 2 | Two devices: a mismatch on the second is logged with its name; after a flood of mismatches on the first in the same 5 s it is not, a strict `xfail` |
+| `test_a_flood_on_one_device_does_not_hide_the_errors_of_another` | 2 | Two devices: a mismatch on the second is logged with its name, also after a flood of mismatches on the first in the same 5 s |
 
 All but the model test passed before the seed: zeros with zero metadata and a CRC that does not depend on the
 place or the device. Each of the 7 failed on the driver of step 2, on its check of detection.
@@ -721,6 +721,7 @@ Errors as a signal, stage 5, with the tests of the counters, the event and the l
 | ------ | ------ | ----- |
 | A read with damaged sectors counts one mismatch, not one per sector | Failed | `test_every_damaged_sector_of_a_read_is_counted_and_logged`; the flood test passes, one damaged sector a read |
 | The mismatch is logged without a rate limit | Failed | `test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited` |
+| One static rate limit of each place for all devices (the code before 2026-11-30, `d888318`) | Failed: the mismatch of the second device is not logged, strict `xfail` in every run before | `test_a_flood_on_one_device_does_not_hide_the_errors_of_another` |
 | No event is raised | Failed | `test_the_first_error_raises_one_device_mapper_event` |
 | An event at every error | Failed | `test_the_first_error_raises_one_device_mapper_event` |
 | The log names the device by major:minor | Failed, 2 | `test_a_failed_read_is_counted_and_logged_with_the_device`, `test_every_damaged_sector_of_a_read_is_counted_and_logged` |

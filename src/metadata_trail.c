@@ -112,7 +112,7 @@ static void metadata_trail_done(struct metadata_cache *mc, struct metadata_area 
     {
         atomic64_add(end - first, &mc->stats->trail_errors);
         dcorr_error(mc->ti);
-        DCORR_DEV_WARN_LIMIT(mc->ti, "trailing metadata of region %llu failed to write at sector %u, err=%d\n",
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_TRAIL_WRITE, "trailing metadata of region %llu failed to write at sector %u, err=%d\n",
                              (unsigned long long)area->region, first, r);
     }
 }
@@ -226,7 +226,7 @@ static bool metadata_may_write(struct metadata_cache *mc, struct metadata_area *
                 continue;
         }
 
-        DCORR_DEV_WARN_LIMIT(mc->ti, "%s metadata sector %u of region %llu does not read, and the chunk at sector %llu matches only it, so it is not written\n",
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_TRAIL_UNREADABLE, "%s metadata sector %u of region %llu does not read, and the chunk at sector %llu matches only it, so it is not written\n",
                              copy == METADATA_LEAD ? "leading" : "trailing", index,
                              (unsigned long long)area->region, (unsigned long long)sector);
         return false;
@@ -386,7 +386,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
     {
         atomic64_add(hweight8(differ), &mc->stats->settle_mismatches);
         dcorr_error(mc->ti);
-        DCORR_DEV_WARN_LIMIT(mc->ti, "the chunk at sector %llu did not read before its write back\n",
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_UNREAD, "the chunk at sector %llu did not read before its write back\n",
                              (unsigned long long)(sector - sector % DCORR_CHUNK_SECTORS));
         return;
     }
@@ -410,7 +410,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
     {
         atomic64_add(mismatches, &mc->stats->settle_mismatches);
         dcorr_error(mc->ti);
-        DCORR_DEV_WARN_LIMIT(mc->ti, "the chunk at sector %llu: %u sectors match neither copy of the metadata before its write back\n",
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_MISMATCH, "the chunk at sector %llu: %u sectors match neither copy of the metadata before its write back\n",
                              (unsigned long long)(sector - sector % DCORR_CHUNK_SECTORS), mismatches);
     }
 

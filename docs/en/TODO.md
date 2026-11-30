@@ -80,11 +80,6 @@ in a run, **From reading** means it was only found in the code.
   overwrite each other's bitmap; a copy of the lower device, made with `dd`, holds the same UUID, so it is refused
   while the original is in use. Fix, if it matters: a command of `dcorrsetup` that gives a copy a UUID of its own,
   rewriting the superblock of every group; the bitmap and the CRCs of data take the salt, not the UUID.
-- **The rate limit of a message is shared by all devices.** Confirmed at `8a153d4` by
-  `test_a_flood_on_one_device_does_not_hide_the_errors_of_another`: the state of each limit is static at its
-  place in the code, so a failing device that floods the log hides the first errors of the others for the rest
-  of the interval of 5 s. Their counters and their event are not affected. Fix: the limits of the messages of I/O
-  in the context of each device.
 - **Nothing is measured by IMA.** By decision on 2026-11-16: `STATUSTYPE_IMA` gives nothing, so a table of the
   driver is measured without its fields. Fix, if IMA is used: the keys and values of the target, as other
   targets give them.

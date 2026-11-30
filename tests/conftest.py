@@ -237,8 +237,8 @@ def kernel_messages():
 def warned(action, text, attempts=8):
     """Whether the driver logs a message with this text when the action runs.
 
-    The messages that I/O can repeat are rate limited, 10 in 5 s for each place in the code, and
-    earlier tests may have used them up, so the action runs again for up to that long.
+    The messages that I/O can repeat are rate limited, 10 in 5 s for each place in the code of a device,
+    and earlier tests may have used them up, so the action runs again for up to that long.
     """
     for _ in range(attempts):
         with kernel_messages() as messages:

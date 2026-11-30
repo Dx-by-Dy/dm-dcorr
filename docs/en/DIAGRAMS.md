@@ -439,7 +439,7 @@ failed copy reading again, the neighbour written.
 ```mermaid
 flowchart LR
     err(["An error: a failed read, write back or flush, a CRC mismatch, metadata or bitmap"]) --> cnt["its counter in dmsetup status grows"]
-    err --> log["a line in the kernel log: the name from dmsetup, the logical sector; rate limited, one limit for all devices"]
+    err --> log["a line in the kernel log: the name from dmsetup, the logical sector; rate limited for each place in the code of each device"]
     err --> first{"The first since the table was created?"}
     first -- yes --> ev["a work item raises a device mapper event"]
     ev --> wait["dmsetup wait, dmeventd: the user reads the counters and moves the data off"]
@@ -451,8 +451,7 @@ Covered by [`test_lower_errors.py`](../../tests/test_lower_errors.py):
 `test_a_failed_metadata_read_is_counted_in_sectors`, `test_a_failed_flush_is_counted`,
 `test_failed_write_is_reported`; [`test_corruption.py`](../../tests/test_corruption.py):
 `test_every_damaged_sector_of_a_read_is_counted_and_logged`,
-`test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited`. The limit of each place in the code is
-shared by all devices, so a flood on one hides the first errors of another for 5 s: strict `xfail`
+`test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited`,
 `test_a_flood_on_one_device_does_not_hide_the_errors_of_another`.
 
 ## Lost writes

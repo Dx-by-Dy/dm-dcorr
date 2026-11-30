@@ -144,7 +144,7 @@ static struct cache_entry *cache_take_entry(struct cache *cache, sector_t chunk)
         if (!cache->nr_dirty && !cache->nr_writing)
         {
             spin_unlock(&cache->lock);
-            DCORR_DEV_ERR_LIMIT(cache->dc->ti, "no entry for the write at sector %llu: the cache is full of chunks that failed to write back\n",
+            DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_CACHE_FULL, "no entry for the write at sector %llu: the cache is full of chunks that failed to write back\n",
                                 (unsigned long long)(chunk * DCORR_CHUNK_SECTORS));
             return NULL;
         }
@@ -707,10 +707,10 @@ void cache_destroy(struct cache *cache)
     WARN_ON(cache->nr_writing || !bio_list_empty(&cache->flushes) || !bio_list_empty(&cache->discards) ||
             !RB_EMPTY_ROOT(&cache->reads) || !RB_EMPTY_ROOT(&cache->sectors));
     list_for_each_entry(entry, &cache->dirty, list)
-        DCORR_DEV_ERR_LIMIT(cache->dc->ti, "the chunk at sector %llu is lost: it was never written back\n",
+        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_LOST_UNWRITTEN, "the chunk at sector %llu is lost: it was never written back\n",
                             (unsigned long long)(entry->chunk * DCORR_CHUNK_SECTORS));
     list_for_each_entry(entry, &cache->failed, list)
-        DCORR_DEV_ERR_LIMIT(cache->dc->ti, "the chunk at sector %llu is lost: its write back failed\n",
+        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_LOST_FAILED, "the chunk at sector %llu is lost: its write back failed\n",
                             (unsigned long long)(entry->chunk * DCORR_CHUNK_SECTORS));
     if (cache->nr_dirty || cache->nr_failed)
         DCORR_DEV_ERR(cache->dc->ti, "%lu chunks are lost\n",

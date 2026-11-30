@@ -115,7 +115,7 @@ static unsigned int metadata_load_copy(struct metadata_area *area, enum metadata
 
     atomic64_add(failed, &area->mc->stats->metadata_read_errors);
     dcorr_error(area->mc->ti);
-    DCORR_DEV_ERR_LIMIT(area->mc->ti, "%s copy of the metadata of region %llu failed to read, err=%d, %u of its sectors fail\n",
+    DCORR_DEV_ERR_LIMIT(area->mc->ti, DCORR_LIMIT_METADATA_READ, "%s copy of the metadata of region %llu failed to read, err=%d, %u of its sectors fail\n",
                         copy == METADATA_LEAD ? "leading" : "trailing", (unsigned long long)area->region, r, failed);
 
     return failed;
@@ -354,7 +354,7 @@ blk_status_t metadata_copy_entries(struct metadata_cache *mc, sector_t sector,
     metadata_put(mc, area);
 
     if (single)
-        DCORR_DEV_WARN_LIMIT(mc->ti, "the chunk at sector %llu is read with one copy of its metadata\n",
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_READ_ONE_COPY, "the chunk at sector %llu is read with one copy of its metadata\n",
                              (unsigned long long)(sector - sector % DCORR_CHUNK_SECTORS));
 
     return status;

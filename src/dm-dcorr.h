@@ -7,6 +7,7 @@
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
+#include "log.h"
 #include "stats.h"
 #include "superblock.h"
 
@@ -66,6 +67,9 @@ struct dcorr_ctx
 
     /// @brief Raises the device mapper event of the first error, from process context
     struct work_struct event_work;
+
+    /// @brief The rate limits of the messages of the device, one per place in the code, see dcorr_ratelimit
+    struct ratelimit_state limits[DCORR_LIMIT_COUNT];
 };
 
 #endif

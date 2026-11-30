@@ -35,6 +35,33 @@ void dcorr_log(struct dm_target *ti, enum dcorr_level level, const char *fmt, ..
     va_end(args);
 }
 
+/// @brief Sets up the rate limits of the messages of a device, see dcorr_ratelimit
+/// @param limits DCORR_LIMIT_COUNT states, in the context of the device
+void dcorr_limits_init(struct ratelimit_state *limits)
+{
+    unsigned int i;
+
+    for (i = 0; i < DCORR_LIMIT_COUNT; i++)
+        ratelimit_state_init(&limits[i], DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
+}
+
+/// @brief Whether a message of a place in the code that I/O can repeat may be printed now
+/// @details
+/// The limit is that of the place in the device: 10 messages in 5 s, the
+/// default of the kernel. Static states, one per place for all devices, would
+/// let a failing device hide the first errors of the others. Any context.
+/// Before the constructor returns there is no context yet; no such message
+/// comes then, as they all come from I/O, and one would be printed.
+/// @param ti The target of the device
+/// @param limit The place in the code
+/// @param func The function of the place, named when messages were suppressed
+bool dcorr_ratelimit(struct dm_target *ti, enum dcorr_limit limit, const char *func)
+{
+    struct dcorr_ctx *dc = READ_ONCE(ti->private);
+
+    return !dc || ___ratelimit(&dc->limits[limit], func);
+}
+
 /// @brief Raises the device mapper event of the first error
 void dcorr_event_work(struct work_struct *work)
 {

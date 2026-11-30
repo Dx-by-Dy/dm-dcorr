@@ -82,7 +82,7 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
         if (r > 0)
             r = cache_flush_lower(cache);
         else if (r < 0)
-            DCORR_DEV_ERR_LIMIT(cache->dc->ti, "the bitmap of written chunks failed to write, err=%d\n",
+            DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_SYNC_BITMAP, "the bitmap of written chunks failed to write, err=%d\n",
                                 r);
     }
     if (!r)
@@ -96,7 +96,7 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
 
     if (r)
     {
-        DCORR_DEV_ERR_LIMIT(cache->dc->ti, "lower flush or bitmap failed, err=%d, trailing metadata kept for the next sync\n",
+        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_SYNC_FLUSH, "lower flush or bitmap failed, err=%d, trailing metadata kept for the next sync\n",
                             r);
         written_abort(written);
         return r;
@@ -109,7 +109,7 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
 
     r = cache_flush_lower(cache);
     if (r)
-        DCORR_DEV_ERR_LIMIT(cache->dc->ti, "lower flush after the trailing metadata failed, err=%d\n",
+        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_SYNC_TRAIL_FLUSH, "lower flush after the trailing metadata failed, err=%d\n",
                             r);
 
     return r;

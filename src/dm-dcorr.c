@@ -88,7 +88,7 @@ static bool dcorr_refused(struct dm_target *ti, struct bio *bio)
         return false;
 
     atomic64_inc(&dc->stats.refused_writes);
-    DCORR_DEV_ERR_LIMIT(ti, "%s at sector %llu refused: it touches a block of the bitmap invalid in both copies\n",
+    DCORR_DEV_ERR_LIMIT(ti, DCORR_LIMIT_REFUSED, "%s at sector %llu refused: it touches a block of the bitmap invalid in both copies\n",
                         bio_op(bio) == REQ_OP_WRITE ? "write" : bio_op(bio) == REQ_OP_DISCARD ? "discard" : "write zeroes",
                         (unsigned long long)bio->bi_iter.bi_sector);
     return true;
@@ -201,7 +201,7 @@ static int dcorr_map(struct dm_target *ti, struct bio *bio)
         return DM_MAPIO_SUBMITTED;
 
     default:
-        DCORR_DEV_ERR_LIMIT(ti, "unsupported bio op=%u\n", bio_op(bio));
+        DCORR_DEV_ERR_LIMIT(ti, DCORR_LIMIT_UNSUPPORTED_OP, "unsupported bio op=%u\n", bio_op(bio));
         return DM_MAPIO_KILL;
     }
 }
@@ -257,6 +257,7 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
     sema_init(&dc->in_flight, MAX_IN_FLIGHT);
     dc->ti = ti;
     INIT_WORK(&dc->event_work, dcorr_event_work);
+    dcorr_limits_init(dc->limits);
 
     r = dm_set_target_max_io_len(ti, DCORR_CHUNK_SECTORS);
     if (r)

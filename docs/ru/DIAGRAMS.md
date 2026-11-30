@@ -442,7 +442,7 @@ flowchart TD
 ```mermaid
 flowchart LR
     err(["Ошибка: неудачное чтение, обратная запись или flush, несовпадение CRC, метаданные или битовая карта"]) --> cnt["растёт её счётчик в dmsetup status"]
-    err --> log["строка в журнале ядра: имя из dmsetup, логический сектор; с ограничением частоты, одним на все устройства"]
+    err --> log["строка в журнале ядра: имя из dmsetup, логический сектор; с ограничением частоты для каждого места кода каждого устройства"]
     err --> first{"Первая с момента создания таблицы?"}
     first -- да --> ev["рабочий элемент поднимает событие device mapper"]
     ev --> wait["dmsetup wait, dmeventd: пользователь читает счётчики и переносит данные"]
@@ -454,8 +454,7 @@ flowchart LR
 `test_a_failed_metadata_read_is_counted_in_sectors`, `test_a_failed_flush_is_counted`,
 `test_failed_write_is_reported`; [`test_corruption.py`](../../tests/test_corruption.py):
 `test_every_damaged_sector_of_a_read_is_counted_and_logged`,
-`test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited`. Ограничение каждого места кода общее для
-всех устройств, так что поток на одном скрывает первые ошибки другого на 5 с: строгий `xfail`
+`test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited`,
 `test_a_flood_on_one_device_does_not_hide_the_errors_of_another`.
 
 ## Потерянные записи

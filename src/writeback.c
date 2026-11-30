@@ -8,25 +8,36 @@
 #include "metadata.h"
 #include "written.h"
 #include "events.h"
-#include "trn_p_rq.h"
+#include "data_crc.h"
 #include "log.h"
 
 /// @brief Lower write of one street of an entry
 /// @details
-/// The bio goes through the same path as a write did before the cache: a part
-/// in trn_p_rq writes the data and the metadata sector of the chunk, from the
-/// metadata area of its region in RAM, which the job holds until it ends. Jobs
-/// come from a table allocated in cache_create.
+/// Writes the leading metadata sector of the chunk with FUA, from the metadata
+/// area of its region in RAM, which the job holds until it ends, and once that
+/// is durable the data, from the page of the entry. So after a crash the
+/// trailing copy still has the CRC of the old data, and the leading one that
+/// of the new. Both bios are embedded in the job, and the jobs come from a
+/// table allocated in cache_create, so nothing is allocated.
 struct cache_job
 {
-    /// @brief Part that writes the bio, as the per-bio data of device mapper would hold it
-    struct trn_p_rq part;
-
-    /// @brief Bio over the page of the entry
+    /// @brief Bio over the street in the page of the entry
     struct bio bio;
 
     /// @brief The only segment of bio
     struct bio_vec bvec;
+
+    /// @brief Bio that writes the leading metadata sector of the chunk from the area, with FUA
+    struct bio meta_bio;
+
+    /// @brief The only segment of meta_bio
+    struct bio_vec meta_bvec;
+
+    /// @brief Sends meta_bio, and bio once meta_bio has completed, see cache_job_submit
+    struct work_struct submit_work;
+
+    /// @brief Ends the job once its bios have completed, see cache_job_end
+    struct work_struct end_work;
 
     /// @brief Entry written back
     struct cache_entry *entry;
@@ -48,6 +59,21 @@ struct cache_job
 
     /// @brief While in flight, jobs of the same metadata sector waiting for it, see cache_submit_job
     struct list_head queued;
+
+    /// @brief CRCs of the sectors of the street, at their index in the chunk
+    __le64 crc[DCORR_CHUNK_SECTORS];
+
+    /// @brief First sector of the street in the chunk
+    u8 first;
+
+    /// @brief Number of sectors of the street
+    u8 sectors;
+
+    /// @brief meta_bio has completed, so cache_job_submit sends the data
+    bool meta_written;
+
+    /// @brief Status of the job: its metadata sector failed to read in both copies, or a bio failed
+    blk_status_t status;
 };
 
 static int cache_job_cmp(const void *sector, const struct rb_node *node)
@@ -106,33 +132,39 @@ static void cache_finish_entry(struct cache *cache, struct cache_entry *entry)
     cache->nr_free++;
 }
 
-/// @brief Completion of a write back job
+/// @brief Ends a write back job
 /// @details
-/// complete_work of the part calls it through bio_endio, as the last thing it
-/// does. It records the outcome for the metadata, which pins the area until
-/// the next flush; the sectors of a job that succeeded go into the trailing
-/// copy then. Lets the metadata area go first, so that it can be dropped once
-/// the write backs are over and it is not pinned. Starts the next job of the metadata sector, if one is
-/// queued, which takes its place in the tree of jobs in flight. The last job of
-/// an entry frees it, or marks it failed.
+/// Runs once both bios have completed, or once one has failed, or at once from
+/// cache_job_submit if the job failed before any I/O. Gives back the place of
+/// the job among the parts in flight. It records the outcome for the metadata,
+/// which pins the area until the next flush; the sectors of a job that
+/// succeeded go into the trailing copy then. Lets the metadata area go first,
+/// so that it can be dropped once the write backs are over and it is not
+/// pinned. Starts the next job of the metadata sector, if one is queued, which
+/// takes its place in the tree of jobs in flight. The last job of an entry
+/// frees it, or marks it failed. Nothing touches the job once it is free.
 ///
 /// Expected execution context - process, a worker of transform_wq.
-static void cache_job_end_io(struct bio *bio)
+static void cache_job_end(struct work_struct *work)
 {
-    struct cache_job *job = container_of(bio, struct cache_job, bio);
+    struct cache_job *job = container_of(work, struct cache_job, end_work);
     struct cache_entry *entry = job->entry;
     struct cache *cache = job->cache;
-    blk_status_t status = bio->bi_status;
+    struct dcorr_ctx *dc = cache->dc;
+    blk_status_t status = job->status;
     sector_t chunk = entry->chunk;
-    sector_t sector = job->part.sector;
-    unsigned int nr_sectors = job->part.meta.write.nr_sectors;
-    bool meta_written = job->part.meta_written;
+    sector_t sector = chunk * DCORR_CHUNK_SECTORS + job->first;
+    unsigned int nr_sectors = job->sectors;
+    bool meta_written = job->meta_written;
     struct cache_job *next;
 
-    bio_uninit(bio);
-    metadata_written(cache->dc->metadata, job->area, chunk * DCORR_CHUNK_SECTORS,
-                     sector_mask(job->part.meta.write.first_sector, job->part.meta.write.nr_sectors), !status);
-    metadata_put(cache->dc->metadata, job->area);
+    bio_uninit(&job->meta_bio);
+    up(&dc->parts_in_flight);
+
+    bio_uninit(&job->bio);
+    metadata_written(dc->metadata, job->area, chunk * DCORR_CHUNK_SECTORS, sector_mask(job->first, job->sectors),
+                     !status);
+    metadata_put(dc->metadata, job->area);
 
     spin_lock(&cache->lock);
     if (status && !entry->status)
@@ -154,15 +186,98 @@ static void cache_job_end_io(struct bio *bio)
     dcorr_events_wake(&cache->events);
 
     if (next)
-        queue_work(cache->dc->transform_wq, &next->part.submit_work);
+        queue_work(dc->transform_wq, &next->submit_work);
 
     if (status)
     {
         atomic64_inc(&cache->stats->write_errors);
-        dcorr_error(cache->dc->ti);
-        DCORR_DEV_ERR_LIMIT(cache->dc->ti, "write back at sector %llu (%u sectors) failed at its %s, status=%d\n",
+        dcorr_error(dc->ti);
+        DCORR_DEV_ERR_LIMIT(dc->ti, "write back at sector %llu (%u sectors) failed at its %s, status=%d\n",
                             (unsigned long long)sector, nr_sectors, meta_written ? "data" : "metadata", status);
     }
+}
+
+/// @brief Puts the CRCs of the street into the leading entry of the chunk in the metadata area
+/// @details
+/// Changes only the CRCs of the sectors of the street; the entries of the
+/// neighbouring chunks and the CRCs of the other sectors of this chunk stay as
+/// the area holds them, which is what the lower device holds. Called just
+/// before meta_bio is sent, when no other write of the metadata sector is in
+/// flight: the job before it on the sector wrote from the same memory. No read
+/// of the chunk is in flight either, and none starts until the write back ends,
+/// so nobody reads the entry meanwhile.
+static void cache_job_put_crcs(struct cache_job *job)
+{
+    sector_t sector = job->entry->chunk * DCORR_CHUNK_SECTORS;
+    struct metadata_entry *md = metadata_area_entry(job->area, METADATA_LEAD, sector);
+    unsigned int offset;
+
+    for (unsigned int i = job->first; i < job->first + job->sectors; i++)
+        md->crc[i] = job->crc[i];
+
+    flush_dcache_page(metadata_sector_page(job->area, METADATA_LEAD, sector, &offset));
+}
+
+/// @brief Sends the bios of a write back job
+/// @details
+/// Runs twice: first it puts the CRCs into the leading copy in RAM and sends
+/// meta_bio, which writes that sector from there with FUA;
+/// cache_job_meta_end_io runs it again once the sector is durable, and the
+/// data goes then. A job whose metadata sector did not read ends at once,
+/// without I/O.
+///
+/// Expected execution context - process, a worker of transform_wq.
+static void cache_job_submit(struct work_struct *work)
+{
+    struct cache_job *job = container_of(work, struct cache_job, submit_work);
+
+    if (job->status)
+    {
+        cache_job_end(&job->end_work);
+        return;
+    }
+
+    if (!job->meta_written)
+    {
+        cache_job_put_crcs(job);
+        submit_bio(&job->meta_bio);
+        return;
+    }
+
+    submit_bio_noacct(&job->bio);
+}
+
+/// @brief Completion of the bio of the leading metadata sector of a job
+/// @details
+/// On success the sector is durable, so cache_job_submit runs again to send
+/// the data. On error the data is not sent and the job ends with the error:
+/// the device keeps the old data, which the trailing copy matches.
+///
+/// Expected execution context - softirq.
+static void cache_job_meta_end_io(struct bio *bio)
+{
+    struct cache_job *job = container_of(bio, struct cache_job, meta_bio);
+
+    if (bio->bi_status)
+    {
+        WRITE_ONCE(job->status, bio->bi_status);
+        queue_work(job->cache->dc->transform_wq, &job->end_work);
+        return;
+    }
+
+    job->meta_written = true;
+    queue_work(job->cache->dc->transform_wq, &job->submit_work);
+}
+
+/// @brief Completion of the data bio of a job: ends the job, see cache_job_end
+/// @details Expected execution context - softirq.
+static void cache_job_data_end_io(struct bio *bio)
+{
+    struct cache_job *job = container_of(bio, struct cache_job, bio);
+
+    if (bio->bi_status)
+        WRITE_ONCE(job->status, bio->bi_status);
+    queue_work(job->cache->dc->transform_wq, &job->end_work);
 }
 
 /// @brief Takes a free job, waiting for one if needed
@@ -194,29 +309,60 @@ static struct cache_job *cache_get_job(struct cache *cache)
 /// of one entry and for those of the neighbouring chunks that share the sector.
 /// The job starts at once if no job of its sector is in flight, and is queued
 /// on the job in flight otherwise; the end of the job before it starts it.
+///
+/// The CRCs are computed here, from the page of the entry, which does not
+/// change while it is in CACHE_WRITING; they go into the area when the job
+/// starts, see cache_job_put_crcs. A job whose metadata sector failed to read
+/// in both copies fails without I/O, as the other entries of the sector are not
+/// known and it cannot be written.
 static void cache_submit_job(struct cache *cache, struct cache_entry *entry,
                              unsigned int first, unsigned int sectors)
 {
     struct dcorr_ctx *dc = cache->dc;
+    const struct dcorr_layout *layout = &dc->sb.layout;
     struct cache_job *job = cache_get_job(cache);
-    struct bio *bio = &job->bio;
+    sector_t chunk_sector = entry->chunk * DCORR_CHUNK_SECTORS;
+    sector_t sector = chunk_sector + first;
     struct cache_job *head;
+    struct page *page;
+    unsigned int offset;
     bool start;
+    char *data;
 
     job->entry = entry;
     job->cache = cache;
-    job->area = metadata_get(dc->metadata, entry->chunk * DCORR_CHUNK_SECTORS);
+    job->area = metadata_get(dc->metadata, chunk_sector);
     job->sector = entry->chunk / DCORR_CHUNKS_PER_METADATA_SECTOR;
+    job->first = first;
+    job->sectors = sectors;
+    job->meta_written = false;
+    job->status = BLK_STS_OK;
     INIT_LIST_HEAD(&job->queued);
 
-    bio_init(bio, dc->lower->bdev, &job->bvec, 1, REQ_OP_WRITE);
-    bio->bi_iter.bi_sector = entry->chunk * DCORR_CHUNK_SECTORS + first;
-    bio->bi_end_io = cache_job_end_io;
-    __bio_add_page(bio, entry->page, sectors << SECTOR_SHIFT, first << SECTOR_SHIFT);
+    bio_init(&job->bio, dc->lower->bdev, &job->bvec, 1, REQ_OP_WRITE);
+    job->bio.bi_iter.bi_sector = layout_data_sector(layout, sector);
+    job->bio.bi_end_io = cache_job_data_end_io;
+    __bio_add_page(&job->bio, entry->page, sectors << SECTOR_SHIFT, first << SECTOR_SHIFT);
 
     // The worker may wait here: the completions that give places back run in transform_wq.
     down(&dc->parts_in_flight);
-    trn_p_rq_init(&job->part, bio, dc, TRANSFORM_WRITE, job->area);
+
+    data = kmap_local_page(entry->page);
+    for (unsigned int i = first; i < first + sectors; i++)
+        job->crc[i] = data_crc_sector(dc->sb.salt_crc, chunk_sector + i, data + (i << SECTOR_SHIFT));
+    kunmap_local(data);
+
+    page = metadata_sector_page(job->area, METADATA_LEAD, sector, &offset);
+    bio_init(&job->meta_bio, dc->lower->bdev, &job->meta_bvec, 1, REQ_OP_WRITE | REQ_FUA);
+    job->meta_bio.bi_iter.bi_sector = layout_lead_metadata_sector(layout, sector);
+    job->meta_bio.bi_end_io = cache_job_meta_end_io;
+    __bio_add_page(&job->meta_bio, page, SECTOR_SIZE, offset);
+
+    if (metadata_sector_bad(job->area, sector))
+        job->status = BLK_STS_IOERR;
+    else if (metadata_sector_single(job->area, sector))
+        DCORR_DEV_WARN_LIMIT(dc->ti, "the chunk at sector %llu is written with one copy of its metadata\n",
+                             (unsigned long long)chunk_sector);
 
     spin_lock(&cache->lock);
     head = cache_find_sector(cache, job->sector);
@@ -228,7 +374,7 @@ static void cache_submit_job(struct cache *cache, struct cache_entry *entry,
     spin_unlock(&cache->lock);
 
     if (start)
-        queue_work(dc->transform_wq, &job->part.submit_work);
+        queue_work(dc->transform_wq, &job->submit_work);
 }
 
 /// @brief Makes the metadata of a chunk ready for a write back that writes the leading copy first
@@ -559,7 +705,13 @@ int cache_alloc_jobs(struct cache *cache)
         return -ENOMEM;
 
     for (unsigned int i = 0; i < CACHE_JOBS; i++)
-        list_add_tail(&cache->job_table[i].list, &cache->free_jobs);
+    {
+        struct cache_job *job = &cache->job_table[i];
+
+        INIT_WORK(&job->submit_work, cache_job_submit);
+        INIT_WORK(&job->end_work, cache_job_end);
+        list_add_tail(&job->list, &cache->free_jobs);
+    }
 
     return 0;
 }

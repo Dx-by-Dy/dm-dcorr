@@ -571,6 +571,8 @@ The two copies as the two CRCs:
 | Change | Result | Where |
 | ------ | ------ | ----- |
 | The leading copy without FUA | Failed, 2 | Both cases of `test_the_leading_copy_is_durable_before_the_data`; the replays pass, as the log is in the order of completion |
+| The leading copy without FUA, once the job writes by itself (2026-11-30, 6a) | Failed, 2 | Both cases of `test_the_leading_copy_is_durable_before_the_data` |
+| The job does not put its CRCs into the leading copy in RAM (2026-11-30, 6a) | Failed, 16 | `test_data.py`: 14 reads fail on a CRC mismatch, 2 tests find the leading entry still zeros |
 | No barrier, with the check of the counter taken out of the test | Failed | `test_a_chunk_written_back_twice_between_flushes_reads_one_of_its_versions`: the chunk does not read after a crash at entry 7 |
 | No read before a write back, with the check of the counters taken out of the crash test | Failed, 4 | `test_a_second_crash_after_one_between_the_copies[data]`, the 3 tests of a read before a write in `test_corruption.py`; the `[leading copy]` case passes, as it should: the trailing copy matches there. Before the settle after a read; since, the `[data, not read]` case has the place of `[data]` |
 | No read before a write back, since the settle after a read (2026-11-21) | Failed, 2, on the counter | `test_a_second_crash_after_one_between_the_copies[leading copy]` and `[data, not read]`; `[data]` passes, as the read after the crash settles it |

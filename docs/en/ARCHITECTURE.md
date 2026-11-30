@@ -61,9 +61,9 @@ The terms of the project, in the order they build on each other. The source file
 | Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits |
 | Write back | Writing an entry to the lower device: the leading metadata sector with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new |
 | Street | A contiguous range of dirty sectors of the cache, written below as one FUA write of its leading metadata sectors, then one data bio; inside one chunk for now | Aggregation: neighbouring dirty sectors cost one pair of lower writes |
-| Job | One lower write of a write back, which carries a street of one entry | The unit the worker sends; the jobs of one metadata sector go one at a time |
-| Part | `struct trn_p_rq`: a read of the lower device, or the lower write of a job, with its CRC work | Lives in per-bio data or in a job, so nothing on the I/O path allocates |
-| Parts in flight | At most 4096 parts per device | Bounds the load, as a bio-based device has no request queue |
+| Job | `struct cache_job`: the lower writes of a street of one entry, the leading metadata sector with FUA, then the data | The unit the worker sends; the jobs of one metadata sector go one at a time |
+| Part | `struct trn_p_rq`: a read of the lower device, with its check of the CRCs | Lives in the per-bio data of the read, so nothing on the I/O path allocates |
+| Parts in flight | At most 4096 parts and jobs per device | Bounds the load, as a bio-based device has no request queue |
 | First write back | The write back of a chunk whose bit is clear | Writes the whole chunk, zeros around what was written, and does not settle |
 | Settle | A read of a chunk whose two copies differ: before its write back, in the sectors to be written, or after a read that matched only the leading copy | Puts the CRC that matches the data into the trailing copy, so that a second crash leaves a readable chunk |
 | Barrier | A sync before the write back of a chunk written back since the last flush, or of a chunk whose bit is clear while a clear of a discard is not yet synced | A completed write is not durable: two write backs between flushes would leave three versions for two copies |
@@ -378,11 +378,11 @@ sync must not write the bitmap before that hold ends.
 
 Nothing on the I/O path allocates memory. The cache, with its pages and 256 write back jobs, the metadata in RAM,
 with its 32 areas and a scratch area where the trailing sectors are built, and the bitmap, 32 MiB per TiB, are
-allocated when the target is created. A part lives in the per-bio data of its bio, or in a job, with its metadata
-structure and its metadata bio embedded in it. `dcorr_map` and the worker wait for an area to be read, or let go when
+allocated when the target is created. A part lives in the per-bio data of its bio, with its metadata structure
+embedded in it; a job holds its two bios. `dcorr_map` and the worker wait for an area to be read, or let go when
 all are in use; the workers of `transform_wq` never wait.
 
-At most 4096 parts, reads and jobs, are in flight per device. A bio-based device has no request queue with tags,
+At most 4096 parts and jobs are in flight per device. A bio-based device has no request queue with tags,
 so `dcorr_map` and the worker wait for a place instead, which slows down the submitter as a full disk queue would.
 Ordinary load never reaches the limit: 4096 parts are 16 MiB of data.
 

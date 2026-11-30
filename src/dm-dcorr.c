@@ -107,7 +107,7 @@ static void dcorr_map_read(struct dcorr_ctx *dc, struct trn_p_rq *part, struct b
         down(&dc->parts_in_flight);
     }
 
-    trn_p_rq_init(part, bio, dc, TRANSFORM_READ, NULL);
+    trn_p_rq_init(part, bio, dc, TRANSFORM_READ);
     queue_work(dc->transform_wq, &part->submit_work);
 }
 

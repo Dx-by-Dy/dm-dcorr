@@ -105,6 +105,16 @@ in a run, **From reading** means it was only found in the code.
   emulated NVMe below the driver in the VM and a read into a buffer 4 bytes into a page; or `dma_alignment`
   raised to 511 in `dcorr_io_hints`, which makes such a read fail with `EINVAL`.
 
+## Tests
+
+- **`test_a_discard_writes_no_data_below` fails about once in a full run.** Confirmed on 2026-11-30, in a full
+  run of the change that lets the write back job write by itself; the cause is older. The test counts the writes
+  completed by the lower device after `flush_settled`, which flushes twice so that the driver leaves that device
+  alone; but the sync of the second flush still flushes the lower device after completing it (`cache_sync`), and
+  an empty flush through dm-linear counts as a completed write, so the test may count it. Passed 20 runs of the
+  file in 20. Fix, chosen by the user, after the streets: the sync flushes the lower device at its end only when
+  it wrote trailing copies or second copies of blocks of the bitmap.
+
 ## Correction
 
 The goal of the project; only detection exists today.

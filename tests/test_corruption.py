@@ -380,20 +380,11 @@ def test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited(stack):
 RATELIMIT_SECONDS = 5.5
 
 
-@pytest.mark.parametrize(
-    "flood",
-    [
-        "none",
-        pytest.param(
-            "on the other device",
-            marks=pytest.mark.xfail(strict=True, reason="The rate limit of a message is shared by all devices"),
-        ),
-    ],
-)
+@pytest.mark.parametrize("flood", ["none", "on the other device"])
 def test_a_flood_on_one_device_does_not_hide_the_errors_of_another(stack, other_stack, flood):
-    """The messages are rate limited for each place in the code, and the state is static, so a failing device
-    that floods the log hides the first error of a healthy one for the rest of the interval. The name of the
-    device is in each message so that the user can tell them apart; each device needs a limit of its own.
+    """The messages are rate limited for each place in the code of each device, so a failing device that floods
+    the log does not hide the first error of a healthy one, as a static limit of each place shared by all devices
+    did.
 
     "none" is the positive control: with no flood the mismatch of the second device is logged.
     """

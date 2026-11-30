@@ -93,6 +93,10 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   chunks whose bit is set on the device.
 - **A discard waits for every write back in flight, and clears its bits one at a time.** By decision (D20), for
   simplicity. Fix: wait only for the entries of its range; clear whole words of the bitmap.
+- **A discard of written chunks reads and zeroes their metadata one region at a time.** By decision (D26): the
+  worker reads the area of each region with a cleared bit that is not in RAM, waiting for it, and the sync writes
+  the zeroed sectors of each area one request after another; a large `fstrim` of data once written is slowed by
+  it. Fix: read the areas and write the sectors with several requests in flight.
 - **The unused end of every group is lost.** By decision (D17): a group holds whole regions only, so 1 to 3.6 MiB
   of a group of a size other than 1 GiB is not used, and so is a tail of the device shorter than a header and two
   regions. Fix, if it matters: short regions.

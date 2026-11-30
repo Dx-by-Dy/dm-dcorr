@@ -89,30 +89,36 @@ void written_set(struct written_map *map, sector_t sector)
 ///
 /// Expected execution context - the worker of the data cache, under its lock,
 /// so that no sync writes the block meanwhile.
-/// @param map    The bitmap
-/// @param sector The first logical sector of a chunk
-/// @param chunks How many chunks are left to clear
-/// @param done   Set to how many chunks this call covered, at least 1
+/// @param map     The bitmap
+/// @param sector  The first logical sector of a chunk
+/// @param chunks  How many chunks are left to clear
+/// @param done    Set to how many chunks this call covered, at least 1
+/// @param cleared Bit at + i is set for the chunk i of the call if its bit was set
+/// @param at      Where the first chunk of the call goes in cleared
 /// @return Whether a bit was set before
-bool written_clear(struct written_map *map, sector_t sector, u64 chunks, u64 *done)
+bool written_clear(struct written_map *map, sector_t sector, u64 chunks, u64 *done, unsigned long *cleared,
+                   unsigned int at)
 {
     const struct dcorr_layout *layout = &map->sb->layout;
     unsigned int bit;
     u64 idx = written_locate(map, sector, &bit);
     struct dcorr_bitmap_block *block = written_block(map, idx);
     u64 group_left = (layout->group_capacity - sector % layout->group_capacity) / DCORR_CHUNK_SECTORS;
-    bool cleared = false;
+    bool any = false;
 
     *done = min3(chunks, (u64)(DCORR_BITMAP_BLOCK_BITS - bit), group_left);
     for (u64 i = 0; i < *done; i++)
     {
         if (test_and_clear_bit_le(bit + i, block->bits))
-            cleared = true;
+        {
+            any = true;
+            __set_bit(at + i, cleared);
+        }
     }
-    if (cleared)
+    if (any)
         set_bit(idx, map->dirty);
 
-    return cleared;
+    return any;
 }
 
 /// @brief Whether a range of logical sectors touches a block invalid in both copies
@@ -419,6 +425,58 @@ nomem:
     return ERR_PTR(-ENOMEM);
 }
 
+/// @brief Takes the bitmap of the table this one replaces, if that one could not write all of it
+/// @details
+/// On a reload the old table is suspended before the first resume of the new
+/// one, and its suspend writes its bitmap. If that sync failed, a flush or a
+/// block of the bitmap, the blocks it changed are left dirty, and their bits,
+/// those of the chunks first written since the last good sync, are only in its
+/// RAM: read from the device instead, those chunks would read as zeros under
+/// the new table, though their data is there. So the new table takes the whole
+/// bitmap of the old one, with the blocks to write, those whose trailing copy
+/// is written first and those read only, and its next sync writes them. The
+/// old table is destroyed right after the resume and never takes I/O again, so
+/// the pages are swapped, not copied.
+///
+/// Only if the old table read its bitmap, left blocks unwritten, and sits on
+/// the same lower device, and only by a table that may write: otherwise the
+/// new one reads the device, as it does after a good suspend, and the old one
+/// says what is lost when it is destroyed, see written_unwritten.
+///
+/// Expected execution context - preresume of the new table, before its bitmap
+/// is read, with the old table kept from being destroyed.
+/// @param map The bitmap of the new table, not read yet
+/// @param old The bitmap of the table it replaces
+/// @return The number of blocks taken that were left unwritten, 0 if nothing was taken
+u64 written_take_over(struct written_map *map, struct written_map *old)
+{
+    u64 blocks;
+
+    if (map->loaded || !old->loaded || !map->writable || old->bdev != map->bdev || old->nr_blocks != map->nr_blocks)
+        return 0;
+    blocks = bitmap_weight(old->dirty, old->nr_blocks);
+    if (!blocks)
+        return 0;
+
+    swap(map->pages, old->pages);
+    swap(map->dirty, old->dirty);
+    swap(map->trail_first, old->trail_first);
+    swap(map->read_only, old->read_only);
+    atomic64_set(&map->stats->read_only_blocks, bitmap_weight(map->read_only, map->nr_blocks));
+    map->loaded = true;
+
+    return blocks;
+}
+
+/// @brief The number of blocks of the bitmap changed and not written, as the last sync failed
+/// @details
+/// Expected execution context - the destructor, once the device is suspended:
+/// nothing changes the bitmap then.
+u64 written_unwritten(struct written_map *map)
+{
+    return map->loaded ? bitmap_weight(map->dirty, map->nr_blocks) : 0;
+}
+
 /// @brief Reads the bitmap from the lower device, on the first resume of the table only
 /// @details
 /// Reads the header of every group, see written_load: a block is taken from
@@ -426,8 +484,9 @@ nomem:
 /// reload the constructor of the new table runs while the old one still
 /// writes, and the bits it sets after that would be missed. By the first
 /// resume of the new table the old one is suspended and its suspend has
-/// written its bitmap. A later resume of the same table keeps the bitmap in
-/// RAM, as the driver alone writes it.
+/// written its bitmap, or the new table has taken it, see written_take_over.
+/// A later resume of the same table keeps the bitmap in RAM: after a sync
+/// that failed, it holds bits the device does not.
 ///
 /// Expected execution context - preresume, may sleep.
 /// @return 0, or -ENOMEM, which fails the resume
@@ -522,7 +581,7 @@ int written_write_first(struct written_map *map)
         set_bit(idx, map->dirty);
         atomic64_inc(&map->stats->bitmap_write_errors);
         dcorr_error(map->ti);
-        DCORR_DEV_ERR_LIMIT(map->ti, "block %llu of the bitmap of group %llu failed to write, err=%d\n",
+        DCORR_DEV_ERR_LIMIT(map->ti, DCORR_LIMIT_BITMAP_WRITE, "block %llu of the bitmap of group %llu failed to write, err=%d\n",
                             (unsigned long long)(idx % map->sb->layout.bitmap_blocks),
                             (unsigned long long)(idx / map->sb->layout.bitmap_blocks), map->ios[idx].error);
     }
@@ -564,7 +623,7 @@ unsigned int written_write_second(struct written_map *map)
             continue;
         atomic64_inc(&map->stats->bitmap_write_errors);
         dcorr_error(map->ti);
-        DCORR_DEV_ERR_LIMIT(map->ti, "%s copy of block %llu of the bitmap of group %llu failed to write, err=%d\n",
+        DCORR_DEV_ERR_LIMIT(map->ti, DCORR_LIMIT_BITMAP_COPY_WRITE, "%s copy of block %llu of the bitmap of group %llu failed to write, err=%d\n",
                             trail ? "trailing" : "leading", (unsigned long long)(idx % map->sb->layout.bitmap_blocks),
                             (unsigned long long)(idx / map->sb->layout.bitmap_blocks), io->error);
     }

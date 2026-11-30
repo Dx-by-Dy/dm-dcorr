@@ -235,7 +235,7 @@ static void cache_job_end(struct work_struct *work)
     {
         atomic64_inc(&cache->stats->write_errors);
         dcorr_error(dc->ti);
-        DCORR_DEV_ERR_LIMIT(dc->ti, "write back at sector %llu (%u sectors) failed at its %s, status=%d\n",
+        DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_WRITEBACK_FAILED, "write back at sector %llu (%u sectors) failed at its %s, status=%d\n",
                             (unsigned long long)sector, nr_sectors, meta_written ? "data" : "metadata", status);
     }
 }
@@ -414,7 +414,7 @@ static void cache_submit_job(struct cache *cache, struct metadata_area *area, st
         if (metadata_sector_bad(area, sector))
             job->status = BLK_STS_IOERR;
         else if (metadata_sector_single(area, sector))
-            DCORR_DEV_WARN_LIMIT(dc->ti, "the chunk at sector %llu is written with one copy of its metadata\n",
+            DCORR_DEV_WARN_LIMIT(dc->ti, DCORR_LIMIT_WRITE_ONE_COPY, "the chunk at sector %llu is written with one copy of its metadata\n",
                                  (unsigned long long)sector);
     }
 
@@ -957,7 +957,7 @@ void cache_worker(struct work_struct *work)
         r = cache_write_back_chunks(cache, cache->gather, cache_gather(cache, entry), &abandoned);
     }
     if (abandoned)
-        DCORR_DEV_ERR_LIMIT(cache->dc->ti, "write back stopped: the lower device failed to flush, err=%d, %u chunks kept in RAM\n",
+        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_WRITEBACK_STOPPED, "write back stopped: the lower device failed to flush, err=%d, %u chunks kept in RAM\n",
                             r, abandoned);
 
     if (!bio_list_empty(&flushes))

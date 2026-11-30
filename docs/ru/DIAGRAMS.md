@@ -2,9 +2,7 @@
 
 Ситуации из [ARCHITECTURE.md](ARCHITECTURE.md) в картинках, каждая с тестами, которые её покрывают. Термины — в
 [глоссарии](ARCHITECTURE.md#глоссарий); тесты описаны в [TESTS.md](TESTS.md) и лежат в [`tests/`](../../tests).
-`tools/check-docs.py` проверяет, что каждая диаграмма здесь разбирается. То, что драйвер сегодня делает неверно, каждый
-случай — строгий `xfail`, нарисовано в конце, в разделе [Случаи, которые сейчас не
-проходят](#случаи-которые-сейчас-не-проходят).
+`tools/check-docs.py` проверяет, что каждая диаграмма здесь разбирается.
 
 ## Стек
 
@@ -84,7 +82,7 @@ flowchart TD
     checks -- нет --> refuse
     checks -- да --> claim{"Другое устройство драйвера с тем же UUID, не reload этого?"}
     claim -- да --> refuse
-    claim -- нет --> resume(["Первый resume: прочитать заголовок каждой группы, проверить суперблоки со 2-го, загрузить битовую карту"])
+    claim -- нет --> resume(["Первый resume: забрать битовую карту, которую заменённая таблица не смогла записать, или прочитать заголовок каждой группы, проверить суперблоки со 2-го, загрузить битовую карту"])
 ```
 
 Покрыто [`test_superblock.py`](../../tests/test_superblock.py): `test_a_device_without_a_superblock_is_refused`,
@@ -95,7 +93,8 @@ flowchart TD
 `test_a_length_other_than_the_capacity_is_rejected`, `test_a_second_device_on_the_same_lower_device_is_refused`,
 `test_a_copy_of_a_lower_device_in_use_is_refused`, `test_two_targets_of_one_table_on_one_lower_device_are_refused`;
 [`test_lifecycle.py`](../../tests/test_lifecycle.py): `test_table_reload_under_load`;
-[`test_bitmap.py`](../../tests/test_bitmap.py): `test_the_superblock_of_every_other_group_is_checked`.
+[`test_bitmap.py`](../../tests/test_bitmap.py): `test_the_superblock_of_every_other_group_is_checked`;
+[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table`.
 
 ## Путь записи
 
@@ -336,9 +335,8 @@ flowchart TD
 `test_a_block_invalid_in_both_copies_makes_its_range_read_only`, `test_a_discard_touching_a_read_only_block_fails_whole`,
 `test_a_reload_keeps_the_bits_the_old_table_sets`; [`test_lost_writes.py`](../../tests/test_lost_writes.py):
 `test_a_lost_copy_of_a_block_of_the_bitmap_is_covered_by_the_other`, а для переписанной более старой копии
-`test_an_older_copy_is_rewritten_before_the_newer_is_lost`. Что диапазон только для чтения даёт для чанка,
-обнулённого раньше: [Обнулённый чанк в диапазоне только для
-чтения](#обнулённый-чанк-в-диапазоне-только-для-чтения).
+`test_an_older_copy_is_rewritten_before_the_newer_is_lost`. Чанк, раньше отброшенный или обнулённый, в диапазоне
+только для чтения не проходит проверку CRC, см. [Discard и его ловушка](#discard-и-его-ловушка).
 
 ## Discard и его ловушка
 
@@ -357,9 +355,14 @@ sequenceDiagram
         Map->>W: поставить в очередь
         W->>W: ждать обратных записей в полёте
         W->>W: сбросить элементы его целых чанков, очистить их биты, учесть очистку
+        W->>W: пометить чанки, чей бит был установлен, в области их региона, закреплённой
         W-->>Up: завершить - внизу ничего не записано
     end
     Note over Low: на устройстве бит всё ещё установлен до следующей синхронизации
+    Up->>Map: flush
+    W->>Low: синхронизация - flush, первые копии битовой карты, flush
+    W->>Low: нули в записи помеченных чанков, обе копии, затем flush
+    Note over Low: с записями не совпадают никакие данные: в диапазоне только для чтения чанк не проходит проверку CRC
     Up->>Map: запись в чанк после discard
     W->>W: первая обратная запись, пока очистка не синхронизирована
     W->>Low: барьер - синхронизация, очищенный бит попадает на устройство
@@ -369,7 +372,8 @@ sequenceDiagram
 
 Покрыто [`test_discard.py`](../../tests/test_discard.py) (целиком); [`test_crash.py`](../../tests/test_crash.py):
 `test_a_discard_cut_anywhere_reads_old_or_zeros`, `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new`;
-[`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_discard_touching_a_read_only_block_fails_whole`.
+[`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_discard_touching_a_read_only_block_fails_whole`,
+`test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`.
 
 ## Write zeroes
 
@@ -442,7 +446,7 @@ flowchart TD
 ```mermaid
 flowchart LR
     err(["Ошибка: неудачное чтение, обратная запись или flush, несовпадение CRC, метаданные или битовая карта"]) --> cnt["растёт её счётчик в dmsetup status"]
-    err --> log["строка в журнале ядра: имя из dmsetup, логический сектор; с ограничением частоты, одним на все устройства"]
+    err --> log["строка в журнале ядра: имя из dmsetup, логический сектор; с ограничением частоты для каждого места кода каждого устройства"]
     err --> first{"Первая с момента создания таблицы?"}
     first -- да --> ev["рабочий элемент поднимает событие device mapper"]
     ev --> wait["dmsetup wait, dmeventd: пользователь читает счётчики и переносит данные"]
@@ -454,8 +458,7 @@ flowchart LR
 `test_a_failed_metadata_read_is_counted_in_sectors`, `test_a_failed_flush_is_counted`,
 `test_failed_write_is_reported`; [`test_corruption.py`](../../tests/test_corruption.py):
 `test_every_damaged_sector_of_a_read_is_counted_and_logged`,
-`test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited`. Ограничение каждого места кода общее для
-всех устройств, так что поток на одном скрывает первые ошибки другого на 5 с: строгий `xfail`
+`test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited`,
 `test_a_flood_on_one_device_does_not_hide_the_errors_of_another`.
 
 ## Потерянные записи
@@ -479,21 +482,3 @@ flowchart TD
 `test_chunk_copied_elsewhere_is_detected`, `test_sectors_swapped_inside_a_chunk_with_their_crcs_are_detected`,
 `test_a_zeroed_region_with_its_chunks_written_is_detected`, `test_a_region_shifted_whole_with_its_metadata_is_detected`,
 `test_a_chunk_from_another_device_is_detected`.
-
-## Случаи, которые сейчас не проходят
-
-Найдены при просмотре `src/` 2026-11-17, каждый закреплён строгим `xfail` с пунктом в [TODO.md](TODO.md);
-диаграмма показывает путь к неверному результату. Позитивный контроль каждого теста проходит.
-
-### Обнулённый чанк в диапазоне только для чтения
-
-```mermaid
-flowchart TD
-    w["Чанк записан и сброшен flush: данные OLD, обе копии его CRC — от OLD, бит стоит"] --> z["Discard или write zeroes: бит очищен, внизу ничего не записано"]
-    z --> r1["Читается как нули"]
-    r1 --> lost["Обе копии его блока битовой карты становятся негодными"]
-    lost --> ro["Диапазон только для чтения: каждый чанк читается как записанный, решает CRC"]
-    ro --> wrong["OLD внизу совпадает со своими старыми CRC: OLD возвращается без ошибки, хотя верны нули или ошибка"]
-```
-
-Закреплено `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`, для discard и write zeroes.

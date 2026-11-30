@@ -70,7 +70,7 @@ The terms of the project, in the order they build on each other. The source file
 | Sync | `cache_sync`: flush, the first copy of the changed blocks of the bitmap, flush, the flushes from above completed, the trailing metadata and the other copy of the blocks, flush; a flush after writes only if there were any | Makes data durable, then its bits, then its trailing copy |
 | Generation of clears | A counter of the discards that cleared a bit, and the value the last sync made durable | A first write back after a discard not yet synced syncs first |
 | Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write |
-| Pin | An area with chunks written back since the last flush stays in RAM | Its trailing copy is written after the flush |
+| Pin | An area with chunks written back, or discarded, since the last flush stays in RAM | Its trailing copy is written after the flush, and the entries of the discarded chunks zeroed |
 | Crowded flush | A sync the worker makes by itself when half the areas are held or pinned | Lets pinned areas go, so that a write back never waits for ever |
 | Tree of reads | The reads of the lower device in flight, by chunk | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions |
 | Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device |
@@ -229,7 +229,10 @@ not refused. Each block of the bitmap is taken from its valid copy with the larg
 but older, after a crash between the two writes, the next flush writes both, and the log says how many blocks
 had one. A block valid in one copy is repaired by the next flush, unless the table is read only; a block invalid in both makes its range read
 only. The bitmap is read on the first resume, not in the constructor: on a reload the old table has written its
-bitmap by then.
+bitmap by then. If its suspend failed to write it, the new table takes the bitmap of the old one from RAM instead,
+with the blocks still to write, and counts a clear as not synced, so that a first write back of a chunk with its bit
+clear takes a barrier (D27). A removal after such a suspend loses those bits, and the destructor says how many
+blocks. A later resume of the same table keeps its bitmap in RAM.
 
 ## I/O path
 
@@ -291,7 +294,9 @@ The worker writes back the entries older than 1 second, as many as keep at least
 than half are in use, and all of them for a flush, a FUA write or a suspend. An entry whose write back failed keeps
 its data, every flush fails while it is there, and it is tried again on the next flush, suspend or write to it. If
 every entry has failed, new writes fail. A suspend writes back everything, so a table reload or a removal loses
-nothing, except chunks that still fail to write: they are named in the kernel log.
+nothing, except chunks that still fail to write: they are named in the kernel log. If its sync fails, a reload
+hands the bitmap to the new table, and a removal loses the bits not written, see
+[Bitmap of written chunks](#bitmap-of-written-chunks).
 
 ### Metadata in RAM
 
@@ -301,10 +306,12 @@ copies, one request each, on a workqueue of its own; whoever needs it meanwhile 
 reads and write backs of the region take the CRCs from RAM, and a write back changes the leading copy there in
 place before it writes the sector. The trailing copy in RAM changes only when it is written.
 
-An area with chunks written back since the last flush is pinned until their trailing copy is written. When
+An area with chunks written back since the last flush is pinned until their trailing copy is written, and so is
+one with chunks a discard marked, until their entries are zeroed, see [Discard](#discard). When
 another region needs a place, the area used longest ago that nobody holds is dropped. When half the areas are held
 or pinned, the worker syncs by itself before the next write back: a crowded flush. A suspend writes the trailing
-copies and then drops every area, as the lower device may change before the device is resumed.
+copies and then drops every area, so that the next resume reads what the device holds, one request per region;
+copies that differ after a failed sync are settled before a write back, as after a crash.
 
 If the read of a copy fails, its sectors are read one at a time. A sector that failed in one copy is taken from the
 other, and a rate-limited warning names each chunk read or written with one copy; the next write of that sector
@@ -334,7 +341,8 @@ If the first flush fails, no trailing copy is written, as the data may not be on
 and their chunks count as written since the last flush, so none of them is written back before a sync succeeds,
 and that sync writes their trailing copies. When the sync of a barrier or of crowded areas fails, the worker
 stops: the entries it has not written back yet fail without I/O and keep their data, and a later pass or a flush
-tries the lower device again. A suspend whose sync fails unpins the areas anyway, as it drops the metadata in RAM.
+tries the lower device again. A suspend whose sync fails unpins the areas anyway, as it drops the metadata in RAM, and the entries of the
+discarded chunks stay as they were.
 
 The first settle of a table, before a write back or after a read, flushes the lower device first unless a sync
 has: data written before the table was created, by an earlier table or before a crash of the host, may still be
@@ -353,6 +361,14 @@ under it.
 The cleared bits reach the device with the next sync, so after a crash before it the chunks may hold their old
 data. Until then the bit of such a chunk is still set on the device, so its first write back, which does not
 settle, syncs first, counted as a barrier; if that sync fails, the write back is given up, as for any barrier.
+
+The old data and its CRCs stay below, and a range read only reads its chunks as written (D18), so the old data of a
+discarded chunk would pass there. So the chunks whose bit was set are marked in the metadata area of their region,
+which stays pinned, and the sync that makes the clear durable zeroes their entries in both copies, after the first
+copies of the bitmap and the flush: no data matches them (D26). Not at the discard, as after a crash before the
+sync the bit is set and the chunk must read its old data. The worker waits for the reads in flight of the chunks
+first, as they may still copy the entries; a sync of crowded areas comes first if needed, and if it fails, the
+chunks are not marked. A chunk never written costs nothing: its entries match no data already.
 
 Write zeroes is offered where the device below has it, as device mapper offers it only then (D23), and is never
 passed down either. Device mapper does not split it at chunks. Its partial chunks are written as zeros through the
@@ -405,8 +421,9 @@ until the chunk is written. An error is a strong sign that the drive is failing 
 - **A device mapper event** at the first error since the table was created, of any kind counted, from a work
   item; `dmsetup wait` and `dmeventd` see it, and read the counters. Later errors raise none.
 - **A line in the kernel log**, naming the device as `dmsetup` does and the logical sector, never the physical
-  one; every message that I/O can repeat is rate limited, 10 in 5 s for each place in the code. The messages of
-  a device are printed from process context, as the name is looked up under a mutex of device mapper: a failed
+  one; every message that I/O can repeat is rate limited, 10 in 5 s for each place in the code of each
+  device, so that a failing device neither floods the log nor hides the errors of another. The messages of a
+  device are printed from process context, as the name is looked up under a mutex of device mapper: a failed
   read is logged by `lower_read_complete`, not by the completion of its bio.
 
 ## Interface
@@ -450,7 +467,7 @@ the cache; `dcorr_status` prints them:
 | 21 | `discarded_chunks` | Whole chunks they covered |
 | 22 | `read_errors` | Reads of data from the lower device that failed |
 | 23 | `crc_mismatches` | Sectors read from the lower device that matched neither CRC of their chunk |
-| 24 | `write_errors` | Streets that failed to write back, at the leading metadata sectors or at the data, or before them, as a leading sector could not be written from RAM |
+| 24 | `write_errors` | Streets that failed to write back, at the leading metadata sectors or at the data, or before them, as a leading sector could not be written from RAM; and leading sectors where the entries of discarded chunks could not be zeroed |
 | 25 | `metadata_read_errors` | Sectors of a copy of the metadata that failed to read, counted at each read of the area |
 | 26 | `flush_errors` | Flushes of the lower device that failed |
 | 27 | `streets` | Streets written back: write back jobs sent |

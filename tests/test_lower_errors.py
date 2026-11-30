@@ -3,7 +3,7 @@
 dm-dust sits between the driver and the lower device, with 512-byte blocks, so a data sector and a
 metadata sector fail apart. Its blocks are sectors of the lower device. A block fails reads once
 added and enabled; a write to it clears it, unless it was added with a count of writes to fail
-first, and until then reads of it fail too. One test loads dm-flakey in its place instead.
+first, and until then reads of it fail too. Some tests load dm-flakey in its place instead.
 
 The driver keeps the metadata of the regions it used in RAM, so a test about a metadata sector that
 fails to read makes the driver forget it first, as a suspend does. The metadata has two copies.
@@ -490,6 +490,81 @@ def test_a_chunk_whose_barrier_fails_is_not_written_back(faulty):
     faulty.upper.flush_settled()
     assert device_status()["failed"] == 0
     assert faulty.upper.read(first, DATA_SECTORS) == pattern("third", DATA_SECTORS)
+
+
+# A chunk past the area the fixture writes, never written.
+NEW_CHUNK = CHUNKS + 4
+
+
+def reload_upper(faulty):
+    """dmsetup reload of the driver with the same table, then resume: the old table is suspended, the new one
+    resumed, then the old one destroyed."""
+    run("dmsetup", "reload", UPPER_NAME, stdin=f"0 {faulty.sectors} dcorr /dev/mapper/{FAULTY_NAME}\n")
+    run("dmsetup", "resume", UPPER_NAME)
+
+
+@pytest.mark.parametrize("change", ["written", "discarded"])
+def test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table(faulty, change):
+    """The suspend of the old table writes its bitmap; when its sync fails, the bits it changed since the last
+    good sync are only in its RAM, and the new table takes them instead of reading the device.
+
+    "written": a chunk first written and written back since then reads its data under the new table, not
+    zeros, and the bit reaches the device with its next flush. "discarded": a written chunk discarded since then
+    reads zeros, not its old data; its bit is still set on the device, so its first write back under the new
+    table takes a barrier. The positive control is test_a_reload_keeps_the_bits_the_old_table_sets in
+    test_bitmap.py, where the suspend writes the bitmap.
+    """
+    if change == "written":
+        start = NEW_CHUNK * DATA_SECTORS
+        faulty.upper.write(start, pattern("new", DATA_SECTORS))
+        wait_for_write_back()
+        expected = pattern("new", DATA_SECTORS)
+    else:
+        start = BAD_CHUNK * DATA_SECTORS
+        faulty.upper.discard(start, DATA_SECTORS)
+        expected = bytes(DATA_SECTORS * 512)
+
+    faulty.load(f"flakey {faulty.lower} 0 0 1 1 error_writes")
+    try:
+        with kernel_messages() as messages:
+            reload_upper(faulty)
+    finally:
+        faulty.load(f"linear {faulty.lower} 0")
+    assert any("took the bitmap of the table it replaces" in message for message in messages), messages
+    assert faulty.upper.read(start, DATA_SECTORS) == expected
+
+    if change == "discarded":
+        update = pattern("update", 1)
+        faulty.upper.write(start + 2, update)
+        wait_for_write_back()
+        assert device_status()["barriers"] == 1, "a first write back of a discarded chunk took no barrier"
+        expected = expected[: 2 * 512] + update + expected[3 * 512 :]
+    faulty.upper.flush_settled()
+    faulty.upper.close()
+    dmsetup_remove(UPPER_NAME)
+    create_dcorr(f"/dev/mapper/{FAULTY_NAME}", faulty.lower_sectors, format=False)
+    faulty.upper = BlockDevice(f"/dev/mapper/{UPPER_NAME}")
+    assert faulty.upper.read(start, DATA_SECTORS) == expected
+
+
+def test_a_removal_after_a_failed_suspend_says_the_bits_are_lost(faulty):
+    """With no table to take it, the bitmap the last sync failed to write is lost with the table: the
+    destructor says so, and a chunk first written since the last good flush reads as zeros afterwards."""
+    start = NEW_CHUNK * DATA_SECTORS
+    faulty.upper.write(start, pattern("new", DATA_SECTORS))
+    wait_for_write_back()
+    faulty.load(f"flakey {faulty.lower} 0 0 1 1 error_writes")
+    try:
+        faulty.upper.close()
+        with kernel_messages() as messages:
+            dmsetup_remove(UPPER_NAME)
+    finally:
+        faulty.load(f"linear {faulty.lower} 0")
+    # Named by its number: the name is gone by the time the table is destroyed.
+    assert any("1 blocks of the bitmap are lost" in message for message in messages), messages
+    create_dcorr(f"/dev/mapper/{FAULTY_NAME}", faulty.lower_sectors, format=False)
+    faulty.upper = BlockDevice(f"/dev/mapper/{UPPER_NAME}")
+    assert faulty.upper.read(start, DATA_SECTORS) == bytes(DATA_SECTORS * 512)
 
 
 def test_the_first_error_raises_one_device_mapper_event(faulty):

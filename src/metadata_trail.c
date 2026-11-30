@@ -7,6 +7,16 @@
 #include "written.h"
 #include "log.h"
 
+/// @brief Pins an area until the next sync writes its trailing copy; the lock must be held
+static void metadata_pin_locked(struct metadata_cache *mc, struct metadata_area *area)
+{
+    if (area->pinned)
+        return;
+    area->pinned = true;
+    area->users++;
+    list_add_tail(&area->pin_list, &mc->pinned);
+}
+
 /// @brief Records the end of a write back of sectors of a chunk
 /// @details
 /// The chunk is not written back again before the lower device flushes, and
@@ -38,12 +48,33 @@ void metadata_written(struct metadata_cache *mc, struct metadata_area *area, sec
     }
     if (!ok)
         __set_bit(chunk, area->write_failed);
-    if (!area->pinned)
-    {
-        area->pinned = true;
-        area->users++;
-        list_add_tail(&area->pin_list, &mc->pinned);
-    }
+    metadata_pin_locked(mc, area);
+    spin_unlock(&mc->lock);
+}
+
+/// @brief Marks chunks whose bit a discard cleared, for the next sync to zero their entries in both copies
+/// @details
+/// A discard leaves the old data and both copies of its CRCs below, and only
+/// the bit says the chunk reads as zeros. Once its block of the bitmap is
+/// invalid in both copies, the chunk is read as written and the CRC decides,
+/// which the old data would pass. So the entries are zeroed, which matches no
+/// data, as the CRC of a sector starts from the salt.
+///
+/// Not at once: until the clear is durable the device may come back after a
+/// crash with the bit set, and the chunk must read its old data then, which
+/// may match one copy only. The sync zeroes them once the bitmap is durable,
+/// see metadata_write_trails; the area is pinned until then.
+///
+/// Expected execution context - the worker of the data cache, which holds the
+/// area, with no read of these chunks in flight.
+/// @param mc     The metadata cache of the device
+/// @param area   The area of their region
+/// @param chunks The chunks, by their index in the region
+void metadata_zero(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks)
+{
+    spin_lock(&mc->lock);
+    bitmap_or(area->zeroed, area->zeroed, chunks, DCORR_REGION_CHUNKS);
+    metadata_pin_locked(mc, area);
     spin_unlock(&mc->lock);
 }
 
@@ -73,7 +104,7 @@ static struct metadata_area *metadata_next_pinned(struct metadata_cache *mc)
     return area;
 }
 
-/// @brief Forgets the written chunks of an area taken by metadata_next_pinned and lets its pin go
+/// @brief Forgets the written and zeroed chunks of an area taken by metadata_next_pinned and lets its pin go
 static void metadata_unpin(struct metadata_cache *mc, struct metadata_area *area)
 {
     bool wake;
@@ -81,6 +112,7 @@ static void metadata_unpin(struct metadata_cache *mc, struct metadata_area *area
     spin_lock(&mc->lock);
     bitmap_zero(area->written, DCORR_REGION_CHUNKS);
     bitmap_zero(area->write_failed, DCORR_REGION_CHUNKS);
+    bitmap_zero(area->zeroed, DCORR_REGION_CHUNKS);
     memset(area->sectors, 0, sizeof(area->sectors));
     area->pinned = false;
     wake = metadata_put_locked(mc, area);
@@ -112,7 +144,7 @@ static void metadata_trail_done(struct metadata_cache *mc, struct metadata_area 
     {
         atomic64_add(end - first, &mc->stats->trail_errors);
         dcorr_error(mc->ti);
-        DCORR_DEV_WARN_LIMIT(mc->ti, "trailing metadata of region %llu failed to write at sector %u, err=%d\n",
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_TRAIL_WRITE, "trailing metadata of region %llu failed to write at sector %u, err=%d\n",
                              (unsigned long long)area->region, first, r);
     }
 }
@@ -226,7 +258,7 @@ static bool metadata_may_write(struct metadata_cache *mc, struct metadata_area *
                 continue;
         }
 
-        DCORR_DEV_WARN_LIMIT(mc->ti, "%s metadata sector %u of region %llu does not read, and the chunk at sector %llu matches only it, so it is not written\n",
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_TRAIL_UNREADABLE, "%s metadata sector %u of region %llu does not read, and the chunk at sector %llu matches only it, so it is not written\n",
                              copy == METADATA_LEAD ? "leading" : "trailing", index,
                              (unsigned long long)area->region, (unsigned long long)sector);
         return false;
@@ -278,18 +310,133 @@ static void metadata_write_trail_range(struct metadata_cache *mc, struct metadat
         metadata_trail_done(mc, area, i, i + 1, metadata_io(area, METADATA_TRAIL, mc->scratch, i, i + 1, opf));
 }
 
+/// @brief Writes the leading sectors [first, end) of an area from RAM, and records whether they reached the device
+/// @details
+/// Neighbouring sectors go as one request; if it fails, they are written one
+/// at a time. A sector that failed keeps the new contents in RAM and is written
+/// again with the next change of the sector; until then reads take the
+/// trailing copy alone, as for a trailing sector, see metadata_trail_done.
+/// @return Number of sectors that failed
+static unsigned int metadata_write_lead_range(struct metadata_cache *mc, struct metadata_area *area,
+                                              unsigned int first, unsigned int end)
+{
+    unsigned int failed = 0;
+
+    if (!metadata_io(area, METADATA_LEAD, area->pages[METADATA_LEAD], first, end, REQ_OP_WRITE))
+    {
+        spin_lock(&mc->lock);
+        bitmap_clear(area->bad[METADATA_LEAD], first, end - first);
+        bitmap_clear(area->filled[METADATA_LEAD], first, end - first);
+        spin_unlock(&mc->lock);
+        return 0;
+    }
+
+    for (unsigned int i = first; i < end; i++)
+    {
+        int r = metadata_io(area, METADATA_LEAD, area->pages[METADATA_LEAD], i, i + 1, REQ_OP_WRITE);
+
+        spin_lock(&mc->lock);
+        if (r)
+            __set_bit(i, area->bad[METADATA_LEAD]);
+        else
+            __clear_bit(i, area->bad[METADATA_LEAD]);
+        __clear_bit(i, area->filled[METADATA_LEAD]);
+        spin_unlock(&mc->lock);
+        if (r)
+            failed++;
+    }
+
+    return failed;
+}
+
+/// @brief Zeroes the entries of the chunks a discard marked in the leading copy, and has them go into the trailing one
+/// @details
+/// Called by the sync once the bitmap with their bits clear is durable, see
+/// metadata_zero, with no write back in flight. The entries are zeroed in RAM
+/// under the lock, as a read copies them under it; no read of these chunks
+/// goes below, as their bits are clear. Their leading sectors are written from
+/// RAM, and each chunk counts as written whole since the last flush, so that
+/// metadata_write_area_trail puts its zeroed entry into the trailing copy and
+/// no write back of it comes before the next flush. A sector that failed to
+/// read in both copies is left, in both copies: the other entries in it are
+/// not known. A sector that failed to read in the leading copy alone is
+/// checked as before a write back, see metadata_may_write, and left in both
+/// copies if it may not be written, which counts as a failed write back; so
+/// does a sector that fails to write, whose zeros go into the trailing copy
+/// all the same.
+/// @return Number of sectors sent to the lower device, those that failed to write among them
+static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metadata_area *area)
+{
+    DECLARE_BITMAP(sectors, DCORR_REGION_METADATA_SECTORS);
+    unsigned int failed = 0;
+    unsigned int chunk;
+    unsigned int first;
+    unsigned int end;
+
+    bitmap_zero(sectors, DCORR_REGION_METADATA_SECTORS);
+    spin_lock(&mc->lock);
+    for_each_set_bit(chunk, area->zeroed, DCORR_REGION_CHUNKS)
+    {
+        unsigned int index = chunk / DCORR_CHUNKS_PER_METADATA_SECTOR;
+
+        if (!test_bit(index, area->bad[METADATA_LEAD]) || !test_bit(index, area->bad[METADATA_TRAIL]))
+            __set_bit(index, sectors);
+    }
+    spin_unlock(&mc->lock);
+
+    // Before the entries change: the check may read the leading sector again into RAM.
+    for_each_set_bit(first, sectors, DCORR_REGION_METADATA_SECTORS)
+    {
+        if (metadata_may_write(mc, area, METADATA_LEAD, first, DCORR_REGION_CHUNKS, 0))
+            continue;
+        __clear_bit(first, sectors);
+        failed++;
+    }
+
+    spin_lock(&mc->lock);
+    for_each_set_bit(chunk, area->zeroed, DCORR_REGION_CHUNKS)
+    {
+        if (!test_bit(chunk / DCORR_CHUNKS_PER_METADATA_SECTOR, sectors))
+            continue;
+        memset(metadata_entry_at(area, METADATA_LEAD, chunk), 0, sizeof(struct metadata_entry));
+        __set_bit(chunk, area->written);
+        __clear_bit(chunk, area->write_failed);
+        area->sectors[chunk] = 0xff;
+    }
+    bitmap_zero(area->zeroed, DCORR_REGION_CHUNKS);
+    spin_unlock(&mc->lock);
+
+    for_each_set_bitrange(first, end, sectors, DCORR_REGION_METADATA_SECTORS)
+        failed += metadata_write_lead_range(mc, area, first, end);
+
+    if (failed)
+    {
+        atomic64_add(failed, &mc->stats->write_errors);
+        dcorr_error(mc->ti);
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_ZERO_LEAD, "%u leading metadata sectors of region %llu were not zeroed after a discard\n",
+                             failed, (unsigned long long)area->region);
+    }
+
+    return bitmap_weight(sectors, DCORR_REGION_METADATA_SECTORS);
+}
+
 /// @brief Writes the trailing sectors of an area that cover the chunks written back since the last flush
 /// @details
 /// Each such sector is built in the scratch area: the trailing sector in RAM,
 /// with the leading CRCs of the sectors the write backs wrote put in. A chunk
-/// with a write back that failed is left out, as its data is not known.
+/// with a write back that failed is left out, as its data is not known. The
+/// chunks a discard marked are zeroed first, see metadata_zero_leads.
 /// @return Number of sectors sent to the lower device, those that failed to write among them
 static unsigned int metadata_write_area_trail(struct metadata_cache *mc, struct metadata_area *area)
 {
     DECLARE_BITMAP(sectors, DCORR_REGION_METADATA_SECTORS);
+    unsigned int sent = 0;
     unsigned int chunk;
     unsigned int first;
     unsigned int end;
+
+    if (!bitmap_empty(area->zeroed, DCORR_REGION_CHUNKS))
+        sent = metadata_zero_leads(mc, area);
 
     bitmap_zero(sectors, DCORR_REGION_METADATA_SECTORS);
     for_each_set_bit(chunk, area->written, DCORR_REGION_CHUNKS)
@@ -313,7 +460,7 @@ static unsigned int metadata_write_area_trail(struct metadata_cache *mc, struct 
     for_each_set_bitrange(first, end, sectors, DCORR_REGION_METADATA_SECTORS)
         metadata_write_trail_range(mc, area, first, end, REQ_OP_WRITE);
 
-    return bitmap_weight(sectors, DCORR_REGION_METADATA_SECTORS);
+    return sent + bitmap_weight(sectors, DCORR_REGION_METADATA_SECTORS);
 }
 
 /// @brief Reads the data of a chunk from the lower device into the chunk page of the cache
@@ -386,7 +533,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
     {
         atomic64_add(hweight8(differ), &mc->stats->settle_mismatches);
         dcorr_error(mc->ti);
-        DCORR_DEV_WARN_LIMIT(mc->ti, "the chunk at sector %llu did not read before its write back\n",
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_UNREAD, "the chunk at sector %llu did not read before its write back\n",
                              (unsigned long long)(sector - sector % DCORR_CHUNK_SECTORS));
         return;
     }
@@ -410,7 +557,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
     {
         atomic64_add(mismatches, &mc->stats->settle_mismatches);
         dcorr_error(mc->ti);
-        DCORR_DEV_WARN_LIMIT(mc->ti, "the chunk at sector %llu: %u sectors match neither copy of the metadata before its write back\n",
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_MISMATCH, "the chunk at sector %llu: %u sectors match neither copy of the metadata before its write back\n",
                              (unsigned long long)(sector - sector % DCORR_CHUNK_SECTORS), mismatches);
     }
 
@@ -432,8 +579,10 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
 /// @details
 /// Called by the data cache once the lower device has flushed after those
 /// write backs, with none in flight: the data is durable, so its CRCs may go
-/// into the second copy. The writes are not flushed here; the caller flushes,
-/// if any was sent.
+/// into the second copy. The bitmap is durable too, so the entries of the
+/// chunks whose bits discards cleared are zeroed in both copies, see
+/// metadata_zero. The writes are not flushed here; the caller flushes, if any
+/// was sent.
 ///
 /// Expected execution context - the worker of the data cache, or postsuspend; may sleep.
 /// @return Number of trailing sectors sent to the lower device, those that failed to write among them

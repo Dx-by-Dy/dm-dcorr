@@ -58,7 +58,7 @@ static void lower_read_check(struct lower_read *read)
     {
         atomic64_add(mismatches, &read->dc->stats.crc_mismatches);
         dcorr_error(read->dc->ti);
-        DCORR_DEV_ERR_LIMIT(read->dc->ti, "CRC mismatch in %u of %u sectors read at sector %llu, the first at sector %llu\n",
+        DCORR_DEV_ERR_LIMIT(read->dc->ti, DCORR_LIMIT_CRC_MISMATCH, "CRC mismatch in %u of %u sectors read at sector %llu, the first at sector %llu\n",
                             mismatches, read->nr_sectors, (unsigned long long)read->sector,
                             (unsigned long long)first_mismatch);
 
@@ -92,7 +92,7 @@ static void lower_read_complete(struct work_struct *work)
     if (!read->status)
         lower_read_check(read);
     else if (read->read_failed)
-        DCORR_DEV_ERR_LIMIT(read->dc->ti, "read at sector %llu (%u sectors) failed on the lower device, status=%d\n",
+        DCORR_DEV_ERR_LIMIT(read->dc->ti, DCORR_LIMIT_READ_FAILED, "read at sector %llu (%u sectors) failed on the lower device, status=%d\n",
                             (unsigned long long)read->sector, read->nr_sectors, read->status);
 
     up(&read->dc->in_flight);

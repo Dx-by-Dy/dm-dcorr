@@ -28,29 +28,61 @@ enum dcorr_level
     DCORR_LEVEL_INFO,
 };
 
+/// @brief The places in the code of the messages that I/O can repeat, each with a rate limit of its own
+/// @details One per place, so that a flood of one message does not hide another of the same device.
+enum dcorr_limit
+{
+    DCORR_LIMIT_REFUSED,
+    DCORR_LIMIT_UNSUPPORTED_OP,
+    DCORR_LIMIT_READ_FAILED,
+    DCORR_LIMIT_CRC_MISMATCH,
+    DCORR_LIMIT_METADATA_READ,
+    DCORR_LIMIT_READ_ONE_COPY,
+    DCORR_LIMIT_CACHE_FULL,
+    DCORR_LIMIT_LOST_UNWRITTEN,
+    DCORR_LIMIT_LOST_FAILED,
+    DCORR_LIMIT_WRITEBACK_FAILED,
+    DCORR_LIMIT_WRITE_ONE_COPY,
+    DCORR_LIMIT_WRITEBACK_STOPPED,
+    DCORR_LIMIT_SETTLE_UNREAD,
+    DCORR_LIMIT_SETTLE_MISMATCH,
+    DCORR_LIMIT_TRAIL_UNREADABLE,
+    DCORR_LIMIT_TRAIL_WRITE,
+    DCORR_LIMIT_SYNC_BITMAP,
+    DCORR_LIMIT_SYNC_FLUSH,
+    DCORR_LIMIT_SYNC_TRAIL_FLUSH,
+    DCORR_LIMIT_BITMAP_WRITE,
+    DCORR_LIMIT_BITMAP_COPY_WRITE,
+    DCORR_LIMIT_ZERO_LEAD,
+    DCORR_LIMIT_COUNT,
+};
+
 __printf(3, 4) void dcorr_log(struct dm_target *ti, enum dcorr_level level, const char *fmt, ...);
+bool dcorr_ratelimit(struct dm_target *ti, enum dcorr_limit limit, const char *func);
+void dcorr_limits_init(struct ratelimit_state *limits);
 void dcorr_error(struct dm_target *ti);
 void dcorr_event_work(struct work_struct *work);
 
 /*
  * Messages of a device name it as dmsetup does, see dcorr_log, so they need
  * process context and no spinlock held. Those that I/O can repeat are rate
- * limited, each place on its own, so that a failing device does not flood
- * the log; the name is looked up only for a message that is printed.
+ * limited, each place in the code of each device on its own, see
+ * dcorr_ratelimit, so that a failing device does not flood the log nor hide
+ * the errors of another; the name is looked up only for a message that is
+ * printed.
  */
-#define DCORR_LOG_LIMIT(ti, level, fmt, ...)                                                    \
-    do                                                                                          \
-    {                                                                                           \
-        static DEFINE_RATELIMIT_STATE(_rs, DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST); \
-        if (__ratelimit(&_rs))                                                                  \
-            dcorr_log(ti, level, fmt, ##__VA_ARGS__);                                           \
+#define DCORR_LOG_LIMIT(ti, limit, level, fmt, ...)            \
+    do                                                         \
+    {                                                          \
+        if (dcorr_ratelimit(ti, limit, __func__))              \
+            dcorr_log(ti, level, fmt, ##__VA_ARGS__);          \
     } while (0)
 
 #define DCORR_DEV_ERR(ti, fmt, ...) dcorr_log(ti, DCORR_LEVEL_ERR, fmt, ##__VA_ARGS__)
 #define DCORR_DEV_WARN(ti, fmt, ...) dcorr_log(ti, DCORR_LEVEL_WARN, fmt, ##__VA_ARGS__)
 #define DCORR_DEV_INFO(ti, fmt, ...) dcorr_log(ti, DCORR_LEVEL_INFO, fmt, ##__VA_ARGS__)
-#define DCORR_DEV_ERR_LIMIT(ti, fmt, ...) DCORR_LOG_LIMIT(ti, DCORR_LEVEL_ERR, fmt, ##__VA_ARGS__)
-#define DCORR_DEV_WARN_LIMIT(ti, fmt, ...) DCORR_LOG_LIMIT(ti, DCORR_LEVEL_WARN, fmt, ##__VA_ARGS__)
+#define DCORR_DEV_ERR_LIMIT(ti, limit, fmt, ...) DCORR_LOG_LIMIT(ti, limit, DCORR_LEVEL_ERR, fmt, ##__VA_ARGS__)
+#define DCORR_DEV_WARN_LIMIT(ti, limit, fmt, ...) DCORR_LOG_LIMIT(ti, limit, DCORR_LEVEL_WARN, fmt, ##__VA_ARGS__)
 
 /// @brief Full enable/disable of DEBUG message embedding
 #ifdef DCORR_DEBUG_ENABLED

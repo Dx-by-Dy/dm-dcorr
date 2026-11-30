@@ -28,21 +28,18 @@ in a run, **From reading** means it was only found in the code.
   chunks are read as written, so the CRC decides, and writes there fail, for the life of the device: the driver
   never writes such a block, as it does not know which chunks were written. Counted in `dmsetup status`. Fix:
   rebuild the block from the CRCs of its chunks, with `dcorrsetup` or in the correction stage.
-- **A zeroed chunk in a read only range reads its old data.** Confirmed at `8a153d4` by
-  `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`: a discard or a write zeroes leaves the old
-  data and both copies of its CRCs below, and only the bit says that the chunk reads as zeros. Once the block of
-  the bitmap is invalid in both copies, its chunks are read as written and the CRC decides, which the old data
-  passes: a range zeroed by write zeroes gives back its old contents, with no error. Fix: when a bit is cleared,
-  make the entries of the chunk in both copies of the metadata match no data, at the cost of a write of metadata
-  per discard, or keep the cleared ranges apart from the bitmap.
 - **A copy of a block of the bitmap that failed to write is put right only with the next change of the block.**
   By decision, as for the trailing metadata: until then the block has one copy, and the next change writes the
   failed copy first. Counted. A block found with one copy when the device is created is repaired by the next
   flush, unless the table is read only.
-- **A reload after a failed write of the bitmap loses its new bits.** The new table reads the bitmap on its
-  first resume, after the old one has written its bitmap on suspend; when that write fails, the new table reads
-  the chunks first written since the last good flush as zeros, though their data is on the device. Fix: hand
-  the bitmap in RAM from the old table to the new one, or refuse the resume.
+- **A removal after a failed suspend loses the new bits of the bitmap.** By decision on 2026-11-30 (D27): a
+  reload takes the bitmap the old table failed to write, but after `dmsetup remove` no table is left to take it,
+  so the chunks first written since the last good sync read as zeros under the next table, and those discarded
+  since then read their old data. The destructor says how many blocks are lost. Fix, if it matters: keep the
+  bitmap in the module by UUID for the next table, with a check that the device did not change in between.
+- **After a failed sync of a suspend, the entries of the chunks discarded before it are not zeroed.** By decision
+  on 2026-11-30 (D26, D27): the marks are in the metadata areas, which the suspend drops, so in a range read only
+  later those chunks read their old data. Fix, if it matters: keep the marks with the bitmap.
 - **The device cannot grow.** By decision on 2026-11-15: the size of the lower device must be the one it was
   formatted for. Fix: a feature of its own, adding groups of the same size, as `xfs_growfs` does, rewriting
   every superblock and one trailing copy of the bitmap.
@@ -80,11 +77,6 @@ in a run, **From reading** means it was only found in the code.
   overwrite each other's bitmap; a copy of the lower device, made with `dd`, holds the same UUID, so it is refused
   while the original is in use. Fix, if it matters: a command of `dcorrsetup` that gives a copy a UUID of its own,
   rewriting the superblock of every group; the bitmap and the CRCs of data take the salt, not the UUID.
-- **The rate limit of a message is shared by all devices.** Confirmed at `8a153d4` by
-  `test_a_flood_on_one_device_does_not_hide_the_errors_of_another`: the state of each limit is static at its
-  place in the code, so a failing device that floods the log hides the first errors of the others for the rest
-  of the interval of 5 s. Their counters and their event are not affected. Fix: the limits of the messages of I/O
-  in the context of each device.
 - **Nothing is measured by IMA.** By decision on 2026-11-16: `STATUSTYPE_IMA` gives nothing, so a table of the
   driver is measured without its fields. Fix, if IMA is used: the keys and values of the target, as other
   targets give them.
@@ -104,6 +96,14 @@ in a run, **From reading** means it was only found in the code.
   the VM has `dma_alignment` 511 and the tests read into page-aligned buffers, so that path never runs. Fix: an
   emulated NVMe below the driver in the VM and a read into a buffer 4 bytes into a page; or `dma_alignment`
   raised to 511 in `dcorr_io_hints`, which makes such a read fail with `EINVAL`.
+- **A suspend and a resume of one table keep the bitmap in RAM but read the metadata again.** From reading, at
+  `03922db`: `dcorr_postsuspend` drops the metadata areas, so that the next resume reads what the device holds, but
+  keeps the bitmap, which after a failed sync holds bits the device does not (D27). The two disagree only if the
+  lower device changes under a suspended table by another path than the driver, as an image written back with
+  `dd`: then chunks written there whose bit is clear in RAM read as zeros, and those whose bit is set in RAM only
+  are checked against the CRCs of the device, which may fail them. Fix, if it matters: read the bitmap again at a resume after a suspend
+  that wrote all of it, as the first resume does; or say in the contract that the lower device must not change
+  under a suspended table.
 
 ## Correction
 
@@ -121,13 +121,11 @@ Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 
 ## Stages
 
-1. **Test base.** Data, corruption, filesystem, fio, target, durability, crash, lower device error
-   and lifecycle tests are in place, known bugs are strict `xfail` or `known_hang`, `make check` is
-   clean. What is left: mark the commit before the cache.
-2. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, for the commit before
-   the cache, `7337848`, and for the cache, with the memory a load takes through the driver against the lower
-   device: on the debug kernel KASAN and kmemleak hold freed bios back, 100 to 535 MiB under `fio` with 1 MiB
-   requests, as device mapper makes a clone per 4 KiB.
-3. **Correction.** Settle the open questions of `ARCHITECTURE.md`, design the code and the format,
+Every functional requirement comes before the numbers (D28).
+
+1. **Correction.** Settle the open questions of `ARCHITECTURE.md`, design the code and the format,
    implement recovery.
-4. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline.
+2. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
+   through the driver against the lower device: on the debug kernel KASAN and kmemleak hold freed bios back, 100
+   to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a clone per 4 KiB.
+3. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline.

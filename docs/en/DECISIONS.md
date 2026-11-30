@@ -32,6 +32,9 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D23](#d23-the-limits-of-the-lower-device-and-write-zeroes) | 2026-11-16 | The limits of the lower device, and write zeroes | In force; supersedes the write zeroes of D20 |
 | [D24](#d24-the-probe-starts-from-the-largest-size-of-a-group) | 2026-11-30 | The probe of group 1 starts from the largest size of a group | In force |
 | [D25](#d25-one-device-of-the-driver-per-format) | 2026-11-30 | One device of the driver per format, by the UUID of its superblock | In force |
+| [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
+| [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
+| [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -530,3 +533,92 @@ a failure after that and in the destructor.
   first resume, where the bitmap is read and repaired.
 - The message of the refusal names the other device by its number, not by the name `dmsetup` gives: that name is
   looked up under a lock of device mapper, which is never taken under the mutex of the list.
+
+## D26. A discard zeroes the metadata of its written chunks
+
+**Why a choice was needed.** A discard or a write zeroes cleared the bits of its whole chunks and wrote nothing
+below, so the old data and both copies of its CRCs stayed. Once both copies of a block of the bitmap are invalid,
+its range is read only and its chunks are read as written, so that the CRC decides (D18): the old data of a zeroed
+chunk passed, and came back with no error where zeros were promised. Found by the review of `src/` on 2026-11-17.
+
+**Options.** Make the entries of a cleared chunk in both copies match no data, at the cost of writes of metadata
+per discard: for discard and write zeroes, or for write zeroes only, as Linux does not promise zeros after a
+discard; keep the cleared ranges apart from the bitmap; or leave it as a limit, as it needs both copies of a
+block lost.
+
+**Chosen**, on 2026-11-30, the choice of the user: zero the entries for discard and write zeroes. Details:
+
+- only the chunks whose bit was set: a discard over chunks never written, as a `fstrim` of free space, reads and
+  writes no metadata;
+- zeros, as a format leaves them: the CRC of a sector starts from the salt, so no data matches them but by a chance
+  of 2⁻⁶⁴;
+- both copies are written by the sync that makes the clear durable, once the first copy of the block of the bitmap
+  is on the device after a flush, not at the discard; until then the area of the region stays pinned, and the reads
+  in flight of the chunks are waited for at the discard;
+- a leading sector that may not be written, or fails to write, counts in `write_errors`, a trailing one in
+  `trail_errors`, as for a write back.
+
+**Why.**
+
+- Zeros where they were promised are the point of a write zeroes, and D20 promises them after a discard too; an
+  error is right in a range read only, the old data is not.
+- Zeroing at the discard would break a crash before the sync: the bit is still set on the device, and the chunk must
+  read its old data, which may match only one copy, the leading one after a crash in its write back. Once the clear
+  is durable the chunk reads as zeros whatever its entries hold, so both copies may change, in any order.
+- The cost is paid only for data written and then discarded: about 0.4 to 0.8 % of it in writes of metadata, and a
+  read of the area of a region not in RAM. The regions are handled one at a time by the worker, an item of
+  [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
+
+## D27. A reload takes the bitmap the old table failed to write
+
+**Why a choice was needed.** On a reload device mapper suspends the old table, swaps in the new one, runs its
+first resume, which reads the bitmap from the device, and only then destroys the old table. The suspend of the old
+table writes its bitmap; when that sync fails, a flush or a block of the bitmap, the bits of the chunks first
+written since the last good sync, and those discards cleared, are only in its RAM. The new table read the device,
+so those chunks read as zeros under it though their data was there, and discarded ones read their old data. Found
+by the review of `src/` on 2026-11-17.
+
+**Options.** Hand the bitmap in RAM from the old table to the new one; refuse the resume, which saves nothing, as
+the old table is destroyed all the same. For when to hand it: only when the old table left blocks unwritten, or at
+every reload. For a removal after such a suspend, with no table to take it: say so in the log, or keep the bitmap
+in the module by UUID for the next table. For `dcorr_postsuspend`, which dropped the metadata as the device "may
+change" but kept the bitmap: explain it, or read the bitmap again at each resume.
+
+**Chosen**, on 2026-11-30, the choices of the user:
+
+- the first resume of the new table takes the bitmap of the old one, its blocks to write, those whose trailing
+  copy goes first and those read only, when the old one read its bitmap, left blocks unwritten and sits on the same
+  lower device, and the new one may write; otherwise it reads the device, as before;
+- the cache of the new table then counts a clear as not synced, so that the first write back of a chunk with its
+  bit clear takes a barrier, as after a discard (D20);
+- a removal after such a suspend says in the log how many blocks of the bitmap are lost;
+- `dcorr_postsuspend` keeps what it does, with the reason told: the bitmap stays, as after a failed sync it holds
+  bits the device does not; the metadata is read again, and copies that differ are settled.
+
+**Why.**
+
+- Reading the device after a good suspend keeps a reload seeing the device as it is; the bitmap is handed over only
+  when it holds what the device does not.
+- The old table is suspended and never takes I/O again, and it takes itself out of the list of the module first
+  thing in its destructor, so the lock of the list keeps it while its pages are swapped.
+- Keeping a bitmap in the module beyond its table would apply it to whatever the device holds when the next table
+  comes, which may have changed in between; the loss is told instead, an item of [TODO.md](TODO.md).
+- The trailing copies of the metadata and the marks of D26 are not handed over: copies that differ are settled before
+  a write back, as after a crash, and the entries of a discarded chunk stay, an item of [TODO.md](TODO.md).
+
+## D28. Correction before the baseline
+
+**Why a choice was needed.** The stages put the baseline before correction: benchmarks on a non-debug kernel for
+the commit before the cache, `7337848`, and for the cache, then correction, then the optimization guided by those
+numbers. Correction changes what a read and a write back do, and the format, so numbers taken before it would
+describe a driver that no longer exists.
+
+**Options.** Keep the order; or close every functional requirement first, correction included, and measure after.
+For the commit before the cache: mark it and measure it, or leave it.
+
+**Chosen**, on 2026-12-01, the choice of the user: correction comes next, then the baseline, then the
+optimization. The test base stage is closed as it is: the commit before the cache is not marked or measured, as it
+differs from the driver of now in too much for a comparison to say anything.
+
+**Why.** The optimization needs numbers of the driver it optimizes, which is the driver with correction; the
+numbers of the first version, which had no cache, stay in its documentation.

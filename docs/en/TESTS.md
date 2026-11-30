@@ -1,6 +1,6 @@
 # Driver tests
 
-402 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+407 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 402 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 361 tests
+deploy/vm.sh test                                     # all 407 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 366 tests
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -95,7 +95,7 @@ A `-m` given to pytest replaces the default one, so `-m known_hang` runs those.
 **Known bugs.** A test for a known bug is a strict `xfail`, with the title of its `TODO.md` item as the
 reason: when the bug is fixed the test fails until the mark is removed. A bug that hangs the guest
 cannot be `xfail`, as it would end the run, so it gets `known_hang`. Of the eleven cases of eight tests made strict
-`xfail` on 2026-11-17 with their items, three cases of two tests are left; none is `known_hang`.
+`xfail` on 2026-11-17 with their items, none is left, and none is `known_hang`.
 
 ## What is tested
 
@@ -180,7 +180,7 @@ says one copy.
 | `test_a_chunk_from_another_device_is_detected` | 1 | The same data written in the same place on the device formatted again, then the metadata sectors of the old format put back: the chunk fails. Before that, the new device reads, as a control |
 | `test_every_damaged_sector_of_a_read_is_counted_and_logged` | 1 | Three sectors of the chunk damaged, the chunk read whole: `crc_mismatches` grows by 3, and the log names the device as `dmsetup` does, the logical sector of the read and of its first damaged sector |
 | `test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited` | 1 | 80 chunks with a damaged sector each, read one after another: `crc_mismatches` grows by 80, the log has at most 20 lines of them |
-| `test_a_flood_on_one_device_does_not_hide_the_errors_of_another` | 2 | Two devices: a mismatch on the second is logged with its name; after a flood of mismatches on the first in the same 5 s it is not, a strict `xfail` |
+| `test_a_flood_on_one_device_does_not_hide_the_errors_of_another` | 2 | Two devices: a mismatch on the second is logged with its name, also after a flood of mismatches on the first in the same 5 s |
 
 All but the model test passed before the seed: zeros with zero metadata and a CRC that does not depend on the
 place or the device. Each of the 7 failed on the driver of step 2, on its check of detection.
@@ -257,13 +257,13 @@ Groups of 16 MiB, one block of the bitmap each, on 48 MiB of random data, three 
 | `test_an_older_copy_is_rewritten_before_the_newer_is_lost` | 4 | One copy put back to an older valid version, then a flush, then the newer copy damaged: after a first write to another chunk of the block the chunk of the newer reads, and so it does after a flush alone, as the creation marked the block to be written in both copies |
 | `test_a_block_of_another_place_or_device_is_not_taken` | 5 | The leading copy with another group, index or role, or a CRC from another salt, all with generation 100 and no bits: not taken, the chunk reads from the trailing copy. The same copy with nothing wrong is taken, and the chunk then reads as zeros: the positive control |
 | `test_a_block_invalid_in_both_copies_makes_its_range_read_only` | 1 | Both copies damaged: a warning, `read_only_blocks` 1; a written chunk reads, one never written fails its CRC, a write there fails and is counted; group 1 is written and read; the damaged copies are never written |
-| `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data` | 2 | Strict `xfail`: a chunk discarded, or zeroed by write zeroes, and flushed reads zeros; with its block then invalid in both copies it reads its old data, where an error or zeros would be right |
+| `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data` | 2 | A chunk discarded, or zeroed by write zeroes, and flushed reads zeros; with its block then invalid in both copies it fails its CRC, as its entries are zeroed, while the chunk after it, written with it, reads its data. A strict `xfail` until 2026-11-30 |
 | `test_a_discard_touching_a_read_only_block_fails_whole` | 1 | A discard across the end of group 0, whose block is invalid in both copies, into group 1: it fails, is counted in `refused_writes`, and the chunks of group 1 keep their data |
 | `test_the_superblock_of_every_other_group_is_checked` | 4 | The superblock of group 2 zeroed, of another device or of another generation: the device is created, `bad_superblocks` 1 and the reason in the log; unchanged, 0 |
 | `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write` | 1 | Over `dm-dust` failing one write of the leading copy: the flush fails, the error is counted, no copy has the bit; the next flush writes both, and the chunk reads after the target is created again |
 | `test_a_second_copy_that_fails_to_write_is_counted` | 1 | Over `dm-dust` failing one write of the trailing copy: the flush succeeds, the error is counted, the leading copy has the bit, the chunk reads after the target is created again |
 
-### `test_discard.py`: discard and write zeroes through the bitmap (17 tests)
+### `test_discard.py`: discard and write zeroes through the bitmap (19 tests)
 
 Five chunks written and flushed; the discards start in the chunk before the middle one, or at it, and the
 write zeroes go from sector 3 of the chunk before it to sector 5 of the chunk after it.
@@ -274,6 +274,8 @@ write zeroes go from sector 3 of the chunk before it to sector 5 of the chunk af
 | `test_a_discard_reads_zeros_in_whole_chunks_and_keeps_the_ends` | 1 | From sector 3 of one chunk to sector 5 of the third after it: the two whole chunks read as zeros, without a lower read, the ends keep their data, `discarded_chunks` 2. The block layer sends the unaligned head as a discard of its own |
 | `test_a_discard_inside_one_chunk_changes_nothing` | 1 | Sectors 1 to 6 of a chunk: counted, no chunk discarded, the data unchanged |
 | `test_a_discard_writes_no_data_below` | 1 | No write reaches the lower device at the discard; after a flush its slot still holds the old data, and the chunk reads zeros |
+| `test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk` | 1 | Both copies of the metadata sector of the chunk are unchanged after the discard; after a flush the entry of the chunk is zeros in both, and the entries of its neighbours are as before |
+| `test_a_discard_of_chunks_never_written_reads_no_metadata` | 1 | In region 1, after recreating the device: a discard of 16 chunks never written and a flush read no metadata area; a discard of the written chunk of the region and a flush read one, and the chunk reads zeros |
 | `test_data_in_the_cache_is_dropped_by_a_discard` | 1 | A chunk still dirty in the cache is dropped: no dirty entry left, zeros, and after a flush its slot below is still zeros |
 | `test_a_discard_survives_recreating_the_device` | 2 | After a flush, or only the sync of the suspend, the target created again reads the chunk as zeros and the next one as written |
 | `test_a_write_after_a_discard_is_written_whole_after_a_barrier` | 1 | One sector written after a discard: one barrier, no read to settle, and after the target is created again the sector with zeros around it |
@@ -301,10 +303,10 @@ block of the bitmap, then `linear` again; each test checks on the lower device t
 | `test_a_lost_copy_of_a_block_of_the_bitmap_is_covered_by_the_other` | 2 | A first write whose leading or trailing copy of the block is dropped: that copy keeps its old generation, and the chunk reads after the target is created again |
 | `test_old_data_put_back_fails_once_the_new_was_read` | 2 | A rewrite flushed, the target created again, the new data read and flushed, then the old data put back in its slot: it fails with both copies written, and with the trailing copy lost, as the read settled the chunk |
 
-### `test_lower_errors.py`: the lower device fails (29 tests)
+### `test_lower_errors.py`: the lower device fails (32 tests)
 
 `dm-dust` with 512-byte blocks fails reads of chosen sectors of the lower device, and writes to them a
-chosen number of times; a write to such a sector clears it. One test loads `dm-flakey` in its place.
+chosen number of times; a write to such a sector clears it. Some tests load `dm-flakey` in its place.
 16 chunks are written first, whose entries fill two metadata sectors, and the second chunk gets the failures.
 The tests of the counters look at how much a counter grows, as earlier I/O of the test may count too.
 The device has two groups of three regions, so that the trailing copy of region 0 is in region 1: `dm-dust` takes an empty
@@ -330,6 +332,8 @@ goes on.
 | `test_a_failed_flush_is_counted` | 1 | `dm-flakey` with `error_writes` and nothing to write back: the flush from above fails, `flush_errors` grows by 1 and `write_errors` not; with `dm-linear` back the flush succeeds |
 | `test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier` | 2 | A chunk written back by age twice: one barrier with no flush between, and one with a failed flush between, as it made nothing durable |
 | `test_a_chunk_whose_barrier_fails_is_not_written_back` | 1 | `dm-flakey` with `error_writes` before the second write back: its barrier fails, so the entry fails with no write back sent, `write_errors` unchanged; with `dm-linear` back a flush writes it, and it reads back |
+| `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table` | 2 | `dm-flakey` with `error_writes` during a `dmsetup reload` and `resume`, so the suspend of the old table fails to write its bitmap: the new table says it took the bitmap of the old one. `[written]`: a chunk first written and written back before reads its data, and after a flush and recreating the device too. `[discarded]`: a written chunk discarded before reads zeros, its first write back under the new table takes one barrier, and the data reads back after recreating |
+| `test_a_removal_after_a_failed_suspend_says_the_bits_are_lost` | 1 | The same with `dmsetup remove`: the destructor says one block of the bitmap is lost, and the chunk reads zeros under the next table |
 | `test_the_first_error_raises_one_device_mapper_event` | 1 | A failed read: `dmsetup wait` sees one event; three more failed reads raise none |
 | `test_write_zeroes_is_not_offered_over_a_lower_device_without_it` | 1 | `dm-dust` has no write zeroes, nor then has the driver; `BLKZEROOUT` zeroes with ordinary writes, so after a flush the chunks read from the lower device |
 
@@ -472,10 +476,15 @@ ones, the order of the bitmap write after the flush of the data, and which copy 
 crash test would need a cut between two writes that the log replays in the order they completed, and dm-log-writes
 logs nothing of a write until it completes, so a reorder inside one flush never shows in a replay.
 
-One thing of discard is not tested. The cache rounds the start of a discard up to a chunk, but
+Three things of discard are not tested. The cache rounds the start of a discard up to a chunk, but
 `__blkdev_issue_discard` always ends the first bio of a range at the boundary of the granularity, so an unaligned
 head reaches the target as a bio with no whole chunk, completed in `dcorr_map`, and the rounding is never needed
-from userspace: discarding the head chunk too passed every test.
+from userspace: discarding the head chunk too passed every test. The worker waits for the reads in flight of the
+chunks whose entries it marks to be zeroed, as such a read may still copy them: a read and a discard of one chunk
+at once would need to stop the read between its place in the tree of reads and the copy of its entries, which
+nothing here can do. And the zeroing when it fails: a leading sector that does not write, one that failed to read
+and may not be written, a sync of crowded areas that fails during a discard; each counts as the paths of a write
+back do, by reading.
 
 Two things of write zeroes are not tested. A FUA write zeroes, as nothing in userspace sends one: `BLKZEROOUT`
 has no FUA; it goes the way of a FUA write, through the flushes of the worker. And a crash in the middle of one,
@@ -556,6 +565,9 @@ Lower device errors, with `test_lower_errors.py`:
 | Change | Failed | Where |
 | ------ | ------ | ----- |
 | `complete_work` hands the bio back with `BLK_STS_OK` instead of the status of the part (`struct trn_p_rq`, both last present in `a0cef12`) | 10 | All of them |
+| A reload never takes the bitmap of the old table, as in the code before 2026-11-30 (`3434e9f`) | 2 | Both cases of `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table`, on the data with the check of the message left out: the written chunk reads zeros, the discarded one its old data |
+| The bitmap is taken without its blocks to write | 1 | `[written]` of the same test: the chunk reads zeros after recreating the device |
+| A clear is not counted as not synced once the bitmap is taken | 1 | `[discarded]` of the same test: its first write back takes no barrier |
 
 Lifecycle, with `test_lifecycle.py`:
 
@@ -667,7 +679,7 @@ The bitmap of written chunks, with `test_bitmap.py` and
 Repeat this after large changes to the tests. `deploy/vm.sh sync` restores the copy in the VM.
 
 Discard, with the tests whose names hold `discard`; the 14 failed on the driver of step 3, as it refused
-discards. 4 of 5 caught:
+discards. 7 of 8 caught:
 
 | Change | Result | Where |
 | ------ | ------ | ----- |
@@ -676,6 +688,9 @@ discards. 4 of 5 caught:
 | The sync never records the clears it made durable | Failed, 2 | `test_a_second_write_after_a_flushed_discard_needs_no_barrier`, the crash test |
 | A discard into a read only range is not refused | Failed | `test_a_discard_touching_a_read_only_block_fails_whole` |
 | The partial chunk at the head of a discard is discarded too | Passed | Not reachable from userspace, see "What is not tested yet" |
+| A discard marks no chunk for its entries to be zeroed, as in the code before 2026-11-30 (`3e00a89`) | Failed, 3 | Both cases of `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`, `test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk` |
+| Every chunk of a discard is marked, its bit set or not | Failed | `test_a_discard_of_chunks_never_written_reads_no_metadata`: the area of chunks never written is read |
+| The sync writes the trailing copies, and so the zeros, before the first copies of the bitmap | Failed, 2 | Both crash tests of discard: the chunk gives `EIO` after a crash where the zeros are durable and the clear is not |
 
 Lost writes, with `test_lost_writes.py`; all 3 caught:
 
@@ -721,6 +736,7 @@ Errors as a signal, stage 5, with the tests of the counters, the event and the l
 | ------ | ------ | ----- |
 | A read with damaged sectors counts one mismatch, not one per sector | Failed | `test_every_damaged_sector_of_a_read_is_counted_and_logged`; the flood test passes, one damaged sector a read |
 | The mismatch is logged without a rate limit | Failed | `test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited` |
+| One static rate limit of each place for all devices (the code before 2026-11-30, `d888318`) | Failed: the mismatch of the second device is not logged, strict `xfail` in every run before | `test_a_flood_on_one_device_does_not_hide_the_errors_of_another` |
 | No event is raised | Failed | `test_the_first_error_raises_one_device_mapper_event` |
 | An event at every error | Failed | `test_the_first_error_raises_one_device_mapper_event` |
 | The log names the device by major:minor | Failed, 2 | `test_a_failed_read_is_counted_and_logged_with_the_device`, `test_every_damaged_sector_of_a_read_is_counted_and_logged` |

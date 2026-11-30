@@ -169,6 +169,9 @@ struct cache
     /// @brief The value of clears the last sync made durable, see cache_prepare_metadata
     u64 synced_clears;
 
+    /// @brief The worker waits for the reads in flight on chunks a discard cleared, see cache_clear_region
+    bool discard_waits;
+
     /// @brief Chunks that reads found settled in the leading copy only, for the worker to settle
     sector_t settles[CACHE_SETTLES];
 

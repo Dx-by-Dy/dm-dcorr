@@ -86,6 +86,10 @@ struct written_map;
 /// data. An area with chunks so written is pinned until then; any other one
 /// nobody holds is dropped at any time without being written.
 ///
+/// A discard marks the chunks whose bit it cleared, see metadata_zero, which
+/// pins the area too: the sync that makes the clear durable zeroes their
+/// entries in both copies, so that they match no data.
+///
 /// A chunk is not written back again before that flush, as its data could then
 /// be any of three versions. A chunk whose copies differ for another reason, a
 /// crash or a failed write back, is read by metadata_settle before it is
@@ -142,6 +146,10 @@ struct metadata_area
 
     /// @brief Sectors of each written chunk whose write back succeeded, which the trailing copy takes
     u8 sectors[DCORR_REGION_CHUNKS];
+
+    /// @brief Chunks whose bit a discard cleared since the last flush of the lower device, see metadata_zero.
+    /// Their entries are zeroed in both copies by the sync that makes the clear durable.
+    DECLARE_BITMAP(zeroed, DCORR_REGION_CHUNKS);
 
     /// @brief The metadata, METADATA_AREA_BYTES of each copy
     struct page *pages[METADATA_COPIES][METADATA_AREA_PAGES];
@@ -224,6 +232,7 @@ blk_status_t metadata_copy_entries(struct metadata_cache *mc, sector_t sector,
 void metadata_written(struct metadata_cache *mc, struct metadata_area *area, sector_t sector,
                       u8 mask, bool ok);
 bool metadata_written_since_flush(struct metadata_cache *mc, struct metadata_area *area, sector_t sector);
+void metadata_zero(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks);
 void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sector_t sector, u8 mask);
 bool metadata_may_write_lead(struct metadata_cache *mc, struct metadata_area *area, sector_t sector, u8 mask);
 bool metadata_crowded(struct metadata_cache *mc);

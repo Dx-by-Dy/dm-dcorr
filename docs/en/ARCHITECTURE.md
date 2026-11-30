@@ -291,7 +291,7 @@ nothing, except chunks that still fail to write: they are named in the kernel lo
 ### Metadata in RAM
 
 The driver keeps the metadata of the regions it used in RAM: 32 areas, each with both copies of 64 KiB, 4 MiB per
-device, covering 128 MiB of data (`src/metadata.c`). The first read or write back that needs a region reads both
+device, covering 128 MiB of data (`src/metadata.c`; the trailing copy in `src/metadata_trail.c`). The first read or write back that needs a region reads both
 copies, one request each, on a workqueue of its own; whoever needs it meanwhile waits, `dcorr_map` included. Then
 reads and write backs of the region take the CRCs from RAM, and a write back changes the leading copy there in
 place before it writes the sector. The trailing copy in RAM changes only when it is written.

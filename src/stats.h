@@ -9,10 +9,10 @@
 /// docs/en/ARCHITECTURE.md, which gives their order in dmsetup status, see
 /// dcorr_status. The numbers of dirty and failed entries are not here: they are
 /// states of the cache, not counters. Zeroed with the context of the target;
-/// the parts of the driver count into it through a pointer.
+/// the files of the driver count into it through a pointer.
 struct dcorr_stats
 {
-    /// @brief Reads that waited in dcorr_map for a place among the parts in flight
+    /// @brief Reads that waited in dcorr_map for a place among the reads and jobs in flight
     atomic64_t map_waits;
 
     /// @brief Writes that waited for a free entry of the cache

@@ -121,9 +121,9 @@ The goal of the project; only detection exists today.
 
 - **No design yet:** which code, what it corrects (bits, a sector, a whole chunk), where the
   redundancy lives and how much space it takes, and how it combines with the CRC.
-- **Recovery path:** the entry point is marked in `check_crc`. It needs a retry of the read,
+- **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
-  iterator saved in `saved_iter`, so a read can be submitted again from `complete_work`.
+  iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.
 
 ## Optimization
 

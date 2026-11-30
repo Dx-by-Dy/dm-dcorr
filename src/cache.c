@@ -20,14 +20,14 @@ static bool cache_entry_less(struct rb_node *a, const struct rb_node *b)
     return rb_entry(a, struct cache_entry, node)->chunk < rb_entry(b, struct cache_entry, node)->chunk;
 }
 
-static int cache_lower_read_cmp(const void *chunk, const struct rb_node *node)
+static int cache_read_node_cmp(const void *chunk, const struct rb_node *node)
 {
-    return cache_cmp(*(const sector_t *)chunk, rb_entry(node, struct cache_lower_read, node)->chunk);
+    return cache_cmp(*(const sector_t *)chunk, rb_entry(node, struct cache_read_node, node)->chunk);
 }
 
-static bool cache_lower_read_less(struct rb_node *a, const struct rb_node *b)
+static bool cache_read_node_less(struct rb_node *a, const struct rb_node *b)
 {
-    return rb_entry(a, struct cache_lower_read, node)->chunk < rb_entry(b, struct cache_lower_read, node)->chunk;
+    return rb_entry(a, struct cache_read_node, node)->chunk < rb_entry(b, struct cache_read_node, node)->chunk;
 }
 
 /// @brief Finds the entry of a chunk in the tree; the lock must be held
@@ -43,16 +43,16 @@ static void cache_insert(struct cache *cache, struct cache_entry *entry)
 }
 
 /// @brief Puts a read of a chunk into the tree of reads in flight; the lock must be held
-static void cache_insert_read(struct cache *cache, struct cache_lower_read *lower, sector_t chunk)
+static void cache_insert_read(struct cache *cache, struct cache_read_node *lower, sector_t chunk)
 {
     lower->chunk = chunk;
-    rb_add(&lower->node, &cache->reads, cache_lower_read_less);
+    rb_add(&lower->node, &cache->reads, cache_read_node_less);
 }
 
 /// @brief Whether a read of a chunk is in flight; the lock must be held
 bool cache_reads_on(struct cache *cache, sector_t chunk)
 {
-    return rb_find(&chunk, &cache->reads, cache_lower_read_cmp);
+    return rb_find(&chunk, &cache->reads, cache_read_node_cmp);
 }
 
 /// @brief Copies the data of a write into an entry, at the place of its first sector in the chunk
@@ -303,7 +303,7 @@ void cache_write_zeroes(struct cache *cache, struct bio *bio)
 /// @param bio   Read with bi_sector relative to the start of the target
 /// @param lower Free node in the per-bio data of the bio, used if it is read from below
 /// @return true if the bio was completed, false if it has to be read from below
-bool cache_read(struct cache *cache, struct bio *bio, struct cache_lower_read *lower)
+bool cache_read(struct cache *cache, struct bio *bio, struct cache_read_node *lower)
 {
     struct written_map *written = cache->dc->written;
     sector_t chunk = bio->bi_iter.bi_sector / DCORR_CHUNK_SECTORS;
@@ -361,10 +361,10 @@ bool cache_read(struct cache *cache, struct bio *bio, struct cache_lower_read *l
 /// Wakes the worker only if the chunk is under write back, as only then it may
 /// wait for the read.
 ///
-/// Expected execution context - process, complete_work of the read.
+/// Expected execution context - process, lower_read_complete.
 /// @param cache The cache of the device
 /// @param lower The node cache_read put into the tree
-void cache_read_done(struct cache *cache, struct cache_lower_read *lower)
+void cache_read_done(struct cache *cache, struct cache_read_node *lower)
 {
     struct cache_entry *entry;
     bool wake;
@@ -393,7 +393,7 @@ void cache_read_done(struct cache *cache, struct cache_lower_read *lower)
 /// already there is not added again, and when it is full the chunk is left
 /// out, for a later read to hand it again.
 ///
-/// Expected execution context - process, complete_work of the read.
+/// Expected execution context - process, lower_read_complete.
 void cache_queue_settle(struct cache *cache, sector_t chunk)
 {
     bool queued = false;

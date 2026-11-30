@@ -1,4 +1,4 @@
-"""I/O when memory is short: failed allocations in the driver, and the limit on parts in flight.
+"""I/O when memory is short: failed allocations in the driver, and the limit on reads and jobs in flight.
 
 Failures come from the kernel's fault injection, limited to one thread and to allocations whose
 stack passes through given code, so nothing else in the system is affected.
@@ -30,13 +30,13 @@ STUCK = object()
 
 SECTORS = 64 * DATA_SECTORS
 
-# MAX_PARTS_IN_FLIGHT in src/dm-dcorr.h.
-MAX_PARTS_IN_FLIGHT = 4096
+# MAX_IN_FLIGHT in src/dm-dcorr.h.
+MAX_IN_FLIGHT = 4096
 LIMIT_LOWER_MIB = 64
 LIMIT_READ_MIB = 32
 LIMIT_SECONDS = 3
 READ_DELAY_MS = 100
-# A part gives its place back just before its bio completes, so the device may count a few more for a moment.
+# A read gives its place back just before its bio completes, so the device may count a few more for a moment.
 COMPLETING = 64
 
 
@@ -210,7 +210,7 @@ def test_write_goes_on_with_only_the_bio_reserve(stack, injection):
 
 
 def test_ordinary_load_does_not_wait(stack):
-    """16 requests of 128 KiB at a time are 512 parts, far below the limit, so none waits for it."""
+    """16 requests of 128 KiB at a time are 512 reads and jobs of 4 KiB, far below the limit, so none waits for it."""
     fio(stack.upper_path, rw="randrw", bs="128k", size="8m", iodepth=16, time_based=1, runtime=5)
     assert stack.map_waits() == 0
 
@@ -240,10 +240,10 @@ def slow_reads():
         dmsetup_remove(name)
 
 
-def parts_in_flight():
-    """Parts of the driver in flight, from the statistics of its device in sysfs.
+def in_flight():
+    """Reads of the driver in flight, from the statistics of its device in sysfs.
 
-    Device mapper counts a part from the end of dcorr_map, once it has its place, to its completion. The
+    Device mapper counts a read from the end of dcorr_map, once it has its place, to its completion. The
     statistics of dm-delay cannot be used: it counts a bio only once it is sent on after the delay.
     """
     name = os.path.basename(os.path.realpath(f"/dev/mapper/{UPPER_NAME}"))
@@ -252,11 +252,12 @@ def parts_in_flight():
 
 
 @pytest.mark.slow
-def test_parts_in_flight_stay_under_the_limit(slow_reads):
-    """fio asks for 32 reads of 1 MiB at a time, 8192 parts, from a lower device that answers late.
+def test_reads_and_jobs_in_flight_stay_under_the_limit(slow_reads):
+    """fio asks for 32 reads of 1 MiB at a time, 8192 reads of 4 KiB, from a lower device that answers late.
 
-    The parts in flight come up to the limit and never pass it, and dcorr_map waits for places. How much memory the driver takes under load is measured with the baseline, on a kernel
-    without KASAN and kmemleak, which hold freed bios back.
+    The reads in flight come up to the limit and never pass it, and dcorr_map waits for places. How much
+    memory the driver takes under load is measured with the baseline, on a kernel without KASAN and
+    kmemleak, which hold freed bios back.
     """
     with ThreadPoolExecutor(max_workers=1) as executor:
         load = executor.submit(
@@ -264,9 +265,9 @@ def test_parts_in_flight_stay_under_the_limit(slow_reads):
         )
         most = 0
         while not load.done():
-            most = max(most, parts_in_flight())
+            most = max(most, in_flight())
             time.sleep(0.02)
         load.result()
-    assert most > MAX_PARTS_IN_FLIGHT // 2, f"at most {most} in flight, the load did not reach the limit"
-    assert most <= MAX_PARTS_IN_FLIGHT + COMPLETING, f"{most} in flight"
+    assert most > MAX_IN_FLIGHT // 2, f"at most {most} in flight, the load did not reach the limit"
+    assert most <= MAX_IN_FLIGHT + COMPLETING, f"{most} in flight"
     assert device_status()["map_waits"] > 0

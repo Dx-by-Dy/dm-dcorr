@@ -59,7 +59,7 @@ among them.
 **Options.** Point fixes to that pairing; or letting device mapper split each bio at chunk boundaries
 (`max_io_len`) and keeping the state of a piece in its per-bio data.
 
-**Chosen.** Device mapper splits; a part lives in the per-bio data of its bio.
+**Chosen.** Device mapper splits; a piece lives in the per-bio data of its bio.
 
 **Why.** It removes the pairing bugs at once. It is an interim step: a large request becomes many 4 KiB pieces,
 which costs throughput, and the cache (D4) and streets (D12) were planned to take the aggregation over, so no
@@ -72,11 +72,11 @@ completions that give those back; and a bio-based device has no request queue to
 
 **Chosen.** Nothing on the I/O path allocates in a way that can fail: per-bio data, embedded structures, pools
 allocated with the target. All waiting happens in `dcorr_map` or in the worker of the cache; the workers of
-`transform_wq` never wait. `dcorr_map` never waits for a lower bio of its own. At most 4096 parts in flight per
+`io_wq` never wait. `dcorr_map` never waits for a lower bio of its own. At most 4096 lower reads and jobs in flight per
 device, waited for in `dcorr_map`, counted in `dmsetup status`.
 
 **Why.** The rules make a hang under memory pressure impossible by construction, and `test_memory.py` checks it
-with fault injection. 4096 parts are 16 MiB of data, more than any disk queue, so ordinary load never waits.
+with fault injection. 4096 of them are 16 MiB of data, more than any disk queue, so ordinary load never waits.
 
 ## D4. A write back cache of our own in RAM
 
@@ -153,8 +153,8 @@ decide what to optimize.
 
 ## D8. Reads in flight instead of chunk locks
 
-**Why a choice was needed.** A part locked its chunk, and parts waited on a list of the lock. A street (D12) spans
-many chunks, and a part may not hold many chunk locks; with the cache there were two state machines, the locks and
+**Why a choice was needed.** A piece of I/O locked its chunk, and pieces waited on a list of the lock. A street (D12) spans
+many chunks, and a piece may not hold many chunk locks; with the cache there were two state machines, the locks and
 the entries.
 
 **Options.** Keep chunk locks and take them for every chunk of a street; or register the reads of the lower device
@@ -186,7 +186,7 @@ the slots, entries of 64 bytes packed 8 to a sector, and room for a copy of the 
 - **Alignment**: chunks at `9k` were not aligned to 4 KiB, so a drive with 4 KiB physical sectors did a
   read-modify-write for every chunk, and a lower device with 4 KiB logical blocks could not work at all.
 - **Density**: a sector per chunk used 64 of its 512 bytes, 12.5% of the device; packed, 1.6%, 3.1% with the
-  copy, small enough to keep its hot part in RAM.
+  copy, small enough to keep what is hot of it in RAM.
 - **Locality**: a region of 4 MiB keeps the metadata near its data on an HDD; one area for the device would put
   a seek between them.
 - **The copy** guards a failed metadata sector, which now covers 8 chunks.
@@ -432,11 +432,11 @@ I/O can repeat rate limited.
   not needed now; a new counter goes at the end, so readers by position keep working.
 - One event is enough to wake `dmsetup wait` or `dmeventd`, which then read the counters; an event per error
   would keep them busy while a failing drive floods the driver with errors. A new table starts over.
-- `check_crc` checks every sector of a read, so `crc_mismatches` counts damaged sectors: the size of the damage,
+- The check of a lower read takes every sector, so `crc_mismatches` counts damaged sectors: the size of the damage,
   not how often it was read.
 - `dm_copy_name_and_uuid` takes only a mutex of device mapper that guards the name, never held while waiting for
   I/O, so it is safe from the workers; the completion of a bio cannot take it, so a failed read is logged by
-  `complete_work` and a failed write back by the cache. `dm_table_event` takes a mutex too, so the event is
+  `lower_read_complete` and a failed write back by the cache. `dm_table_event` takes a mutex too, so the event is
   raised from a work item.
 
 ## D23. The limits of the lower device, and write zeroes
@@ -449,7 +449,7 @@ although the metadata is written in sectors of 512 bytes.
 that names no device. For a lower device with 4 KiB logical blocks: refuse it, or write the metadata in blocks of
 4 KiB, a question of the format (see the open questions of [ARCHITECTURE.md](ARCHITECTURE.md#open-questions)).
 
-**Chosen**, on 2026-11-16, the choices of the user: `iterate_devices` over the part of the lower device the layout
+**Chosen**, on 2026-11-16, the choices of the user: `iterate_devices` over the range of the lower device the layout
 uses; a lower device whose logical block is not 512 bytes refused by the constructor; the physical block and the
 minimal I/O a chunk; write zeroes only where the lower device has it, the whole chunks cleared as by a discard and
 the partial ends written as zeros through the cache, `REQ_NOUNMAP` ignored; the target version stays 1.0.0.

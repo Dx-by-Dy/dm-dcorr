@@ -1,7 +1,7 @@
 #ifndef METADATA_INTERNAL_H
 #define METADATA_INTERNAL_H
 
-// What the two parts of the metadata cache share: metadata.c and metadata_trail.c
+// What the two files of the metadata cache share: metadata.c and metadata_trail.c
 
 #include <linux/blk_types.h>
 #include <linux/mm.h>

@@ -17,19 +17,19 @@ flowchart TB
         worker["Воркер: обратная запись, flush, discard"]
         meta["Метаданные в RAM: 32 области, обе копии"]
         bitmap["Битовая карта записанных чанков, целиком в RAM"]
-        parts["transform_wq: чтения и задания, работа с CRC"]
+        reads["io_wq: нижние чтения и задания, работа с CRC"]
     end
     lower["Нижнее устройство, отформатированное dcorrsetup"]
     fs -- "bio, разрезанные device mapper по чанкам в 4 KiB" --> map
     map -- "записи, завершаются сразу" --> cache
-    map -- "чтения чанков не из кэша" --> parts
+    map -- "чтения чанков не из кэша" --> reads
     map -- "flush, FUA, discard" --> worker
     worker --> cache
-    worker -- "задания" --> parts
-    parts --> meta
+    worker -- "задания" --> reads
+    reads --> meta
     worker --> bitmap
     map -. "чанк никогда не записан: нули" .-> bitmap
-    parts -- "данные и ведущие метаданные" --> lower
+    reads -- "данные и ведущие метаданные" --> lower
     worker -- "flush, замыкающие метаданные, битовая карта" --> lower
 ```
 
@@ -107,7 +107,7 @@ sequenceDiagram
     participant W as Воркер
     participant Meta as Область метаданных в RAM
     participant Low as Нижнее устройство
-    Up->>Map: запись чанка или его части
+    Up->>Map: запись чанка или некоторых его секторов
     Map->>Cache: копия в элемент чанка
     Map-->>Up: сразу завершить
     Note over W: позже - по возрасту, под давлением или для flush, записи FUA, suspend
@@ -134,7 +134,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    read(["Чтение чанка или его части"]) --> cached{"Секторы грязные в кэше?"}
+    read(["Чтение чанка или некоторых его секторов"]) --> cached{"Секторы грязные в кэше?"}
     cached -- да --> copy["Скопировать их из элемента"]
     cached -- нет --> bit{"Бит чанка установлен?"}
     bit -- нет --> zeros["Нули, без чтения нижнего устройства"]

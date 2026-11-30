@@ -16,19 +16,19 @@ flowchart TB
         worker["Worker: write back, flushes, discards"]
         meta["Metadata in RAM: 32 areas, both copies"]
         bitmap["Bitmap of written chunks, whole in RAM"]
-        parts["transform_wq: reads and jobs, CRC work"]
+        reads["io_wq: lower reads and jobs, CRC work"]
     end
     lower["Lower device, formatted by dcorrsetup"]
     fs -- "bios cut at 4 KiB chunks by device mapper" --> map
     map -- "writes, completed at once" --> cache
-    map -- "reads of chunks not in the cache" --> parts
+    map -- "reads of chunks not in the cache" --> reads
     map -- "flushes, FUA, discards" --> worker
     worker --> cache
-    worker -- "jobs" --> parts
-    parts --> meta
+    worker -- "jobs" --> reads
+    reads --> meta
     worker --> bitmap
     map -. "chunk never written: zeros" .-> bitmap
-    parts -- "data and leading metadata" --> lower
+    reads -- "data and leading metadata" --> lower
     worker -- "flushes, trailing metadata, bitmap" --> lower
 ```
 
@@ -106,7 +106,7 @@ sequenceDiagram
     participant W as Worker
     participant Meta as Metadata area in RAM
     participant Low as Lower device
-    Up->>Map: write of a chunk or part of one
+    Up->>Map: write of a chunk or of some of its sectors
     Map->>Cache: copy into the entry of the chunk
     Map-->>Up: complete at once
     Note over W: later - by age, under pressure, or for a flush, a FUA write, a suspend
@@ -133,7 +133,7 @@ Covered by [`test_cache.py`](../../tests/test_cache.py): `test_a_write_reaches_t
 
 ```mermaid
 flowchart TD
-    read(["Read of a chunk, or part of one"]) --> cached{"Sectors dirty in the cache?"}
+    read(["Read of a chunk, or of some of its sectors"]) --> cached{"Sectors dirty in the cache?"}
     cached -- yes --> copy["Copy them from the entry"]
     cached -- no --> bit{"Bit of the chunk set?"}
     bit -- no --> zeros["Zeros, no read of the lower device"]

@@ -139,7 +139,7 @@ def test_fsync_on_the_device_flushes(stack):
 def ext4(request, make_stack):
     """ext4 on the device or, for the control, on the lower device alone, with nothing left to write.
 
-    With 1 KiB blocks the commit block covers part of a chunk, so its metadata is read, then written.
+    With 1 KiB blocks the commit block covers a piece of a chunk, so its metadata is read, then written.
     """
     where, block_size = request.param
     if where == "device":

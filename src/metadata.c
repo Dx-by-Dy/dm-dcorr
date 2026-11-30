@@ -134,7 +134,7 @@ static void metadata_fill_sector(struct metadata_area *area, enum metadata_copy 
 /// again by the next who gets it while nobody holds it, so that a sector that
 /// reads again is seen.
 ///
-/// Runs on the workqueue of the cache, never in transform_wq, as it waits for
+/// Runs on the workqueue of the cache, never in io_wq, as it waits for
 /// its reads.
 static void metadata_load(struct work_struct *work)
 {

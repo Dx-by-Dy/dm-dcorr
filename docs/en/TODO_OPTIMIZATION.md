@@ -11,7 +11,7 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   hand, and needs `pandas` and `matplotlib`. Numbers need a non-debug kernel. Done in the baseline stage, before
   anything here is changed.
 - **Defaults are constants.** 64 MiB of cache per device, write back from 50% used down to 45%, an age of 1 s, 32
-  metadata areas (4 MiB), 4096 parts in flight, 256 write back jobs (D7, D11). Fix: tune them on the baseline, and
+  metadata areas (4 MiB), 4096 lower reads and jobs in flight, 256 write back jobs (D7, D11). Fix: tune them on the baseline, and
   make the ones that depend on the device parameters of the table.
 - **Proportions of the metadata.** 32 KiB of data per sector of metadata. A larger unit means less overhead and
   fewer metadata requests, but more read amplification for small reads. See the open questions of
@@ -26,11 +26,10 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   only the chunks of the bio, with FUA.
 - **One spinlock for the whole cache.** It is held only for a lookup and a copy of at most 4 KiB, but every
   request takes it, and a read from the lower device twice, to register in the tree of reads in flight and leave
-  it. Not measured. Fix: locks per part of the tree, as `dm-bufio` hashes its buffers over several trees.
+  it. Not measured. Fix: locks per range of the tree, as `dm-bufio` hashes its buffers over several trees.
 - **A write back waits for reads of its chunk one entry at a time.** By decision, for simplicity: the worker waits
   for the reads in flight on one entry before it sends the next, so a slow read of one chunk delays the write back
   of the others. Fix: mark all the picked entries first and send each once its reads are done.
-- **Move `first_sector` and `nr_sectors` into `struct trn_p_rq`.**
 - **Use preallocation where possible.**
 
 ## Write back and flushes
@@ -65,7 +64,7 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 
 - **A read of a region whose metadata is not in RAM blocks `dcorr_map`.** By decision, for simplicity: the read of
   the metadata area is waited for in `dcorr_map`, so a submitter with many requests in flight stalls for one lower
-  read each time a request comes to a new region. Fix: a list of the parts waiting for an area, started by the
+  read each time a request comes to a new region. Fix: a list of the reads waiting for an area, started by the
   end of its read.
 - **When half the metadata areas are busy, the worker flushes by itself.** A write back pins its area until the
   trailing copy is written, so random writes over many regions without flushes from above cost a flush of the

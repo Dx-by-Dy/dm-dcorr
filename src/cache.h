@@ -13,7 +13,7 @@ struct cache;
 /// Lives in the per-bio data of the read, so registering it allocates nothing.
 /// A write back of the chunk waits until no read of it is in flight, so that
 /// a read never sees the data of one version and the CRC of another.
-struct cache_lower_read
+struct cache_read_node
 {
     /// @brief Node in the tree of reads, ordered by chunk; chunks may repeat
     struct rb_node node;
@@ -26,8 +26,8 @@ struct cache *cache_create(struct dcorr_ctx *dc);
 void cache_destroy(struct cache *cache);
 void cache_write(struct cache *cache, struct bio *bio);
 void cache_write_zeroes(struct cache *cache, struct bio *bio);
-bool cache_read(struct cache *cache, struct bio *bio, struct cache_lower_read *lower);
-void cache_read_done(struct cache *cache, struct cache_lower_read *lower);
+bool cache_read(struct cache *cache, struct bio *bio, struct cache_read_node *lower);
+void cache_read_done(struct cache *cache, struct cache_read_node *lower);
 void cache_queue_settle(struct cache *cache, sector_t chunk);
 void cache_flush(struct cache *cache, struct bio *bio);
 void cache_discard(struct cache *cache, struct bio *bio);

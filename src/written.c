@@ -204,7 +204,7 @@ static void written_choose(struct written_map *map, u64 group, const unsigned lo
     }
 }
 
-/// @brief Reads the used part of the header of a group: its superblock, its leading bitmap, the trailing one
+/// @brief Reads the used range of the header of a group: its superblock, its leading bitmap, the trailing one
 /// of the group before
 /// @details
 /// The leading blocks go straight into RAM, the rest into the pages given. One

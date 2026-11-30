@@ -26,7 +26,7 @@ The terms of the project, in the order they build on each other. The source file
 | Term | What it is | What it is for |
 | --- | --- | --- |
 | Lower device | The block device under the driver, formatted by `dcorrsetup` | Holds the data, its metadata and the headers |
-| Logical sector | A sector of 512 bytes of the device on top, as the layer above sees it | Addresses the data; part of the seed of its CRC |
+| Logical sector | A sector of 512 bytes of the device on top, as the layer above sees it | Addresses the data; goes into the seed of its CRC |
 | Chunk | 8 logical sectors, 4 KiB | The unit of the cache, of the metadata and of the bitmap |
 | Slot | The place of one chunk on the lower device | A chunk of data or of parity lives in a slot |
 | Region | 1024 slots with two copies of metadata in front of them, 4.125 MiB on the lower device | Keeps the metadata near its data; the unit of the metadata in RAM |
@@ -62,8 +62,8 @@ The terms of the project, in the order they build on each other. The source file
 | Write back | Writing an entry to the lower device: the leading metadata sector with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new |
 | Street | A contiguous range of dirty sectors of the cache, written below as one FUA write of its leading metadata sectors, then one data bio; inside one chunk for now | Aggregation: neighbouring dirty sectors cost one pair of lower writes |
 | Job | `struct cache_job`: the lower writes of a street of one entry, the leading metadata sector with FUA, then the data | The unit the worker sends; the jobs of one metadata sector go one at a time |
-| Part | `struct trn_p_rq`: a read of the lower device, with its check of the CRCs | Lives in the per-bio data of the read, so nothing on the I/O path allocates |
-| Parts in flight | At most 4096 parts and jobs per device | Bounds the load, as a bio-based device has no request queue |
+| Lower read | `struct lower_read`: a read of the lower device for a read from above that the cache does not serve, with the check of its CRCs | Lives in the per-bio data of the read, so nothing on the I/O path allocates |
+| In flight | At most 4096 lower reads and jobs per device | Bounds the load, as a bio-based device has no request queue |
 | First write back | The write back of a chunk whose bit is clear | Writes the whole chunk, zeros around what was written, and does not settle |
 | Settle | A read of a chunk whose two copies differ: before its write back, in the sectors to be written, or after a read that matched only the leading copy | Puts the CRC that matches the data into the trailing copy, so that a second crash leaves a readable chunk |
 | Barrier | A sync before the write back of a chunk written back since the last flush, or of a chunk whose bit is clear while a clear of a discard is not yet synced | A completed write is not durable: two write backs between flushes would leave three versions for two copies |
@@ -195,7 +195,7 @@ as metadata is written as one 512-byte sector.
 
 The slots of a group, numbered across its regions, are cut into 32 columns of equal length, 32 slots per region of
 the group. The first 30 hold the data, in order; the last 2 are kept for P+Q parity, a stripe being the same
-offset in every column, and are not part of the capacity. A parity slot is an ordinary slot with its own metadata;
+offset in every column, and are outside the capacity. A parity slot is an ordinary slot with its own metadata;
 it has no logical sector, so its CRC is defined in the correction stage. The capacity is 7680 sectors per region,
 930 MiB per group of 1 GiB: the header takes 0.1%, the metadata 3%, the parity 6.25%.
 
@@ -238,10 +238,10 @@ bitmap by then.
 - Nothing on the I/O path allocates in a way that can fail: per-bio data, embedded structures, pools allocated
   when the target is created.
 - All waiting happens in `dcorr_map`, which slows down the submitter as a full disk queue would, or in the worker of
-  the cache, which runs on a workqueue of its own. The workers of `transform_wq` never wait for memory, a limit or
+  the cache, which runs on a workqueue of its own. The workers of `io_wq` never wait for memory, a limit or
   a lock, as they run the completions that give those back.
 - `dcorr_map` never waits for a lower bio of its own: it stays on `current->bio_list` until `map` returns.
-- A part never holds one element of a pool while waiting for another from the same pool.
+- A lower read or a job never holds one element of a pool while waiting for another from the same pool.
 - The number of requests in flight is bounded.
 
 Device mapper splits each read and write at chunk boundaries (`max_io_len` of 8 sectors), so each piece is within
@@ -378,17 +378,17 @@ sync must not write the bitmap before that hold ends.
 
 Nothing on the I/O path allocates memory. The cache, with its pages and 256 write back jobs, the metadata in RAM,
 with its 32 areas and a scratch area where the trailing sectors are built, and the bitmap, 32 MiB per TiB, are
-allocated when the target is created. A part lives in the per-bio data of its bio, with its metadata structure
-embedded in it; a job holds its two bios. `dcorr_map` and the worker wait for an area to be read, or let go when
-all are in use; the workers of `transform_wq` never wait.
+allocated when the target is created. A lower read lives in the per-bio data of its bio, with the entries of its
+chunk copied into it; a job holds its two bios. `dcorr_map` and the worker wait for an area to be read, or let go when
+all are in use; the workers of `io_wq` never wait.
 
-At most 4096 parts and jobs are in flight per device. A bio-based device has no request queue with tags,
+At most 4096 lower reads and jobs are in flight per device. A bio-based device has no request queue with tags,
 so `dcorr_map` and the worker wait for a place instead, which slows down the submitter as a full disk queue would.
-Ordinary load never reaches the limit: 4096 parts are 16 MiB of data.
+Ordinary load never reaches the limit: 4096 of them are 16 MiB of data.
 
 ## Errors
 
-A failed lower bio or a CRC mismatch fails the part with `BLK_STS_IOERR`. A failed write back fails the flushes
+A failed lower bio or a CRC mismatch fails the read with `BLK_STS_IOERR`. A failed write back fails the flushes
 until the chunk is written. An error is a strong sign that the drive is failing (D22), so each is a signal:
 
 - **Counters** in `dmsetup status`, see [Interface](#interface): failed reads of data, sectors that match neither
@@ -399,7 +399,7 @@ until the chunk is written. An error is a strong sign that the drive is failing 
 - **A line in the kernel log**, naming the device as `dmsetup` does and the logical sector, never the physical
   one; every message that I/O can repeat is rate limited, 10 in 5 s for each place in the code. The messages of
   a device are printed from process context, as the name is looked up under a mutex of device mapper: a failed
-  read is logged by `complete_work`, not by the completion of its bio.
+  read is logged by `lower_read_complete`, not by the completion of its bio.
 
 ## Interface
 
@@ -419,7 +419,7 @@ the cache; `dcorr_status` prints them:
 
 | # | Name in the tests | What it counts |
 | --- | --- | --- |
-| 1 | `map_waits` | Reads that waited in `dcorr_map` for a place among the parts in flight |
+| 1 | `map_waits` | Reads that waited in `dcorr_map` for a place among the reads and jobs in flight |
 | 2 | `free_waits` | Writes that waited for a free entry of the cache |
 | 3 | `busy_waits` | Writes that waited for an entry under write back |
 | 4 | `read_waits` | Reads of the lower device that waited for the write back of their chunk |
@@ -450,7 +450,7 @@ The first error that any of `trail_errors`, `settle_mismatches`, `read_only_bloc
 `bad_superblocks`, `bitmap_write_errors` and counters 22 to 26 counts raises a device mapper event, see
 [Errors](#errors).
 
-**Queue limits:** the limits of the lower device are stacked through `iterate_devices`, over the part of it
+**Queue limits:** the limits of the lower device are stacked through `iterate_devices`, over the range of it
 the layout uses, then `io_hints` puts what the target does itself (D23): logical blocks of 512 bytes, the lower
 device refused otherwise; the physical block and the minimal I/O a chunk, 4 KiB, or larger if the lower device
 has them; no optimal I/O and no alignment offset, as the layout breaks those of the lower device; discard in

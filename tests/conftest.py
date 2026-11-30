@@ -94,7 +94,7 @@ STATUS_FIELDS = (
 def device_status(name=UPPER_NAME):
     """The counters of the driver in dmsetup status, see dcorr_status in dm-dcorr.c.
 
-    map_waits: reads that waited in dcorr_map for a place among the parts in flight;
+    map_waits: reads that waited in dcorr_map for a place among the reads and jobs in flight;
     free_waits: writes that waited for a free entry of the cache;
     busy_waits: writes that waited for an entry under write back;
     read_waits: reads of the lower device that waited for the write back of their chunk;
@@ -288,7 +288,7 @@ class Stack:
         drop_metadata()
 
     def map_waits(self):
-        """How many times the driver made a read wait for a place among the parts in flight."""
+        """How many times the driver made a read wait for a place among the reads and jobs in flight."""
         return self.status()["map_waits"]
 
     def open(self):

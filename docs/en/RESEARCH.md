@@ -306,7 +306,7 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 - **`dm-verity` is the closest model for the correction stage**: it corrects with Reed-Solomon over blocks
   interleaved across the device, and uses its hashes for the places of the erasures, as point 1 of
   [the section above](#what-follows-for-this-driver-1) plans with the CRCs. It is read only, so it never updates
-  its parity, which is the hard part for us.
+  its parity, which is the hard thing for us.
 - **Copies on one drive share its fate.** btrfs warns that an SSD may deduplicate the copies or keep them in one
   unit, as point 9 of [the section above](#what-follows-for-this-driver-1) says for our metadata; and nothing on
   one drive survives the loss of the whole drive.

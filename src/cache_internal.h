@@ -1,7 +1,7 @@
 #ifndef CACHE_INTERNAL_H
 #define CACHE_INTERNAL_H
 
-// What the parts of the cache share: cache.c, writeback.c and sync.c
+// What the files of the cache share: cache.c, writeback.c and sync.c
 
 #include <linux/bio.h>
 #include <linux/blkdev.h>
@@ -117,7 +117,7 @@ struct cache
     /// @brief Entries that are not free, by chunk
     struct rb_root tree;
 
-    /// @brief Reads of the lower device in flight, struct cache_lower_read by chunk
+    /// @brief Reads of the lower device in flight, struct cache_read_node by chunk
     struct rb_root reads;
 
     /// @brief Write back jobs in flight, at most one per metadata sector, by the number of the sector
@@ -189,7 +189,7 @@ struct cache
     /// @brief The worker: write back by age and pressure, flushes, suspend
     struct delayed_work worker;
 
-    /// @brief The context of the target, for the lower device and the parts
+    /// @brief The context of the target, for the lower device and the places in flight
     struct dcorr_ctx *dc;
 
     /// @brief The counters of the device, owned by its context

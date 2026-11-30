@@ -138,4 +138,4 @@ sparse and checkpatch. Crashes are replayed from a log of the writes, failing dr
 
 ## License
 
-GPL-2.0. Author: Alexey Smirnov. Developed as part of research into block-level data integrity for Linux storage.
+GPL-2.0. Author: Alexey Smirnov. Developed within research into block-level data integrity for Linux storage.

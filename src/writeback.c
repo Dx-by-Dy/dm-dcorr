@@ -136,7 +136,7 @@ static void cache_finish_entry(struct cache *cache, struct cache_entry *entry)
 /// @details
 /// Runs once both bios have completed, or once one has failed, or at once from
 /// cache_job_submit if the job failed before any I/O. Gives back the place of
-/// the job among the parts in flight. It records the outcome for the metadata,
+/// the job among the reads and jobs in flight. It records the outcome for the metadata,
 /// which pins the area until the next flush; the sectors of a job that
 /// succeeded go into the trailing copy then. Lets the metadata area go first,
 /// so that it can be dropped once the write backs are over and it is not
@@ -144,7 +144,7 @@ static void cache_finish_entry(struct cache *cache, struct cache_entry *entry)
 /// takes its place in the tree of jobs in flight. The last job of an entry
 /// frees it, or marks it failed. Nothing touches the job once it is free.
 ///
-/// Expected execution context - process, a worker of transform_wq.
+/// Expected execution context - process, a worker of io_wq.
 static void cache_job_end(struct work_struct *work)
 {
     struct cache_job *job = container_of(work, struct cache_job, end_work);
@@ -159,7 +159,7 @@ static void cache_job_end(struct work_struct *work)
     struct cache_job *next;
 
     bio_uninit(&job->meta_bio);
-    up(&dc->parts_in_flight);
+    up(&dc->in_flight);
 
     bio_uninit(&job->bio);
     metadata_written(dc->metadata, job->area, chunk * DCORR_CHUNK_SECTORS, sector_mask(job->first, job->sectors),
@@ -186,7 +186,7 @@ static void cache_job_end(struct work_struct *work)
     dcorr_events_wake(&cache->events);
 
     if (next)
-        queue_work(dc->transform_wq, &next->submit_work);
+        queue_work(dc->io_wq, &next->submit_work);
 
     if (status)
     {
@@ -226,7 +226,7 @@ static void cache_job_put_crcs(struct cache_job *job)
 /// data goes then. A job whose metadata sector did not read ends at once,
 /// without I/O.
 ///
-/// Expected execution context - process, a worker of transform_wq.
+/// Expected execution context - process, a worker of io_wq.
 static void cache_job_submit(struct work_struct *work)
 {
     struct cache_job *job = container_of(work, struct cache_job, submit_work);
@@ -261,12 +261,12 @@ static void cache_job_meta_end_io(struct bio *bio)
     if (bio->bi_status)
     {
         WRITE_ONCE(job->status, bio->bi_status);
-        queue_work(job->cache->dc->transform_wq, &job->end_work);
+        queue_work(job->cache->dc->io_wq, &job->end_work);
         return;
     }
 
     job->meta_written = true;
-    queue_work(job->cache->dc->transform_wq, &job->submit_work);
+    queue_work(job->cache->dc->io_wq, &job->submit_work);
 }
 
 /// @brief Completion of the data bio of a job: ends the job, see cache_job_end
@@ -277,7 +277,7 @@ static void cache_job_data_end_io(struct bio *bio)
 
     if (bio->bi_status)
         WRITE_ONCE(job->status, bio->bi_status);
-    queue_work(job->cache->dc->transform_wq, &job->end_work);
+    queue_work(job->cache->dc->io_wq, &job->end_work);
 }
 
 /// @brief Takes a free job, waiting for one if needed
@@ -344,8 +344,8 @@ static void cache_submit_job(struct cache *cache, struct cache_entry *entry,
     job->bio.bi_end_io = cache_job_data_end_io;
     __bio_add_page(&job->bio, entry->page, sectors << SECTOR_SHIFT, first << SECTOR_SHIFT);
 
-    // The worker may wait here: the completions that give places back run in transform_wq.
-    down(&dc->parts_in_flight);
+    // The worker may wait here: the completions that give places back run in io_wq.
+    down(&dc->in_flight);
 
     data = kmap_local_page(entry->page);
     for (unsigned int i = first; i < first + sectors; i++)
@@ -374,7 +374,7 @@ static void cache_submit_job(struct cache *cache, struct cache_entry *entry,
     spin_unlock(&cache->lock);
 
     if (start)
-        queue_work(dc->transform_wq, &job->submit_work);
+        queue_work(dc->io_wq, &job->submit_work);
 }
 
 /// @brief Makes the metadata of a chunk ready for a write back that writes the leading copy first
@@ -617,8 +617,8 @@ static void cache_settle_reads(struct cache *cache)
 /// after a failed write back, so that the flushes fail and a flush tries them
 /// again. The next pass of the worker tries the lower device again.
 ///
-/// It runs on an ordered workqueue of its own, never in transform_wq, so it may
-/// wait for jobs, for places among the parts in flight and for reads in flight:
+/// It runs on an ordered workqueue of its own, never in io_wq, so it may
+/// wait for jobs, for places among the reads and jobs in flight and for reads in flight:
 /// their completions run there.
 void cache_worker(struct work_struct *work)
 {

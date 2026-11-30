@@ -97,7 +97,7 @@ void written_set(struct written_map *map, sector_t sector);
 bool written_clear(struct written_map *map, sector_t sector, u64 chunks, u64 *done);
 bool written_range_read_only(struct written_map *map, sector_t sector, sector_t sectors);
 int written_write_first(struct written_map *map);
-void written_write_second(struct written_map *map);
+unsigned int written_write_second(struct written_map *map);
 void written_abort(struct written_map *map);
 
 #endif

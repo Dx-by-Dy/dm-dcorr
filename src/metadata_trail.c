@@ -283,7 +283,8 @@ static void metadata_write_trail_range(struct metadata_cache *mc, struct metadat
 /// Each such sector is built in the scratch area: the trailing sector in RAM,
 /// with the leading CRCs of the sectors the write backs wrote put in. A chunk
 /// with a write back that failed is left out, as its data is not known.
-static void metadata_write_area_trail(struct metadata_cache *mc, struct metadata_area *area)
+/// @return Number of sectors sent to the lower device, those that failed to write among them
+static unsigned int metadata_write_area_trail(struct metadata_cache *mc, struct metadata_area *area)
 {
     DECLARE_BITMAP(sectors, DCORR_REGION_METADATA_SECTORS);
     unsigned int chunk;
@@ -311,6 +312,8 @@ static void metadata_write_area_trail(struct metadata_cache *mc, struct metadata
 
     for_each_set_bitrange(first, end, sectors, DCORR_REGION_METADATA_SECTORS)
         metadata_write_trail_range(mc, area, first, end, REQ_OP_WRITE);
+
+    return bitmap_weight(sectors, DCORR_REGION_METADATA_SECTORS);
 }
 
 /// @brief Reads the data of a chunk from the lower device into the chunk page of the cache
@@ -429,18 +432,23 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
 /// @details
 /// Called by the data cache once the lower device has flushed after those
 /// write backs, with none in flight: the data is durable, so its CRCs may go
-/// into the second copy. The writes are not flushed here; the caller flushes.
+/// into the second copy. The writes are not flushed here; the caller flushes,
+/// if any was sent.
 ///
 /// Expected execution context - the worker of the data cache, or postsuspend; may sleep.
-void metadata_write_trails(struct metadata_cache *mc)
+/// @return Number of trailing sectors sent to the lower device, those that failed to write among them
+unsigned int metadata_write_trails(struct metadata_cache *mc)
 {
     struct metadata_area *area;
+    unsigned int sent = 0;
 
     while ((area = metadata_next_pinned(mc)))
     {
-        metadata_write_area_trail(mc, area);
+        sent += metadata_write_area_trail(mc, area);
         metadata_unpin(mc, area);
     }
+
+    return sent;
 }
 
 /// @brief Unpins every area without writing the trailing copies

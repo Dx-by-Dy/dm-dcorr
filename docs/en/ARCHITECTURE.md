@@ -67,7 +67,7 @@ The terms of the project, in the order they build on each other. The source file
 | First write back | The write back of a chunk whose bit is clear | Writes the whole chunk, zeros around what was written, and does not settle |
 | Settle | A read of a chunk whose two copies differ: before its write back, in the sectors to be written, or after a read that matched only the leading copy | Puts the CRC that matches the data into the trailing copy, so that a second crash leaves a readable chunk |
 | Barrier | A sync before the write back of a chunk written back since the last flush, or of a chunk whose bit is clear while a clear of a discard is not yet synced | A completed write is not durable: two write backs between flushes would leave three versions for two copies |
-| Sync | `cache_sync`: flush, the first copy of the changed blocks of the bitmap, flush, the flushes from above completed, the trailing metadata and the other copy of the blocks, flush | Makes data durable, then its bits, then its trailing copy |
+| Sync | `cache_sync`: flush, the first copy of the changed blocks of the bitmap, flush, the flushes from above completed, the trailing metadata and the other copy of the blocks, flush; a flush after writes only if there were any | Makes data durable, then its bits, then its trailing copy |
 | Generation of clears | A counter of the discards that cleared a bit, and the value the last sync made durable | A first write back after a discard not yet synced syncs first |
 | Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write |
 | Pin | An area with chunks written back since the last flush stays in RAM | Its trailing copy is written after the flush |
@@ -322,12 +322,13 @@ The device reports a write cache with FUA. An empty flush and a FUA write go to 
 everything dirty, waits for it, and syncs:
 
 1. flush the lower device: the data written back is durable;
-2. write the first copy of each block of the bitmap with new or cleared bits, with the next generation, and flush:
-   a bit on the device means durable data;
+2. write the first copy of each block of the bitmap with new or cleared bits, with the next generation, and flush
+   if there was any: a bit on the device means durable data;
 3. complete the flushes from above: with an error if any entry has failed to write back, or a block of the bitmap
    failed to write, as a flush promises that nothing is left only in RAM;
 4. write the trailing copies of the metadata of the chunks written back, and the other copy of the blocks of the
-   bitmap, and flush, so that both copies are durable before the chunks are written back again.
+   bitmap, and flush if there was any, so that both copies are durable before the chunks are written back again.
+   A sync with nothing new to write leaves the lower device alone once the flushes from above complete.
 
 If the first flush fails, no trailing copy is written, as the data may not be on the device: the areas stay pinned
 and their chunks count as written since the last flush, so none of them is written back before a sync succeeds,

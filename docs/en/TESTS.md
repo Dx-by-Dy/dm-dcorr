@@ -1,6 +1,6 @@
 # Driver tests
 
-401 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+402 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 401 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 360 tests
+deploy/vm.sh test                                     # all 402 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 361 tests
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -185,7 +185,7 @@ says one copy.
 All but the model test passed before the seed: zeros with zero metadata and a CRC that does not depend on the
 place or the device. Each of the 7 failed on the driver of step 2, on its check of detection.
 
-### `test_durability.py`: flushes and FUA writes reach the lower device (7 tests)
+### `test_durability.py`: flushes and FUA writes reach the lower device (8 tests)
 
 Reads the bios queued on `/dev/vdb` from the `block_bio_queue` trace event. A write is durable once it is FUA
 or a flush is queued after it, so after an `fsync` no write it caused may be neither.
@@ -196,6 +196,7 @@ or a flush is queued after it, so after an `fsync` no write it caused may be nei
 | `test_device_reports_a_write_cache_and_fua` | 1 | The device is `write back` with `fua` 1, or the layers above send neither |
 | `test_fsync_on_the_lower_device_flushes` | 1 | Control: this way of counting does see flushes |
 | `test_fsync_on_the_device_flushes` | 1 | An `fsync` on the device gives a flush on `vdb` after its writes; the trace goes on 2 s after it, so that it holds the tail of the sync, the trailing metadata and the second copies of the bitmap, with their flush: stopped at once, it caught them without it about once in 15 runs of the file |
+| `test_a_flush_with_nothing_new_flushes_the_lower_device_once` | 1 | After a write and two flushes, one more flush from above makes one flush on `vdb` and no write, though the trace goes on 1 s after it: the sync flushes after the trailing copies and the second copies of the bitmap only when it wrote some, so `flush_settled` leaves the lower device alone once it returns. Before 2026-11-30 the sync flushed there always, and a test that counted the writes of the lower device after `flush_settled` could count that flush, about once in a full run of `test_a_discard_writes_no_data_below` |
 | `test_fsync_on_ext4_leaves_nothing_in_the_cache` | 3 | A new file and an `fsync` on ext4 without lazy initialisation: the journal commit is seen, as a FUA write on the lower device alone and as a flush through the driver, whose cache turns FUA into a write back and a flush; and no write is left unflushed. On the lower device alone it is the control; on the device with 4 KiB blocks the commit block is a whole chunk, with 1 KiB blocks it is a piece of one, so its metadata is read first |
 
 ### `test_crash.py`: the device after a crash (16 tests)
@@ -539,6 +540,8 @@ Flushes and FUA, with `test_durability.py`:
 | Before the cache: the metadata write of a partial write without FUA | 1 | `test_fsync_on_ext4_leaves_nothing_in_the_cache[device, 1k blocks]` |
 | An empty flush completed in `dcorr_map` without reaching the lower device | 3 | `test_fsync_on_the_device_flushes` and the two ext4 cases of the device |
 | No flush after the trailing metadata and the second copies of the bitmap | 3, in 5 runs of 5 | `test_fsync_on_the_device_flushes` and the two ext4 cases of the device |
+| No flush after the trailing metadata and the second copies of the bitmap, once it is made only when there were some (2026-11-30) | 3 | `test_fsync_on_the_device_flushes` and the two ext4 cases of the device |
+| The flush after the trailing metadata and the second copies always made, as before 2026-11-30 (`6ae497b`) | 1 | `test_a_flush_with_nothing_new_flushes_the_lower_device_once`: 2 flushes on `vdb` |
 
 Crash consistency, with `test_crash.py`:
 

@@ -51,7 +51,9 @@ int cache_flush_before_settle(struct cache *cache)
 /// trailing copies of the metadata of the chunks written back before get the
 /// CRCs of that durable data, the other copies of the blocks of the bitmap are
 /// written, and the lower device is flushed once more, so that both copies are
-/// durable before a chunk is written back again. If a flush before fails, no
+/// durable before a chunk is written back again; with nothing written there it
+/// is not, so that a sync with nothing new leaves the lower device alone once
+/// the flushes from above complete. If a flush before fails, no
 /// trailing copy is written, as the data may not be on the device: the areas
 /// stay pinned and their chunks marked as written since the last flush, so
 /// that the next sync writes their trailing copies once the lower device
@@ -68,6 +70,7 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
     struct metadata_cache *metadata = cache->dc->metadata;
     struct written_map *written = cache->dc->written;
     u64 clears = cache->clears;
+    unsigned int sent;
     blk_status_t status;
     struct bio *bio;
     int r;
@@ -99,8 +102,10 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
         return r;
     }
 
-    metadata_write_trails(metadata);
-    written_write_second(written);
+    sent = metadata_write_trails(metadata);
+    sent += written_write_second(written);
+    if (!sent)
+        return 0;
 
     r = cache_flush_lower(cache);
     if (r)

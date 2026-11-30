@@ -135,6 +135,34 @@ def test_fsync_on_the_device_flushes(stack):
     assert not writes_left_in_the_cache(bios)
 
 
+def flush_device(path):
+    fd = os.open(path, os.O_RDWR)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def test_a_flush_with_nothing_new_flushes_the_lower_device_once(stack):
+    """With everything written back and its trailing copies written, a flush from above makes one flush of the
+    lower device, and nothing else reaches it, even after it completes.
+
+    The sync flushes again after the trailing copies and the second copies of the bitmap only when it wrote
+    some, so the second flush of flush_settled leaves the lower device alone once it completes, and a test
+    that counts what reaches the lower device after it sees nothing late.
+    """
+    write_and_fsync(stack.upper_path, 0)
+    flush_device(stack.upper_path)
+
+    def flush_and_wait():
+        flush_device(stack.upper_path)
+        time.sleep(CACHE_AGE_SECONDS)
+
+    bios = bios_on_test_disk(flush_and_wait)
+    assert len([bio for bio in bios if bio.preflush]) == 1, bios
+    assert not [bio for bio in bios if bio.is_write], bios
+
+
 @pytest.fixture
 def ext4(request, make_stack):
     """ext4 on the device or, for the control, on the lower device alone, with nothing left to write.

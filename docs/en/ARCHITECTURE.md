@@ -83,7 +83,7 @@ code does, "Stage" is where the rest is done.
 
 | Threat | How common | Detected by | Handled by | Now | Stage |
 | --- | --- | --- | --- | --- | --- |
-| **A sector fails to read**: a latent sector error, an uncorrectable read | Common: 20 to 63% of SSDs within 4 years; about 19% of nearline HDDs within 2 | An error of the lower device | Only the bio over it fails; later rebuilt by ECC between chunks and written in place | Detected | Correction |
+| **A sector fails to read**: a latent sector error, an uncorrectable read | Common: 20 to 63% of SSDs within 4 years; 3.15% of nearline and 1.46% of enterprise HDDs in their first year | An error of the lower device | Only the bio over it fails; later rebuilt by ECC between chunks and written in place | Detected | Correction |
 | **Data damaged silently**: decay, firmware, transfer, bits flipped by a power fault | 0.86% of nearline and 0.065% of enterprise HDDs in 41 months, often in consecutive blocks | CRC per 512-byte sector | As above | Detected | Correction |
 | **A write cut short by a crash**, torn at 512 bytes on some SSDs | 3 of 15 SSDs under power faults | Two copies of the metadata, the leading one durable before the data | Each sector reads its old or its new data | Done, except a crash together with a lost sector of the other copy | |
 | **A range reads back as zeros**: discarded by mistake, the mapping of an FTL lost, never written | No field data, only the mechanisms | A nonzero seed; the bitmap of written chunks says the chunk holds data | A read error for a chunk that was written; zeros, without a read, for one that was not | Done | |
@@ -490,9 +490,10 @@ A zoned lower device is refused by device mapper, as the target is not zoned.
   means less overhead and fewer metadata requests, but more read amplification for small reads, and it sets the
   unit of the cache and of ECC. To be measured against the baseline. It also has to fit a lower device with 4 KiB
   logical blocks: then the metadata is written in blocks of 4 KiB, 64 chunks to a block.
-- **ECC.** The code, how much space it takes, and how it combines with the CRC. What the reading on drive failures
-  settled: it corrects erasures between chunks, as a drive returns an error and not damaged bits; a stripe is not
-  made of neighbours, as damage comes in consecutive blocks; on an HDD its redundancy lies far from the data;
+- **ECC.** The code, how much space it takes, and how it combines with the CRC; being settled in [ECC.md](ECC.md),
+  where the redundancy and the width of a stripe are chosen per device at the format (D29). What the reading on drive
+  failures settled: it corrects erasures between chunks, as a drive returns an error and not damaged bits; a stripe
+  is not made of neighbours, as damage comes in consecutive blocks; on an HDD its redundancy lies far from the data;
   parity is updated only from data that passed its CRC, or one error spreads over the stripe.
 - **What correction does**: rebuild the data, write it back in place or elsewhere, and what it counts.
 - **Writing the superblock**: when the driver writes the header and raises its generation, putting a damaged copy

@@ -23,7 +23,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D14](#d14-the-crc-stays-per-512-byte-sector) | 2026-11-15 | The CRC stays per 512-byte sector | In force |
 | [D15](#d15-no-reserved-area) | 2026-11-15 | No reserved area for failed write backs | In force |
 | [D16](#d16-a-superblock-written-by-a-utility-in-userspace) | 2026-11-15 | A superblock written by a utility in userspace | In force; its two copies superseded by D17 |
-| [D17](#d17-groups) | 2026-11-15 | Groups, a superblock in each, parity reserved in columns | In force |
+| [D17](#d17-groups) | 2026-11-15 | Groups, a superblock in each, parity reserved in columns | In force; its 30+2 columns to be superseded by D29 |
 | [D18](#d18-a-bitmap-of-written-chunks) | 2026-11-15 | A bitmap of written chunks, a bit on the device meaning durable data | In force |
 | [D19](#d19-the-seed-salt-logical-sector-data) | 2026-11-15, 11-16 | The seed: salt, logical sector, data | In force |
 | [D20](#d20-discard-through-the-bitmap) | 2026-11-16 | Discard through the bitmap; no write zeroes yet | In force; write zeroes superseded by D23 |
@@ -35,6 +35,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
 | [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
 | [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force |
+| [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | Chosen, not in the code yet |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -622,3 +623,27 @@ differs from the driver of now in too much for a comparison to say anything.
 
 **Why.** The optimization needs numbers of the driver it optimizes, which is the driver with correction; the
 numbers of the first version, which had no cache, stay in its documentation.
+
+## D29. The redundancy is chosen at the format: k + m, both per device
+
+**Why a choice was needed.** The format reserves 2 parity columns of 32, 6.25%, and the user asked for a redundancy
+of about 10% to 50%, chosen per device. The setting may add parity members to a stripe of a fixed width, narrow the
+stripe around a fixed P+Q, or choose both.
+
+**Options**, weighed with tables in [ECC.md](ECC.md#options): a width of 32 with m growing; P+Q with the width
+shrinking, which keeps the cheap writes and the `raid6_pq` of the kernel; k + m with both chosen. Set aside:
+Reed-Solomon interleaved over bytes as in `dm-verity`, local segments of contiguous sectors, and copies.
+
+**Chosen**, on 2026-12-01, the choices of the user: a stripe of k + m, with the redundancy r = m / (k + m), for the
+ECC alone, and the width k + m both chosen per device at the format, and the size of a group staying a parameter of
+the format; the layout of stripes defined over the group, not over the region; a write costs 1 + m reads and writes
+until the stripe cache of the optimization stage. The other requirements of the stage are in
+[ECC.md](ECC.md#requirements).
+
+**Why.**
+
+- On an SSD the LBA says nothing about where the data lies, so only more members lost per stripe help (point 1 of
+  [What follows for this driver](RESEARCH.md#what-follows-for-this-driver-1)); P+Q loses a stripe to 3 at any level.
+- Against a burst in LBA every split of the same redundancy survives the same length, about r times the size of a
+  group, so the width is free to trade the cost of a write against scattered damage, and the user keeps it open.
+- At a fixed share of the space a wider MDS stripe protects better (Schroeder FAST'10, 4.1.2).

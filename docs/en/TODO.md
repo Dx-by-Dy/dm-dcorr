@@ -101,16 +101,17 @@ in a run, **From reading** means it was only found in the code.
   keeps the bitmap, which after a failed sync holds bits the device does not (D27). The two disagree only if the
   lower device changes under a suspended table by another path than the driver, as an image written back with
   `dd`: then chunks written there whose bit is clear in RAM read as zeros, and those whose bit is set in RAM only
-  are checked against the CRCs of the device, which may fail them. Fix, if it matters: read the bitmap again at a resume after a suspend
-  that wrote all of it, as the first resume does; or say in the contract that the lower device must not change
-  under a suspended table.
+  are checked against the CRCs of the device, which may fail them. Fix, if it matters: read the bitmap again at a
+  resume after a suspend that wrote all of it, as the first resume does; or say in the contract that the lower
+  device must not change under a suspended table.
 
 ## Correction
 
 The goal of the project; only detection exists today.
 
-- **No design yet:** which code, what it corrects (bits, a sector, a whole chunk), where the
-  redundancy lives and how much space it takes, and how it combines with the CRC.
+- **The design is being settled** in [ECC.md](ECC.md): an erasure code between chunks, k + m per stripe, the
+  redundancy and the width chosen per device at the format (D29); the code, the format of version 2, the CRC of a
+  parity slot and the write hole are still to agree.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.

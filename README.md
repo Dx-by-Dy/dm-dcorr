@@ -121,6 +121,7 @@ in [its documentation](docs/ru/archive/full_docs.pdf), in Russian. The details o
 | [ARCHITECTURE.md](docs/en/ARCHITECTURE.md) | How it works: a glossary, the threat model, the contract, the format, the I/O path, the interface |
 | [DIAGRAMS.md](docs/en/DIAGRAMS.md) | Its situations as pictures, with the tests that cover them |
 | [DECISIONS.md](docs/en/DECISIONS.md) | Why it is built this way: each choice, the options, the reasons |
+| [ECC.md](docs/en/ECC.md) | The code of the correction stage: requirements, options with tables, what is chosen and open |
 | [RESEARCH.md](docs/en/RESEARCH.md) | The reading behind it: how drives fail, how other targets do it |
 | [TESTS.md](docs/en/TESTS.md) | What the tests check, and how they were shown to catch bugs |
 | [DEPLOY.md](docs/en/DEPLOY.md) | The development VM, where the driver is built, loaded and tested |

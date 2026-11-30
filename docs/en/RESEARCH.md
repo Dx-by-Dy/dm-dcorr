@@ -156,122 +156,361 @@ What counts as a priority write:
 
 ## Drive failures
 
-Read on 2026-11-15, to settle the open threats of the [threat model](ARCHITECTURE.md#threat-model) and the
-reserved area. The user collected the material; the numbers below were checked against the papers themselves,
-with the section given, except where said otherwise.
+Read on 2026-11-15, to settle the open threats of the [threat model](ARCHITECTURE.md#threat-model) and the reserved
+area; extended on 2026-11-27 by the user, and on 2026-12-01 for the [ECC](ECC.md): the lengths of bursts of errors,
+and where an SSD puts what is written together. The user collected the material; the numbers below were checked
+against the papers themselves, with the section given. Those checked on 2026-11-27 were checked through a retelling of
+the full text by a tool that reads web pages, and those of 2026-12-01 in the text drawn from the PDF; the figures and
+the tables drawn as pictures were seen by neither, so a number that changes a conclusion is worth checking once in the
+PDF. Marked otherwise:
 
-Sources: [Pinheiro et al., FAST'07][pinheiro] (Google, over 100 000 consumer HDDs), [Backblaze][bb-smart]
-(SMART of 67 814 HDDs), [Schroeder et al., FAST'16][schroeder] (Google, SSDs of ten models over 6 years),
+- **[abstract]**: the claim is in the abstract, the full text was not opened;
+- **[slides]**: from the slides of the talk, not from the paper;
+- **[press]**: a quote of the source known only through the press;
+- **[not opened]**: the full text could not be opened.
+
+Sources: [Pinheiro et al., FAST'07][pinheiro] (Google, over 100 000 consumer HDDs), [Backblaze][bb-smart] (SMART of 67
+814 HDDs), [Schroeder et al., FAST'16][schroeder] (Google, SSDs of ten models over 6 years),
 [Maneas et al., FAST'20][maneas] (NetApp, 1.4 million enterprise SSDs), [Bairavasundaram et al., FAST'08][bairava]
-(NetApp, silent corruption on 1.53 million disks over 41 months), [Krioukov et al., FAST'08][krioukov] (what
-each protection technique detects), [Zheng et al., FAST'13][zheng] (15 SSDs under power faults).
+(NetApp, silent corruption on 1.53 million disks over 41 months), [Krioukov et al., FAST'08][krioukov] (what each
+protection technique detects), [Zheng et al., FAST'13][zheng] (15 SSDs under power faults). Added on 2026-11-27:
+[Bairavasundaram et al., SIGMETRICS'07][bairava07] (latent sector errors, NetApp, 1.53 million disks over 32 months
+from January 2004), [Schroeder, Damouras, Gill, FAST'10][schroeder10] (latent sector errors and redundancy inside a
+disk, a subset of the same data; extended in ACM TOS 6(3), 2010), [Prabhakaran et al., SOSP'05][iron] (IRON file
+systems), [Schroeder and Gibson, FAST'07][schroeder07] (replacements of over 100 000 disks), [Jiang et al.,
+FAST'08][jiang] (about 39 000 systems of NetApp, 1.8 million disks, 44 months, January 2004 to August 2007), [Han et
+al., FAST'21][han] (correlated failures of about a million SSDs at Alibaba), [Meza et al., SIGMETRICS'15][meza] (flash
+failures at Facebook, six platforms, drives up to almost 4 years old, a cut of November 2014), [Lu et al., ATC'22][lu]
+(over a million NVMe SSDs at Alibaba), [Cai et al., Proc. IEEE 2017][cai] (errors of NAND flash), [Zhang et al.,
+FAST'10][zhang] (ZFS under corruption), [Gunawi et al., FAST'18][gunawi] (fail-slow hardware, 101 incidents of 12
+organizations; 114 of 14 in [the version of ACM TOS][gunawi-tos]), [HPE][hpe] (SAS SSDs failing at a count of hours).
+Added on 2026-12-01: [Ahmadian et al., DATE'18][ahmadian] (power faults of six SSDs).
 
 ### Hard disks
 
-- **The first error is a strong signal.** After the first scan error a drive is 39 times more likely to fail
-  within 60 days than one without, 14 times after the first reallocation, 21 after the first offline
-  reallocation, 16 after the first probational (pending) sector (Pinheiro, 3.5). At Backblaze at least one of
-  SMART 5, 187, 188, 197 and 198 is above zero on 76.7% of failed drives and 4.2% of working ones.
-- **Many drives die without a warning.** Over 56% of failed drives had none of the four strong signals above,
-  and over 36% no SMART signal at all (Pinheiro, 3.5.6). Temperature and utilization correlate weakly with
-  failures; only very high temperatures show an effect (Pinheiro, 3.4).
-- **Latent sector errors** hit about 19% of nearline and 2% of enterprise disks within 2 years
-  (Bairavasundaram et al., SIGMETRICS'07, as quoted by Krioukov, 2.2; not read ourselves).
+- **The first error is a strong signal.** After the first scan error a drive is 39 times more likely to fail within 60
+  days than one without, 14 times after the first reallocation, 21 after the first offline reallocation, 16 after the
+  first probational (pending) sector (Pinheiro, 3.5). At Backblaze at least one of SMART 5, 187, 188, 197 and 198 is
+  above zero on 76.7% of failed drives and 4.2% of working ones.
+- **Many drives die without a warning.** Over 56% of failed drives had none of the four strong signals above, and over
+  36% no SMART signal at all (Pinheiro, 3.5.6). Temperature and utilization correlate weakly with failures; only very
+  high temperatures show an effect (Pinheiro, 3.4).
+- **Latent sector errors** (Bairavasundaram, SIGMETRICS'07): 3.45% of the 1.53 million disks had at least one in 32
+  months (1, 5.2); **in their first 12 months 3.15% of nearline and 1.46% of enterprise disks** (5.2), the cleanest
+  yearly figure. By class over the 32 months, without regard to age, about 8.5% of nearline and 1.9% of enterprise
+  disks. Nearline disks do worse in their second year than in their first (5.3.1). The worst models: almost 20% of the
+  nearline model E-2 within 24 months of shipping, 4% of the enterprise model k-3 (5.3.1). The chance of another error
+  within 10 MB of one found is 0.5 (5.4.2); depending on the model 40 to 80% of errors come within a minute of the one
+  before, and most of the later ones within a month (5.4.3).
+- **A correction.** This section said "about 19% of nearline and 2% of enterprise disks within 2 years", quoting
+  Krioukov (2.2), who cites this paper; its text has no such figures, and "almost 20% in 24 months" is of the one
+  model E-2. Krioukov likely took the worst model for the class. The figures of the paper were not seen, so a reading
+  off a graph is not quite ruled out.
+- **Bursts of latent sector errors** (Schroeder FAST'10, 3; disks of at least 12 months with at least one error, 29
+  615 nearline and 17 513 enterprise, 2). A burst is a run of errors contiguous in logical space. In 90 to 98% of
+  cases it is one sector; for all models but two less than 2.5% of runs have two errors and less than 2.5% more (3.1).
+  Lengths and the good sectors between bursts follow a Pareto distribution with a long tail, not a geometric one: a
+  share `p` of single errors from 0.9 to 0.98, and for longer ones `α` from 1.15 to 1.79 (3.1, table 1). 20 to 60% of
+  errors have a neighbour closer than 10 sectors; the distances have "bumps" at model-specific values, as around 10³
+  and 10⁵ sectors for model o-2, which the authors relate to the geometry of the disk, as the sectors of a track
+  (3.2). 20 to 50% of errors lie in the first 10% of the logical space, and for two models 20 and 30% in the last 10%
+  (3.3). In over 90% of bursts all errors are found within one scrub interval of two weeks, in over 95% within a
+  month: errors of a burst come from one event, at one time (3.6); for 55 to 85% of disks all errors fit in one
+  two-week window (3.4).
+- **Our extrapolation, not the paper's:** with `p` = 0.97 and `α` = 1.2 from 2 sectors, a burst longer than 1000
+  sectors (500 KiB) is about 2 in 100 000, one longer than 10⁵ sectors (50 MiB) about 1 in 10⁷. The tail is fitted to
+  the bursts seen, and nothing in the text speaks of a scratch or a whole track.
+- **Replacements are more frequent than the datasheets say** (Schroeder and Gibson, FAST'07): a rated MTTF means an
+  AFR of 0.58 to 0.88% (2.2); yearly replacements are usually above 1%, often 2 to 4%, up to 13% on some systems
+  [abstract], on average 3.4 times 0.88% (4.1). Instead of infant mortality, wear starts early: replacements grow
+  steadily with age (4.2). The times between replacements are not exponential, and their counts are strongly
+  autocorrelated (5.2).
+- **The disk is not the only source of failures** (Jiang, FAST'08; the HTML has no numbered sections, the numbers are
+  restored from cross references): disks give 20 to 55% of failures of the storage subsystem, the physical
+  interconnect 27 to 68%, protocols 5 to 10%, performance 4 to 8% (3). Failures come in bursts: about 48% of failures
+  of a subsystem come to the same shelf within 10 000 seconds of the one before (5). Administrators often replace a
+  disk that cannot be reached, so the published rates of replacement are closer to failures of the subsystem than of
+  disks (1, 3).
 
 ### SSDs
 
-- **Uncorrectable errors are common:** 20 to 63% of drives have at least one within four years, on 2 to 6 of
-  1000 drive days. SSDs are replaced less often than HDDs, but have significantly more uncorrectable errors
-  (Schroeder, summary and 8).
-- **Errors cluster.** In the month after an uncorrectable error the chance of another is nearly 30%, against 2%
-  in a random month; prior errors raise it by more than an order of magnitude (Schroeder, 5.6).
-- **Bad blocks and chips.** 30 to 80% of drives develop bad blocks within four years, a median of 2 to 4. After
-  the second, the median total for MLC jumps to about 200, likely a failing chip. 2 to 7% develop a bad chip. A
-  block is declared bad after a final read error, a write error or an erase error, and remapped (Schroeder, 6).
-- **Age matters apart from wear.** Errors grow with P/E cycles, but linearly rather than exponentially, and the
-  age of a drive affects reliability independently of use (Schroeder, summary).
-- **No rise at the end of life, a long infant mortality.** At NetApp failure rates rise for 12 to 15 months and
-  are 2 to 3 times higher than later; there is no rise at the end of life, but few drives get there: 99% of
-  systems use at most 15% of the rated life of their drives (Maneas, 5.1 and 8).
+- **Uncorrectable errors are common:** 20 to 63% of drives have at least one within four years, on 2 to 6 of 1000
+  drive days. SSDs are replaced less often than HDDs, but have significantly more uncorrectable errors (Schroeder,
+  summary and 8).
+- **Errors cluster.** In the month after an uncorrectable error the chance of another is nearly 30%, against 2% in a
+  random month; prior errors raise it by more than an order of magnitude (Schroeder, 5.6). At Facebook 99.8% of the
+  SSDs with an error in one week had one in the next; the 10% of SSDs with the most errors have over 80% of the errors
+  of their platform, over 95% on four platforms, with counts close to a Weibull distribution of shape 0.3 (Meza, 3.2).
+- **Bad blocks and chips.** 30 to 80% of drives develop bad blocks within four years, a median of 2 to 4. After the
+  second, the median total for MLC jumps to about 200, likely a failing chip. 2 to 7% develop a bad chip. A block is
+  declared bad after a final read error, a write error or an erase error, and remapped (Schroeder, 6).
+- **Age matters apart from wear.** Errors grow with P/E cycles, but linearly rather than exponentially, and the age of
+  a drive affects reliability independently of use (Schroeder, summary).
+- **No rise at the end of life, a long infant mortality.** At NetApp failure rates rise for 12 to 15 months and are 2
+  to 3 times higher than later; there is no rise at the end of life, but few drives get there: 99% of systems use at
+  most 15% of the rated life of their drives (Maneas, 5.1 and 8).
+- **Facebook** (Meza): 4.2 to 34.1% of SSDs report uncorrectable errors, by platform, with no overall share (3.2);
+  their SSDs pass an error they cannot correct to a driver of the host, which corrects it or loses the data (2.2).
+  Failure rates do not grow monotonically with wear, but go through early detection, early failure, useful life and
+  wear out (4.1). Read disturb plays no visible role in the field (4.2). Sparse logical layouts, small writes to
+  non-contiguous data, raise the failure rate on three platforms (4.6). Higher temperatures bring more failures, but
+  throttling seems to curb it (5.1). The writes of the OS do not always reflect the wear of the cells (5.3). The paper
+  gives no total count of SSDs (2.3).
+- **NVMe** (Lu, ATC'22) [abstract]: NVMe SSDs resist infant failures and access patterns better, but are more
+  vulnerable to complex correlated failures, and suffer slow failures far more often for their low latency. A low
+  write amplification (WAF ≤ 1) gives a 2.19 times higher yearly replacement rate than a high one (1).
+- **Mechanisms of NAND errors** (Cai): P/E cycles, retention, read disturb, interference between cells, and what the
+  controller does against them; the parts used here are in [Where an SSD puts the data](#where-an-ssd-puts-the-data).
+  It is also the reading for the threat of an SSD left long without power.
 - **Not checked:** that drives at the end of their endurance go read only or disappear, as in the material of the
-  user, from the endurance experiment of The Tech Report (2015). The original article is gone, and secondary
-  reports do not agree on the details.
+  user, from the endurance experiment of The Tech Report (2015). The original article is gone, and secondary reports
+  do not agree on the details.
+
+### Where an SSD puts the data
+
+Read on 2026-12-01 in Cai (2.1, 2.3), to know whether the members of a stripe far apart in LBA are apart on the flash.
+
+- **Units.** An SSD has 4 to 16 chips of up to 16 dies each, a die 1 to 4 planes, a plane hundreds to thousands of
+  blocks, a block hundreds of pages, a page 8 to 16 KiB, read and written whole (2.1). A logical block is typically 4
+  KiB, so a page holds 2 to 4 of them (2.3).
+- **What is written together lands together.** The controller groups the blocks with one number across the chips and
+  planes into a superblock, and the pages with one number in it into a superpage; it opens one superblock at a time
+  and writes one superpage at a time, across all the dies (2.1). So data written at about the same time sits in one
+  superpage: in one page for neighbours in time, in other dies for the rest of the superpage.
+- **Many SSDs keep a parity of their own** across the dies of a superpage, as RAID 4: one die holds the XOR of the
+  others, plane by plane, so the SSD survives the loss of the part of a superpage in one die (2.3). A block that fails
+  a program or an erase is recovered with it and its superblock copied elsewhere (2.3). How many consumer SSDs have it
+  is not said.
+- **A power fault can lose data acknowledged before it** (Ahmadian, DATE'18, six SSDs of 2013 to 2015): on average 700
+  ms after its acknowledgement, a request was still corrupted by a power fault, and turning the cache of the drive off
+  showed similar failures (4.A); about two failures of data per power fault under writes (4.B). The paper names no
+  mechanism.
+- **Not found in papers:** the paired pages of MLC, where a power fault while programming the upper page of a cell is
+  said to corrupt the lower page, written earlier, are known to us only from patents.
 
 ### Silent corruption
 
-- **NetApp** saw about 400 000 checksum mismatches over 41 months, on 0.86% of nearline and 0.065% of
-  enterprise disks. On a disk with several of them, the blocks are often consecutive (Bairavasundaram, 4).
-- **Lost and misdirected writes** showed as identity discrepancies on 365 disks, more than an order of magnitude
-  fewer than checksum mismatches (Bairavasundaram, 5.1); Krioukov gives 0.04% of nearline and 0.007% of
-  enterprise disks within 17 months (2.2). NetApp knows of disk firmware that reported writes never written.
-- **What detects what** (Krioukov, 4): a checksum kept with its block detects neither a lost write (the old data
-  and the old checksum agree) nor a misdirected one. An identity in the block, physical (disk and sector) or
-  logical (inode and offset), detects misdirected writes; a checksum kept in a parent block detects lost ones.
-  **Parity pollution:** parity recomputed from data that was not verified spreads one error over the stripe.
+- **NetApp** saw about 400 000 checksum mismatches over 41 months, on 0.86% of nearline and 0.065% of enterprise disks
+  of any age, 3 088 of about 358 000 and 767 of about 1.17 million (Bairavasundaram, 4.1); **in their first 17 months
+  0.66% of nearline and about 0.06% of enterprise disks** (4.2.1), comparable with the lost writes of Krioukov. On
+  disks with 2 to 10 mismatches, over 50% of the corrupt blocks on nearline and over 40% on enterprise disks have a
+  corrupt neighbour, mostly in consecutive blocks (4.3.3). Parity inconsistencies are 4.4 times rarer than checksum
+  mismatches on nearline disks and about 3.5 times on enterprise ones (5.2), and about 8% of the mismatches on
+  nearline disks were found during a reconstruction of RAID (4.5).
+- **Lost and misdirected writes** showed as identity discrepancies on 365 disks, more than an order of magnitude fewer
+  than checksum mismatches (Bairavasundaram, 5.1); Krioukov gives 0.04% of nearline and 0.007% of enterprise disks
+  within 17 months (2.2). NetApp knows of disk firmware that reported writes never written.
+- **What detects what** (Krioukov, 4): a checksum kept with its block detects neither a lost write (the old data and
+  the old checksum agree) nor a misdirected one. An identity in the block, physical (disk and sector) or logical
+  (inode and offset), detects misdirected writes; a checksum kept in a parent block detects lost ones. **Parity
+  pollution:** parity recomputed from data that was not verified spreads one error over the stripe.
+- **All of it is on HDDs** in arrays of NetApp. We found no comparable field data on silent corruption of SSDs.
+
+### Corruption outside the drive
+
+Zhang, FAST'10, on ZFS: its checksums in the block pointers found all corruption injected on the disk (4.3); one
+corrupt block of metadata is repaired from its ditto copies, a block of data is not, as data has no copies by default
+(4.3). Against corruption in memory it has no defence (5): `read()` may return corrupt data (5.3, observation 8), many
+corruptions crash the system (5.3, observation 7), checksums are checked only on a read from the disk, not in the
+cache, and a corrupt dirty block is written with a new checksum computed from it, which makes the corruption permanent
+(5.3); one flipped bit leads to reading corrupt data with a probability above 0.6%, to writing it with 0 to 3.6%, by
+workload (6.3). A checksum computed over a buffer already corrupt in memory agrees with it, and no check on the disk
+can see it.
+
+### Slow failures
+
+Gunawi, FAST'18 (the sections by the version of TOS): all kinds of hardware degrade in performance, HDDs and SSDs
+included [abstract], 26 incidents of HDDs and 24 of SSDs by cause (table 3). Masking errors over and over can itself
+become a slowdown (3.2). Causes may be outside: a fan of a node stopped, the others went to full speed, and the
+vibration hurt a disk (3.4).
+
+### Correlated failures
+
+Redundancy inside one drive does not help against them; that takes a copy on another device.
+
+- **A failure at a count of hours** (HPE): some SAS SSDs with firmware before HPD8 fail at 32 768 hours of power on (3
+  years, 270 days and 8 hours), another group before HPD7 at 40 000 hours (bulletins a00092491 and a00097382). The
+  page of HPE confirms the failure of the drive and the loss of the data; the bulletins themselves say [press] that
+  neither the drive nor the data can be recovered, and that SSDs put in service together will likely fail nearly
+  together. A whole drive at once, with no warning of SMART.
+- **Node and rack** (Han, FAST'21): correlated failures within a node or a rack are frequent [abstract]; failures
+  within 30 minutes count as correlated, 12.9% of failures within a node and 18.3% within a rack, January 2018 to
+  December 2019 [slides].
+- **Time:** replacements are autocorrelated (Schroeder and Gibson, 5.2), and failures of a subsystem come in bursts
+  (Jiang, 5).
 
 ### Power faults
 
 Zheng et al. cut the power of 15 SSDs of five vendors, and 13 of them failed (5):
 
 - **Bit corruption** on 3 devices.
-- **Shorn writes** on 3, two of them sold as enterprise: a 4 KiB block partly new and partly old, always in
-  multiples of 512 bytes; 72 in 441 iterations.
-- **Unserializable writes** on 8 SSDs and on 1 of the 2 HDDs: completed writes lost or reordered, so the drive
-  likely ignores flushes.
+- **Shorn writes** on 3, two of them sold as enterprise: a 4 KiB block partly new and partly old, always in multiples
+  of 512 bytes; 72 in 441 iterations.
+- **Unserializable writes** on 8 SSDs and on 1 of the 2 HDDs: completed writes lost or reordered, so the drive likely
+  ignores flushes.
 - **Metadata corruption** on 1: after 8 faults 30.5% of the device could not be read, and access there hung.
 - **A dead device**, 1, after 136 faults.
 - **No misdirected writes**, and no range that reads back as zeros.
 
+On 2026-11-27 only the abstract could be checked again: 15 SSDs of five vendors, over three thousand cycles of the
+power, failures on 13 of 15. The full text and [the extended version in ACM TOCS 2016][zheng16] could not be opened
+[not opened], so the numbers by type stand as first read.
+
 ### What the drive does by itself
 
-- **ECC per sector or page.** An error that reaches the host means its ECC gave up, and the host gets an error,
-  not damaged bits to correct.
-- **Relocation.** An HDD remaps a pending sector when it is written; an SSD writes to a new page anyway and
-  remaps bad blocks itself. A write error that reaches the host means the spare is exhausted, or the region is in
-  a bad way.
+- **ECC per sector or page.** An error that reaches the host means its ECC gave up, and the host gets an error, not
+  damaged bits to correct.
+- **Relocation.** An HDD remaps a pending sector when it is written; an SSD writes to a new page anyway and remaps bad
+  blocks itself. A write error that reaches the host means the spare is exhausted, or the region is in a bad way.
+
+### Redundancy inside a drive
+
+- **IRON file systems** (Prabhakaran, SOSP'05) [abstract]: file systems assume a disk works or fails whole; with a
+  model of partial failures, latent sector errors and corrupt blocks, their handling is inconsistent, sometimes wrong
+  and on the whole insufficient. In the prototype ixt3, checksums, replicas and parity on the disk raise robustness
+  much at a small cost of time and space; the costs were not checked.
+- **Schemes on field data** (Schroeder FAST'10, 4), simulated on the disks with at least one latent sector error (2),
+  so the shares below are of those disks; over the whole fleet they are smaller by about that share, some 3% for
+  nearline disks in their first year. The parity groups there are of contiguous sectors.
+  - **Simple parity** (SPC, k+1 over k contiguous sectors, 4.1.1): at practical k about a quarter of the disks have at
+    least one group with several errors, nearly half for some models; even at 1+1, half of the space, 15% do. In an
+    8+1 group with several errors, about half have two.
+  - **Interleaved parity** (IPC, members spaced at least m apart, 4.1.2) needs at least 56+7 or 64+8 to match a 16+2
+    MDS, as bursts have a long tail and correlations go beyond a burst.
+  - **MDS** (Reed-Solomon, any m of k+m): the best of all; going from 8+1 to 16+2 halves nearly every metric. "For a
+    fixed storage efficiency, codes with larger parity segments provide stronger reliability for correlated errors
+    that appear in bursts", at the price of more head movement for the updates; the authors deem MDS impractical
+    inside a disk for its computation and its I/O (4, 4.1.2).
+  - **MDS on the first 10% and 8+1 on the rest**: about 25% better than simple parity (4.1.2); in the summary 30%
+    fewer disks with unrecoverable errors (6), another metric.
+  - **Column-diagonal parity** (CDP, the scheme of the authors, from row-diagonal parity of RAID): an order of
+    magnitude better than IPC and MDS+SPC at large `p`; k = (p − 1)², m = 2(p − 1), `p` from 5 to 23, 66 to 92% of the
+    space for data, segments of 24 to 528 sectors (4.1.2).
+- **Scrubbing** (Schroeder FAST'10, 5, on regions of 128 MB and segments of 1 MB): local and accelerated scrubbing
+  give almost nothing; staggered scrubbing at the usual intervals of 7 to 14 days finds an error 30 to 70 hours
+  sooner, 10 to 20% (5.2.3), up to 40% in the summary (6); 2 to 5% if errors were not correlated in time, which the
+  authors deem unrealistic (5.2.4).
+- **On SSDs** (our conclusion, not tested in the papers): all the data on locality is from HDDs. The FTL unbinds the
+  LBA from the place on the flash, so neither the errors at the start of the LBA nor neighbours in LBA carry over;
+  clustering in time does (Schroeder FAST'16, 5.6).
 
 ### Other systems
 
-- **btrfs** checks all data, with crc32c by default, and [keeps metadata in two copies on a single device by
-  default since btrfs-progs 5.15][btrfs-mkfs]. Data can be kept in two copies too, at twice the space; there is
-  no parity on one device.
+- **btrfs** checks all data, with crc32c by default, and [keeps metadata in two copies on a single device by default
+  since btrfs-progs 5.15][btrfs-mkfs]. Data can be kept in two copies too, at twice the space; there is no parity on
+  one device.
 - **ZFS** has `copies=2` per dataset, out of the tree of the kernel.
 - **bcachefs** has erasure coding only across devices, and was [removed from the mainline in 6.18][bcachefs].
-- **`dm-integrity`** [mixes the logical sector into every checksum][int-seed], and with `fix_hmac` also [a
-  random salt from its superblock][int-salt]. It has no correction.
+- **`dm-integrity`** [mixes the logical sector into every checksum][int-seed], and with `fix_hmac` also [a random salt
+  from its superblock][int-salt]. It has no correction.
 
-So redundancy on one device cheaper than a full copy, below any filesystem, is not offered by any of them;
-LVM RAID can be assembled to give it, see [Redundancy on a single drive](#redundancy-on-a-single-drive).
+So redundancy on one device cheaper than a full copy, below any filesystem, is not offered by any of them; LVM RAID
+can be assembled to give it, see [Redundancy on a single drive](#redundancy-on-a-single-drive).
+
+### Summary in percent
+
+The numbers of different papers cannot be added or averaged into one "share of corruption": the denominators differ
+(field studies count the share of disks with at least one event in a period, the paper on power faults the share of
+the devices tested that failed at least once under repeated faults, not a rate in the field); the windows differ (by
+the age of a disk where possible, as a calendar window mixes ages); the types overlap (one disk may have latent
+errors, mismatches and a replacement); and the populations differ. So each row is one share from one paper. The column
+"≈ per year" brings it to a year assuming a constant rate, 1 − (1 − p)^(1/T) for T years, only to compare scales:
+errors cluster in time, and nearline HDDs do worse in their second year.
+
+HDDs, the share of disks hit within the period:
+
+| Type | Nearline (SATA) | Enterprise | Period | ≈ per year, nearline / enterprise | Source |
+| --- | --- | --- | --- | --- | --- |
+| Latent sector errors (a sector does not read) | 3.15% | 1.46% | first 12 months | 3.15% / 1.46% | Bairavasundaram SIGMETRICS'07, 5.2 |
+| The same, worst model of the class | about 20% (E-2) | 4% (k-3) | 24 months / not given | about 10.6% / — | ibid., 5.3.1 |
+| Checksum mismatches (silent corruption of contents) | 0.66% | about 0.06% | first 17 months | about 0.47% / 0.042% | Bairavasundaram FAST'08, 4.2.1 |
+| Lost or misdirected writes (identity discrepancies) | 0.04% | 0.007% | first 17 months | about 0.028% / 0.005% | Krioukov FAST'08, 2.2, citing Bairavasundaram FAST'08 |
+| A whole drive (yearly replacements) | 2 to 4% usually, up to 13% | — | a year | 2 to 4% (up to 13%) | Schroeder and Gibson FAST'07, abstract and 4.1 |
+
+For reference, regardless of age: latent errors on 8.5% of nearline and 1.9% of enterprise disks in 32 months of
+observation (SIGMETRICS'07, 5.2), mismatches on 0.86% and 0.065% in 41 months (FAST'08, 4.1). By yearly shares, latent
+sector errors are about 7 times more frequent than silent corruption on nearline disks and about 35 times on
+enterprise ones, and about 110 and 300 times more frequent than lost and misdirected writes. Enterprise HDDs are about
+2.2 times better on latent errors, 11 on silent corruption, 6 on lost writes. Latent errors of nearline disks in their
+first year, about 3%, are of the order of the yearly replacements, 2 to 4%, but in other populations and papers; and
+the replacements of Schroeder and Gibson are closer, by Jiang, to failures of the subsystem than of disks, so the
+share where the disk is to blame is lower. Over 36% of failed HDDs give no SMART signal, over 56% none of the four
+strong ones (Pinheiro, 3.5.6).
+
+SSDs, the share of drives hit within the period:
+
+| Type | Share of drives | Period | ≈ per year | Source |
+| --- | --- | --- | --- | --- |
+| Uncorrectable error (the ECC gave up, the host got an error), Google | 20 to 63% | 4 years | about 5 to 22% | Schroeder FAST'16, summary and 8 |
+| Uncorrectable error, Facebook | 4.2 to 34.1% by platform | up to about 4 years, mixed ages | not given | Meza SIGMETRICS'15, 3.2 |
+| Bad blocks appeared | 30 to 80% | 4 years | about 9 to 33% | Schroeder FAST'16, 6 |
+| A chip failed | 2 to 7% | 4 years | about 0.5 to 1.8% | Schroeder FAST'16, 6 |
+| Silent corruption, lost and misdirected writes | no field data | — | — | — |
+
+Uncorrectable errors of the SSDs of Google, about 5 to 22% a year, are well above the latent errors of the HDDs of
+NetApp in their first year, about 1.5 to 3%. A failed chip, up to about 1.8% a year, is the worst for redundancy
+inside a drive: a large physical range that the FTL spreads over the whole LBA (our conclusion).
+
+Power faults, the share of devices tested (Zheng FAST'13, 5), not a rate in the field: at least one failure of any
+type on 13 of 15 SSDs; unserializable writes on 8 of 15 SSDs and 1 of 2 HDDs; bit corruption and shorn writes on 3
+each; metadata corruption and a dead device on 1 each; misdirected writes on none. The types other than unserializable
+writes were not written out for the HDDs, and two HDDs mean nothing statistically.
+
+By frequency in the field, from the most common:
+
+1. **An unreadable sector or page, and the loss of a whole drive**, comparable: about 1.5 to 3% of HDDs in their first
+   year (up to about 10% for the worst models) and about 5 to 22% of SSDs a year; whole drives about 2 to 4% of HDDs a
+   year, often without a SMART warning, sometimes correlated (firmware, batch, time in service). The drive itself
+   detects an unreadable sector; redundancy inside the drive or a copy heals it. Against the loss of the whole drive
+   redundancy inside it does not help.
+2. **Silent corruption of contents**: about 0.04 to 0.5% of HDDs a year. A checksum kept with the block detects it.
+3. **Lost and misdirected writes**: about 0.005 to 0.03% of HDDs a year. An ordinary checksum does not detect them: it
+   takes an identity in the block or a checksum in a parent.
+
+Apart from these, **power faults**, under which unserializable and shorn writes are the norm on SSDs without
+protection against power loss, and **corruption in memory**, which no check on the disk sees.
 
 ### What follows for this driver
 
-1. **ECC between blocks, not inside a sector.** It corrects erasures: chunks that failed to read or did not
-   match their CRC, whose place is known. Mismatches come in consecutive blocks and SSD errors cluster, so a
-   stripe must not be made of neighbours. On an HDD its redundancy lies far from the data; on an SSD distance in
-   LBA means nothing, and only more redundancy per stripe helps. Parity is updated only from verified data. For
-   the correction stage.
-2. **The CRC stays per 512-byte sector.** Shorn writes come in units of 512 bytes, so a CRC over 4 KiB would
-   turn a crash into a read error, against point 3 of the contract.
-3. **No reserved area.** Data rebuilt by ECC is written in place: an HDD remaps the sector, an SSD writes to a
-   new page.
-4. **Errors as a signal to move the data off.** The first error is a strong predictor for both kinds of drive,
-   so it has to reach the user: counters in `dmsetup status` and a device mapper event, not only the kernel log.
-   Half the drives die without a warning, so integrity cannot wait for one.
+1. **ECC between blocks, not inside a sector.** It corrects erasures: chunks that failed to read or did not match
+   their CRC, whose place is known. Mismatches come in consecutive blocks and SSD errors cluster, so a stripe must not
+   be made of neighbours. On an HDD its redundancy lies far from the data; on an SSD distance in LBA means nothing,
+   and only more redundancy per stripe helps. Parity is updated only from verified data. For the correction stage.
+2. **The CRC stays per 512-byte sector.** Shorn writes come in units of 512 bytes, so a CRC over 4 KiB would turn a
+   crash into a read error, against point 3 of the contract.
+3. **No reserved area.** Data rebuilt by ECC is written in place: an HDD remaps the sector, an SSD writes to a new
+   page.
+4. **Errors as a signal to move the data off.** The first error is a strong predictor for both kinds of drive, so it
+   has to reach the user: counters in `dmsetup status` and a device mapper event, not only the kernel log. Half the
+   drives die without a warning, so integrity cannot wait for one.
 5. **Reads go on when writes fail**, as for a drive gone read only. This holds already.
-6. **A nonzero seed with the logical sector and a salt per device.** It costs nothing. A zero chunk with zero
-   metadata no longer passes. The position catches a misdirected write whose data equals that of its victim, a
-   table offset wrong by a whole number of regions (every check passes today), and a chunk copied with its
-   metadata. The salt catches data from another device of ours.
-7. **Lost writes are partly detected by the layout.** Data and metadata are separate writes, and once the flush
-   after a write back has passed both copies hold the new CRC, so data that was not written no longer matches.
-   Not covered: the window before that flush, and a write lost together with both copies of its metadata, as by a
-   drive that ignores flushes. A generation kept far away, as a checksum in a parent, would close it.
+6. **A nonzero seed with the logical sector and a salt per device.** It costs nothing. A zero chunk with zero metadata
+   no longer passes. The position catches a misdirected write whose data equals that of its victim, a table offset
+   wrong by a whole number of regions (every check passes today), and a chunk copied with its metadata. The salt
+   catches data from another device of ours.
+7. **Lost writes are partly detected by the layout.** Data and metadata are separate writes, and once the flush after
+   a write back has passed both copies hold the new CRC, so data that was not written no longer matches. Not covered:
+   the window before that flush, and a write lost together with both copies of its metadata, as by a drive that
+   ignores flushes. A generation kept far away, as a checksum in a parent, would close it.
 8. **Ranges that read back as zeros** have no field data behind them, only mechanisms: a discard by mistake, a
-   discarded range read back, the mapping of an FTL lost. They are handled because "never written" is needed
-   anyway, for fresh devices and for discard. Decided by the user: a bitmap of written chunks in the superblock
-   and in RAM, apart from the data it describes.
-9. **An SSD that deduplicates** could keep the two equal copies of the metadata once. Rare today; mixing the
-   number of the copy into its contents would answer it.
+   discarded range read back, the mapping of an FTL lost. They are handled because "never written" is needed anyway,
+   for fresh devices and for discard. Decided by the user: a bitmap of written chunks in the superblock and in RAM,
+   apart from the data it describes.
+9. **An SSD that deduplicates** could keep the two equal copies of the metadata once. Rare today; mixing the number of
+   the copy into its contents would answer it.
+10. **Bursts are short but heavy-tailed, and come at once.** 90 to 98% of bursts of latent errors are one sector, but
+    their lengths follow a Pareto distribution, and the errors of a burst appear together, so a scrub does not
+    separate them. The members of a stripe must lie farther apart than any burst worth covering; with members a fixed
+    distance apart, the "bumps" of the distances between errors, tied to the geometry of a model, may fall on that
+    distance. For [ECC.md](ECC.md).
+11. **At a fixed share of the space, wider stripes protect better**, MDS better than simple or interleaved parity; the
+    price is the updates, all m parities at each write. For [ECC.md](ECC.md).
+12. **On an SSD what is written together lands together.** A chunk and its parities written in one write back may
+    share a superpage, even a page of 8 to 16 KiB, so one failed page or die may take several members of a stripe at
+    once, whatever their LBA. Writing the members of a stripe apart in time, as streets of one column after another,
+    makes it less likely; nothing guarantees it. For [ECC.md](ECC.md).
+13. **Design for the damaged drive, not the average one.** A drive with an error goes on having them, and a tenth of
+    the drives hold most errors: the redundancy is sized for a drive that is failing, while its data is moved off.
 
 ## Redundancy on a single drive
 
@@ -374,6 +613,21 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 [bairava]: https://www.usenix.org/legacy/event/fast08/tech/full_papers/bairavasundaram/bairavasundaram.pdf
 [krioukov]: https://www.usenix.org/legacy/event/fast08/tech/full_papers/krioukov/krioukov.pdf
 [zheng]: https://www.usenix.org/conference/fast13/technical-sessions/presentation/zheng
+[bairava07]: https://pages.cs.wisc.edu/~remzi/Classes/739/Fall2015/Papers/latent-sigmetrics07.pdf
+[schroeder10]: https://static.usenix.org/events/fast10/tech/full_papers/schroeder.pdf
+[iron]: https://research.cs.wisc.edu/wind/Publications/iron-sosp05.html
+[schroeder07]: https://www.cs.utoronto.ca/~bianca/papers/fast07.pdf
+[jiang]: https://www.usenix.org/legacy/events/fast08/tech/full_papers/jiang/jiang_html/paper.html
+[han]: https://www.usenix.org/conference/fast21/presentation/han
+[meza]: https://users.ece.cmu.edu/~omutlu/pub/flash-memory-failures-in-the-field-at-facebook_sigmetrics15.pdf
+[lu]: https://www.usenix.org/conference/atc22/presentation/lu
+[cai]: https://arxiv.org/abs/1706.08642
+[zheng16]: https://www.ece.iastate.edu/~mai/docs/papers/2016TOCS-SSDFault.pdf
+[zhang]: https://static.usenix.org/events/fast10/tech/full_papers/zhang.pdf
+[gunawi]: https://www.usenix.org/conference/fast18/presentation/gunawi
+[gunawi-tos]: https://ucare.cs.uchicago.edu/pdf/tos18-failSlowHw.pdf
+[hpe]: https://www.hpe.com/us/en/services/sas-ssd-advisory.html
+[ahmadian]: https://arxiv.org/abs/1805.00140
 [btrfs-mkfs]: https://btrfs.readthedocs.io/en/stable/mkfs.btrfs.html
 [bcachefs]: https://lwn.net/Articles/1040120/
 [int-seed]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-integrity.c?h=v7.2#n1668

@@ -105,7 +105,7 @@ sudo dmsetup remove dcorr
 | Cache | A write back cache of its own, flushes and FUA | Done |
 | Integrity and format | Groups and superblocks, two copies of the CRCs, the bitmap of written chunks, discard | Done |
 | Device mapper integration | Counters, the event, the table, queue limits, write zeroes; this documentation | Done |
-| Runs | Neighbouring chunks written back as one request | Next |
+| Streets | Neighbouring chunks written back as one request | Next |
 | Baseline | Benchmarks on a non-debug kernel | Planned |
 | Correction | An erasure code across chunks, rebuilding damaged data | Planned |
 | Optimization | What was left simple for correctness first | Planned |

@@ -18,7 +18,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D9](#d9-metadata-in-an-area-per-region) | 2026-11-11 | Metadata in an area per region | In force |
 | [D10](#d10-the-two-copies-of-the-metadata-are-the-two-crcs) | 2026-11-14 | The two copies of the metadata are the two CRCs | In force |
 | [D11](#d11-metadata-in-ram) | 2026-11-14 | Metadata in RAM, a pool of its own | In force |
-| [D12](#d12-runs-after-the-format) | 2026-11-14 | Runs after the format, their shape decided | In force, order changed by D21 |
+| [D12](#d12-streets-after-the-format) | 2026-11-14 | Streets after the format, their shape decided | In force, order changed by D21 |
 | [D13](#d13-the-threat-model) | 2026-11-15 | The threat model, after the reading on drive failures | In force |
 | [D14](#d14-the-crc-stays-per-512-byte-sector) | 2026-11-15 | The CRC stays per 512-byte sector | In force |
 | [D15](#d15-no-reserved-area) | 2026-11-15 | No reserved area for failed write backs | In force |
@@ -27,7 +27,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D18](#d18-a-bitmap-of-written-chunks) | 2026-11-15 | A bitmap of written chunks, a bit on the device meaning durable data | In force |
 | [D19](#d19-the-seed-salt-logical-sector-data) | 2026-11-15, 11-16 | The seed: salt, logical sector, data | In force |
 | [D20](#d20-discard-through-the-bitmap) | 2026-11-16 | Discard through the bitmap; no write zeroes yet | In force; write zeroes superseded by D23 |
-| [D21](#d21-device-mapper-integration-and-docs-before-runs) | 2026-11-16 | Device mapper integration and docs before runs | In force |
+| [D21](#d21-device-mapper-integration-and-docs-before-streets) | 2026-11-16 | Device mapper integration and docs before streets | In force |
 | [D22](#d22-errors-as-a-signal-counters-one-event-the-name-of-the-device) | 2026-11-16 | Errors as a signal: counters, one event, the name of the device | In force |
 | [D23](#d23-the-limits-of-the-lower-device-and-write-zeroes) | 2026-11-16 | The limits of the lower device, and write zeroes | In force; supersedes the write zeroes of D20 |
 | [D24](#d24-the-probe-starts-from-the-largest-size-of-a-group) | 2026-11-30 | The probe of group 1 starts from the largest size of a group | In force |
@@ -62,8 +62,8 @@ among them.
 **Chosen.** Device mapper splits; a part lives in the per-bio data of its bio.
 
 **Why.** It removes the pairing bugs at once. It is an interim step: a large request becomes many 4 KiB pieces,
-which costs throughput, and the cache (D4) and runs (D12) were planned to take the aggregation over, so no complex
-machinery was to be built around the pairing.
+which costs throughput, and the cache (D4) and streets (D12) were planned to take the aggregation over, so no
+complex machinery was to be built around the pairing.
 
 ## D3. Nothing on the I/O path can fail to allocate
 
@@ -153,14 +153,14 @@ decide what to optimize.
 
 ## D8. Reads in flight instead of chunk locks
 
-**Why a choice was needed.** A part locked its chunk, and parts waited on a list of the lock. A run (D12) spans
+**Why a choice was needed.** A part locked its chunk, and parts waited on a list of the lock. A street (D12) spans
 many chunks, and a part may not hold many chunk locks; with the cache there were two state machines, the locks and
 the entries.
 
-**Options.** Keep chunk locks and take them for every chunk of a run; or register the reads of the lower device
+**Options.** Keep chunk locks and take them for every chunk of a street; or register the reads of the lower device
 in flight in the tree of the cache, as `dm-integrity` keeps its ranges in flight.
 
-**Chosen**, on 2026-11-11, before runs: a read of the lower device is in the tree of reads of the cache while in
+**Chosen**, on 2026-11-11, before streets: a read of the lower device is in the tree of reads of the cache while in
 flight; a write back waits for the reads in flight on its chunk, and new reads of its clean sectors wait for the
 write back. The jobs of the chunks of one metadata sector go one at a time.
 
@@ -181,7 +181,7 @@ the slots, entries of 64 bytes packed 8 to a sector, and room for a copy of the 
 
 **Why.**
 
-- **Two CRCs**: with metadata after every chunk a run became a row of scattered metadata writes, then the data;
+- **Two CRCs**: with metadata after every chunk a street became a row of scattered metadata writes, then the data;
   with an area per region it is two sequential requests.
 - **Alignment**: chunks at `9k` were not aligned to 4 KiB, so a drive with 4 KiB physical sectors did a
   read-modify-write for every chunk, and a lower device with 4 KiB logical blocks could not work at all.
@@ -230,19 +230,19 @@ itself.
 shared pool brings a deadlock, a write back needing room for its metadata among dirty data, and policies whose
 gain is not measured. Dropping on a suspend is needed as the lower device may change across a reload.
 
-## D12. Runs after the format
+## D12. Streets after the format
 
-**Why a choice was needed.** A write back is one job per run of dirty sectors inside a chunk, so a sequential
-1 MiB is 256 FUA writes and 256 data writes. Runs, neighbouring chunks as one bio, change no logic or guarantee,
-while the format could change what a write back writes.
+**Why a choice was needed.** A write back is one job per street of dirty sectors inside a chunk, so a sequential
+1 MiB is 256 FUA writes and 256 data writes. Streets across neighbouring chunks as one bio change no logic or
+guarantee, while the format could change what a write back writes.
 
-**Chosen**, on 2026-11-14, proposed by the user: runs move after the format stage and before the baseline, so
-that the cache is measured with them. Their shape is decided: a run is a contiguous range of dirty sectors inside
-one region, one FUA write of its range of leading metadata sectors, then one data bio; a clean hole breaks it,
-with no read to fill it; dirty neighbours join before they are due by age; the longest run comes from
-`max_sectors` of the lower device; runs that share a metadata sector at their ends go one after another; a failed
-run fails all its chunks. The limits and a scheme without the queue are tuned in the optimization stage. On
-2026-11-16 device mapper integration was put before them (D21).
+**Chosen**, on 2026-11-14, proposed by the user: streets move after the format stage and before the baseline, so
+that the cache is measured with them. Their shape is decided: a street is a contiguous range of dirty sectors
+inside one region, one FUA write of its range of leading metadata sectors, then one data bio; a clean hole breaks
+it, with no read to fill it; dirty neighbours join before they are due by age; the longest street comes from
+`max_sectors` of the lower device; streets that share a metadata sector at their ends go one after another; a
+failed street fails all its chunks. The limits and a scheme without the queue are tuned in the optimization stage.
+On 2026-11-16 device mapper integration was put before them (D21).
 
 ## D13. The threat model
 
@@ -401,10 +401,10 @@ the choice of the user; no write zeroes until `iterate_devices`, in the stage of
 - A discard and a write racing on one chunk may land in either order: concurrent I/O, the business of the layer
   above.
 
-## D21. Device mapper integration and docs before runs
+## D21. Device mapper integration and docs before streets
 
 **Chosen**, on 2026-11-16, the choice of the user after the format stage closed: the interface of the driver
-(status, table, queue limits, write zeroes) and its documentation come before runs, which stay before the
+(status, table, queue limits, write zeroes) and its documentation come before streets, which stay before the
 baseline (D12).
 
 **Why.** The documentation describes the driver as it is now, and the interface is what a user of it sees first.

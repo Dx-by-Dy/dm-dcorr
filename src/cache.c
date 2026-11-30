@@ -11,7 +11,7 @@
 #include "trn_p_rq.h"
 #include "log.h"
 
-/// @brief Lower write of one run of dirty sectors of an entry
+/// @brief Lower write of one street of an entry
 /// @details
 /// The bio goes through the same path as a write did before the cache: a part
 /// in trn_p_rq writes the data and the metadata sector of the chunk, from the
@@ -795,7 +795,7 @@ static struct cache_job *cache_get_job(struct cache *cache)
     return job;
 }
 
-/// @brief Writes back one run of sectors of an entry
+/// @brief Writes back one street of an entry
 /// @details
 /// Gets the metadata area of the region of the chunk first, which may wait
 /// while it is read.
@@ -965,7 +965,7 @@ static bool cache_lead_writable(struct cache *cache, struct cache_entry *entry)
     return writable;
 }
 
-/// @brief Writes back an entry in CACHE_WRITING, one job per run of its sectors
+/// @brief Writes back an entry in CACHE_WRITING, one job per street
 /// @details
 /// Writes to the entry wait until it leaves CACHE_WRITING, so its mask and its
 /// page do not change while the jobs are in flight. So do new reads of its

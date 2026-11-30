@@ -60,7 +60,8 @@ The terms of the project, in the order they build on each other. The source file
 | Entry of the cache | A chunk in the cache: a page, a mask of the sectors written, a state (dirty, writing, failed) | Holds the data until it is written back |
 | Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits |
 | Write back | Writing an entry to the lower device: the leading metadata sector with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new |
-| Job | One lower write of a write back, a run of dirty sectors of one entry | The unit the worker sends; the jobs of one metadata sector go one at a time |
+| Street | A contiguous range of dirty sectors of the cache, written below as one FUA write of its leading metadata sectors, then one data bio; inside one chunk for now | Aggregation: neighbouring dirty sectors cost one pair of lower writes |
+| Job | One lower write of a write back, which carries a street of one entry | The unit the worker sends; the jobs of one metadata sector go one at a time |
 | Part | `struct trn_p_rq`: a read of the lower device, or the lower write of a job, with its CRC work | Lives in per-bio data or in a job, so nothing on the I/O path allocates |
 | Parts in flight | At most 4096 parts per device | Bounds the load, as a bio-based device has no request queue |
 | First write back | The write back of a chunk whose bit is clear | Writes the whole chunk, zeros around what was written, and does not settle |
@@ -256,7 +257,7 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
    synced, the worker syncs first: a barrier. If the two copies of its metadata differ in the sectors to be written, after a
    crash or a failed write back, the chunk is read and settled. A chunk whose bit is clear is not read: it is
    written whole, zeros around what was written from above.
-4. One job per run of dirty sectors: it computes the CRCs, puts them into the leading copy of the metadata area in
+4. One job per street: it computes the CRCs, puts them into the leading copy of the metadata area in
    RAM, writes the leading metadata sector from there with FUA, and only then the data.
 5. Once a job succeeds, the bit of a first write back is set in RAM. After the next flush of the lower device the
    bit and the trailing copy follow, see [Flushes](#flushes). Until then the trailing copy has the CRC of the old

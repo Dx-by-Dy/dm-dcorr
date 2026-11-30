@@ -117,7 +117,7 @@ Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 1. **Test base.** Data, corruption, filesystem, fio, target, durability, crash, lower device error
    and lifecycle tests are in place, known bugs are strict `xfail` or `known_hang`, `make check` is
    clean. What is left: mark the commit before the cache.
-2. **Runs.** Neighbouring chunks written back as one bio, as decided in D12 of `DECISIONS.md`. After the format,
+2. **Streets.** Neighbouring chunks written back as one bio, as decided in D12 of `DECISIONS.md`. After the format,
    as it may change what a write back writes, and before the baseline, so that the cache is measured with them.
 3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, for the commit before
    the cache, `7337848`, and for the cache, with the memory a load takes through the driver against the lower

@@ -1,6 +1,6 @@
 # Driver tests
 
-402 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+404 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 402 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 361 tests
+deploy/vm.sh test                                     # all 404 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 363 tests
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -95,7 +95,7 @@ A `-m` given to pytest replaces the default one, so `-m known_hang` runs those.
 **Known bugs.** A test for a known bug is a strict `xfail`, with the title of its `TODO.md` item as the
 reason: when the bug is fixed the test fails until the mark is removed. A bug that hangs the guest
 cannot be `xfail`, as it would end the run, so it gets `known_hang`. Of the eleven cases of eight tests made strict
-`xfail` on 2026-11-17 with their items, two cases of one test are left; none is `known_hang`.
+`xfail` on 2026-11-17 with their items, none is left, and none is `known_hang`.
 
 ## What is tested
 
@@ -257,13 +257,13 @@ Groups of 16 MiB, one block of the bitmap each, on 48 MiB of random data, three 
 | `test_an_older_copy_is_rewritten_before_the_newer_is_lost` | 4 | One copy put back to an older valid version, then a flush, then the newer copy damaged: after a first write to another chunk of the block the chunk of the newer reads, and so it does after a flush alone, as the creation marked the block to be written in both copies |
 | `test_a_block_of_another_place_or_device_is_not_taken` | 5 | The leading copy with another group, index or role, or a CRC from another salt, all with generation 100 and no bits: not taken, the chunk reads from the trailing copy. The same copy with nothing wrong is taken, and the chunk then reads as zeros: the positive control |
 | `test_a_block_invalid_in_both_copies_makes_its_range_read_only` | 1 | Both copies damaged: a warning, `read_only_blocks` 1; a written chunk reads, one never written fails its CRC, a write there fails and is counted; group 1 is written and read; the damaged copies are never written |
-| `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data` | 2 | Strict `xfail`: a chunk discarded, or zeroed by write zeroes, and flushed reads zeros; with its block then invalid in both copies it reads its old data, where an error or zeros would be right |
+| `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data` | 2 | A chunk discarded, or zeroed by write zeroes, and flushed reads zeros; with its block then invalid in both copies it fails its CRC, as its entries are zeroed, while the chunk after it, written with it, reads its data. A strict `xfail` until 2026-11-30 |
 | `test_a_discard_touching_a_read_only_block_fails_whole` | 1 | A discard across the end of group 0, whose block is invalid in both copies, into group 1: it fails, is counted in `refused_writes`, and the chunks of group 1 keep their data |
 | `test_the_superblock_of_every_other_group_is_checked` | 4 | The superblock of group 2 zeroed, of another device or of another generation: the device is created, `bad_superblocks` 1 and the reason in the log; unchanged, 0 |
 | `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write` | 1 | Over `dm-dust` failing one write of the leading copy: the flush fails, the error is counted, no copy has the bit; the next flush writes both, and the chunk reads after the target is created again |
 | `test_a_second_copy_that_fails_to_write_is_counted` | 1 | Over `dm-dust` failing one write of the trailing copy: the flush succeeds, the error is counted, the leading copy has the bit, the chunk reads after the target is created again |
 
-### `test_discard.py`: discard and write zeroes through the bitmap (17 tests)
+### `test_discard.py`: discard and write zeroes through the bitmap (19 tests)
 
 Five chunks written and flushed; the discards start in the chunk before the middle one, or at it, and the
 write zeroes go from sector 3 of the chunk before it to sector 5 of the chunk after it.
@@ -274,6 +274,8 @@ write zeroes go from sector 3 of the chunk before it to sector 5 of the chunk af
 | `test_a_discard_reads_zeros_in_whole_chunks_and_keeps_the_ends` | 1 | From sector 3 of one chunk to sector 5 of the third after it: the two whole chunks read as zeros, without a lower read, the ends keep their data, `discarded_chunks` 2. The block layer sends the unaligned head as a discard of its own |
 | `test_a_discard_inside_one_chunk_changes_nothing` | 1 | Sectors 1 to 6 of a chunk: counted, no chunk discarded, the data unchanged |
 | `test_a_discard_writes_no_data_below` | 1 | No write reaches the lower device at the discard; after a flush its slot still holds the old data, and the chunk reads zeros |
+| `test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk` | 1 | Both copies of the metadata sector of the chunk are unchanged after the discard; after a flush the entry of the chunk is zeros in both, and the entries of its neighbours are as before |
+| `test_a_discard_of_chunks_never_written_reads_no_metadata` | 1 | In region 1, after recreating the device: a discard of 16 chunks never written and a flush read no metadata area; a discard of the written chunk of the region and a flush read one, and the chunk reads zeros |
 | `test_data_in_the_cache_is_dropped_by_a_discard` | 1 | A chunk still dirty in the cache is dropped: no dirty entry left, zeros, and after a flush its slot below is still zeros |
 | `test_a_discard_survives_recreating_the_device` | 2 | After a flush, or only the sync of the suspend, the target created again reads the chunk as zeros and the next one as written |
 | `test_a_write_after_a_discard_is_written_whole_after_a_barrier` | 1 | One sector written after a discard: one barrier, no read to settle, and after the target is created again the sector with zeros around it |
@@ -472,10 +474,15 @@ ones, the order of the bitmap write after the flush of the data, and which copy 
 crash test would need a cut between two writes that the log replays in the order they completed, and dm-log-writes
 logs nothing of a write until it completes, so a reorder inside one flush never shows in a replay.
 
-One thing of discard is not tested. The cache rounds the start of a discard up to a chunk, but
+Three things of discard are not tested. The cache rounds the start of a discard up to a chunk, but
 `__blkdev_issue_discard` always ends the first bio of a range at the boundary of the granularity, so an unaligned
 head reaches the target as a bio with no whole chunk, completed in `dcorr_map`, and the rounding is never needed
-from userspace: discarding the head chunk too passed every test.
+from userspace: discarding the head chunk too passed every test. The worker waits for the reads in flight of the
+chunks whose entries it marks to be zeroed, as such a read may still copy them: a read and a discard of one chunk
+at once would need to stop the read between its place in the tree of reads and the copy of its entries, which
+nothing here can do. And the zeroing when it fails: a leading sector that does not write, one that failed to read
+and may not be written, a sync of crowded areas that fails during a discard; each counts as the paths of a write
+back do, by reading.
 
 Two things of write zeroes are not tested. A FUA write zeroes, as nothing in userspace sends one: `BLKZEROOUT`
 has no FUA; it goes the way of a FUA write, through the flushes of the worker. And a crash in the middle of one,
@@ -667,7 +674,7 @@ The bitmap of written chunks, with `test_bitmap.py` and
 Repeat this after large changes to the tests. `deploy/vm.sh sync` restores the copy in the VM.
 
 Discard, with the tests whose names hold `discard`; the 14 failed on the driver of step 3, as it refused
-discards. 4 of 5 caught:
+discards. 7 of 8 caught:
 
 | Change | Result | Where |
 | ------ | ------ | ----- |
@@ -676,6 +683,9 @@ discards. 4 of 5 caught:
 | The sync never records the clears it made durable | Failed, 2 | `test_a_second_write_after_a_flushed_discard_needs_no_barrier`, the crash test |
 | A discard into a read only range is not refused | Failed | `test_a_discard_touching_a_read_only_block_fails_whole` |
 | The partial chunk at the head of a discard is discarded too | Passed | Not reachable from userspace, see "What is not tested yet" |
+| A discard marks no chunk for its entries to be zeroed, as in the code before 2026-11-30 (`3e00a89`) | Failed, 3 | Both cases of `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`, `test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk` |
+| Every chunk of a discard is marked, its bit set or not | Failed | `test_a_discard_of_chunks_never_written_reads_no_metadata`: the area of chunks never written is read |
+| The sync writes the trailing copies, and so the zeros, before the first copies of the bitmap | Failed, 2 | Both crash tests of discard: the chunk gives `EIO` after a crash where the zeros are durable and the clear is not |
 
 Lost writes, with `test_lost_writes.py`; all 3 caught:
 

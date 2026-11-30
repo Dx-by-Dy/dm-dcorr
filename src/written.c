@@ -89,30 +89,36 @@ void written_set(struct written_map *map, sector_t sector)
 ///
 /// Expected execution context - the worker of the data cache, under its lock,
 /// so that no sync writes the block meanwhile.
-/// @param map    The bitmap
-/// @param sector The first logical sector of a chunk
-/// @param chunks How many chunks are left to clear
-/// @param done   Set to how many chunks this call covered, at least 1
+/// @param map     The bitmap
+/// @param sector  The first logical sector of a chunk
+/// @param chunks  How many chunks are left to clear
+/// @param done    Set to how many chunks this call covered, at least 1
+/// @param cleared Bit at + i is set for the chunk i of the call if its bit was set
+/// @param at      Where the first chunk of the call goes in cleared
 /// @return Whether a bit was set before
-bool written_clear(struct written_map *map, sector_t sector, u64 chunks, u64 *done)
+bool written_clear(struct written_map *map, sector_t sector, u64 chunks, u64 *done, unsigned long *cleared,
+                   unsigned int at)
 {
     const struct dcorr_layout *layout = &map->sb->layout;
     unsigned int bit;
     u64 idx = written_locate(map, sector, &bit);
     struct dcorr_bitmap_block *block = written_block(map, idx);
     u64 group_left = (layout->group_capacity - sector % layout->group_capacity) / DCORR_CHUNK_SECTORS;
-    bool cleared = false;
+    bool any = false;
 
     *done = min3(chunks, (u64)(DCORR_BITMAP_BLOCK_BITS - bit), group_left);
     for (u64 i = 0; i < *done; i++)
     {
         if (test_and_clear_bit_le(bit + i, block->bits))
-            cleared = true;
+        {
+            any = true;
+            __set_bit(at + i, cleared);
+        }
     }
-    if (cleared)
+    if (any)
         set_bit(idx, map->dirty);
 
-    return cleared;
+    return any;
 }
 
 /// @brief Whether a range of logical sectors touches a block invalid in both copies

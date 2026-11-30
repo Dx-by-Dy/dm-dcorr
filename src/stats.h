@@ -79,7 +79,8 @@ struct dcorr_stats
     atomic64_t crc_mismatches;
 
     /// @brief Write backs that failed, at the leading metadata sector or at the data, or before it, as the
-    /// leading sector could not be written from RAM, see cache_lead_writable
+    /// leading sector could not be written from RAM, see cache_lead_writable; and leading sectors whose
+    /// entries of discarded chunks could not be zeroed, see metadata_zero_leads
     atomic64_t write_errors;
 
     /// @brief Sectors of a copy of the metadata that failed to read, counted at each read of the area

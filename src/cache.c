@@ -55,6 +55,28 @@ bool cache_reads_on(struct cache *cache, sector_t chunk)
     return rb_find(&chunk, &cache->reads, cache_read_node_cmp);
 }
 
+/// @brief Whether a read of a chunk in [first, end) is in flight; the lock must be held
+static bool cache_reads_in(struct cache *cache, sector_t first, sector_t end)
+{
+    struct rb_node *node = cache->reads.rb_node;
+    sector_t found = end;
+
+    while (node)
+    {
+        sector_t chunk = rb_entry(node, struct cache_read_node, node)->chunk;
+
+        if (chunk < first)
+        {
+            node = node->rb_right;
+            continue;
+        }
+        found = chunk;
+        node = node->rb_left;
+    }
+
+    return found < end;
+}
+
 /// @brief Copies the data of a write into an entry, at the place of its first sector in the chunk
 static void copy_to_entry(struct cache_entry *entry, struct bio *bio, unsigned int first)
 {
@@ -358,8 +380,8 @@ bool cache_read(struct cache *cache, struct bio *bio, struct cache_read_node *lo
 
 /// @brief Takes a read of the lower device out of the tree of reads in flight
 /// @details
-/// Wakes the worker only if the chunk is under write back, as only then it may
-/// wait for the read.
+/// Wakes the worker only if the chunk is under write back, or the worker waits
+/// for the reads of a discard, as only then it may wait for the read.
 ///
 /// Expected execution context - process, lower_read_complete.
 /// @param cache The cache of the device
@@ -372,7 +394,7 @@ void cache_read_done(struct cache *cache, struct cache_read_node *lower)
     spin_lock(&cache->lock);
     rb_erase(&lower->node, &cache->reads);
     entry = cache_find(cache, lower->chunk);
-    wake = entry && entry->state == CACHE_WRITING;
+    wake = (entry && entry->state == CACHE_WRITING) || cache->discard_waits;
     if (wake)
         cache_event(cache);
     spin_unlock(&cache->lock);
@@ -490,24 +512,80 @@ static void cache_drop_range(struct cache *cache, sector_t first, sector_t end)
     }
 }
 
+/// @brief Clears the bits of chunks of one region, and marks those that were set for the next sync to zero
+/// @details
+/// The bits are cleared a block of the bitmap at a time under the lock, so
+/// that a read sees a chunk either as it was or as zeros. The chunks whose bit
+/// was set get their entries zeroed in both copies of the metadata by the next
+/// sync, see metadata_zero; chunks never written are left, their entries
+/// match no data already. The reads of the lower device in flight on the
+/// chunks are waited for first, as they may still be about to copy the entries
+/// of their chunk. If too many areas are busy, the worker syncs first, see
+/// cache_crowded_flush; if that fails, the chunks are not marked, and a read
+/// of them in a range read only later may return their old data.
+/// @param chunk First chunk, by its logical number
+/// @param nr    Number of chunks, all of one region
+/// @param sync  Set to the error of a sync of crowded areas, after which no more chunks are marked
+static void cache_clear_region(struct cache *cache, sector_t chunk, u64 nr, int *sync)
+{
+    struct metadata_cache *metadata = cache->dc->metadata;
+    struct written_map *written = cache->dc->written;
+    unsigned int index = layout_region_chunk(&cache->dc->sb.layout, chunk * DCORR_CHUNK_SECTORS);
+    DECLARE_BITMAP(cleared, DCORR_REGION_CHUNKS);
+    struct metadata_area *area;
+    bool any = false;
+
+    bitmap_zero(cleared, DCORR_REGION_CHUNKS);
+    for (u64 i = 0; i < nr;)
+    {
+        u64 done;
+
+        spin_lock(&cache->lock);
+        if (written_clear(written, (chunk + i) * DCORR_CHUNK_SECTORS, nr - i, &done, cleared, index + i))
+        {
+            cache->clears++;
+            any = true;
+        }
+        spin_unlock(&cache->lock);
+        i += done;
+    }
+    if (!any || *sync)
+        return;
+
+    spin_lock(&cache->lock);
+    cache->discard_waits = true;
+    while (cache_reads_in(cache, chunk, chunk + nr))
+        cache_wait(cache);
+    cache->discard_waits = false;
+    spin_unlock(&cache->lock);
+
+    *sync = cache_crowded_flush(cache);
+    if (*sync)
+        return;
+    area = metadata_get(metadata, chunk * DCORR_CHUNK_SECTORS);
+    metadata_zero(metadata, area, cleared);
+    metadata_put(metadata, area);
+}
+
 /// @brief Carries out the discards handed to the worker, and completes them
 /// @details
 /// The whole chunks of a write zeroes come here too; one with REQ_FUA is handed
 /// on to the flushes, which the worker takes right after.
 /// Waits for the write backs in flight first, so that no entry is under write
 /// back and no bit is set meanwhile. For the whole chunks of each discard, the
-/// entries are dropped and the bits cleared, a block of the bitmap at a time
-/// under the lock, so that a read sees a chunk either as it was or as zeros. A
-/// cleared bit reaches the device with the next sync, so a discard is durable
-/// once a flush from above that follows it completes; until then the chunk may
-/// hold its old data after a crash. The first write back of such a chunk syncs
+/// entries are dropped and the bits cleared, a region at a time, see
+/// cache_clear_region. A cleared bit reaches the device with the next sync, and
+/// the entries of the chunk are zeroed then, so a discard is durable once a
+/// flush from above that follows it completes; until then the chunk may hold
+/// its old data after a crash. The first write back of such a chunk syncs
 /// first, see cache_prepare_metadata.
 ///
 /// Expected execution context - the worker, may sleep.
 void cache_discard_bios(struct cache *cache, struct bio_list *discards)
 {
-    struct written_map *written = cache->dc->written;
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
     struct bio *bio;
+    int sync = 0;
 
     cache_wait_until(cache, !READ_ONCE(cache->nr_writing));
 
@@ -528,13 +606,13 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
 
         while (chunk < end)
         {
-            u64 done;
+            sector_t sector = chunk * DCORR_CHUNK_SECTORS;
+            u64 group_left = (layout->group_capacity - sector % layout->group_capacity) / DCORR_CHUNK_SECTORS;
+            u64 nr = min3((u64)(end - chunk), (u64)(DCORR_REGION_CHUNKS - layout_region_chunk(layout, sector)),
+                          group_left);
 
-            spin_lock(&cache->lock);
-            if (written_clear(written, chunk * DCORR_CHUNK_SECTORS, end - chunk, &done))
-                cache->clears++;
-            spin_unlock(&cache->lock);
-            chunk += done;
+            cache_clear_region(cache, chunk, nr, &sync);
+            chunk += nr;
             cond_resched();
         }
 

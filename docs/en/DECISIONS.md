@@ -32,6 +32,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D23](#d23-the-limits-of-the-lower-device-and-write-zeroes) | 2026-11-16 | The limits of the lower device, and write zeroes | In force; supersedes the write zeroes of D20 |
 | [D24](#d24-the-probe-starts-from-the-largest-size-of-a-group) | 2026-11-30 | The probe of group 1 starts from the largest size of a group | In force |
 | [D25](#d25-one-device-of-the-driver-per-format) | 2026-11-30 | One device of the driver per format, by the UUID of its superblock | In force |
+| [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -530,3 +531,38 @@ a failure after that and in the destructor.
   first resume, where the bitmap is read and repaired.
 - The message of the refusal names the other device by its number, not by the name `dmsetup` gives: that name is
   looked up under a lock of device mapper, which is never taken under the mutex of the list.
+
+## D26. A discard zeroes the metadata of its written chunks
+
+**Why a choice was needed.** A discard or a write zeroes cleared the bits of its whole chunks and wrote nothing
+below, so the old data and both copies of its CRCs stayed. Once both copies of a block of the bitmap are invalid,
+its range is read only and its chunks are read as written, so that the CRC decides (D18): the old data of a zeroed
+chunk passed, and came back with no error where zeros were promised. Found by the review of `src/` on 2026-11-17.
+
+**Options.** Make the entries of a cleared chunk in both copies match no data, at the cost of writes of metadata
+per discard: for discard and write zeroes, or for write zeroes only, as Linux does not promise zeros after a
+discard; keep the cleared ranges apart from the bitmap; or leave it as a limit, as it needs both copies of a
+block lost.
+
+**Chosen**, on 2026-11-30, the choice of the user: zero the entries for discard and write zeroes. Details:
+
+- only the chunks whose bit was set: a discard over chunks never written, as a `fstrim` of free space, reads and
+  writes no metadata;
+- zeros, as a format leaves them: the CRC of a sector starts from the salt, so no data matches them but by a chance
+  of 2⁻⁶⁴;
+- both copies are written by the sync that makes the clear durable, once the first copy of the block of the bitmap
+  is on the device after a flush, not at the discard; until then the area of the region stays pinned, and the reads
+  in flight of the chunks are waited for at the discard;
+- a leading sector that may not be written, or fails to write, counts in `write_errors`, a trailing one in
+  `trail_errors`, as for a write back.
+
+**Why.**
+
+- Zeros where they were promised are the point of a write zeroes, and D20 promises them after a discard too; an
+  error is right in a range read only, the old data is not.
+- Zeroing at the discard would break a crash before the sync: the bit is still set on the device, and the chunk must
+  read its old data, which may match only one copy, the leading one after a crash in its write back. Once the clear
+  is durable the chunk reads as zeros whatever its entries hold, so both copies may change, in any order.
+- The cost is paid only for data written and then discarded: about 0.4 to 0.8 % of it in writes of metadata, and a
+  read of the area of a region not in RAM. The regions are handled one at a time by the worker, an item of
+  [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).

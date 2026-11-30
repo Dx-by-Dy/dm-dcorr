@@ -28,13 +28,6 @@ in a run, **From reading** means it was only found in the code.
   chunks are read as written, so the CRC decides, and writes there fail, for the life of the device: the driver
   never writes such a block, as it does not know which chunks were written. Counted in `dmsetup status`. Fix:
   rebuild the block from the CRCs of its chunks, with `dcorrsetup` or in the correction stage.
-- **A zeroed chunk in a read only range reads its old data.** Confirmed at `8a153d4` by
-  `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`: a discard or a write zeroes leaves the old
-  data and both copies of its CRCs below, and only the bit says that the chunk reads as zeros. Once the block of
-  the bitmap is invalid in both copies, its chunks are read as written and the CRC decides, which the old data
-  passes: a range zeroed by write zeroes gives back its old contents, with no error. Fix: when a bit is cleared,
-  make the entries of the chunk in both copies of the metadata match no data, at the cost of a write of metadata
-  per discard, or keep the cleared ranges apart from the bitmap.
 - **A copy of a block of the bitmap that failed to write is put right only with the next change of the block.**
   By decision, as for the trailing metadata: until then the block has one copy, and the next change writes the
   failed copy first. Counted. A block found with one copy when the device is created is repaired by the next

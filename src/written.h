@@ -94,7 +94,8 @@ void written_destroy(struct written_map *map);
 int written_load_once(struct written_map *map);
 bool written_test(struct written_map *map, sector_t sector);
 void written_set(struct written_map *map, sector_t sector);
-bool written_clear(struct written_map *map, sector_t sector, u64 chunks, u64 *done);
+bool written_clear(struct written_map *map, sector_t sector, u64 chunks, u64 *done, unsigned long *cleared,
+                   unsigned int at);
 bool written_range_read_only(struct written_map *map, sector_t sector, sector_t sectors);
 int written_write_first(struct written_map *map);
 unsigned int written_write_second(struct written_map *map);

@@ -305,18 +305,18 @@ def test_an_older_copy_is_rewritten_before_the_newer_is_lost(device, older, then
     assert device.upper.read(second, DATA_SECTORS) == pattern("second", DATA_SECTORS), "read as zeros"
 
 
-@pytest.mark.xfail(strict=True, reason="A zeroed chunk in a read only range reads its old data")
 @pytest.mark.parametrize("how", ["discard", "write zeroes"])
 def test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data(device, how):
-    """A discard or a write zeroes leaves the old data and its CRCs below, and only the bit says the chunk
-    reads as zeros. In a block invalid in both copies every chunk is read as written and the CRC decides, and
-    the old data passes it. An error would be right, or zeros; the old contents of a zeroed range are not.
+    """A discard or a write zeroes leaves the old data below, and the bit says the chunk reads as zeros. In a
+    block invalid in both copies every chunk is read as written and the CRC decides, so the sync after the
+    discard zeroes the entries of the chunk in both copies, which match no data: the chunk fails its CRC
+    there, where its old CRCs let the old data pass.
 
-    The positive control is a chunk never written in the same range, which fails its CRC there, see
-    test_a_block_invalid_in_both_copies_makes_its_range_read_only; here the chunk reads as zeros before.
+    The positive control is the chunk after it, written with it and not zeroed, which reads its data in the
+    same range.
     """
     start = 3 * DATA_SECTORS
-    old = pattern("old", DATA_SECTORS)
+    old = pattern("old", 2 * DATA_SECTORS)
     flushed(device, [(start, old)])
     if how == "discard":
         device.upper.discard(start, DATA_SECTORS)
@@ -329,9 +329,8 @@ def test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data(device, ho
         device.damage_block(0, role)
     device.create()
     assert device_status()["read_only_blocks"] == 1
-    if read_fails(device, start):
-        return
-    assert device.upper.read(start, DATA_SECTORS) != old, "the old data of a zeroed chunk read back"
+    assert device.upper.read(start + DATA_SECTORS, DATA_SECTORS) == old[DATA_SECTORS * SECTOR_SIZE :]
+    assert read_fails(device, start), "the old data of a zeroed chunk read back"
 
 
 # A copy of the leading block of group 0 with one thing wrong, its CRC right otherwise, and a generation

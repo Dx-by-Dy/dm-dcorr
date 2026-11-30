@@ -15,8 +15,12 @@ import pytest
 
 from harness import (
     DATA_SECTORS,
+    METADATA_ENTRY_SIZE,
+    REGION_CHUNKS,
     SECTOR_SIZE,
     BlockDevice,
+    metadata_offset,
+    metadata_sectors,
     pattern,
     physical_sector,
     queue_limit,
@@ -91,6 +95,47 @@ def test_a_discard_writes_no_data_below(stack, written):
         written[2 * DATA_SECTORS * SECTOR_SIZE :][: DATA_SECTORS * SECTOR_SIZE]
     )
     assert stack.upper.read(FIRST, DATA_SECTORS) == ZEROS
+
+
+def test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk(stack, written):
+    """The old data and its CRCs stay below at the discard, as the bit may still be set on the lower device
+    after a crash, and the chunk must read its old data then. The sync of the flush makes the clear durable,
+    then zeroes the entry of the chunk in both copies, which matches no data; the entries of its neighbours in
+    the same metadata sectors stay."""
+    copies = metadata_sectors(FIRST, stack.lower_sectors)
+    entry = slice(metadata_offset(FIRST), metadata_offset(FIRST) + METADATA_ENTRY_SIZE)
+    before = [stack.lower.read(sector) for sector in copies]
+    assert all(any(sector[entry]) for sector in before), "the entry of the written chunk is zeros already"
+
+    stack.upper.discard(FIRST, DATA_SECTORS)
+    assert [stack.lower.read(sector) for sector in copies] == before, "the metadata changed at the discard"
+    stack.upper.flush_settled()
+    for old, sector in zip(before, copies):
+        new = stack.lower.read(sector)
+        assert new[entry] == bytes(METADATA_ENTRY_SIZE), f"the entry at sector {sector} is not zeroed"
+        assert new[: entry.start] + new[entry.stop :] == old[: entry.start] + old[entry.stop :], "a neighbour changed"
+
+
+def test_a_discard_of_chunks_never_written_reads_no_metadata(stack):
+    """Only a chunk whose bit was set has its entries zeroed, so a discard over chunks never written, as a
+    fstrim of free space, costs no read of their metadata area. The positive control is a discard of a
+    written chunk of the same region, region 1, which udev does not read: its area is read then."""
+    written = (REGION_CHUNKS + 3) * DATA_SECTORS
+    data = pattern("written", DATA_SECTORS)
+    stack.upper.write(written, data)
+    stack.upper.flush_settled()
+    stack.recreate_upper()
+
+    before = stack.status()
+    stack.upper.discard(written + 8 * DATA_SECTORS, 16 * DATA_SECTORS)
+    stack.upper.flush_settled()
+    assert stack.status()["metadata_loads"] == before["metadata_loads"]
+    assert stack.upper.read(written, DATA_SECTORS) == data
+
+    stack.upper.discard(written, DATA_SECTORS)
+    stack.upper.flush_settled()
+    assert stack.status()["metadata_loads"] == before["metadata_loads"] + 1
+    assert stack.upper.read(written, DATA_SECTORS) == ZEROS
 
 
 def test_data_in_the_cache_is_dropped_by_a_discard(stack):

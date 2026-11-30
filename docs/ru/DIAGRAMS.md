@@ -2,9 +2,7 @@
 
 Ситуации из [ARCHITECTURE.md](ARCHITECTURE.md) в картинках, каждая с тестами, которые её покрывают. Термины — в
 [глоссарии](ARCHITECTURE.md#глоссарий); тесты описаны в [TESTS.md](TESTS.md) и лежат в [`tests/`](../../tests).
-`tools/check-docs.py` проверяет, что каждая диаграмма здесь разбирается. То, что драйвер сегодня делает неверно, каждый
-случай — строгий `xfail`, нарисовано в конце, в разделе [Случаи, которые сейчас не
-проходят](#случаи-которые-сейчас-не-проходят).
+`tools/check-docs.py` проверяет, что каждая диаграмма здесь разбирается.
 
 ## Стек
 
@@ -336,9 +334,8 @@ flowchart TD
 `test_a_block_invalid_in_both_copies_makes_its_range_read_only`, `test_a_discard_touching_a_read_only_block_fails_whole`,
 `test_a_reload_keeps_the_bits_the_old_table_sets`; [`test_lost_writes.py`](../../tests/test_lost_writes.py):
 `test_a_lost_copy_of_a_block_of_the_bitmap_is_covered_by_the_other`, а для переписанной более старой копии
-`test_an_older_copy_is_rewritten_before_the_newer_is_lost`. Что диапазон только для чтения даёт для чанка,
-обнулённого раньше: [Обнулённый чанк в диапазоне только для
-чтения](#обнулённый-чанк-в-диапазоне-только-для-чтения).
+`test_an_older_copy_is_rewritten_before_the_newer_is_lost`. Чанк, раньше отброшенный или обнулённый, в диапазоне
+только для чтения не проходит проверку CRC, см. [Discard и его ловушка](#discard-и-его-ловушка).
 
 ## Discard и его ловушка
 
@@ -357,9 +354,14 @@ sequenceDiagram
         Map->>W: поставить в очередь
         W->>W: ждать обратных записей в полёте
         W->>W: сбросить элементы его целых чанков, очистить их биты, учесть очистку
+        W->>W: пометить чанки, чей бит был установлен, в области их региона, закреплённой
         W-->>Up: завершить - внизу ничего не записано
     end
     Note over Low: на устройстве бит всё ещё установлен до следующей синхронизации
+    Up->>Map: flush
+    W->>Low: синхронизация - flush, первые копии битовой карты, flush
+    W->>Low: нули в записи помеченных чанков, обе копии, затем flush
+    Note over Low: с записями не совпадают никакие данные: в диапазоне только для чтения чанк не проходит проверку CRC
     Up->>Map: запись в чанк после discard
     W->>W: первая обратная запись, пока очистка не синхронизирована
     W->>Low: барьер - синхронизация, очищенный бит попадает на устройство
@@ -369,7 +371,8 @@ sequenceDiagram
 
 Покрыто [`test_discard.py`](../../tests/test_discard.py) (целиком); [`test_crash.py`](../../tests/test_crash.py):
 `test_a_discard_cut_anywhere_reads_old_or_zeros`, `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new`;
-[`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_discard_touching_a_read_only_block_fails_whole`.
+[`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_discard_touching_a_read_only_block_fails_whole`,
+`test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`.
 
 ## Write zeroes
 
@@ -478,21 +481,3 @@ flowchart TD
 `test_chunk_copied_elsewhere_is_detected`, `test_sectors_swapped_inside_a_chunk_with_their_crcs_are_detected`,
 `test_a_zeroed_region_with_its_chunks_written_is_detected`, `test_a_region_shifted_whole_with_its_metadata_is_detected`,
 `test_a_chunk_from_another_device_is_detected`.
-
-## Случаи, которые сейчас не проходят
-
-Найдены при просмотре `src/` 2026-11-17, каждый закреплён строгим `xfail` с пунктом в [TODO.md](TODO.md);
-диаграмма показывает путь к неверному результату. Позитивный контроль каждого теста проходит.
-
-### Обнулённый чанк в диапазоне только для чтения
-
-```mermaid
-flowchart TD
-    w["Чанк записан и сброшен flush: данные OLD, обе копии его CRC — от OLD, бит стоит"] --> z["Discard или write zeroes: бит очищен, внизу ничего не записано"]
-    z --> r1["Читается как нули"]
-    r1 --> lost["Обе копии его блока битовой карты становятся негодными"]
-    lost --> ro["Диапазон только для чтения: каждый чанк читается как записанный, решает CRC"]
-    ro --> wrong["OLD внизу совпадает со своими старыми CRC: OLD возвращается без ошибки, хотя верны нули или ошибка"]
-```
-
-Закреплено `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`, для discard и write zeroes.

@@ -96,6 +96,14 @@ in a run, **From reading** means it was only found in the code.
   the VM has `dma_alignment` 511 and the tests read into page-aligned buffers, so that path never runs. Fix: an
   emulated NVMe below the driver in the VM and a read into a buffer 4 bytes into a page; or `dma_alignment`
   raised to 511 in `dcorr_io_hints`, which makes such a read fail with `EINVAL`.
+- **A suspend and a resume of one table keep the bitmap in RAM but read the metadata again.** From reading, at
+  `03922db`: `dcorr_postsuspend` drops the metadata areas, so that the next resume reads what the device holds, but
+  keeps the bitmap, which after a failed sync holds bits the device does not (D27). The two disagree only if the
+  lower device changes under a suspended table by another path than the driver, as an image written back with
+  `dd`: then chunks written there whose bit is clear in RAM read as zeros, and those whose bit is set in RAM only
+  are checked against the CRCs of the device, which may fail them. Fix, if it matters: read the bitmap again at a resume after a suspend
+  that wrote all of it, as the first resume does; or say in the contract that the lower device must not change
+  under a suspended table.
 
 ## Correction
 

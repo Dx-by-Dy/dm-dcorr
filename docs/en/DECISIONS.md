@@ -34,6 +34,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D25](#d25-one-device-of-the-driver-per-format) | 2026-11-30 | One device of the driver per format, by the UUID of its superblock | In force |
 | [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
 | [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
+| [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -604,3 +605,20 @@ change" but kept the bitmap: explain it, or read the bitmap again at each resume
   comes, which may have changed in between; the loss is told instead, an item of [TODO.md](TODO.md).
 - The trailing copies of the metadata and the marks of D26 are not handed over: copies that differ are settled before
   a write back, as after a crash, and the entries of a discarded chunk stay, an item of [TODO.md](TODO.md).
+
+## D28. Correction before the baseline
+
+**Why a choice was needed.** The stages put the baseline before correction: benchmarks on a non-debug kernel for
+the commit before the cache, `7337848`, and for the cache, then correction, then the optimization guided by those
+numbers. Correction changes what a read and a write back do, and the format, so numbers taken before it would
+describe a driver that no longer exists.
+
+**Options.** Keep the order; or close every functional requirement first, correction included, and measure after.
+For the commit before the cache: mark it and measure it, or leave it.
+
+**Chosen**, on 2026-12-01, the choice of the user: correction comes next, then the baseline, then the
+optimization. The test base stage is closed as it is: the commit before the cache is not marked or measured, as it
+differs from the driver of now in too much for a comparison to say anything.
+
+**Why.** The optimization needs numbers of the driver it optimizes, which is the driver with correction; the
+numbers of the first version, which had no cache, stay in its documentation.

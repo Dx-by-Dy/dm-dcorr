@@ -121,13 +121,11 @@ Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 
 ## Stages
 
-1. **Test base.** Data, corruption, filesystem, fio, target, durability, crash, lower device error
-   and lifecycle tests are in place, known bugs are strict `xfail` or `known_hang`, `make check` is
-   clean. What is left: mark the commit before the cache.
-2. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, for the commit before
-   the cache, `7337848`, and for the cache, with the memory a load takes through the driver against the lower
-   device: on the debug kernel KASAN and kmemleak hold freed bios back, 100 to 535 MiB under `fio` with 1 MiB
-   requests, as device mapper makes a clone per 4 KiB.
-3. **Correction.** Settle the open questions of `ARCHITECTURE.md`, design the code and the format,
+Every functional requirement comes before the numbers (D28).
+
+1. **Correction.** Settle the open questions of `ARCHITECTURE.md`, design the code and the format,
    implement recovery.
-4. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline.
+2. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
+   through the driver against the lower device: on the debug kernel KASAN and kmemleak hold freed bios back, 100
+   to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a clone per 4 KiB.
+3. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline.

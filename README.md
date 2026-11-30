@@ -101,13 +101,13 @@ sudo dmsetup remove dcorr
 
 | Stage | What | State |
 | --- | --- | --- |
-| Test base | 407 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done; the commit before the cache is to be marked for the baseline |
+| Test base | 407 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
 | Cache | A write back cache of its own, flushes and FUA | Done |
 | Integrity and format | Groups and superblocks, two copies of the CRCs, the bitmap of written chunks, discard | Done |
 | Device mapper integration | Counters, the event, the table, queue limits, write zeroes; this documentation | Done |
 | Streets | Neighbouring chunks written back as one request | Done |
-| Baseline | Benchmarks on a non-debug kernel | Next |
-| Correction | An erasure code across chunks, rebuilding damaged data | Planned |
+| Correction | An erasure code across chunks, rebuilding damaged data | Next |
+| Baseline | Benchmarks on a non-debug kernel | Planned |
 | Optimization | What was left simple for correctness first | Planned |
 
 Performance has not been measured on this version yet; the numbers of the first version, which had no cache, are

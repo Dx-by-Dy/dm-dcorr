@@ -32,10 +32,14 @@ in a run, **From reading** means it was only found in the code.
   By decision, as for the trailing metadata: until then the block has one copy, and the next change writes the
   failed copy first. Counted. A block found with one copy when the device is created is repaired by the next
   flush, unless the table is read only.
-- **A reload after a failed write of the bitmap loses its new bits.** The new table reads the bitmap on its
-  first resume, after the old one has written its bitmap on suspend; when that write fails, the new table reads
-  the chunks first written since the last good flush as zeros, though their data is on the device. Fix: hand
-  the bitmap in RAM from the old table to the new one, or refuse the resume.
+- **A removal after a failed suspend loses the new bits of the bitmap.** By decision on 2026-11-30 (D27): a
+  reload takes the bitmap the old table failed to write, but after `dmsetup remove` no table is left to take it,
+  so the chunks first written since the last good sync read as zeros under the next table, and those discarded
+  since then read their old data. The destructor says how many blocks are lost. Fix, if it matters: keep the
+  bitmap in the module by UUID for the next table, with a check that the device did not change in between.
+- **After a failed sync of a suspend, the entries of the chunks discarded before it are not zeroed.** By decision
+  on 2026-11-30 (D26, D27): the marks are in the metadata areas, which the suspend drops, so in a range read only
+  later those chunks read their old data. Fix, if it matters: keep the marks with the bitmap.
 - **The device cannot grow.** By decision on 2026-11-15: the size of the lower device must be the one it was
   formatted for. Fix: a feature of its own, adding groups of the same size, as `xfs_growfs` does, rewriting
   every superblock and one trailing copy of the bitmap.

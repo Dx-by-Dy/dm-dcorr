@@ -82,7 +82,7 @@ flowchart TD
     checks -- no --> refuse
     checks -- yes --> claim{"Another device of the driver on the same UUID, not a reload of this one?"}
     claim -- yes --> refuse
-    claim -- no --> resume(["First resume: read the header of every group, check superblocks 2 and on, load the bitmap"])
+    claim -- no --> resume(["First resume: take the bitmap the replaced table failed to write, or read the header of every group, check superblocks 2 and on, load the bitmap"])
 ```
 
 Covered by [`test_superblock.py`](../../tests/test_superblock.py): `test_a_device_without_a_superblock_is_refused`,
@@ -93,7 +93,8 @@ Covered by [`test_superblock.py`](../../tests/test_superblock.py): `test_a_devic
 `test_a_length_other_than_the_capacity_is_rejected`, `test_a_second_device_on_the_same_lower_device_is_refused`,
 `test_a_copy_of_a_lower_device_in_use_is_refused`, `test_two_targets_of_one_table_on_one_lower_device_are_refused`;
 [`test_lifecycle.py`](../../tests/test_lifecycle.py): `test_table_reload_under_load`;
-[`test_bitmap.py`](../../tests/test_bitmap.py): `test_the_superblock_of_every_other_group_is_checked`.
+[`test_bitmap.py`](../../tests/test_bitmap.py): `test_the_superblock_of_every_other_group_is_checked`;
+[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table`.
 
 ## The write path
 

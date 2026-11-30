@@ -75,6 +75,44 @@ static void dcorr_unclaim(struct dcorr_ctx *dc)
     mutex_unlock(&dcorr_claims_lock);
 }
 
+/// @brief Takes the bitmap of the table this one replaces, if that one could not write all of it
+/// @details
+/// See written_take_over. The table replaced is the other target in the list
+/// with the same UUID and mapped device, suspended by now; one whose
+/// constructor has not returned yet is left, and so is a table loaded after
+/// this one, which has never read its bitmap. It is destroyed only after this
+/// resume, and takes itself out of the list first, so the lock of the list
+/// keeps it. The cache is told that clears may not be durable, see
+/// cache_clears_unsynced. The message comes once the lock is released, see
+/// dcorr_claim.
+///
+/// Expected execution context - preresume of the first resume, may sleep.
+static void dcorr_take_bitmap(struct dcorr_ctx *dc)
+{
+    struct mapped_device *md = dm_table_get_md(dc->ti->table);
+    struct dcorr_ctx *other;
+    u64 blocks = 0;
+
+    mutex_lock(&dcorr_claims_lock);
+    list_for_each_entry(other, &dcorr_claims, claim)
+    {
+        // Pairs with the release in dcorr_ctr: a context set there has its bitmap.
+        if (other == dc || smp_load_acquire(&other->ti->private) != other ||
+            dm_table_get_md(other->ti->table) != md || memcmp(other->sb.uuid, dc->sb.uuid, sizeof(dc->sb.uuid)))
+            continue;
+        blocks = written_take_over(dc->written, other->written);
+        if (blocks)
+            break;
+    }
+    mutex_unlock(&dcorr_claims_lock);
+
+    if (!blocks)
+        return;
+    cache_clears_unsynced(dc->cache);
+    DCORR_DEV_WARN(dc->ti, "took the bitmap of the table it replaces, which failed to write %llu of its blocks; the next sync writes them\n",
+                   (unsigned long long)blocks);
+}
+
 /// @brief Refuses a write, a discard or a write zeroes that touches a read only range
 /// @details
 /// Such a range is a block of the bitmap invalid in both copies: whether its
@@ -334,7 +372,8 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         goto err_destroy_metadata;
     }
 
-    ti->private = dc;
+    // After everything above: dcorr_take_bitmap reads the context of another table once this is set.
+    smp_store_release(&ti->private, dc);
 
     DCORR_DEV_INFO(ti, "mapped on dev=%s, disk capacity=%llu sec, available capacity=%llu sec\n",
                    argv[0],
@@ -367,16 +406,22 @@ err_free:
 static void dcorr_dtr(struct dm_target *ti)
 {
     struct dcorr_ctx *dc = ti->private;
+    u64 unwritten;
 
     DCORR_DEBUG("dc=%p\n", dc);
 
+    // First, so that no other table looks at the bitmap, see dcorr_take_bitmap.
+    dcorr_unclaim(dc);
     cancel_work_sync(&dc->event_work);
     cache_destroy(dc->cache);
     flush_workqueue(dc->io_wq);
     destroy_workqueue(dc->io_wq);
+    unwritten = written_unwritten(dc->written);
+    if (unwritten)
+        DCORR_DEV_ERR(ti, "%llu blocks of the bitmap are lost, as the last sync failed to write them: the chunks first written since the last good flush will read as zeros\n",
+                      (unsigned long long)unwritten);
     metadata_cache_destroy(dc->metadata);
     written_destroy(dc->written);
-    dcorr_unclaim(dc);
     dm_put_device(ti, dc->lower);
     kfree(dc);
 }
@@ -385,9 +430,12 @@ static void dcorr_dtr(struct dm_target *ti)
 /// @details
 /// Device mapper calls it before a table is replaced or destroyed, so nothing
 /// written is left behind in the cache, but chunks whose write back fails.
-/// Then forgets the metadata in RAM, as the lower device may change before
-/// the device is resumed. The bitmap stays: the driver alone writes it, and
-/// the suspend has written it out.
+/// Then forgets the metadata in RAM: the next resume reads each area again,
+/// one request per region, which costs little and takes in what the device
+/// holds; copies that differ after a failed sync are settled before a write
+/// back, as after a crash. The bitmap stays, and is not read again: after a
+/// sync that failed it holds bits the device does not, and the table that
+/// replaces this one takes it then, see dcorr_take_bitmap.
 /// @param ti DM target
 static void dcorr_postsuspend(struct dm_target *ti)
 {
@@ -399,13 +447,16 @@ static void dcorr_postsuspend(struct dm_target *ti)
 
 /// @brief Reads the bitmap of written chunks on the first resume of the table
 /// @details
-/// See written_load_once: on a reload the old table is suspended by now.
+/// See written_load_once: on a reload the old table is suspended by now. If
+/// its suspend failed to write its bitmap, this table takes it instead, see
+/// dcorr_take_bitmap.
 /// @param ti DM target
 /// @return 0, or an error that fails the resume
 static int dcorr_preresume(struct dm_target *ti)
 {
     struct dcorr_ctx *dc = ti->private;
 
+    dcorr_take_bitmap(dc);
     return written_load_once(dc->written);
 }
 

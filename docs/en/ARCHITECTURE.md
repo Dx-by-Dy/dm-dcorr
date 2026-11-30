@@ -229,7 +229,10 @@ not refused. Each block of the bitmap is taken from its valid copy with the larg
 but older, after a crash between the two writes, the next flush writes both, and the log says how many blocks
 had one. A block valid in one copy is repaired by the next flush, unless the table is read only; a block invalid in both makes its range read
 only. The bitmap is read on the first resume, not in the constructor: on a reload the old table has written its
-bitmap by then.
+bitmap by then. If its suspend failed to write it, the new table takes the bitmap of the old one from RAM instead,
+with the blocks still to write, and counts a clear as not synced, so that a first write back of a chunk with its bit
+clear takes a barrier (D27). A removal after such a suspend loses those bits, and the destructor says how many
+blocks. A later resume of the same table keeps its bitmap in RAM.
 
 ## I/O path
 
@@ -291,7 +294,9 @@ The worker writes back the entries older than 1 second, as many as keep at least
 than half are in use, and all of them for a flush, a FUA write or a suspend. An entry whose write back failed keeps
 its data, every flush fails while it is there, and it is tried again on the next flush, suspend or write to it. If
 every entry has failed, new writes fail. A suspend writes back everything, so a table reload or a removal loses
-nothing, except chunks that still fail to write: they are named in the kernel log.
+nothing, except chunks that still fail to write: they are named in the kernel log. If its sync fails, a reload
+hands the bitmap to the new table, and a removal loses the bits not written, see
+[Bitmap of written chunks](#bitmap-of-written-chunks).
 
 ### Metadata in RAM
 
@@ -305,7 +310,8 @@ An area with chunks written back since the last flush is pinned until their trai
 one with chunks a discard marked, until their entries are zeroed, see [Discard](#discard). When
 another region needs a place, the area used longest ago that nobody holds is dropped. When half the areas are held
 or pinned, the worker syncs by itself before the next write back: a crowded flush. A suspend writes the trailing
-copies and then drops every area, as the lower device may change before the device is resumed.
+copies and then drops every area, so that the next resume reads what the device holds, one request per region;
+copies that differ after a failed sync are settled before a write back, as after a crash.
 
 If the read of a copy fails, its sectors are read one at a time. A sector that failed in one copy is taken from the
 other, and a rate-limited warning names each chunk read or written with one copy; the next write of that sector

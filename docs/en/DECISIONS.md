@@ -33,6 +33,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D24](#d24-the-probe-starts-from-the-largest-size-of-a-group) | 2026-11-30 | The probe of group 1 starts from the largest size of a group | In force |
 | [D25](#d25-one-device-of-the-driver-per-format) | 2026-11-30 | One device of the driver per format, by the UUID of its superblock | In force |
 | [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
+| [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -566,3 +567,40 @@ block lost.
 - The cost is paid only for data written and then discarded: about 0.4 to 0.8 % of it in writes of metadata, and a
   read of the area of a region not in RAM. The regions are handled one at a time by the worker, an item of
   [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
+
+## D27. A reload takes the bitmap the old table failed to write
+
+**Why a choice was needed.** On a reload device mapper suspends the old table, swaps in the new one, runs its
+first resume, which reads the bitmap from the device, and only then destroys the old table. The suspend of the old
+table writes its bitmap; when that sync fails, a flush or a block of the bitmap, the bits of the chunks first
+written since the last good sync, and those discards cleared, are only in its RAM. The new table read the device,
+so those chunks read as zeros under it though their data was there, and discarded ones read their old data. Found
+by the review of `src/` on 2026-11-17.
+
+**Options.** Hand the bitmap in RAM from the old table to the new one; refuse the resume, which saves nothing, as
+the old table is destroyed all the same. For when to hand it: only when the old table left blocks unwritten, or at
+every reload. For a removal after such a suspend, with no table to take it: say so in the log, or keep the bitmap
+in the module by UUID for the next table. For `dcorr_postsuspend`, which dropped the metadata as the device "may
+change" but kept the bitmap: explain it, or read the bitmap again at each resume.
+
+**Chosen**, on 2026-11-30, the choices of the user:
+
+- the first resume of the new table takes the bitmap of the old one, its blocks to write, those whose trailing
+  copy goes first and those read only, when the old one read its bitmap, left blocks unwritten and sits on the same
+  lower device, and the new one may write; otherwise it reads the device, as before;
+- the cache of the new table then counts a clear as not synced, so that the first write back of a chunk with its
+  bit clear takes a barrier, as after a discard (D20);
+- a removal after such a suspend says in the log how many blocks of the bitmap are lost;
+- `dcorr_postsuspend` keeps what it does, with the reason told: the bitmap stays, as after a failed sync it holds
+  bits the device does not; the metadata is read again, and copies that differ are settled.
+
+**Why.**
+
+- Reading the device after a good suspend keeps a reload seeing the device as it is; the bitmap is handed over only
+  when it holds what the device does not.
+- The old table is suspended and never takes I/O again, and it takes itself out of the list of the module first
+  thing in its destructor, so the lock of the list keeps it while its pages are swapped.
+- Keeping a bitmap in the module beyond its table would apply it to whatever the device holds when the next table
+  comes, which may have changed in between; the loss is told instead, an item of [TODO.md](TODO.md).
+- The trailing copies of the metadata and the marks of D26 are not handed over: copies that differ are settled before
+  a write back, as after a crash, and the entries of a discarded chunk stay, an item of [TODO.md](TODO.md).

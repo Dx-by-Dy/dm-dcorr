@@ -681,6 +681,19 @@ void cache_resume(struct cache *cache)
     cache_kick(cache);
 }
 
+/// @brief Records that bits may have been cleared in RAM and not on the device, before the first resume
+/// @details
+/// For a bitmap taken from the table this one replaces, see written_take_over:
+/// a discard of the old table may have cleared bits its last sync did not
+/// write, so the first write back of a chunk with its bit clear syncs first,
+/// as after a discard of this table, see cache_prepare_street.
+///
+/// Expected execution context - preresume, before the worker first runs.
+void cache_clears_unsynced(struct cache *cache)
+{
+    cache->clears = cache->synced_clears + 1;
+}
+
 /// @brief Numbers of dirty and failed entries, for dmsetup status
 void cache_counters(struct cache *cache, unsigned long *dirty, unsigned long *failed)
 {

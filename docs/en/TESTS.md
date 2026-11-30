@@ -1,6 +1,6 @@
 # Driver tests
 
-404 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+407 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 404 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 363 tests
+deploy/vm.sh test                                     # all 407 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 366 tests
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -303,10 +303,10 @@ block of the bitmap, then `linear` again; each test checks on the lower device t
 | `test_a_lost_copy_of_a_block_of_the_bitmap_is_covered_by_the_other` | 2 | A first write whose leading or trailing copy of the block is dropped: that copy keeps its old generation, and the chunk reads after the target is created again |
 | `test_old_data_put_back_fails_once_the_new_was_read` | 2 | A rewrite flushed, the target created again, the new data read and flushed, then the old data put back in its slot: it fails with both copies written, and with the trailing copy lost, as the read settled the chunk |
 
-### `test_lower_errors.py`: the lower device fails (29 tests)
+### `test_lower_errors.py`: the lower device fails (32 tests)
 
 `dm-dust` with 512-byte blocks fails reads of chosen sectors of the lower device, and writes to them a
-chosen number of times; a write to such a sector clears it. One test loads `dm-flakey` in its place.
+chosen number of times; a write to such a sector clears it. Some tests load `dm-flakey` in its place.
 16 chunks are written first, whose entries fill two metadata sectors, and the second chunk gets the failures.
 The tests of the counters look at how much a counter grows, as earlier I/O of the test may count too.
 The device has two groups of three regions, so that the trailing copy of region 0 is in region 1: `dm-dust` takes an empty
@@ -332,6 +332,8 @@ goes on.
 | `test_a_failed_flush_is_counted` | 1 | `dm-flakey` with `error_writes` and nothing to write back: the flush from above fails, `flush_errors` grows by 1 and `write_errors` not; with `dm-linear` back the flush succeeds |
 | `test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier` | 2 | A chunk written back by age twice: one barrier with no flush between, and one with a failed flush between, as it made nothing durable |
 | `test_a_chunk_whose_barrier_fails_is_not_written_back` | 1 | `dm-flakey` with `error_writes` before the second write back: its barrier fails, so the entry fails with no write back sent, `write_errors` unchanged; with `dm-linear` back a flush writes it, and it reads back |
+| `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table` | 2 | `dm-flakey` with `error_writes` during a `dmsetup reload` and `resume`, so the suspend of the old table fails to write its bitmap: the new table says it took the bitmap of the old one. `[written]`: a chunk first written and written back before reads its data, and after a flush and recreating the device too. `[discarded]`: a written chunk discarded before reads zeros, its first write back under the new table takes one barrier, and the data reads back after recreating |
+| `test_a_removal_after_a_failed_suspend_says_the_bits_are_lost` | 1 | The same with `dmsetup remove`: the destructor says one block of the bitmap is lost, and the chunk reads zeros under the next table |
 | `test_the_first_error_raises_one_device_mapper_event` | 1 | A failed read: `dmsetup wait` sees one event; three more failed reads raise none |
 | `test_write_zeroes_is_not_offered_over_a_lower_device_without_it` | 1 | `dm-dust` has no write zeroes, nor then has the driver; `BLKZEROOUT` zeroes with ordinary writes, so after a flush the chunks read from the lower device |
 
@@ -563,6 +565,9 @@ Lower device errors, with `test_lower_errors.py`:
 | Change | Failed | Where |
 | ------ | ------ | ----- |
 | `complete_work` hands the bio back with `BLK_STS_OK` instead of the status of the part (`struct trn_p_rq`, both last present in `a0cef12`) | 10 | All of them |
+| A reload never takes the bitmap of the old table, as in the code before 2026-11-30 (`3434e9f`) | 2 | Both cases of `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table`, on the data with the check of the message left out: the written chunk reads zeros, the discarded one its old data |
+| The bitmap is taken without its blocks to write | 1 | `[written]` of the same test: the chunk reads zeros after recreating the device |
+| A clear is not counted as not synced once the bitmap is taken | 1 | `[discarded]` of the same test: its first write back takes no barrier |
 
 Lifecycle, with `test_lifecycle.py`:
 

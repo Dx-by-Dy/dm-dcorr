@@ -279,7 +279,8 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
 
 Every write goes through a write back cache of 64 MiB per device, allocated when the target is created: one entry
 per chunk, with a page, a mask of the sectors written into it, a place in a tree ordered by chunk and a place in a
-list ordered by age (`src/cache.c`). Only dirty data is kept; clean data is not cached.
+list ordered by age (`src/cache.c`). Only dirty data is kept; clean data is not cached. The worker and the write
+back are in `src/writeback.c`, the syncs in `src/sync.c`.
 
 The worker writes back the entries older than 1 second, as many as keep at least 55% of the entries free once more
 than half are in use, and all of them for a flush, a FUA write or a suspend. An entry whose write back failed keeps

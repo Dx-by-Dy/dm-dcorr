@@ -97,6 +97,13 @@ in a run, **From reading** means it was only found in the code.
   its name, grouped (waits, cache, metadata, bitmap, errors), the errors that are not zero first. Until then
   [DEMO.md](../../DEMO.md) does it with a shell function. The order of the counters is then kept in the driver,
   the utility and the tests, so a test has to check that they agree.
+- **A read with a sector across two segments of its bio is not tested.** From reading, at `867f221`: the driver
+  takes `dma_alignment` from the lower device, so over one that allows buffers aligned to 4 bytes, as NVMe does
+  (`dma_alignment` 3, not checked against the sources of v7.2), an `O_DIRECT` read may put a boundary of its
+  segments inside a sector, and `data_crc_bio` carries the CRC of that sector over to the next segment. `vdb` in
+  the VM has `dma_alignment` 511 and the tests read into page-aligned buffers, so that path never runs. Fix: an
+  emulated NVMe below the driver in the VM and a read into a buffer 4 bytes into a page; or `dma_alignment`
+  raised to 511 in `dcorr_io_hints`, which makes such a read fail with `EINVAL`.
 
 ## Correction
 

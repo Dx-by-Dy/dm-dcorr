@@ -1,6 +1,6 @@
 obj-m := dm-dcorr.o
 
-dm-dcorr-objs := src/dm-dcorr.o src/log.o src/superblock.o src/bio_helper.o src/trn_p_rq.o src/trn_mw_rq.o src/trn_mr_rq.o src/cache.o src/writeback.o src/sync.o src/metadata.o src/metadata_trail.o src/written.o
+dm-dcorr-objs := src/dm-dcorr.o src/log.o src/superblock.o src/data_crc.o src/bio_helper.o src/trn_p_rq.o src/trn_mw_rq.o src/trn_mr_rq.o src/cache.o src/writeback.o src/sync.o src/metadata.o src/metadata_trail.o src/written.o
 
 ifdef DCORR_DEBUG_ENABLED
     ccflags-y += -DDCORR_DEBUG_ENABLED

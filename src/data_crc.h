@@ -2,6 +2,7 @@
 #define DATA_CRC_H
 
 #include <linux/blkdev.h>
+#include <linux/bvec.h>
 #include <linux/crc64.h>
 #include <linux/types.h>
 
@@ -36,5 +37,18 @@ static inline u64 data_crc_seed(u64 salt_crc, sector_t sector)
 
     return crc64_be(salt_crc, &place, sizeof(place));
 }
+
+/// @brief The CRC of the data of a logical sector, as the metadata holds it
+/// @param salt_crc The CRC of the salt, see data_crc_salt
+/// @param sector   The logical sector, relative to the start of the device on top
+/// @param data     The SECTOR_SIZE bytes of the sector
+static inline __le64 data_crc_sector(u64 salt_crc, sector_t sector, const void *data)
+{
+    return cpu_to_le64(crc64_be(data_crc_seed(salt_crc, sector), data, SECTOR_SIZE));
+}
+
+struct bio;
+
+void data_crc_bio(u64 salt_crc, sector_t sector, struct bio *bio, struct bvec_iter iter, __le64 *crc);
 
 #endif

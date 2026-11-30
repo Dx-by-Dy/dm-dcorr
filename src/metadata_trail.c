@@ -1,5 +1,4 @@
 #include <linux/blkdev.h>
-#include <linux/crc64.h>
 #include <linux/device-mapper.h>
 
 #include "data_crc.h"
@@ -220,8 +219,7 @@ static bool metadata_may_write(struct metadata_cache *mc, struct metadata_area *
             {
                 if (skip & BIT(i))
                     continue;
-                if (cpu_to_le64(crc64_be(data_crc_seed(mc->sb->salt_crc, sector + i), data + i * SECTOR_SIZE,
-                                         SECTOR_SIZE)) != entry.crc[i])
+                if (data_crc_sector(mc->sb->salt_crc, sector + i, data + i * SECTOR_SIZE) != entry.crc[i])
                     break;
             }
             if (i == DCORR_CHUNK_SECTORS)
@@ -398,8 +396,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
         if (!(differ & BIT(i)))
             continue;
 
-        crc = cpu_to_le64(crc64_be(data_crc_seed(mc->sb->salt_crc, sector - sector % DCORR_CHUNK_SECTORS + i),
-                                   data + i * SECTOR_SIZE, SECTOR_SIZE));
+        crc = data_crc_sector(mc->sb->salt_crc, sector - sector % DCORR_CHUNK_SECTORS + i, data + i * SECTOR_SIZE);
         if (crc == md[METADATA_LEAD].crc[i])
             to_trail |= BIT(i);
         else if (crc != md[METADATA_TRAIL].crc[i])

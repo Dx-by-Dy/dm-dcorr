@@ -36,15 +36,14 @@ blk_status_t trn_mr_rq_init(struct trn_mr_rq *meta,
 /// Runs as work in the transform_wq after successful completion
 /// of the bio reading the data, completed via trn_p_rq_end_io.
 ///
-/// Computes CRC64 for each data sector of bio, from the seed of its logical
-/// sector, see data_crc.h, comparing the result with both copies of the entry
-/// of the chunk: a sector passes if it matches either. Every sector of the bio
-/// is checked, so that crc_mismatches counts the damaged sectors, not the
-/// reads. On a mismatch, sets the status of the part and logs the first
-/// damaged sector and how many there are. A sector that matched only the
-/// leading copy hands the chunk to the worker to settle, see cache_queue_settle,
-/// unless the chunk was written back since the last flush: the next sync
-/// writes its trailing copy.
+/// Computes the CRC of each data sector of the bio, see data_crc_bio, and
+/// compares it with both copies of the entry of the chunk: a sector passes if
+/// it matches either. Every sector of the bio is checked, so that
+/// crc_mismatches counts the damaged sectors, not the reads. On a mismatch,
+/// sets the status of the part and logs the first damaged sector and how many
+/// there are. A sector that matched only the leading copy hands the chunk to
+/// the worker to settle, see cache_queue_settle, unless the chunk was written
+/// back since the last flush: the next sync writes its trailing copy.
 ///
 /// Expected execution context - process.
 /// @param meta Metadata transformation structure
@@ -57,59 +56,34 @@ void check_crc(struct trn_mr_rq *meta)
 
     const struct metadata_entry *lead = &meta->md[METADATA_LEAD];
     const struct metadata_entry *trail = &meta->md[METADATA_TRAIL];
-    u64 salt_crc = part->dc->sb.salt_crc;
-    sector_t sector = part->sector;
-    unsigned int sector_idx = meta->first_sector;
-    u64 current_crc = data_crc_seed(salt_crc, sector);
-    unsigned int in_sector_pos = 0;
+    __le64 crc[DCORR_CHUNK_SECTORS];
     unsigned int mismatches = 0;
     sector_t first_mismatch = 0;
     bool lead_only = false;
-    struct bvec_iter iter = meta->saved_iter;
 
-    while (iter.bi_size)
+    data_crc_bio(part->dc->sb.salt_crc, part->sector, part->bio, meta->saved_iter, crc);
+
+    for (unsigned int i = 0; i < meta->nr_sectors; i++)
     {
-        struct bio_vec bvec = bio_iter_iovec(part->bio, iter);
-        void *addr = kmap_local_page(bvec.bv_page);
-        unsigned int bvec_pos = 0;
+        unsigned int sector_idx = meta->first_sector + i;
+        bool lead_ok = lead->crc[sector_idx] == crc[i];
+        bool trail_ok = trail->crc[sector_idx] == crc[i];
 
-        while (bvec_pos < bvec.bv_len)
+        DCORR_DEBUG("sector=%llu, sector_idx=%u, lead_crc=%llu, trail_crc=%llu, computed_crc=%llu\n",
+                    (unsigned long long)(part->sector + i),
+                    sector_idx,
+                    (unsigned long long)le64_to_cpu(lead->crc[sector_idx]),
+                    (unsigned long long)le64_to_cpu(trail->crc[sector_idx]),
+                    (unsigned long long)le64_to_cpu(crc[i]));
+
+        if (!lead_ok && !trail_ok)
         {
-            unsigned int len = min(bvec.bv_len - bvec_pos, SECTOR_SIZE - in_sector_pos);
-
-            current_crc = crc64_be(current_crc, addr + bvec.bv_offset + bvec_pos, len);
-
-            bvec_pos += len;
-            in_sector_pos += len;
-
-            if (in_sector_pos == SECTOR_SIZE)
-            {
-                bool lead_ok = lead->crc[sector_idx] == cpu_to_le64(current_crc);
-                bool trail_ok = trail->crc[sector_idx] == cpu_to_le64(current_crc);
-
-                DCORR_DEBUG("sector=%llu, sector_idx=%u, lead_crc=%llu, trail_crc=%llu, computed_crc=%llu\n",
-                            (unsigned long long)sector,
-                            sector_idx,
-                            (unsigned long long)le64_to_cpu(lead->crc[sector_idx]),
-                            (unsigned long long)le64_to_cpu(trail->crc[sector_idx]),
-                            (unsigned long long)current_crc);
-
-                if (!lead_ok && !trail_ok)
-                {
-                    if (!mismatches)
-                        first_mismatch = sector;
-                    mismatches++;
-                }
-                if (lead_ok && !trail_ok)
-                    lead_only = true;
-                sector_idx++;
-                current_crc = data_crc_seed(salt_crc, ++sector);
-                in_sector_pos = 0;
-            }
+            if (!mismatches)
+                first_mismatch = part->sector + i;
+            mismatches++;
         }
-
-        kunmap_local(addr);
-        bio_advance_iter_single(part->bio, &iter, bvec.bv_len);
+        if (lead_ok && !trail_ok)
+            lead_only = true;
     }
 
     if (lead_only && !meta->written)

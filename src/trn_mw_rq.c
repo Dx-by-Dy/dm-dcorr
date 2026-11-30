@@ -5,61 +5,6 @@
 #include "log.h"
 #include "data_crc.h"
 
-/// @brief Calculates CRC64 for each bio sector and keeps the results in meta->crc
-/// @details
-/// Traverses all bio segments byte-by-byte, accumulating CRC64 (big-endian)
-/// for each data sector, each from the seed of its logical sector, see
-/// data_crc.h. Upon completion of each sector, keeps the final CRC at the index
-/// of the sector in the chunk, starting with meta->first_sector.
-///
-/// Expected execution context - process.
-/// @param meta Metadata transformation structure for write
-/// @param bio  Bio with data for CRC calculation, not yet redirected to the lower device
-static void bio_crc_calc(struct trn_mw_rq *meta, struct bio *bio)
-{
-    DCORR_DEBUG("meta=%p first_sector=%u nr_sectors=%u\n",
-                meta, meta->first_sector, meta->nr_sectors);
-
-    u64 salt_crc = meta->part->dc->sb.salt_crc;
-    sector_t sector = meta->part->sector;
-    unsigned int sector_idx = meta->first_sector;
-    u64 current_crc = data_crc_seed(salt_crc, sector);
-    unsigned int in_sector_pos = 0;
-
-    struct bio_vec bvec;
-    struct bvec_iter iter;
-
-    bio_for_each_segment(bvec, bio, iter)
-    {
-        void *addr = kmap_local_page(bvec.bv_page);
-        unsigned int bvec_pos = 0;
-
-        while (bvec_pos < bvec.bv_len)
-        {
-            unsigned int len = min(bvec.bv_len - bvec_pos, SECTOR_SIZE - in_sector_pos);
-
-            current_crc = crc64_be(current_crc, addr + bvec.bv_offset + bvec_pos, len);
-
-            bvec_pos += len;
-            in_sector_pos += len;
-
-            if (in_sector_pos == SECTOR_SIZE)
-            {
-                DCORR_DEBUG("sector=%llu (+%u on chunk), computed_crc=%llu\n",
-                            (unsigned long long)(meta->part->index + sector_idx),
-                            sector_idx,
-                            current_crc);
-
-                meta->crc[sector_idx++] = cpu_to_le64(current_crc);
-                current_crc = data_crc_seed(salt_crc, ++sector);
-                in_sector_pos = 0;
-            }
-        }
-
-        kunmap_local(addr);
-    }
-}
-
 /// @brief Initializes struct trn_mw_rq
 /// @details
 /// Calculates the CRCs of the data in part->bio and sets up part->meta_bio to
@@ -91,7 +36,8 @@ blk_status_t trn_mw_rq_init(struct trn_mw_rq *meta,
     page = metadata_sector_page(area, METADATA_LEAD, part->sector, &offset);
     metadata_bio_init(part, page, offset, metadata_write_opf());
 
-    bio_crc_calc(meta, part->bio);
+    data_crc_bio(part->dc->sb.salt_crc, part->sector, part->bio, part->bio->bi_iter,
+                 meta->crc + meta->first_sector);
 
     DCORR_DEBUG("meta=%p, first_sector=%u, nr_sectors=%u\n",
                 meta,

@@ -2,7 +2,9 @@
 
 Ситуации из [ARCHITECTURE.md](ARCHITECTURE.md) в картинках, каждая с тестами, которые её покрывают. Термины — в
 [глоссарии](ARCHITECTURE.md#глоссарий); тесты описаны в [TESTS.md](TESTS.md) и лежат в [`tests/`](../../tests).
-`tools/check-docs.py` проверяет, что каждая диаграмма здесь разбирается.
+`tools/check-docs.py` проверяет, что каждая диаграмма здесь разбирается. То, что драйвер сегодня делает неверно, каждый
+случай — строгий `xfail`, нарисовано в конце, в разделе [Случаи, которые сейчас не
+проходят](#случаи-которые-сейчас-не-проходят).
 
 ## Стек
 
@@ -10,7 +12,7 @@
 flowchart TB
     fs["Файловая система или приложение"]
     subgraph driver["dm-dcorr"]
-        map["dm_map: ждёт, если должен, но никогда собственного нижнего bio"]
+        map["dcorr_map: ждёт, если должен, но никогда собственного нижнего bio"]
         cache["Кэш: 64 MiB грязных чанков"]
         worker["Воркер: обратная запись, flush, discard"]
         meta["Метаданные в RAM: 32 области, обе копии"]
@@ -73,21 +75,26 @@ flowchart TD
     start(["Конструктор"]) --> read0["Прочитать суперблок группы 0"]
     read0 --> valid0{"Годен?"}
     valid0 -- да --> read1["Прочитать группу 1 по размеру группы, записанному в нём"]
-    valid0 -- нет --> probe["Перебрать начало группы 1 для каждого размера, от 16 MiB до 4 GiB"]
+    valid0 -- нет --> probe["Перебрать начало группы 1 для каждого размера, от 4 GiB вниз до 16 MiB: побеждает первая годная копия, так как больший размер попадает на заголовок формата, меньший — в данные группы 0"]
     read1 --> pick{"Годные копии"}
     probe --> pick
     pick -- "ни одной" --> refuse(["Отказать таблице"])
     pick -- "одна или две" --> take["Взять годную с большим поколением, предупредить о другой"]
     take --> checks{"Размер нижнего устройства и длина таблицы как при форматировании?"}
     checks -- нет --> refuse
-    checks -- да --> resume(["Первый resume: прочитать заголовок каждой группы, проверить суперблоки со 2-го, загрузить битовую карту"])
+    checks -- да --> claim{"Другое устройство драйвера с тем же UUID, не reload этого?"}
+    claim -- да --> refuse
+    claim -- нет --> resume(["Первый resume: прочитать заголовок каждой группы, проверить суперблоки со 2-го, загрузить битовую карту"])
 ```
 
 Покрыто [`test_superblock.py`](../../tests/test_superblock.py): `test_a_device_without_a_superblock_is_refused`,
 `test_one_damaged_copy_is_covered_by_the_other`, `test_both_damaged_copies_are_refused`,
-`test_group_1_is_found_for_each_size_when_group_0_is_damaged`, `test_the_copy_with_the_larger_generation_is_taken`,
-`test_a_device_of_another_size_is_refused`, `test_a_wrong_field_in_both_copies_is_refused`;
-[`test_target.py`](../../tests/test_target.py): `test_a_length_other_than_the_capacity_is_rejected`;
+`test_group_1_is_found_for_each_size_when_group_0_is_damaged`, `test_a_superblock_stored_as_data_does_not_win_the_probe`,
+`test_the_copy_with_the_larger_generation_is_taken`, `test_a_device_of_another_size_is_refused`,
+`test_a_wrong_field_in_both_copies_is_refused`; [`test_target.py`](../../tests/test_target.py):
+`test_a_length_other_than_the_capacity_is_rejected`, `test_a_second_device_on_the_same_lower_device_is_refused`,
+`test_a_copy_of_a_lower_device_in_use_is_refused`, `test_two_targets_of_one_table_on_one_lower_device_are_refused`;
+[`test_lifecycle.py`](../../tests/test_lifecycle.py): `test_table_reload_under_load`;
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_the_superblock_of_every_other_group_is_checked`.
 
 ## Путь записи
@@ -95,7 +102,7 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     participant Up as Верхний уровень
-    participant Map as dm_map
+    participant Map as dcorr_map
     participant Cache as Кэш
     participant W as Воркер
     participant Meta as Область метаданных в RAM
@@ -136,7 +143,10 @@ flowchart TD
     lower --> error{"Ошибка снизу?"}
     error -- да --> eio["BLK_STS_IOERR только для этого bio"]
     error -- нет --> crc{"Каждый сектор совпадает с ведущим или замыкающим CRC?"}
-    crc -- да --> ok(["Завершить"])
+    crc -- да --> only{"Сектор совпал только с ведущей копией, чанк не записан обратно после flush?"}
+    only -- да --> settle["Передать чанк воркеру на согласование"]
+    only -- нет --> ok(["Завершить"])
+    settle --> ok
     crc -- нет --> eio
     copy --> ok
     zeros --> ok
@@ -148,7 +158,9 @@ flowchart TD
 [`test_corruption.py`](../../tests/test_corruption.py): `test_data_corruption_fails_only_that_sector`,
 `test_crc_corruption_in_one_copy_is_covered_by_the_other`;
 [`test_metadata.py`](../../tests/test_metadata.py): `test_a_read_takes_one_lower_read_when_the_metadata_is_in_ram`;
-[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_failed_data_sector_fails_only_its_reads`.
+[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_failed_data_sector_fails_only_its_reads`;
+[`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_old_data_put_back_fails_once_the_new_was_read`;
+[`test_crash.py`](../../tests/test_crash.py): `test_a_second_crash_after_one_between_the_copies`.
 
 ## Элемент кэша
 
@@ -165,7 +177,7 @@ stateDiagram-v2
     FAILED --> FREE: discard чанка
     note right of WRITING
         записи в него и чтения его
-        чистых секторов ждут в dm_map
+        чистых секторов ждут в dcorr_map
     end note
     note right of FAILED
         каждый flush отказывает, пока такой есть
@@ -208,6 +220,37 @@ sequenceDiagram
 `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write`, `test_a_second_copy_that_fails_to_write_is_counted`;
 [`test_crash.py`](../../tests/test_crash.py): `test_flushed_writes_survive_a_crash`.
 
+Та же синхронизация выполняется для барьера, когда занята половина областей метаданных, и при suspend. Если первый
+flush не удался, flush сверху отказывают и замыкающая копия не пишется; чанки, записанные обратно, остаются
+закреплёнными до следующей синхронизации: [Неудавшийся flush нижнего устройства](#неудавшийся-flush-нижнего-устройства).
+
+## Неудавшийся flush нижнего устройства
+
+```mermaid
+sequenceDiagram
+    participant W as Воркер
+    participant M as Метаданные в RAM
+    participant Low as Нижнее устройство
+    W->>Low: обратная запись чанка A, версия 2: ведущая копия с FUA, затем данные
+    W->>M: A записан после flush, его область закреплена
+    W->>Low: flush
+    Low-->>W: отказ
+    Note over M: область остаётся закреплённой, A всё ещё считается записанным после flush
+    W->>W: следующая обратная запись A, версия 3: сначала барьер
+    W->>Low: flush
+    alt flush снова отказывает
+        Low-->>W: отказ
+        W->>W: обратная запись отменяется, A хранит версию 3 в RAM, flush отказывают
+    else flush удаётся
+        Low-->>W: готово, версия 2 долговечна
+        W->>Low: замыкающая копия A получает версию 2, затем ведущая версию 3 и данные
+    end
+```
+
+Покрыто [`test_lower_errors.py`](../../tests/test_lower_errors.py):
+`test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier`, барьер с неудавшимся flush между двумя
+обратными записями, как и без него, и `test_a_chunk_whose_barrier_fails_is_not_written_back`.
+
 ## Крах между двумя копиями
 
 Что хранит сектор после краха в каждой точке обратной записи новых данных поверх старых и что читается.
@@ -227,8 +270,12 @@ stateDiagram-v2
     note right of datanew: новые данные совпадают с ведущей копией, читаются новые
 ```
 
-Крах в любом состоянии оставляет каждый сектор читаемым, старым или новым. Не покрыто: крах в средних состояниях
-вместе с потерянным сектором той копии, которая совпадает.
+Крах в любом состоянии оставляет каждый сектор читаемым, старым или новым. Крах в средних состояниях вместе с
+потерянным сектором той копии, которая совпадает, делает чанк неудачным, пока сектор не читается, по решению, а
+запись соседа не делает это постоянным: [Сектор метаданных, восстановленный из одной
+копии](#сектор-метаданных-восстановленный-из-одной-копии). Крах после
+flush сверху и до замыкающей копии оставляет состояние с новыми данными; первое его чтение, совпадающее только с
+ведущей копией, передаёт чанк воркеру на согласование, см. [Путь чтения](#путь-чтения).
 
 Покрыто [`test_crash.py`](../../tests/test_crash.py): `test_a_write_cut_between_data_and_metadata_reads_old_or_new`,
 `test_chunks_of_a_region_cut_between_flushes_read_old_or_new_each`, `test_ext4_survives_a_crash_after_each_fsync`,
@@ -274,7 +321,7 @@ flowchart TD
     start(["Первый resume: прочитаны обе копии блока"]) --> lv{"Ведущая копия годна? CRC от соли, группа, индекс, роль"}
     lv -- да --> both{"Замыкающая тоже годна?"}
     lv -- нет --> tv{"Замыкающая годна?"}
-    both -- да --> newer["Взять ту, у которой больше поколение"]
+    both -- да --> newer["Взять ту, у которой больше поколение; более старая переписывается следующим flush"]
     both -- нет --> single["Взять ведущую, починить другую следующим flush"]
     tv -- да --> single2["Взять замыкающую, починить другую следующим flush"]
     tv -- нет --> ro["Диапазон только для чтения: чанки читаются как записанные, решает CRC, записи и discard отказывают"]
@@ -284,14 +331,17 @@ flowchart TD
 `test_the_copy_with_the_larger_generation_is_taken`, `test_a_block_of_another_place_or_device_is_not_taken`,
 `test_a_block_invalid_in_both_copies_makes_its_range_read_only`, `test_a_discard_touching_a_read_only_block_fails_whole`,
 `test_a_reload_keeps_the_bits_the_old_table_sets`; [`test_lost_writes.py`](../../tests/test_lost_writes.py):
-`test_a_lost_copy_of_a_block_of_the_bitmap_is_covered_by_the_other`.
+`test_a_lost_copy_of_a_block_of_the_bitmap_is_covered_by_the_other`, а для переписанной более старой копии
+`test_an_older_copy_is_rewritten_before_the_newer_is_lost`. Что диапазон только для чтения даёт для чанка,
+обнулённого раньше: [Обнулённый чанк в диапазоне только для
+чтения](#обнулённый-чанк-в-диапазоне-только-для-чтения).
 
 ## Discard и его ловушка
 
 ```mermaid
 sequenceDiagram
     participant Up as Верхний уровень
-    participant Map as dm_map
+    participant Map as dcorr_map
     participant W as Воркер
     participant Low as Нижнее устройство
     Up->>Map: discard
@@ -343,7 +393,7 @@ flowchart TD
 flowchart LR
     subgraph reads["Чтение не удаётся"]
         rd["сектор данных"] --> rdo["отказывают только bio над ним"]
-        rm1["сектор метаданных, одна копия"] --> rm1o["берётся из другой копии, с предупреждением"]
+        rm1["сектор метаданных, одна копия"] --> rm1o["берётся из другой копии, с предупреждением; проверяется, прежде чем её перезаписать"]
         rm2["сектор метаданных, обе копии"] --> rm2o["отказывают его 8 чанков, чтения и записи"]
     end
     subgraph writes["Запись не удаётся"]
@@ -356,14 +406,39 @@ flowchart LR
 
 Покрыто [`test_lower_errors.py`](../../tests/test_lower_errors.py) (целиком);
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write`,
-`test_a_second_copy_that_fails_to_write_is_counted`.
+`test_a_second_copy_that_fails_to_write_is_counted`. Сектор метаданных, не читающийся в одной копии после краха:
+[Сектор метаданных, восстановленный из одной копии](#сектор-метаданных-восстановленный-из-одной-копии);
+неудавшийся flush: [Неудавшийся flush нижнего устройства](#неудавшийся-flush-нижнего-устройства).
+
+## Сектор метаданных, восстановленный из одной копии
+
+```mermaid
+flowchart TD
+    load["Копия сектора метаданных не читается: заполнена в RAM из другой, помечена как заполненная"] --> due["Пора писать сектор из RAM: ведущий — обратной записью, замыкающий — синхронизацией или согласованием"]
+    due --> again{"Неудавшаяся копия снова читается?"}
+    again -- да --> take["Берётся в RAM, сектор пишется как обычно"]
+    again -- нет --> check["Каждый чанк сектора читается и сравнивается с читающейся копией"]
+    check --> match{"Все совпадают? Кроме покрытого записью, записанных после flush, никогда не записанных, чётности"}
+    match -- да --> wr["Сектор пишется из RAM"]
+    match -- нет --> which{"Какая копия?"}
+    which -- ведущая --> fail["Обратная запись отказывает, элемент сохраняется; соседи ждут, пока сектор не прочитается или чанк не перезапишут целиком"]
+    which -- замыкающая --> skip["Замыкающий сектор оставляется, учитывается в trail_errors"]
+```
+
+После краха в обратной записи копии чанка различаются, и его данные совпадают только с одной; если эта копия не
+читается, запись сектора из RAM положила бы на устройство другой CRC, и чанк отказывал бы навсегда. Покрыто
+[`test_lower_errors.py`](../../tests/test_lower_errors.py):
+`test_a_sector_rebuilt_from_one_copy_keeps_its_neighbours_readable`: при неудавшейся ведущей копии после краха после
+данных обратная запись соседа отказывает, пока сектор не вылечится; при неудавшейся замыкающей копии после краха до
+данных сосед записывается, а замыкающий сектор оставляется; при равных копиях и при снова читающейся неудавшейся
+копии сосед записывается.
 
 ## Каждая ошибка — сигнал
 
 ```mermaid
 flowchart LR
     err(["Ошибка: неудачное чтение, обратная запись или flush, несовпадение CRC, метаданные или битовая карта"]) --> cnt["растёт её счётчик в dmsetup status"]
-    err --> log["строка в журнале ядра: имя из dmsetup, логический сектор; с ограничением частоты"]
+    err --> log["строка в журнале ядра: имя из dmsetup, логический сектор; с ограничением частоты, одним на все устройства"]
     err --> first{"Первая с момента создания таблицы?"}
     first -- да --> ev["рабочий элемент поднимает событие device mapper"]
     ev --> wait["dmsetup wait, dmeventd: пользователь читает счётчики и переносит данные"]
@@ -375,7 +450,9 @@ flowchart LR
 `test_a_failed_metadata_read_is_counted_in_sectors`, `test_a_failed_flush_is_counted`,
 `test_failed_write_is_reported`; [`test_corruption.py`](../../tests/test_corruption.py):
 `test_every_damaged_sector_of_a_read_is_counted_and_logged`,
-`test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited`.
+`test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited`. Ограничение каждого места кода общее для
+всех устройств, так что поток на одном скрывает первые ошибки другого на 5 с: строгий `xfail`
+`test_a_flood_on_one_device_does_not_hide_the_errors_of_another`.
 
 ## Потерянные записи
 
@@ -388,6 +465,7 @@ flowchart TD
     a1 --> a2["После flush: обе копии хранят новый CRC, чанк отказывает"]
     what -- "данные первой записи" --> b1["Отказывает сразу: нули внизу не совпадают ни с одной копией, благодаря затравке"]
     what -- "ведущий сектор метаданных" --> c1["Его покрывает замыкающая копия, следующая обратная запись согласует"]
+    what -- "замыкающий сектор метаданных, или крах до него" --> t1["Старый CRC остаётся, пока чанк не прочитан или не записан обратно; чтение новых данных согласует его, и возвращённые старые данные отказывают"]
     what -- "одна копия блока битовой карты" --> d1["Берётся другая копия, более нового поколения"]
     what -- "данные и обе копии метаданных" --> e1["Старые данные проходят навсегда: слепое пятно, для чётности этапа коррекции"]
 ```
@@ -397,3 +475,21 @@ flowchart TD
 `test_chunk_copied_elsewhere_is_detected`, `test_sectors_swapped_inside_a_chunk_with_their_crcs_are_detected`,
 `test_a_zeroed_region_with_its_chunks_written_is_detected`, `test_a_region_shifted_whole_with_its_metadata_is_detected`,
 `test_a_chunk_from_another_device_is_detected`.
+
+## Случаи, которые сейчас не проходят
+
+Найдены при просмотре `src/` 2026-11-17, каждый закреплён строгим `xfail` с пунктом в [TODO.md](TODO.md);
+диаграмма показывает путь к неверному результату. Позитивный контроль каждого теста проходит.
+
+### Обнулённый чанк в диапазоне только для чтения
+
+```mermaid
+flowchart TD
+    w["Чанк записан и сброшен flush: данные OLD, обе копии его CRC — от OLD, бит стоит"] --> z["Discard или write zeroes: бит очищен, внизу ничего не записано"]
+    z --> r1["Читается как нули"]
+    r1 --> lost["Обе копии его блока битовой карты становятся негодными"]
+    lost --> ro["Диапазон только для чтения: каждый чанк читается как записанный, решает CRC"]
+    ro --> wrong["OLD внизу совпадает со своими старыми CRC: OLD возвращается без ошибки, хотя верны нули или ошибка"]
+```
+
+Закреплено `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`, для discard и write zeroes.

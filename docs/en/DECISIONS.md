@@ -9,7 +9,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | --- | --- | --- | --- |
 | [D1](#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log) | stage 1 | Tests run in a VM; crashes are replayed from a log | In force |
 | [D2](#d2-device-mapper-splits-requests-at-chunk-boundaries) | 2026-11-09 | Device mapper splits requests at chunk boundaries | In force |
-| [D3](#d3-nothing-on-the-io-path-can-fail-to-allocate) | 2026-11-09 | Nothing on the I/O path can fail to allocate; waits only in `dm_map` and the worker | In force |
+| [D3](#d3-nothing-on-the-io-path-can-fail-to-allocate) | 2026-11-09 | Nothing on the I/O path can fail to allocate; waits only in `dcorr_map` and the worker | In force |
 | [D4](#d4-a-write-back-cache-of-our-own-in-ram) | 2026-11-10, 11-11 | A write back cache of our own in RAM, before the format | In force |
 | [D5](#d5-a-write-cut-short-by-a-crash-two-crcs) | 2026-11-11 | A write cut short by a crash: two CRCs | Realized as D10 |
 | [D6](#d6-a-failed-write-back-stays-in-ram) | 2026-11-11 | A failed write back stays in RAM; flushes fail meanwhile | In force |
@@ -30,6 +30,8 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D21](#d21-device-mapper-integration-and-docs-before-runs) | 2026-11-16 | Device mapper integration and docs before runs | In force |
 | [D22](#d22-errors-as-a-signal-counters-one-event-the-name-of-the-device) | 2026-11-16 | Errors as a signal: counters, one event, the name of the device | In force |
 | [D23](#d23-the-limits-of-the-lower-device-and-write-zeroes) | 2026-11-16 | The limits of the lower device, and write zeroes | In force; supersedes the write zeroes of D20 |
+| [D24](#d24-the-probe-starts-from-the-largest-size-of-a-group) | 2026-11-30 | The probe of group 1 starts from the largest size of a group | In force |
+| [D25](#d25-one-device-of-the-driver-per-format) | 2026-11-30 | One device of the driver per format, by the UUID of its superblock | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -69,9 +71,9 @@ machinery was to be built around the pairing.
 completions that give those back; and a bio-based device has no request queue to bound the load.
 
 **Chosen.** Nothing on the I/O path allocates in a way that can fail: per-bio data, embedded structures, pools
-allocated with the target. All waiting happens in `dm_map` or in the worker of the cache; the workers of
-`transform_wq` never wait. `dm_map` never waits for a lower bio of its own. At most 4096 parts in flight per
-device, waited for in `dm_map`, counted in `dmsetup status`.
+allocated with the target. All waiting happens in `dcorr_map` or in the worker of the cache; the workers of
+`transform_wq` never wait. `dcorr_map` never waits for a lower bio of its own. At most 4096 parts in flight per
+device, waited for in `dcorr_map`, counted in `dmsetup status`.
 
 **Why.** The rules make a hang under memory pressure impossible by construction, and `test_memory.py` checks it
 with fault injection. 4096 parts are 16 MiB of data, more than any disk queue, so ordinary load never waits.
@@ -142,7 +144,7 @@ timer of its own.
   path of code.
 - **A partial chunk keeps a mask** of its dirty sectors; write back writes only those, without reading the
   rest.
-- **A write to a chunk under write back waits** in `dm_map`, counted. A second copy of the chunk, as in
+- **A write to a chunk under write back waits** in `dcorr_map`, counted. A second copy of the chunk, as in
   `dm-writecache`, is the likely final answer.
 - **Defaults are constants:** 64 MiB of cache, write back from 50% used down to 45%, an age of 1 s.
 
@@ -380,7 +382,7 @@ generation of clears. For write zeroes: leave it out, add `iterate_devices` now,
 names no device.
 
 **Chosen**, on 2026-11-16: discard in whole chunks, not passed down, with no limit of its own on the length; the
-worker of the cache drops the entries of the chunks and clears their bits, not `dm_map`; a generation of clears,
+worker of the cache drops the entries of the chunks and clears their bits, not `dcorr_map`; a generation of clears,
 the choice of the user; no write zeroes until `iterate_devices`, in the stage of device mapper integration.
 
 **Why.**
@@ -392,7 +394,8 @@ the choice of the user; no write zeroes until `iterate_devices`, in the stage of
 - The trap: the first write back of a chunk skips the settle, right only while its bit is clear on the device
   too; after a discard the bit is clear in RAM and still set on the device until the next sync. So such a write
   back syncs first. The generation costs no memory, and only first writes between a discard and the next flush
-  pay; if that sync fails, the chunk is settled as one written before.
+  pay; if that sync fails, the write back is given up, as for any barrier since 2026-11-21, when a failed flush
+  stopped forgetting the trailing copies.
 - Device mapper offers write zeroes only through `iterate_devices` with every device below capable; there is no
   flag for a target that emulates it. Until then `blkdev_issue_zeroout` writes zero pages, correct and slower.
 - A discard and a write racing on one chunk may land in either order: concurrent I/O, the business of the layer
@@ -464,3 +467,56 @@ the partial ends written as zeros through the cache, `REQ_NOUNMAP` ignored; the 
 - A FUA write zeroes is carried out as a FUA write, through the flushes of the worker; nothing in userspace sends
   one, so it is not tested.
 
+## D24. The probe starts from the largest size of a group
+
+**Why a choice was needed.** With group 0 damaged, the constructor probed the start of group 1 for every size of a
+group from the smallest and took the first valid copy. The start of group 1 of a size smaller than that of the
+format lies in the data of group 0, so the image of a superblock stored as data, as a dump of the lower device kept
+on the device would hold, won over the true copy, and the device was refused, its length not the capacity of the
+layout of the image. Found by the review of `src/` on 2026-11-17.
+
+**Options.** Prefer the copy that agrees with the copies of the other groups; let the length of the table name the
+size; probe from the largest size.
+
+**Chosen**, on 2026-11-30: the probe goes from 4 GiB down to 16 MiB, in the driver and in `dcorrsetup`;
+`dcorrsetup format` still wipes the starts of group 1 of the smaller sizes.
+
+**Why.**
+
+- The start of group 1 of a size larger than that of the format is the start of group k of the format, k = the
+  larger size over the smaller, both powers of two. A larger size that gives at least two groups on the device
+  leaves room for group k of the format, so the format wrote its header there, with a copy of the superblock that
+  holds k, never valid as group 1. Checked against the model of the layout in `tests/harness.py` for every size of
+  a group on every lower device of whole MiB from 32 MiB to 20000 MiB: no exception.
+- Agreement with other groups decides nothing on a device of two groups, which has no third copy; the length of
+  the table does not name the size either, as two sizes often give the same capacity: 138 MiB does with groups of
+  64 and 128 MiB.
+- The wipe stays: with both copies of the format damaged, a stale copy of group 1 of a smaller size, left by an
+  older format, would still be taken.
+
+## D25. One device of the driver per format
+
+**Why a choice was needed.** Device mapper opens a lower device for all its devices with one holder, so a second
+table over a lower device already in use was taken. Each device keeps its cache, its metadata and its bitmap in RAM
+and writes them from there, so a chunk first written through one read as zeros through the other, and each
+overwrote the bitmap of the other. Found by the review of `src/` on 2026-11-17.
+
+**Options.** A list of the module by the lower block device; a list by the UUID of the superblock.
+
+**Chosen**, on 2026-11-30: a list of the targets of the module, under a mutex, by the UUID of their superblock. A
+target whose UUID another target holds is refused with `-EBUSY`, unless the other belongs to the same mapped device
+and another table, as in a reload; a second target of the same table is refused too. The constructor claims the
+UUID once the superblock is read and checked, before it allocates the bitmap and the caches, and gives it back on
+a failure after that and in the destructor.
+
+**Why.**
+
+- The UUID covers what the block device misses: the same lower device under another path or through a linear
+  device over it, and a copy of it made with `dd`. The cost is that a copy cannot be used beside its original, an
+  item of [TODO.md](TODO.md).
+- A reload builds the new table while the old one is live, and device mapper suspends the old one before it
+  resumes the new, so the two never take I/O at once.
+- The claim comes as soon as the UUID is known, so a refused table allocates nothing more and never reaches its
+  first resume, where the bitmap is read and repaired.
+- The message of the refusal names the other device by its number, not by the name `dmsetup` gives: that name is
+  looked up under a lock of device mapper, which is never taken under the mutex of the list.

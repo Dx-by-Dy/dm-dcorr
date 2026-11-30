@@ -28,6 +28,13 @@ in a run, **From reading** means it was only found in the code.
   chunks are read as written, so the CRC decides, and writes there fail, for the life of the device: the driver
   never writes such a block, as it does not know which chunks were written. Counted in `dmsetup status`. Fix:
   rebuild the block from the CRCs of its chunks, with `dcorrsetup` or in the correction stage.
+- **A zeroed chunk in a read only range reads its old data.** Confirmed at `8a153d4` by
+  `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`: a discard or a write zeroes leaves the old
+  data and both copies of its CRCs below, and only the bit says that the chunk reads as zeros. Once the block of
+  the bitmap is invalid in both copies, its chunks are read as written and the CRC decides, which the old data
+  passes: a range zeroed by write zeroes gives back its old contents, with no error. Fix: when a bit is cleared,
+  make the entries of the chunk in both copies of the metadata match no data, at the cost of a write of metadata
+  per discard, or keep the cleared ranges apart from the bitmap.
 - **A copy of a block of the bitmap that failed to write is put right only with the next change of the block.**
   By decision, as for the trailing metadata: until then the block has one copy, and the next change writes the
   failed copy first. Counted. A block found with one copy when the device is created is repaired by the next
@@ -36,11 +43,6 @@ in a run, **From reading** means it was only found in the code.
   first resume, after the old one has written its bitmap on suspend; when that write fails, the new table reads
   the chunks first written since the last good flush as zeros, though their data is on the device. Fix: hand
   the bitmap in RAM from the old table to the new one, or refuse the resume.
-- **A stale copy of group 1 in the data can win the probe.** From reading: with group 0 damaged the driver
-  takes the first valid copy of group 1 for any size of a group, from the smallest. `dcorrsetup format` wipes
-  the starts of group 1 of the smaller sizes, but data written later that holds the image of such a
-  superblock for the same device size, a dump of the lower device stored on it, would be taken as well.
-  Fix, if it matters: prefer the copy that agrees with other groups, or ask the user to name the size.
 - **The device cannot grow.** By decision on 2026-11-15: the size of the lower device must be the one it was
   formatted for. Fix: a feature of its own, adding groups of the same size, as `xfs_growfs` does, rewriting
   every superblock and one trailing copy of the bitmap.
@@ -50,10 +52,6 @@ in a run, **From reading** means it was only found in the code.
 - **A crash together with a lost sector of the other copy fails the chunks that were in flight.** By
   decision: between the write back of a chunk and the flush after it, only the trailing copy has the CRC of the
   old data and only the leading one that of the new. Fix, if the threat model asks for it: a third copy, or ECC.
-- **A failed flush of the lower device leaves the trailing copies behind.** From reading: the chunks written
-  back before it are forgotten without their trailing copy, so their copies differ, and the read before their
-  next write back may see data that is not durable. A device that fails flushes gives no durability anyway.
-  Fix, if it matters: keep them pinned and retry, with a way out when the areas run out.
 - **A lost write passes as the old contents until the flush after its write back.** Confirmed by
   `test_lost_writes.py`, by decision of the threat model: until then the trailing copy holds the old CRC, and the
   read accepts it; a write lost together with both copies of its metadata passes for ever, which a test pins.
@@ -71,17 +69,34 @@ in a run, **From reading** means it was only found in the code.
   which need the other entries. Fix: ECC, or a third copy if the threat model asks for it.
 - **A failed copy of a metadata sector is put right only by the next write of that sector.** By decision, for
   simplicity: until a chunk of the sector is written back, it stays with one copy, and a warning is logged at
-  every access, rate-limited. A trailing sector that failed to write is counted, not retried. Fix: rewrite the
-  failed copy from the other once it is found, in the worker.
+  every access, rate-limited. That write reads the failed copy again first, and while it fails writes the
+  sector only if the chunks there match the copy that reads. A trailing sector that failed to write is counted,
+  not retried. Fix: rewrite the failed copy from the other once it is found, in the worker.
 
 ## Device Mapper integration
 
+- **A copy of a device cannot be used beside its original.** By decision on 2026-11-30: the constructor refuses a
+  device whose superblock has the UUID of another device of the driver (D25), as two devices on one format would
+  overwrite each other's bitmap; a copy of the lower device, made with `dd`, holds the same UUID, so it is refused
+  while the original is in use. Fix, if it matters: a command of `dcorrsetup` that gives a copy a UUID of its own,
+  rewriting the superblock of every group; the bitmap and the CRCs of data take the salt, not the UUID.
+- **The rate limit of a message is shared by all devices.** Confirmed at `8a153d4` by
+  `test_a_flood_on_one_device_does_not_hide_the_errors_of_another`: the state of each limit is static at its
+  place in the code, so a failing device that floods the log hides the first errors of the others for the rest
+  of the interval of 5 s. Their counters and their event are not affected. Fix: the limits of the messages of I/O
+  in the context of each device.
 - **Nothing is measured by IMA.** By decision on 2026-11-16: `STATUSTYPE_IMA` gives nothing, so a table of the
   driver is measured without its fields. Fix, if IMA is used: the keys and values of the target, as other
   targets give them.
 - **Nothing tells the user in person of a failing drive.** By decision (D22): the driver counts the errors and
   raises a device mapper event at the first one, but something has to wait for it. An idea of the user, to think
   over: a daemon that reads SMART and the counters of the driver and warns.
+- **`dmsetup status` gives the counters as 26 bare numbers.** Their meaning is only their place in the line,
+  described in [the interface](ARCHITECTURE.md#interface). An idea of the user on 2026-11-17: a command of
+  `dcorrsetup`, as `dcorrsetup status NAME`, that reads the status of the device and prints each counter with
+  its name, grouped (waits, cache, metadata, bitmap, errors), the errors that are not zero first. Until then
+  [DEMO.md](../../DEMO.md) does it with a shell function. The order of the counters is then kept in the driver,
+  the utility and the tests, so a test has to check that they agree.
 
 ## Correction
 
@@ -105,8 +120,8 @@ Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 2. **Runs.** Neighbouring chunks written back as one bio, as decided in D12 of `DECISIONS.md`. After the format,
    as it may change what a write back writes, and before the baseline, so that the cache is measured with them.
 3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, for the commit before
-   the cache and for the cache, with the memory a load takes through the driver against the lower device:
-   on the debug kernel KASAN and kmemleak hold freed bios back, 100 to 535 MiB under `fio` with 1 MiB
+   the cache, `7337848`, and for the cache, with the memory a load takes through the driver against the lower
+   device: on the debug kernel KASAN and kmemleak hold freed bios back, 100 to 535 MiB under `fio` with 1 MiB
    requests, as device mapper makes a clone per 4 KiB.
 4. **Correction.** Settle the open questions of `ARCHITECTURE.md`, design the code and the format,
    implement recovery.

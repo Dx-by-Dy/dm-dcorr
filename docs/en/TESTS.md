@@ -1,6 +1,6 @@
 # Driver tests
 
-368 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+391 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 368 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 327 tests
+deploy/vm.sh test                                     # all 391 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 350 tests
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -94,7 +94,8 @@ A `-m` given to pytest replaces the default one, so `-m known_hang` runs those.
 
 **Known bugs.** A test for a known bug is a strict `xfail`, with the title of its `TODO.md` item as the
 reason: when the bug is fixed the test fails until the mark is removed. A bug that hangs the guest
-cannot be `xfail`, as it would end the run, so it gets `known_hang`. None of either is left since stage 5.
+cannot be `xfail`, as it would end the run, so it gets `known_hang`. Of the eleven cases of eight tests made strict
+`xfail` on 2026-11-17 with their items, three cases of two tests are left; none is `known_hang`.
 
 ## What is tested
 
@@ -147,7 +148,7 @@ metadata, happen every time.
 | `test_the_write_backs_of_chunks_sharing_a_metadata_sector_wait_for_its_metadata` | 1 | Metadata delayed: a sector of the chunk and the whole next chunk, whose entries share the sector: after the flush both read |
 | `test_a_read_of_a_clean_sector_waits_for_the_write_back` | 1 | Metadata delayed: a read of sector 5 while sector 1 is written back waits for it, counted in `read_waits`, and reads the old data |
 
-### `test_corruption.py`: damage is detected, and only where it is (46 tests)
+### `test_corruption.py`: damage is detected, and only where it is (48 tests)
 
 Three chunks are written, whose entries share one metadata sector, and the damage is done to the middle one.
 A read accepts a CRC from either copy of the metadata, so damage to metadata is done to both, but where a test
@@ -163,7 +164,7 @@ says one copy.
 | `test_a_zeroed_metadata_sector_fails_every_chunk_it_covers` | 1 | The whole sector zeroed: all three chunks fail |
 | `test_a_zeroed_metadata_sector_in_one_copy_fails_nothing` | 2 | The whole sector zeroed in the leading or the trailing copy: all three chunks read |
 | `test_the_entry_of_a_neighbour_does_not_cover_this_chunk` | 1 | A flipped bit in the entry of the next chunk fails that chunk only |
-| `test_a_sector_whose_copies_differ_is_read_before_it_is_written` | 2 | The CRC of a sector damaged in the leading or the trailing copy, as a crash between the copies leaves them: a write of that sector reads the chunk first, finds no mismatch, and after the flush both copies are equal and the sector reads |
+| `test_a_sector_whose_copies_differ_is_read_before_it_is_written` | 2 | The CRC of a sector damaged in the leading or the trailing copy, as a crash between the copies leaves them: the chunk is settled once with no mismatch, before the write of that sector, or with the trailing copy damaged already when udev reads it after the resume, and after the flush both copies are equal and the sector reads |
 | `test_only_the_sectors_written_are_read_first` | 1 | Copies that differ in another sector: a write of one sector reads nothing first, and the other sector still reads after the metadata is read again, so its trailing copy was not overwritten |
 | `test_a_sector_matching_neither_copy_is_counted_before_it_is_written` | 1 | Copies that differ and damaged data: the read before the write counts a mismatch, and the write goes on |
 | `test_restoring_the_data_clears_the_error` | 1 | No error state is kept in the driver |
@@ -179,6 +180,7 @@ says one copy.
 | `test_a_chunk_from_another_device_is_detected` | 1 | The same data written in the same place on the device formatted again, then the metadata sectors of the old format put back: the chunk fails. Before that, the new device reads, as a control |
 | `test_every_damaged_sector_of_a_read_is_counted_and_logged` | 1 | Three sectors of the chunk damaged, the chunk read whole: `crc_mismatches` grows by 3, and the log names the device as `dmsetup` does, the logical sector of the read and of its first damaged sector |
 | `test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited` | 1 | 80 chunks with a damaged sector each, read one after another: `crc_mismatches` grows by 80, the log has at most 20 lines of them |
+| `test_a_flood_on_one_device_does_not_hide_the_errors_of_another` | 2 | Two devices: a mismatch on the second is logged with its name; after a flood of mismatches on the first in the same 5 s it is not, a strict `xfail` |
 
 All but the model test passed before the seed: zeros with zero metadata and a CRC that does not depend on the
 place or the device. Each of the 7 failed on the driver of step 2, on its check of detection.
@@ -193,10 +195,10 @@ or a flush is queued after it, so after an `fsync` no write it caused may be nei
 | `test_the_test_disk_has_a_write_cache` | 1 | Control: `vdb` is `write back`, or the next tests would prove nothing |
 | `test_device_reports_a_write_cache_and_fua` | 1 | The device is `write back` with `fua` 1, or the layers above send neither |
 | `test_fsync_on_the_lower_device_flushes` | 1 | Control: this way of counting does see flushes |
-| `test_fsync_on_the_device_flushes` | 1 | An `fsync` on the device gives a flush on `vdb` after its writes |
+| `test_fsync_on_the_device_flushes` | 1 | An `fsync` on the device gives a flush on `vdb` after its writes; the trace goes on 2 s after it, so that it holds the tail of the sync, the trailing metadata and the second copies of the bitmap, with their flush: stopped at once, it caught them without it about once in 15 runs of the file |
 | `test_fsync_on_ext4_leaves_nothing_in_the_cache` | 3 | A new file and an `fsync` on ext4 without lazy initialisation: the journal commit is seen, as a FUA write on the lower device alone and as a flush through the driver, whose cache turns FUA into a write back and a flush; and no write is left unflushed. On the lower device alone it is the control; on the device with 4 KiB blocks the commit block is a whole chunk, with 1 KiB blocks it is part of one, so its metadata is read first |
 
-### `test_crash.py`: the device after a crash (15 tests)
+### `test_crash.py`: the device after a crash (16 tests)
 
 `dm-log-writes` logs every write that reaches the disk below the driver, with its flushes and FUA, in
 the order the data reaches the disk itself. `logwrites.py` reads the log and replays a prefix of it to the
@@ -213,14 +215,14 @@ is started again from the state of a replay, and the entries of both run in a ro
 | `test_a_write_cut_between_data_and_metadata_reads_old_or_new` | 2 | A whole chunk and one sector: a crash at every entry between the two flushes leaves the chunk with its old or its new data |
 | `test_chunks_of_a_region_cut_between_flushes_read_old_or_new_each` | 1 | Three chunks of region 0, two of them in one metadata sector, one written anew in one sector only: a crash at every entry between the two flushes leaves each sector old or new, some points leave one chunk new and another old, and after the last flush both copies of the metadata are equal |
 | `test_a_chunk_written_back_twice_between_flushes_reads_one_of_its_versions` | 1 | A chunk written back by age twice without a flush from above: one barrier, and a crash at every entry leaves one of its three versions |
-| `test_a_second_crash_after_one_between_the_copies` | 2 | A crash after the leading copy (old data left) or after the data (new data left), then a write of the chunk, logged anew: one read before the write back, no mismatch, and a second crash at every entry leaves what the first crash left or the newest data |
+| `test_a_second_crash_after_one_between_the_copies` | 3 | A crash after the leading copy (old data left) or after the data (new data left), then a write of the chunk, logged anew from the state the first crash and its read left: one settle with no mismatch, by the write back, or by the read after the crash when the new data matches only the leading copy; with that chunk in region 1 and no read, by the write back again; a second crash at every entry leaves what the first crash left or the newest data |
 | `test_ext4_survives_a_crash_after_each_fsync` | 2 | `slow`: 8 files on ext4 with 1 KiB and 4 KiB blocks, each with an `fsync` and a mark. At every mark: ext4 mounts, `e2fsck -fn` finds nothing, and each file marked so far is intact |
 | `test_first_writes_cut_anywhere_read_zeros_or_new` | 1 | On a lower device of random data, a whole chunk and one sector of another written for the first time and flushed: a crash at every entry leaves each of them zeros or the new data with zeros around it, never an error, and both states are seen |
 | `test_a_discard_cut_anywhere_reads_old_or_zeros` | 1 | Four chunks written and flushed, the two in the middle discarded and flushed: a crash at every entry leaves each of those old or zeros, both seen, zeros after the flush, the neighbours unchanged |
-| `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` | 1 | The trap of a discard: a first crash after the data leaves copies of the metadata that differ; then the chunk is discarded and one sector written back by age: one barrier, no read to settle, and a second crash at every entry leaves what the first left, zeros, or the sector with zeros around it. Without the sync before that write back, the first entry already leaves a chunk that does not read |
+| `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` | 1 | The trap of a discard: a first crash after the data leaves copies of the metadata that differ, checked on the lower device, as a read would settle them, for a chunk in region 1, which udev does not read; then the chunk is discarded and one sector written back by age: one barrier, no read to settle, and a second crash at every entry leaves what the first left, zeros, or the sector with zeros around it. Without the sync before that write back, the first entry already leaves a chunk that does not read |
 | `test_ext4_survives_a_crash_at_any_flush` | 1 | `slow`: the same at every flush after `mkfs`, and at every fourth FUA write: each write back writes its leading metadata sector with FUA, about 270 points besides 60 flushes, too many to check all in 10 minutes. Before the cache it failed at once, as ext4 writes its superblock, part of a chunk, with FUA |
 
-### `test_bitmap.py`: the bitmap of written chunks (24 tests)
+### `test_bitmap.py`: the bitmap of written chunks (30 tests)
 
 Groups of 16 MiB, one block of the bitmap each, on 48 MiB of random data, three groups.
 
@@ -232,8 +234,10 @@ Groups of 16 MiB, one block of the bitmap each, on 48 MiB of random data, three 
 | `test_a_reload_keeps_the_bits_the_old_table_sets` | 2 | A chunk written, still in the cache or written back by age, then `dmsetup reload` and `resume`: the chunk reads under the new table, and a sector written there keeps the rest of the chunk after the target is created again. It failed with the bitmap read in the constructor |
 | `test_one_damaged_copy_is_covered_and_repaired` | 4 | The leading or the trailing copy damaged: the chunk reads, `single_blocks` 1 and a warning; a flush rewrites the copy with the generation and the bits of the other; with a read only table it stays damaged |
 | `test_the_copy_with_the_larger_generation_is_taken` | 2 | One copy put back to an older valid version: the chunk of the newer reads |
+| `test_an_older_copy_is_rewritten_before_the_newer_is_lost` | 4 | One copy put back to an older valid version, then a flush, then the newer copy damaged: after a first write to another chunk of the block the chunk of the newer reads, and so it does after a flush alone, as the creation marked the block to be written in both copies |
 | `test_a_block_of_another_place_or_device_is_not_taken` | 5 | The leading copy with another group, index or role, or a CRC from another salt, all with generation 100 and no bits: not taken, the chunk reads from the trailing copy. The same copy with nothing wrong is taken, and the chunk then reads as zeros: the positive control |
 | `test_a_block_invalid_in_both_copies_makes_its_range_read_only` | 1 | Both copies damaged: a warning, `read_only_blocks` 1; a written chunk reads, one never written fails its CRC, a write there fails and is counted; group 1 is written and read; the damaged copies are never written |
+| `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data` | 2 | Strict `xfail`: a chunk discarded, or zeroed by write zeroes, and flushed reads zeros; with its block then invalid in both copies it reads its old data, where an error or zeros would be right |
 | `test_a_discard_touching_a_read_only_block_fails_whole` | 1 | A discard across the end of group 0, whose block is invalid in both copies, into group 1: it fails, is counted in `refused_writes`, and the chunks of group 1 keep their data |
 | `test_the_superblock_of_every_other_group_is_checked` | 4 | The superblock of group 2 zeroed, of another device or of another generation: the device is created, `bad_superblocks` 1 and the reason in the log; unchanged, 0 |
 | `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write` | 1 | Over `dm-dust` failing one write of the leading copy: the flush fails, the error is counted, no copy has the bit; the next flush writes both, and the chunk reads after the target is created again |
@@ -262,7 +266,7 @@ write zeroes go from sector 3 of the chunk before it to sector 5 of the chunk af
 | `test_blkdiscard_z_zeroes_through_write_zeroes` | 1 | `blkdiscard -z` of the range: zeros, and the whole chunks read without a lower read, which ordinary writes of zeros would not give |
 | `test_write_zeroes_inside_one_chunk_zeroes_only_its_sectors` | 1 | Sectors 2 to 4 of a chunk: only they read as zeros, before and after the target is created again |
 
-### `test_lost_writes.py`: writes acknowledged and lost (7 tests)
+### `test_lost_writes.py`: writes acknowledged and lost (9 tests)
 
 Three chunks written and flushed. The faulty layer is loaded after a write from above and before its write
 back by age, dropping writes to the data slot of the chunk, a copy of its metadata sector or a copy of the
@@ -275,8 +279,9 @@ block of the bitmap, then `linear` again; each test checks on the lower device t
 | `test_a_lost_leading_copy_is_covered_by_the_trailing_one` | 1 | The leading metadata sector dropped: the new data reads before and after the flush and a recreation, the copies differ on the device; the next write back reads the chunk to settle it, with no mismatch, and the copies are equal again |
 | `test_data_lost_with_both_copies_of_its_metadata_passes_as_old` | 1 | The blind spot, pinned: the data and both metadata sectors dropped through the flush: the old data reads without an error. Its control is the rewrite test, which differs only in the trailing copy |
 | `test_a_lost_copy_of_a_block_of_the_bitmap_is_covered_by_the_other` | 2 | A first write whose leading or trailing copy of the block is dropped: that copy keeps its old generation, and the chunk reads after the target is created again |
+| `test_old_data_put_back_fails_once_the_new_was_read` | 2 | A rewrite flushed, the target created again, the new data read and flushed, then the old data put back in its slot: it fails with both copies written, and with the trailing copy lost, as the read settled the chunk |
 
-### `test_lower_errors.py`: the lower device fails (22 tests)
+### `test_lower_errors.py`: the lower device fails (29 tests)
 
 `dm-dust` with 512-byte blocks fails reads of chosen sectors of the lower device, and writes to them a
 chosen number of times; a write to such a sector clears it. One test loads `dm-flakey` in its place.
@@ -293,6 +298,7 @@ goes on.
 | `test_failed_metadata_sector_fails_only_the_chunks_it_covers` | 1 | Metadata dropped from RAM first: every sector of the 8 chunks of that metadata sector fails, the other 8 chunks read, as the failed read of the area is retried one sector at a time |
 | `test_metadata_sector_failed_in_one_copy_fails_nothing_and_warns` | 2 | Metadata dropped from RAM first. The leading or the trailing sector fails: everything reads, with a warning that the chunk is read with one copy; a write of the chunk warns too and rewrites both copies, equal on the lower device, and after the metadata is read again no warning is left |
 | `test_a_failed_leading_sector_is_rebuilt_from_the_trailing_copy` | 1 | On 34 regions, so that the area of region 0 is read into one that held another region: the leading sector fails, a write of one chunk there makes it equal to the trailing one, and every chunk reads back |
+| `test_a_sector_rebuilt_from_one_copy_keeps_its_neighbours_readable` | 4 | A chunk rewritten, then the copy that holds the CRC of its data fails to read, a neighbour is written and the sector healed: with the copies equal the chunk reads; with them left as a crash after the data leaves them, the write back of the neighbour fails until the sector heals, then both read; as a crash before the data leaves them, the trailing sector is left and both read; with the failed copy healed before the neighbour is written, it is read again and both read |
 | `test_failed_trailing_write_is_counted_and_warned` | 1 | The trailing sector fails to write once: the write and its flush succeed, `trail_errors` is 1, a read warns about one copy; the next write of the chunk restores the copy |
 | `test_device_works_again_once_the_sector_reads` | 1 | Metadata dropped from RAM first. A failed data and metadata sector, then cleared: everything reads back, no error state stays in the driver, an area that failed to read is not kept |
 | `test_write_fails_when_its_metadata_sector_does_not_read` | 3 | Metadata dropped from RAM first. A whole chunk, one sector, and a whole neighbouring chunk with its entry in the same sector: the write or its flush fails with `EIO`, as the sector holds the entries it has to keep; the other chunks read. What the chunk holds after it is open |
@@ -302,6 +308,8 @@ goes on.
 | `test_a_failed_read_is_counted_and_logged_with_the_device` | 1 | A failed data sector read alone: `read_errors` grows by 1, and the log names the device as `dmsetup` does and the logical sector |
 | `test_a_failed_metadata_read_is_counted_in_sectors` | 1 | Three sectors of the leading copy fail, metadata dropped from RAM: everything reads, and `metadata_read_errors` grows by a multiple of 3, as each read of the area counts each sector; udev reads it a number of times not known |
 | `test_a_failed_flush_is_counted` | 1 | `dm-flakey` with `error_writes` and nothing to write back: the flush from above fails, `flush_errors` grows by 1 and `write_errors` not; with `dm-linear` back the flush succeeds |
+| `test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier` | 2 | A chunk written back by age twice: one barrier with no flush between, and one with a failed flush between, as it made nothing durable |
+| `test_a_chunk_whose_barrier_fails_is_not_written_back` | 1 | `dm-flakey` with `error_writes` before the second write back: its barrier fails, so the entry fails with no write back sent, `write_errors` unchanged; with `dm-linear` back a flush writes it, and it reads back |
 | `test_the_first_error_raises_one_device_mapper_event` | 1 | A failed read: `dmsetup wait` sees one event; three more failed reads raise none |
 | `test_write_zeroes_is_not_offered_over_a_lower_device_without_it` | 1 | `dm-dust` has no write zeroes, nor then has the driver; `BLKZEROOUT` zeroes with ordinary writes, so after a flush the chunks read from the lower device |
 
@@ -328,14 +336,14 @@ The fio tests, on more than 500 MiB, drop and read areas again all the time.
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
-| `test_suspend_and_resume_under_load` | 1 | `slow`: `dmsetup suspend` and `resume` over and over while fio writes and verifies 4 areas with 1 MiB requests, far more than the cache holds. Whether writes wait in `dm_map` for a free entry depends on the speed of the write back and is checked in `test_cache.py` instead |
+| `test_suspend_and_resume_under_load` | 1 | `slow`: `dmsetup suspend` and `resume` over and over while fio writes and verifies 4 areas with 1 MiB requests, far more than the cache holds. Whether writes wait in `dcorr_map` for a free entry depends on the speed of the write back and is checked in `test_cache.py` instead |
 | `test_table_reload_under_load` | 1 | `slow`: the same with `dmsetup reload` and `resume`, which builds a new target and destroys the old one |
 | `test_module_unloads_only_without_devices` | 1 | `rmmod` fails while a device exists, succeeds without one; loaded again, the device works |
 | `test_nothing_leaks` | 1 | `slow`: a device that did I/O, then removed: the rescuer threads of its three workqueues are gone (and were there while it existed), and `kmemleak` reports nothing allocated by the driver |
 
-`kmemleak` does not catch everything here. A context left behind by `dm_dtr` was not reported in a minute of
+`kmemleak` does not catch everything here. A context left behind by `dcorr_dtr` was not reported in a minute of
 scans, and showed up only after more devices had come and gone. The likely reason: per-bio data is not cleared
-when a bio is allocated again, so bios in the reserves of the bio pools still hold the old `part->dm_ctx`, and
+when a bio is allocated again, so bios in the reserves of the bio pools still hold the old `part->dc`, and
 `kmemleak` takes that for a reference. It also reports a leak only a few scans after it, so a leak from an
 earlier test of the same boot may show up in this one. The workqueues are checked directly for that reason.
 The pages of the cache and of the metadata in RAM come from `alloc_page`, which `kmemleak` does not track, and
@@ -343,7 +351,7 @@ are not checked. The
 tables of the device are small enough for `kmalloc`, so `/proc/vmallocinfo` does not show them; it showed the
 lock table, which is gone.
 
-### `test_target.py`: arguments, table and limits of the target (11 tests)
+### `test_target.py`: arguments, table and limits of the target (14 tests)
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
@@ -353,10 +361,13 @@ lock table, which is gone.
 | `test_table_shows_the_lower_device` | 1 | `dmsetup table` gives the lower device as major:minor, as every target. It was a strict `xfail` until stage 5 |
 | `test_the_table_loads_again_as_dmsetup_gives_it` | 1 | The line of `dmsetup table`, saved, creates the device again on the same data |
 | `test_target_may_start_after_sector_0` | 1 | With a table that puts the target after sector 0, its first sector lands on sector 0 of the lower device |
+| `test_a_second_device_on_the_same_lower_device_is_refused` | 1 | A second device over the lower device of the first is refused, the log names the UUID of the superblock in use; once the first is removed, it is taken. It was a strict `xfail` until 2026-11-30 |
+| `test_a_copy_of_a_lower_device_in_use_is_refused` | 1 | A copy of the lower device made with `dd`, the same UUID: a device over it is refused while the original is in use; the copy formatted again, with a UUID of its own, is taken |
+| `test_two_targets_of_one_table_on_one_lower_device_are_refused` | 1 | A table of two targets over one lower device is refused: the exception of a reload is for two tables of one device |
 | `test_the_limits_are_those_of_a_chunk_over_the_lower_device` | 1 | In sysfs: logical block 512, physical block and minimal I/O 4096, no optimal I/O, `max_hw_sectors_kb` of the lower device, no polling, no stable pages |
 | `test_a_lower_device_with_4k_logical_blocks_is_refused` | 1 | An image formatted and loaded over a loop device with sectors of 512 bytes, as a control, is refused over one with sectors of 4096, and the log says why |
 
-### `test_superblock.py`: the superblock and `dcorrsetup` (78 tests)
+### `test_superblock.py`: the superblock and `dcorrsetup` (79 tests)
 
 The superblock is also built by hand, with the layout and `crc64_be` of `harness.py`, so that the driver is
 seen to take one made apart from `dcorrsetup` and to refuse each field that is wrong. The reasons are read from
@@ -372,8 +383,9 @@ the kernel log. The device is two groups of 16 MiB unless said otherwise.
 | `test_copies_with_the_numbers_swapped_are_refused` | 1 | Groups 0 and 1 with each other's number, as after misdirected writes |
 | `test_a_damaged_crc_is_refused` | 1 | A bit flipped in the reserved bytes of both, which only the CRC covers |
 | `test_one_damaged_copy_is_covered_by_the_other` | 2 | Group 0 or group 1 zeroed: the device comes up from the other with a warning, and the data written before in both groups reads |
-| `test_group_1_is_found_for_each_size_when_group_0_is_damaged` | 4 | Groups of 16, 32, 64 MiB and 1 GiB, group 0 zeroed: the probe finds group 1 at its size, past the smaller sizes inside group 0, and the data reads |
-| `test_a_format_with_larger_groups_wipes_group_1_of_the_smaller_sizes` | 1 | Formatted with 16 MiB, then with 32 MiB: the old copy of group 1 is zeroed and the probe finds the new one; the positive control: with the old copy put back, the probe takes it |
+| `test_group_1_is_found_for_each_size_when_group_0_is_damaged` | 4 | Groups of 16, 32, 64 MiB and 1 GiB, group 0 zeroed: the probe finds group 1 at its size, from the largest: past the larger sizes on the headers of other groups, before the smaller ones inside group 0; the data reads |
+| `test_a_format_with_larger_groups_wipes_group_1_of_the_smaller_sizes` | 1 | Formatted with 16 MiB, then with 32 MiB: the old copy of group 1 is zeroed, and with both copies of the new format damaged the device is refused with no valid superblock; the positive control: with the old copy put back, the probe takes it |
+| `test_a_superblock_stored_as_data_does_not_win_the_probe` | 1 | Groups of 32 MiB, the image of a superblock of group 1 for groups of 16 MiB written through the driver at its place, group 0 damaged: `dcorrsetup dump` and the driver both take group 1 at 32 MiB, and the data reads. It was a strict `xfail` until 2026-11-30 |
 | `test_both_damaged_copies_are_refused` | 1 | Both copies zeroed |
 | `test_the_copy_with_the_larger_generation_is_taken` | 2 | Generation 2 in group 0 or in group 1 |
 | `test_copies_that_differ_in_the_same_generation_warn` | 2 | Another salt or UUID in group 1: a warning, group 0 taken |
@@ -408,7 +420,7 @@ the kernel log. The device is two groups of 16 MiB unless said otherwise.
 | `test_reads_and_writes_competing` | 3 | The same with `randrw`, `bs` of `512`, `4k`, `32k`, 8 jobs: no read gets a CRC error. With the cache a read rarely meets the write back of its chunk here, see `test_cache.py` |
 | `test_jobs_competing_beyond_the_worker_limit` | 6 | The same as the first with `32k/8`, `16k/32`, `1m/8`: more items than the workqueue runs at a time, which hangs if a worker ever sleeps on a chunk |
 
-### `test_memory.py`: I/O when memory is short (5 tests)
+### `test_memory.py`: I/O when memory is short (6 tests)
 
 Failures come from the kernel's fault injection (`failslab`), limited to one thread and to allocations whose
 stack passes through given code. How the driver uses memory is in [Memory](ARCHITECTURE.md#memory). The two tests of the
@@ -417,9 +429,10 @@ pool of metadata pages were removed with the pool: the I/O path takes no page an
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
 | `test_io_takes_nothing_from_slab_in_the_driver` | 2 | `read`, `write` and flush of 64 chunks while every slab allocation through the driver fails, for a write in any task, as the write back runs in the worker of the cache: no error and correct data |
+| `test_a_constructor_that_fails_after_the_claim_gives_it_back` | 1 | The first allocation of `cache_create`, the last step of the constructor, fails: the table is refused, and a table over the same lower device is taken next, so the claim of the superblock was given back |
 | `test_write_goes_on_with_only_the_bio_reserve` | 1 | `slow`: all new bios of the thread fail, and a write of 1 MiB must finish in 15 seconds |
 | `test_ordinary_load_does_not_wait` | 1 | `fio` `randrw` with `bs=128k`, `iodepth=16`, at most 512 parts: `dmsetup status` shows no wait for a place among the parts in flight |
-| `test_parts_in_flight_stay_under_the_limit` | 1 | `slow`: over `dm-delay` holding every lower read back 100 ms, with the chunks written and the metadata of the regions read first, `fio` asks for 32 reads of 1 MiB at a time, 8192 parts: the parts in flight, by `/sys/block/<device>/inflight` of the driver, come above half the limit of 4096 and not above it (with 64 for parts completing), and reads waited in `dm_map`. 4096 at most in a run. The statistics of `dm-delay` count a bio only once it is sent on after the delay, so they cannot be used |
+| `test_parts_in_flight_stay_under_the_limit` | 1 | `slow`: over `dm-delay` holding every lower read back 100 ms, with the chunks written and the metadata of the regions read first, `fio` asks for 32 reads of 1 MiB at a time, 8192 parts: the parts in flight, by `/sys/block/<device>/inflight` of the driver, come above half the limit of 4096 and not above it (with 64 for parts completing), and reads waited in `dcorr_map`. 4096 at most in a run. The statistics of `dm-delay` count a bio only once it is sent on after the delay, so they cannot be used |
 
 The memory a load takes through the driver against the lower device was measured here until 2026-11-14, and
 dropped: on the debug kernel the difference, 100 to 535 MiB, is freed DM clones, one per 4 KiB, that KASAN and
@@ -439,16 +452,20 @@ ones, the order of the bitmap write after the flush of the data, and which copy 
 crash test would need a cut between two writes that the log replays in the order they completed, and dm-log-writes
 logs nothing of a write until it completes, so a reorder inside one flush never shows in a replay.
 
-Two things of discard are not tested. The cache rounds the start of a discard up to a chunk, but
+One thing of discard is not tested. The cache rounds the start of a discard up to a chunk, but
 `__blkdev_issue_discard` always ends the first bio of a range at the boundary of the granularity, so an unaligned
-head reaches the target as a bio with no whole chunk, completed in `dm_map`, and the rounding is never needed
-from userspace: discarding the head chunk too passed every test. And the settle of a chunk whose bit is clear
-when the sync before its write back failed needs a flush that fails at that moment.
+head reaches the target as a bio with no whole chunk, completed in `dcorr_map`, and the rounding is never needed
+from userspace: discarding the head chunk too passed every test.
 
 Two things of write zeroes are not tested. A FUA write zeroes, as nothing in userspace sends one: `BLKZEROOUT`
 has no FUA; it goes the way of a FUA write, through the flushes of the worker. And a crash in the middle of one,
 as `dm-log-writes` has no write zeroes, so a write zeroes over it comes as ordinary writes; its whole chunks go
 the way of a discard and its ends the way of a write, both cut by the crash tests.
+
+The worker takes the lock of the cache once after it waits for no job or no write back in flight, so that a
+sync never writes a block of the bitmap while the completion of the last job is still setting a bit in it. This
+is fixed by reading and is not tested: the window is a few instructions in one hold of the lock, and no run
+reaches it on purpose.
 
 If the kernel log overruns during a run, the summary reports it as `Kernel log overran N times`; a report in
 that window would go unseen.
@@ -501,13 +518,14 @@ Flushes and FUA, with `test_durability.py`:
 | The driver before flushes were enabled (`f130fb4`) | 3 | Every test of the device, the controls passed |
 | Before the cache: the metadata write of a whole chunk without FUA | 1 | `test_fsync_on_ext4_leaves_nothing_in_the_cache[device, 4k blocks]` |
 | Before the cache: the metadata write of a partial write without FUA | 1 | `test_fsync_on_ext4_leaves_nothing_in_the_cache[device, 1k blocks]` |
-| An empty flush completed in `dm_map` without reaching the lower device | 3 | `test_fsync_on_the_device_flushes` and the two ext4 cases of the device |
+| An empty flush completed in `dcorr_map` without reaching the lower device | 3 | `test_fsync_on_the_device_flushes` and the two ext4 cases of the device |
+| No flush after the trailing metadata and the second copies of the bitmap | 3, in 5 runs of 5 | `test_fsync_on_the_device_flushes` and the two ext4 cases of the device |
 
 Crash consistency, with `test_crash.py`:
 
 | Change | Failed | Where |
 | ------ | ------ | ----- |
-| An empty flush completed in `dm_map` without reaching the lower device | 2 | `test_flushed_writes_survive_a_crash`, `test_ext4_survives_a_crash_after_each_fsync[1k blocks]` |
+| An empty flush completed in `dcorr_map` without reaching the lower device | 2 | `test_flushed_writes_survive_a_crash`, `test_ext4_survives_a_crash_after_each_fsync[1k blocks]` |
 | Before the cache: the metadata write of a partial write without FUA | 1 | `test_ext4_survives_a_crash_after_each_fsync[1k blocks]` |
 | Before the cache: the metadata write of a whole chunk without FUA | 1 | `test_ext4_survives_a_crash_after_each_fsync[4k blocks]`; the case with 1 KiB blocks does not catch it |
 
@@ -521,11 +539,11 @@ Lifecycle, with `test_lifecycle.py`:
 
 | Change | Result | Where |
 | ------ | ------ | ----- |
-| `dm_exit` does not unregister the target | Failed, `insmod` gives an error; the kernel then oopses in `get_target_type`, as the target list points into the unloaded module, and needs `deploy/vm.sh reset` | `test_module_unloads_only_without_devices` |
-| `dm_dtr` does not free the lock table, before it was removed | Failed, one vmalloc area more | `test_nothing_leaks` |
+| `dcorr_exit` does not unregister the target | Failed, `insmod` gives an error; the kernel then oopses in `get_target_type`, as the target list points into the unloaded module, and needs `deploy/vm.sh reset` | `test_module_unloads_only_without_devices` |
+| `dcorr_dtr` does not free the lock table, before it was removed | Failed, one vmalloc area more | `test_nothing_leaks` |
 | `cache_free` does not destroy the workqueue of the write back | Failed, one rescuer thread more | `test_nothing_leaks` |
-| `dm_dtr` does not destroy the workqueue | Failed, one rescuer thread more | `test_nothing_leaks` |
-| `dm_dtr` does not free the context | **Not caught**, see above | `test_nothing_leaks` |
+| `dcorr_dtr` does not destroy the workqueue | Failed, one rescuer thread more | `test_nothing_leaks` |
+| `dcorr_dtr` does not free the context | **Not caught**, see above | `test_nothing_leaks` |
 
 Metadata in RAM:
 
@@ -554,8 +572,10 @@ The two copies as the two CRCs:
 | ------ | ------ | ----- |
 | The leading copy without FUA | Failed, 2 | Both cases of `test_the_leading_copy_is_durable_before_the_data`; the replays pass, as the log is in the order of completion |
 | No barrier, with the check of the counter taken out of the test | Failed | `test_a_chunk_written_back_twice_between_flushes_reads_one_of_its_versions`: the chunk does not read after a crash at entry 7 |
-| No read before a write back, with the check of the counters taken out of the crash test | Failed, 4 | `test_a_second_crash_after_one_between_the_copies[data]`, the 3 tests of a read before a write in `test_corruption.py`; the `[leading copy]` case passes, as it should: the trailing copy matches there |
-| The trailing copy written by the read before a write back without FUA | Failed | `test_a_second_crash_after_one_between_the_copies[data]` |
+| No read before a write back, with the check of the counters taken out of the crash test | Failed, 4 | `test_a_second_crash_after_one_between_the_copies[data]`, the 3 tests of a read before a write in `test_corruption.py`; the `[leading copy]` case passes, as it should: the trailing copy matches there. Before the settle after a read; since, the `[data, not read]` case has the place of `[data]` |
+| No read before a write back, since the settle after a read (2026-11-21) | Failed, 2, on the counter | `test_a_second_crash_after_one_between_the_copies[leading copy]` and `[data, not read]`; `[data]` passes, as the read after the crash settles it |
+| The trailing copy written by the settle without FUA | Failed | `test_a_second_crash_after_one_between_the_copies[data, not read]`, the chunk fails after a crash at entry 1; `[data]` passes, as its settle runs on a replay outside the log and is flushed when the replay is removed |
+| No settle after a read that matched only the leading copy (the code before 2026-11-21, `df18907`) | Failed: the old data put back passes, strict `xfail` in every run before | `test_old_data_put_back_fails_once_the_new_was_read` |
 | The trailing copy takes the whole entry of a chunk, not only the sectors written | Failed | `test_only_the_sectors_written_are_read_first` |
 | A trailing sector takes the CRCs of only the first chunk written back in it | Failed | `test_chunks_of_a_region_cut_between_flushes_read_old_or_new_each`; the tests of one chunk pass |
 
@@ -671,6 +691,9 @@ Errors as a signal, stage 5, with the tests of the counters, the event and the l
 | An event at every error | Failed | `test_the_first_error_raises_one_device_mapper_event` |
 | The log names the device by major:minor | Failed, 2 | `test_a_failed_read_is_counted_and_logged_with_the_device`, `test_every_damaged_sector_of_a_read_is_counted_and_logged` |
 | A failed flush is not counted | Failed | `test_a_failed_flush_is_counted` |
+| A metadata sector filled from the other copy written from RAM unchecked (the code before 2026-11-21, `4a75b10`) | Failed, 3: the flush of the neighbour succeeds over the only CRC of the chunk, or the chunk fails for good; the copies equal pass | `test_a_sector_rebuilt_from_one_copy_keeps_its_neighbours_readable` |
+| An older valid copy of a block of the bitmap is not marked to be written (the code before 2026-11-21, `3a08f98`) | Failed: the chunk of the newer reads as zeros, strict `xfail` in every run before | `test_an_older_copy_is_rewritten_before_the_newer_is_lost` |
+| A failed flush unpins the areas and forgets their chunks, and a failed barrier still writes back (the code before 2026-11-21, `007c904`) | Failed: no barrier after the failed flush, and the write back sent, `write_errors` 1 | `test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier`, `test_a_chunk_whose_barrier_fails_is_not_written_back` |
 | A failed read of a copy of an area counts 1, not its sectors | Failed | `test_a_failed_metadata_read_is_counted_in_sectors` |
 | A failed write back is not counted | Failed, 4 | `test_failed_write_is_reported` |
 | A failed read is not counted | Failed | `test_a_failed_read_is_counted_and_logged_with_the_device` |
@@ -688,3 +711,17 @@ Limits and write zeroes, stage 5:
 A read cut to 0 sectors by `dm_accept_partial_bio` makes device mapper send it again and again, until the
 write back by age frees the entry and the read goes to the lower device, with the right data. The read tests
 check that the chunk is still dirty after the read, so such a bug fails them.
+
+The fixes of the review on 2026-11-30, the probe from the largest size and one device per format, with
+`test_target.py`, `test_superblock.py`, `test_lifecycle.py`, `test_bitmap.py` and the new test of `test_memory.py`:
+
+| Change | Result | Where |
+| ------ | ------ | ----- |
+| The driver and `dcorrsetup` before them (`30af8f8`), with these tests | Failed, 4 | The three tests of a second device in `test_target.py`, `test_a_superblock_stored_as_data_does_not_win_the_probe` at the `dump` of `dcorrsetup`; the test of the claim after a failed constructor passes, as there is no claim to give back |
+| The probe of the driver from the smallest size | Failed | `test_a_superblock_stored_as_data_does_not_win_the_probe`: the image taken, and the table refused for its length |
+| The probe of `dcorrsetup` from the smallest size | Failed | `test_a_superblock_stored_as_data_does_not_win_the_probe`, at `dump` |
+| The claim lets a second target of the same table through | Failed | `test_two_targets_of_one_table_on_one_lower_device_are_refused` |
+| The claim refuses a reload of the same device | Failed, 3 | `test_table_reload_under_load`, both cases of `test_a_reload_keeps_the_bits_the_old_table_sets`; `test_module_unloads_only_without_devices` then errs on the device left behind |
+| The claim compares the lower block devices, not the UUIDs | Failed | `test_a_copy_of_a_lower_device_in_use_is_refused` |
+| No claim given back on a failure of the constructor | Exit code 3: KASAN slab-use-after-free in `dcorr_claim`, an oops, a hang | `test_a_constructor_that_fails_after_the_claim_gives_it_back` |
+| No claim given back in the destructor | Exit code 3, the same | `test_a_second_device_on_the_same_lower_device_is_refused` |

@@ -25,6 +25,7 @@ from conftest import (
     kernel_messages,
     make_lower,
     wait_for_event,
+    wait_for_write_back,
     warned,
 )
 from harness import (
@@ -209,6 +210,64 @@ def test_a_failed_leading_sector_is_rebuilt_from_the_trailing_copy():
         faulty.remove()
 
 
+@pytest.mark.parametrize(
+    "failed, state",
+    [
+        ("leading", "copies equal"),
+        ("leading", "crash after the data"),
+        ("leading", "crash after the data, read again"),
+        ("trailing", "crash before the data"),
+    ],
+)
+def test_a_sector_rebuilt_from_one_copy_keeps_its_neighbours_readable(faulty, failed, state):
+    """A copy of a metadata sector that fails to read is filled from the other one in RAM, and a write of a
+    chunk there would write the whole sector from RAM. That is right while the copies agree. After a crash in a
+    write back they differ, and the data of the chunk matches only one of them: filled from the other, the
+    sector would lose the CRC that matched, and once written the chunk would fail for good, though the sector
+    reads again. So before such a sector is written, the copy is read again, and while it fails the chunks of
+    the sector are read and checked against the copy that reads.
+
+    The chunk is left as a crash leaves it: the new data with the trailing copy still old, or the old data
+    with the leading copy already new. Then the copy that holds the CRC of the data fails to read, a
+    neighbouring chunk is written, and the sector is healed. With the leading copy failed the write back of
+    the neighbour fails until then, and its flush with it; with the trailing one failed the neighbour is
+    written and its trailing sector left. "copies equal" is the positive control, the copies left as the flush
+    made them; "read again" heals the copy before the neighbour is written, so it is read again and written.
+    """
+    first = BAD_CHUNK * DATA_SECTORS
+    old = pattern("before", AREA)[first * 512 :][: DATA_SECTORS * 512]
+    new = pattern("after", DATA_SECTORS)
+    lead, trail = copies(BAD_CHUNK)
+    lower = BlockDevice(faulty.lower)
+    try:
+        old_trail = lower.read(trail)
+        flushed_write(faulty.upper, first, new)
+        expected = new
+        if state != "copies equal":
+            lower.write(trail, old_trail)
+        if state == "crash before the data":
+            lower.write(physical_sector(first, LOWER_MIB * 2048), old)
+            expected = old
+    finally:
+        lower.close()
+
+    faulty.fail(lead if failed == "leading" else trail)
+    drop_metadata()
+    neighbour = (BAD_CHUNK + 1) * DATA_SECTORS
+    if state.endswith("read again"):
+        faulty.heal()
+    faulty.upper.write(neighbour, pattern("neighbour", DATA_SECTORS))
+    if state == "crash after the data":
+        assert fails_with_eio(faulty.upper.flush), "the sector was written over the only CRC of the chunk"
+        faulty.heal()
+    faulty.upper.flush_settled()
+    faulty.heal()
+    drop_metadata()
+    assert faulty.upper.read(neighbour, DATA_SECTORS) == pattern("neighbour", DATA_SECTORS)
+    assert not fails_with_eio(lambda: faulty.upper.read(first, DATA_SECTORS)), "the chunk fails for good"
+    assert faulty.upper.read(first, DATA_SECTORS) == expected
+
+
 def test_failed_trailing_write_is_counted_and_warned(faulty):
     """A write whose trailing copy of the metadata fails still succeeds: the data and one copy are there.
 
@@ -352,7 +411,7 @@ def test_a_failed_read_is_counted_and_logged_with_the_device(faulty):
     errors = device_status()["read_errors"]
     assert fails_with_eio(lambda: faulty.upper.read(bad))
     assert device_status()["read_errors"] == errors + 1
-    text = f"dcorr {UPPER_NAME} [complete_work]: read at sector {bad} (1 sectors) failed on the lower device"
+    text = f"dcorr {UPPER_NAME}: read at sector {bad} (1 sectors) failed on the lower device"
     assert warned(lambda: fails_with_eio(lambda: faulty.upper.read(bad)), text)
 
 
@@ -383,6 +442,54 @@ def test_a_failed_flush_is_counted(faulty):
     faulty.load(f"linear {faulty.lower} 0")
     faulty.upper.flush()
     assert device_status()["flush_errors"] == after["flush_errors"]
+
+
+@pytest.mark.parametrize("flush", ["none", "failed"])
+def test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier(faulty, flush):
+    """A chunk written back holds its old or its new data until the lower device flushes, so the next write
+    back of it takes a barrier first. A flush that fails has made nothing durable, so the same holds after it.
+
+    "none" is the positive control: no flush between the two write backs, and the second one takes a barrier.
+    """
+    first = BAD_CHUNK * DATA_SECTORS
+    faulty.upper.write(first, pattern("second", DATA_SECTORS))
+    wait_for_write_back()
+    if flush == "failed":
+        faulty.load(f"flakey {faulty.lower} 0 0 1 1 error_writes")
+        assert fails_with_eio(faulty.upper.flush)
+        faulty.load(f"linear {faulty.lower} 0")
+    barriers = device_status()["barriers"]
+    faulty.upper.write(first, pattern("third", DATA_SECTORS))
+    wait_for_write_back()
+    assert device_status()["barriers"] == barriers + 1, "written back again with no barrier"
+    faulty.upper.flush_settled()
+    assert faulty.upper.read(first, DATA_SECTORS) == pattern("third", DATA_SECTORS)
+
+
+def test_a_chunk_whose_barrier_fails_is_not_written_back(faulty):
+    """A chunk written back since the last flush waits for a barrier before its next write back. When the flush
+    of the barrier fails nothing has become durable, so the write back is given up before any I/O: the entry
+    fails and keeps its data, and a flush once the lower device works again writes it back.
+
+    The write back counts no error of its own: one that was sent through a lower device that fails writes would.
+    """
+    first = BAD_CHUNK * DATA_SECTORS
+    faulty.upper.write(first, pattern("second", DATA_SECTORS))
+    wait_for_write_back()
+    faulty.load(f"flakey {faulty.lower} 0 0 1 1 error_writes")
+    try:
+        before = device_status()
+        faulty.upper.write(first, pattern("third", DATA_SECTORS))
+        wait_for_write_back()
+        after = device_status()
+    finally:
+        faulty.load(f"linear {faulty.lower} 0")
+    assert after["barriers"] == before["barriers"] + 1
+    assert after["failed"] == 1
+    assert after["write_errors"] == before["write_errors"], "the write back was sent"
+    faulty.upper.flush_settled()
+    assert device_status()["failed"] == 0
+    assert faulty.upper.read(first, DATA_SECTORS) == pattern("third", DATA_SECTORS)
 
 
 def test_the_first_error_raises_one_device_mapper_event(faulty):

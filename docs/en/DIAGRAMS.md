@@ -16,19 +16,19 @@ flowchart TB
         worker["Worker: write back, flushes, discards"]
         meta["Metadata in RAM: 32 areas, both copies"]
         bitmap["Bitmap of written chunks, whole in RAM"]
-        parts["transform_wq: reads and jobs, CRC work"]
+        reads["io_wq: lower reads and jobs, CRC work"]
     end
     lower["Lower device, formatted by dcorrsetup"]
     fs -- "bios cut at 4 KiB chunks by device mapper" --> map
     map -- "writes, completed at once" --> cache
-    map -- "reads of chunks not in the cache" --> parts
+    map -- "reads of chunks not in the cache" --> reads
     map -- "flushes, FUA, discards" --> worker
     worker --> cache
-    worker -- "jobs" --> parts
-    parts --> meta
+    worker -- "jobs" --> reads
+    reads --> meta
     worker --> bitmap
     map -. "chunk never written: zeros" .-> bitmap
-    parts -- "data and leading metadata" --> lower
+    reads -- "data and leading metadata" --> lower
     worker -- "flushes, trailing metadata, bitmap" --> lower
 ```
 
@@ -106,7 +106,7 @@ sequenceDiagram
     participant W as Worker
     participant Meta as Metadata area in RAM
     participant Low as Lower device
-    Up->>Map: write of a chunk or part of one
+    Up->>Map: write of a chunk or of some of its sectors
     Map->>Cache: copy into the entry of the chunk
     Map-->>Up: complete at once
     Note over W: later - by age, under pressure, or for a flush, a FUA write, a suspend
@@ -133,7 +133,7 @@ Covered by [`test_cache.py`](../../tests/test_cache.py): `test_a_write_reaches_t
 
 ```mermaid
 flowchart TD
-    read(["Read of a chunk, or part of one"]) --> cached{"Sectors dirty in the cache?"}
+    read(["Read of a chunk, or of some of its sectors"]) --> cached{"Sectors dirty in the cache?"}
     cached -- yes --> copy["Copy them from the entry"]
     cached -- no --> bit{"Bit of the chunk set?"}
     bit -- no --> zeros["Zeros, no read of the lower device"]
@@ -204,12 +204,16 @@ sequenceDiagram
     Note over Low: the data written back is durable
     W->>Bm: next generation of each changed block
     W->>Low: first copy of each changed block
-    W->>Low: flush
+    opt a block was written
+        W->>Low: flush
+    end
     Note over Low: a bit on the device means durable data
     W-->>Up: complete, with an error if an entry or a block failed
     W->>Low: trailing metadata of the chunks written back
     W->>Low: second copy of each changed block
-    W->>Low: flush
+    opt a trailing sector or a block was written
+        W->>Low: flush
+    end
     Note over Low: both copies durable before the next write back
 ```
 
@@ -283,16 +287,16 @@ Covered by [`test_crash.py`](../../tests/test_crash.py): `test_a_write_cut_betwe
 
 ```mermaid
 flowchart TD
-    start(["Entry picked for write back"]) --> since{"Chunk written back since the last flush?"}
-    since -- yes --> barrier["Barrier: wait for the jobs, sync"]
-    since -- no --> clear{"Bit clear while a clear of a discard is not yet synced?"}
+    start(["Street gathered for write back"]) --> since{"A chunk of it written back since the last flush?"}
+    since -- yes --> barrier["Barrier, once for the street: wait for the jobs, sync"]
+    since -- no --> clear{"A bit of one clear while a clear of a discard is not yet synced?"}
     clear -- yes --> barrier
     clear -- no --> unwritten
-    barrier --> unwritten{"Bit of the chunk clear?"}
+    barrier --> unwritten{"For each chunk: its bit clear?"}
     unwritten -- "yes, and the clears are synced" --> whole["First write back: whole chunk, zeros around the data, no settle"]
     unwritten -- no --> differ{"Copies differ in the sectors to write?"}
     unwritten -- "yes, but the sync failed: settled as written" --> differ
-    differ -- no --> jobs(["Send the jobs"])
+    differ -- no --> jobs(["Send the job of the street"])
     differ -- yes --> settle["Settle: read the chunk"]
     settle --> match{"Each such sector matches"}
     match -- "the leading copy" --> fua["Write that CRC into the trailing copy with FUA"]

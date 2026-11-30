@@ -26,7 +26,7 @@ The terms of the project, in the order they build on each other. The source file
 | Term | What it is | What it is for |
 | --- | --- | --- |
 | Lower device | The block device under the driver, formatted by `dcorrsetup` | Holds the data, its metadata and the headers |
-| Logical sector | A sector of 512 bytes of the device on top, as the layer above sees it | Addresses the data; part of the seed of its CRC |
+| Logical sector | A sector of 512 bytes of the device on top, as the layer above sees it | Addresses the data; goes into the seed of its CRC |
 | Chunk | 8 logical sectors, 4 KiB | The unit of the cache, of the metadata and of the bitmap |
 | Slot | The place of one chunk on the lower device | A chunk of data or of parity lives in a slot |
 | Region | 1024 slots with two copies of metadata in front of them, 4.125 MiB on the lower device | Keeps the metadata near its data; the unit of the metadata in RAM |
@@ -60,13 +60,14 @@ The terms of the project, in the order they build on each other. The source file
 | Entry of the cache | A chunk in the cache: a page, a mask of the sectors written, a state (dirty, writing, failed) | Holds the data until it is written back |
 | Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits |
 | Write back | Writing an entry to the lower device: the leading metadata sector with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new |
-| Job | One lower write of a write back, a run of dirty sectors of one entry | The unit the worker sends; the jobs of one metadata sector go one at a time |
-| Part | `struct trn_p_rq`: a read of the lower device, or the lower write of a job, with its CRC work | Lives in per-bio data or in a job, so nothing on the I/O path allocates |
-| Parts in flight | At most 4096 parts per device | Bounds the load, as a bio-based device has no request queue |
+| Street | A run of dirty sectors of neighbouring chunks of one region, at most 128 chunks and `max_sectors` of the lower device, written below as one FUA write of its leading metadata sectors, then one data bio | Aggregation: neighbouring dirty sectors cost one pair of lower writes |
+| Job | `struct cache_job`: the lower writes of a street, its leading metadata sectors with FUA, then its data | The unit the worker sends; jobs whose metadata sectors overlap go one at a time |
+| Lower read | `struct lower_read`: a read of the lower device for a read from above that the cache does not serve, with the check of its CRCs | Lives in the per-bio data of the read, so nothing on the I/O path allocates |
+| In flight | At most 4096 lower reads and jobs per device | Bounds the load, as a bio-based device has no request queue |
 | First write back | The write back of a chunk whose bit is clear | Writes the whole chunk, zeros around what was written, and does not settle |
 | Settle | A read of a chunk whose two copies differ: before its write back, in the sectors to be written, or after a read that matched only the leading copy | Puts the CRC that matches the data into the trailing copy, so that a second crash leaves a readable chunk |
 | Barrier | A sync before the write back of a chunk written back since the last flush, or of a chunk whose bit is clear while a clear of a discard is not yet synced | A completed write is not durable: two write backs between flushes would leave three versions for two copies |
-| Sync | `cache_sync`: flush, the first copy of the changed blocks of the bitmap, flush, the flushes from above completed, the trailing metadata and the other copy of the blocks, flush | Makes data durable, then its bits, then its trailing copy |
+| Sync | `cache_sync`: flush, the first copy of the changed blocks of the bitmap, flush, the flushes from above completed, the trailing metadata and the other copy of the blocks, flush; a flush after writes only if there were any | Makes data durable, then its bits, then its trailing copy |
 | Generation of clears | A counter of the discards that cleared a bit, and the value the last sync made durable | A first write back after a discard not yet synced syncs first |
 | Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write |
 | Pin | An area with chunks written back since the last flush stays in RAM | Its trailing copy is written after the flush |
@@ -194,7 +195,7 @@ as metadata is written as one 512-byte sector.
 
 The slots of a group, numbered across its regions, are cut into 32 columns of equal length, 32 slots per region of
 the group. The first 30 hold the data, in order; the last 2 are kept for P+Q parity, a stripe being the same
-offset in every column, and are not part of the capacity. A parity slot is an ordinary slot with its own metadata;
+offset in every column, and are outside the capacity. A parity slot is an ordinary slot with its own metadata;
 it has no logical sector, so its CRC is defined in the correction stage. The capacity is 7680 sectors per region,
 930 MiB per group of 1 GiB: the header takes 0.1%, the metadata 3%, the parity 6.25%.
 
@@ -237,10 +238,10 @@ bitmap by then.
 - Nothing on the I/O path allocates in a way that can fail: per-bio data, embedded structures, pools allocated
   when the target is created.
 - All waiting happens in `dcorr_map`, which slows down the submitter as a full disk queue would, or in the worker of
-  the cache, which runs on a workqueue of its own. The workers of `transform_wq` never wait for memory, a limit or
+  the cache, which runs on a workqueue of its own. The workers of `io_wq` never wait for memory, a limit or
   a lock, as they run the completions that give those back.
 - `dcorr_map` never waits for a lower bio of its own: it stays on `current->bio_list` until `map` returns.
-- A part never holds one element of a pool while waiting for another from the same pool.
+- A lower read or a job never holds one element of a pool while waiting for another from the same pool.
 - The number of requests in flight is bounded.
 
 Device mapper splits each read and write at chunk boundaries (`max_io_len` of 8 sectors), so each piece is within
@@ -251,13 +252,18 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
 1. A write is copied into the entry of its chunk in the cache and completes at once. It waits in `dcorr_map` while
    the entry is under write back, or while no entry is free. A write to a read only range fails.
 2. The worker writes the entry back later: by age, under pressure, or for a flush, a FUA write or a suspend. It
-   waits first until no read of the chunk is in flight.
-3. If the chunk was written back since the last flush, or its bit is clear while a clear of a discard is not yet
-   synced, the worker syncs first: a barrier. If the two copies of its metadata differ in the sectors to be written, after a
-   crash or a failed write back, the chunk is read and settled. A chunk whose bit is clear is not read: it is
-   written whole, zeros around what was written from above.
-4. One job per run of dirty sectors: it computes the CRCs, puts them into the leading copy of the metadata area in
-   RAM, writes the leading metadata sector from there with FUA, and only then the data.
+   takes its dirty neighbours in the region with it, before they are due, as long as a street goes on across the
+   border of two chunks, and cuts the run into streets: a clean sector, the border of the region and the limit,
+   128 chunks and `max_sectors` of the lower device, end one. A chunk whose bit is clear is written whole, zeros
+   around what was written from above, so it never breaks a street.
+3. Before the first street of each chunk, the worker waits until no read of the chunk is in flight. If a chunk of
+   the street was written back since the last flush, or its bit is clear while a clear of a discard is not yet
+   synced, the worker syncs first, once for the street: a barrier. If the two copies of the metadata of a chunk
+   differ in the sectors to be written, after a crash or a failed write back, the chunk is read and settled. A
+   chunk whose bit is clear is not read.
+4. One job per street: when it starts, it computes the CRCs from the pages of the entries, puts them into the
+   leading copy of the metadata area in RAM, writes the range of leading metadata sectors from there with FUA,
+   and only then the data, in one bio over the pages. A failed street fails all its chunks.
 5. Once a job succeeds, the bit of a first write back is set in RAM. After the next flush of the lower device the
    bit and the trailing copy follow, see [Flushes](#flushes). Until then the trailing copy has the CRC of the old
    data and the leading one that of the new, so after a crash each sector reads its old or its new data.
@@ -278,7 +284,8 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
 
 Every write goes through a write back cache of 64 MiB per device, allocated when the target is created: one entry
 per chunk, with a page, a mask of the sectors written into it, a place in a tree ordered by chunk and a place in a
-list ordered by age (`src/cache.c`). Only dirty data is kept; clean data is not cached.
+list ordered by age (`src/cache.c`). Only dirty data is kept; clean data is not cached. The worker and the write
+back are in `src/writeback.c`, the syncs in `src/sync.c`.
 
 The worker writes back the entries older than 1 second, as many as keep at least 55% of the entries free once more
 than half are in use, and all of them for a flush, a FUA write or a suspend. An entry whose write back failed keeps
@@ -289,7 +296,7 @@ nothing, except chunks that still fail to write: they are named in the kernel lo
 ### Metadata in RAM
 
 The driver keeps the metadata of the regions it used in RAM: 32 areas, each with both copies of 64 KiB, 4 MiB per
-device, covering 128 MiB of data (`src/metadata.c`). The first read or write back that needs a region reads both
+device, covering 128 MiB of data (`src/metadata.c`; the trailing copy in `src/metadata_trail.c`). The first read or write back that needs a region reads both
 copies, one request each, on a workqueue of its own; whoever needs it meanwhile waits, `dcorr_map` included. Then
 reads and write backs of the region take the CRCs from RAM, and a write back changes the leading copy there in
 place before it writes the sector. The trailing copy in RAM changes only when it is written.
@@ -315,12 +322,13 @@ The device reports a write cache with FUA. An empty flush and a FUA write go to 
 everything dirty, waits for it, and syncs:
 
 1. flush the lower device: the data written back is durable;
-2. write the first copy of each block of the bitmap with new or cleared bits, with the next generation, and flush:
-   a bit on the device means durable data;
+2. write the first copy of each block of the bitmap with new or cleared bits, with the next generation, and flush
+   if there was any: a bit on the device means durable data;
 3. complete the flushes from above: with an error if any entry has failed to write back, or a block of the bitmap
    failed to write, as a flush promises that nothing is left only in RAM;
 4. write the trailing copies of the metadata of the chunks written back, and the other copy of the blocks of the
-   bitmap, and flush, so that both copies are durable before the chunks are written back again.
+   bitmap, and flush if there was any, so that both copies are durable before the chunks are written back again.
+   A sync with nothing new to write leaves the lower device alone once the flushes from above complete.
 
 If the first flush fails, no trailing copy is written, as the data may not be on the device: the areas stay pinned
 and their chunks count as written since the last flush, so none of them is written back before a sync succeeds,
@@ -364,8 +372,10 @@ Only reads from the lower device and write backs reach the lower device, and the
   one version of a sector and the CRC of another, and fail.
 - New reads of the clean sectors of an entry under write back wait in `dcorr_map`, so the reads of a chunk end. Reads
   of its dirty sectors are copied from the cache.
-- The jobs of the chunks of one metadata sector go one at a time, as each writes that sector from the same memory:
-  a second one would change it under the first. The end of one starts the next, without a worker waiting.
+- Jobs whose ranges of metadata sectors overlap go one at a time, as each writes those sectors from the same
+  memory: a second one would change it under the first. The jobs in flight are in a tree of ranges that do not
+  overlap; a job that overlaps one waits on it, and the end of one places those that waited again, without a
+  worker waiting.
 
 The cache has one spinlock, held only for a lookup and a copy of at most one chunk, never across I/O. The worker
 waits for no job or no write back in flight without it, before a sync or a discard, and then takes it once: the
@@ -376,17 +386,17 @@ sync must not write the bitmap before that hold ends.
 
 Nothing on the I/O path allocates memory. The cache, with its pages and 256 write back jobs, the metadata in RAM,
 with its 32 areas and a scratch area where the trailing sectors are built, and the bitmap, 32 MiB per TiB, are
-allocated when the target is created. A part lives in the per-bio data of its bio, or in a job, with its metadata
-structure and its metadata bio embedded in it. `dcorr_map` and the worker wait for an area to be read, or let go when
-all are in use; the workers of `transform_wq` never wait.
+allocated when the target is created. A lower read lives in the per-bio data of its bio, with the entries of its
+chunk copied into it; a job holds its two bios. `dcorr_map` and the worker wait for an area to be read, or let go when
+all are in use; the workers of `io_wq` never wait.
 
-At most 4096 parts, reads and jobs, are in flight per device. A bio-based device has no request queue with tags,
+At most 4096 lower reads and jobs are in flight per device. A bio-based device has no request queue with tags,
 so `dcorr_map` and the worker wait for a place instead, which slows down the submitter as a full disk queue would.
-Ordinary load never reaches the limit: 4096 parts are 16 MiB of data.
+Ordinary load never reaches the limit: 4096 of them are 16 MiB of data.
 
 ## Errors
 
-A failed lower bio or a CRC mismatch fails the part with `BLK_STS_IOERR`. A failed write back fails the flushes
+A failed lower bio or a CRC mismatch fails the read with `BLK_STS_IOERR`. A failed write back fails the flushes
 until the chunk is written. An error is a strong sign that the drive is failing (D22), so each is a signal:
 
 - **Counters** in `dmsetup status`, see [Interface](#interface): failed reads of data, sectors that match neither
@@ -397,7 +407,7 @@ until the chunk is written. An error is a strong sign that the drive is failing 
 - **A line in the kernel log**, naming the device as `dmsetup` does and the logical sector, never the physical
   one; every message that I/O can repeat is rate limited, 10 in 5 s for each place in the code. The messages of
   a device are printed from process context, as the name is looked up under a mutex of device mapper: a failed
-  read is logged by `complete_work`, not by the completion of its bio.
+  read is logged by `lower_read_complete`, not by the completion of its bio.
 
 ## Interface
 
@@ -411,13 +421,13 @@ of a group, a power of two from `16M` to `4G`, `1G` by default. `dump` prints th
 A table whose superblock another device of the driver uses, or with two targets on one, is refused with `EBUSY`
 ([D25](DECISIONS.md#d25-one-device-of-the-driver-per-format)); a reload of the same device is taken.
 
-**`dmsetup status`** prints 26 counters after `<start> <length> dcorr`, in this order. In the driver they are the
+**`dmsetup status`** prints 27 counters after `<start> <length> dcorr`, in this order. In the driver they are the
 fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty` and `failed`, which are states of
 the cache; `dcorr_status` prints them:
 
 | # | Name in the tests | What it counts |
 | --- | --- | --- |
-| 1 | `map_waits` | Reads that waited in `dcorr_map` for a place among the parts in flight |
+| 1 | `map_waits` | Reads that waited in `dcorr_map` for a place among the reads and jobs in flight |
 | 2 | `free_waits` | Writes that waited for a free entry of the cache |
 | 3 | `busy_waits` | Writes that waited for an entry under write back |
 | 4 | `read_waits` | Reads of the lower device that waited for the write back of their chunk |
@@ -440,15 +450,16 @@ the cache; `dcorr_status` prints them:
 | 21 | `discarded_chunks` | Whole chunks they covered |
 | 22 | `read_errors` | Reads of data from the lower device that failed |
 | 23 | `crc_mismatches` | Sectors read from the lower device that matched neither CRC of their chunk |
-| 24 | `write_errors` | Write backs that failed, at the leading metadata sector or at the data, or before it, as the leading sector could not be written from RAM |
+| 24 | `write_errors` | Streets that failed to write back, at the leading metadata sectors or at the data, or before them, as a leading sector could not be written from RAM |
 | 25 | `metadata_read_errors` | Sectors of a copy of the metadata that failed to read, counted at each read of the area |
 | 26 | `flush_errors` | Flushes of the lower device that failed |
+| 27 | `streets` | Streets written back: write back jobs sent |
 
 The first error that any of `trail_errors`, `settle_mismatches`, `read_only_blocks`, `single_blocks`,
 `bad_superblocks`, `bitmap_write_errors` and counters 22 to 26 counts raises a device mapper event, see
 [Errors](#errors).
 
-**Queue limits:** the limits of the lower device are stacked through `iterate_devices`, over the part of it
+**Queue limits:** the limits of the lower device are stacked through `iterate_devices`, over the range of it
 the layout uses, then `io_hints` puts what the target does itself (D23): logical blocks of 512 bytes, the lower
 device refused otherwise; the physical block and the minimal I/O a chunk, 4 KiB, or larger if the lower device
 has them; no optimal I/O and no alignment offset, as the layout breaks those of the lower device; discard in

@@ -10,13 +10,13 @@
 #include "stats.h"
 #include "superblock.h"
 
-/// @brief Number of parts that may be in flight at once
+/// @brief Number of lower reads and write back jobs that may be in flight at once
 /// @details
-/// Reads from the lower device and write back jobs of the cache are parts. A
-/// bio-based device has no request queue with tags, so without a limit the
-/// submitters fill memory with parts. 4096 parts are 16 MiB of data, far more
-/// than a disk queue of 256 requests takes, so ordinary load never reaches it.
-#define MAX_PARTS_IN_FLIGHT 4096
+/// A bio-based device has no request queue with tags, so without a limit the
+/// submitters fill memory with reads and jobs. 4096 of them are 16 MiB of data,
+/// far more than a disk queue of 256 requests takes, so ordinary load never
+/// reaches it.
+#define MAX_IN_FLIGHT 4096
 
 struct cache;
 struct metadata_cache;
@@ -25,7 +25,7 @@ struct written_map;
 /// @brief The context of a target
 /// @details
 /// Created in dcorr_ctr and stored in ti->private. Holds everything the I/O
-/// of the device needs: the lower device, the workqueue of the parts, the
+/// of the device needs: the lower device, the workqueue of the I/O, the
 /// cache, the metadata cache, the bitmap of written chunks and the counters.
 struct dcorr_ctx
 {
@@ -41,8 +41,8 @@ struct dcorr_ctx
     /// @brief In the list of the targets of the module, by the UUID of their superblock, see dcorr_claim
     struct list_head claim;
 
-    /// @brief Work queue where the parts are submitted and completed
-    struct workqueue_struct *transform_wq;
+    /// @brief Work queue where the lower reads and the write back jobs are submitted and completed
+    struct workqueue_struct *io_wq;
 
     /// @brief Metadata areas of the regions kept in RAM
     struct metadata_cache *metadata;
@@ -50,9 +50,10 @@ struct dcorr_ctx
     /// @brief The bitmap of written chunks, all of it in RAM
     struct written_map *written;
 
-    /// @brief Free places for parts in flight, MAX_PARTS_IN_FLIGHT at most
-    /// @details Taken in dcorr_map, given back in complete_work before bio_endio.
-    struct semaphore parts_in_flight;
+    /// @brief Free places for lower reads and write back jobs in flight, MAX_IN_FLIGHT at most
+    /// @details Taken in dcorr_map for a read and by the worker for a job; given back in
+    /// lower_read_complete before bio_endio, and in cache_job_end.
+    struct semaphore in_flight;
 
     /// @brief The counters of dmsetup status
     struct dcorr_stats stats;

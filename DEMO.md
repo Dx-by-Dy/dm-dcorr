@@ -48,14 +48,14 @@ blockdev --getsize64 /dev/vdb /dev/mapper/dcorr    # 2 GiB below, about 1.8 GiB 
 
 ## 3. Status
 
-`dmsetup status` prints 26 counters in a row, described in
+`dmsetup status` prints 27 counters in a row, described in
 [the interface](docs/en/ARCHITECTURE.md#interface). A function to print them with their names:
 
 ```bash
 names=(map_waits free_waits busy_waits read_waits dirty failed metadata_loads metadata_waits trail_errors
        crowded_flushes barriers settle_reads settle_mismatches unwritten_reads read_only_blocks single_blocks
        bad_superblocks bitmap_write_errors refused_writes discards discarded_chunks read_errors crc_mismatches
-       write_errors metadata_read_errors flush_errors)
+       write_errors metadata_read_errors flush_errors streets)
 st() { local v=($(dmsetup status dcorr)); for i in "${!names[@]}"; do printf '%-22s %s\n' "${names[i]}" "${v[i+3]}"; done; }
 
 dmsetup status dcorr

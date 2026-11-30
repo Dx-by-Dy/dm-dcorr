@@ -136,7 +136,7 @@ def kmemleak_reports_of_the_driver():
     return [leak for leak in leaks if f"[{MODULE}]" in leak]
 
 
-RESCUERS = ("kworker/R-transformation_wq", "kworker/R-dcorr_write_back", "kworker/R-dcorr_metadata")
+RESCUERS = ("kworker/R-dcorr_io", "kworker/R-dcorr_write_back", "kworker/R-dcorr_metadata")
 
 
 def resources_of_the_driver():

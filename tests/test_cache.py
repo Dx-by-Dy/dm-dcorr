@@ -39,8 +39,10 @@ WAIT_SECONDS = 10
 READ_DELAY_MS = 1000
 # Time for an I/O started in a thread to reach the lower device, well below the delay.
 SETTLE_SECONDS = 0.3
-# Every write to the lower device waits this long on the stack with slow writes.
-WRITE_DELAY_MS = 5
+# Every write to the lower device waits this long on the stack with slow writes. A write back of up to 128
+# chunks is two writes, and the jobs of the whole cache can be in flight at once, so the lower device takes
+# about the cache in two delays: 1 s makes it far slower than the writes.
+WRITE_DELAY_MS = 1000
 # The size of the lower device of DelayedStack: two groups.
 DELAYED_LOWER_MIB = 32
 # A lower device whose capacity, 135 MiB, holds more than the 96 MiB the tests write past the cache.

@@ -227,7 +227,8 @@ bool metadata_written_since_flush(struct metadata_cache *mc, struct metadata_are
 void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sector_t sector, u8 mask);
 bool metadata_may_write_lead(struct metadata_cache *mc, struct metadata_area *area, sector_t sector, u8 mask);
 bool metadata_crowded(struct metadata_cache *mc);
-void metadata_write_trails(struct metadata_cache *mc);
+void metadata_lead_add_to_bio(struct metadata_area *area, struct bio *bio, unsigned int first, unsigned int end);
+unsigned int metadata_write_trails(struct metadata_cache *mc);
 void metadata_unpin_all(struct metadata_cache *mc);
 void metadata_drop(struct metadata_cache *mc);
 

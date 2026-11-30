@@ -92,7 +92,7 @@ never written read as zeros. The lower device must have logical blocks of 512 by
 Watch it:
 
 ```bash
-sudo dmsetup status dcorr              # 26 counters, see Interface
+sudo dmsetup status dcorr              # 27 counters, see Interface
 sudo dmsetup wait dcorr                # returns once an event is raised, as at the first error
 sudo dmsetup remove dcorr
 ```
@@ -101,12 +101,12 @@ sudo dmsetup remove dcorr
 
 | Stage | What | State |
 | --- | --- | --- |
-| Test base | 391 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done; the commit before the cache is to be marked for the baseline |
+| Test base | 402 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done; the commit before the cache is to be marked for the baseline |
 | Cache | A write back cache of its own, flushes and FUA | Done |
 | Integrity and format | Groups and superblocks, two copies of the CRCs, the bitmap of written chunks, discard | Done |
 | Device mapper integration | Counters, the event, the table, queue limits, write zeroes; this documentation | Done |
-| Runs | Neighbouring chunks written back as one request | Next |
-| Baseline | Benchmarks on a non-debug kernel | Planned |
+| Streets | Neighbouring chunks written back as one request | Done |
+| Baseline | Benchmarks on a non-debug kernel | Next |
 | Correction | An erasure code across chunks, rebuilding damaged data | Planned |
 | Optimization | What was left simple for correctness first | Planned |
 
@@ -138,4 +138,4 @@ sparse and checkpatch. Crashes are replayed from a log of the writes, failing dr
 
 ## License
 
-GPL-2.0. Author: Alexey Smirnov. Developed as part of research into block-level data integrity for Linux storage.
+GPL-2.0. Author: Alexey Smirnov. Developed within research into block-level data integrity for Linux storage.

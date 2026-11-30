@@ -6,7 +6,7 @@
 #include "layout.h"
 #include "log.h"
 #include "metadata.h"
-#include "trn_p_rq.h"
+#include "read.h"
 #include "written.h"
 
 MODULE_LICENSE("GPL");
@@ -97,18 +97,18 @@ static bool dcorr_refused(struct dm_target *ti, struct bio *bio)
 /// @brief Sends a read that the cache does not serve to the lower device
 /// @details
 /// The read is in the tree of reads of the cache by now, see cache_read. It
-/// takes a place among the parts in flight, waiting if MAX_PARTS_IN_FLIGHT are
-/// in flight, and the part in its per-bio data is submitted from transform_wq.
-static void dcorr_map_read(struct dcorr_ctx *dc, struct trn_p_rq *part, struct bio *bio)
+/// takes a place among the reads and jobs in flight, waiting if MAX_IN_FLIGHT
+/// are in flight, and the lower read in its per-bio data is submitted from io_wq.
+static void dcorr_map_read(struct dcorr_ctx *dc, struct lower_read *read, struct bio *bio)
 {
-    if (down_trylock(&dc->parts_in_flight))
+    if (down_trylock(&dc->in_flight))
     {
         atomic64_inc(&dc->stats.map_waits);
-        down(&dc->parts_in_flight);
+        down(&dc->in_flight);
     }
 
-    trn_p_rq_init(part, bio, dc, TRANSFORM_READ, NULL);
-    queue_work(dc->transform_wq, &part->submit_work);
+    lower_read_init(read, bio, dc);
+    queue_work(dc->io_wq, &read->submit_work);
 }
 
 /// @brief Handles incoming bio requests
@@ -125,13 +125,13 @@ static void dcorr_map_read(struct dcorr_ctx *dc, struct trn_p_rq *part, struct b
 /// the write fails. A read takes from the cache what it holds, and gives zeros
 /// for a chunk never written, see cache_read; the rest is put into the tree of
 /// reads of the cache and goes to the lower device, see dcorr_map_read.
-/// It waits if MAX_PARTS_IN_FLIGHT parts are in flight, which blocks the
+/// It waits if MAX_IN_FLIGHT reads and jobs are in flight, which blocks the
 /// submitter as a full request queue of a disk would, and while the metadata
 /// area of its region is read, see metadata_get. Waiting belongs here and in
-/// the worker of the cache, never in transform_wq: its workers run the
-/// complete_work that gives places back. dcorr_map never waits for a lower bio of
-/// its own, which stays on current->bio_list until it returns: the metadata
-/// area is read by a worker of the metadata cache.
+/// the worker of the cache, never in io_wq: its workers run the completions
+/// that give places back. dcorr_map never waits for a lower bio of its own,
+/// which stays on current->bio_list until it returns: the metadata area is read
+/// by a worker of the metadata cache.
 ///
 /// A discard is not split at chunks, only by the limits of the queue, see
 /// dcorr_io_hints. Its whole chunks go to the cache, which clears their bits in
@@ -154,7 +154,7 @@ static void dcorr_map_read(struct dcorr_ctx *dc, struct trn_p_rq *part, struct b
 static int dcorr_map(struct dm_target *ti, struct bio *bio)
 {
     struct dcorr_ctx *dc = ti->private;
-    struct trn_p_rq *part = dm_per_bio_data(bio, ti->per_io_data_size);
+    struct lower_read *read = dm_per_bio_data(bio, ti->per_io_data_size);
 
     DCORR_DEBUG("bio=%p op=%u sector=%llu size=%u\n", bio, bio_op(bio),
                 (unsigned long long)bio->bi_iter.bi_sector, bio->bi_iter.bi_size);
@@ -172,8 +172,8 @@ static int dcorr_map(struct dm_target *ti, struct bio *bio)
     switch (bio_op(bio))
     {
     case REQ_OP_READ:
-        if (!cache_read(dc->cache, bio, &part->lower_read))
-            dcorr_map_read(dc, part, bio);
+        if (!cache_read(dc->cache, bio, &read->node))
+            dcorr_map_read(dc, read, bio);
         return DM_MAPIO_SUBMITTED;
 
     case REQ_OP_WRITE:
@@ -245,8 +245,8 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         return -ENOMEM;
     }
 
-    dc->transform_wq = alloc_workqueue("transformation_wq", WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
-    if (!dc->transform_wq)
+    dc->io_wq = alloc_workqueue("dcorr_io", WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
+    if (!dc->io_wq)
     {
         ti->error = "alloc_workqueue failed";
         DCORR_DEV_ERR(ti, "alloc_workqueue failed\n");
@@ -254,7 +254,7 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         goto err_free;
     }
 
-    sema_init(&dc->parts_in_flight, MAX_PARTS_IN_FLIGHT);
+    sema_init(&dc->in_flight, MAX_IN_FLIGHT);
     dc->ti = ti;
     INIT_WORK(&dc->event_work, dcorr_event_work);
 
@@ -265,7 +265,7 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         DCORR_DEV_ERR(ti, "dm_set_target_max_io_len failed, err=%d\n", r);
         goto err_destroy_wq;
     }
-    ti->per_io_data_size = sizeof(struct trn_p_rq);
+    ti->per_io_data_size = sizeof(struct lower_read);
     ti->num_flush_bios = 1;
     ti->flush_supported = true;
     ti->num_discard_bios = 1;
@@ -351,7 +351,7 @@ err_unclaim:
 err_put_device:
     dm_put_device(ti, dc->lower);
 err_destroy_wq:
-    destroy_workqueue(dc->transform_wq);
+    destroy_workqueue(dc->io_wq);
 err_free:
     kfree(dc);
     return r;
@@ -371,8 +371,8 @@ static void dcorr_dtr(struct dm_target *ti)
 
     cancel_work_sync(&dc->event_work);
     cache_destroy(dc->cache);
-    flush_workqueue(dc->transform_wq);
-    destroy_workqueue(dc->transform_wq);
+    flush_workqueue(dc->io_wq);
+    destroy_workqueue(dc->io_wq);
     metadata_cache_destroy(dc->metadata);
     written_destroy(dc->written);
     dcorr_unclaim(dc);
@@ -442,7 +442,7 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
     {
     case STATUSTYPE_INFO:
         cache_counters(dc->cache, &dirty, &failed);
-        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
                (unsigned long long)atomic64_read(&stats->map_waits),
                (unsigned long long)atomic64_read(&stats->free_waits),
                (unsigned long long)atomic64_read(&stats->busy_waits),
@@ -467,7 +467,8 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
                (unsigned long long)atomic64_read(&stats->crc_mismatches),
                (unsigned long long)atomic64_read(&stats->write_errors),
                (unsigned long long)atomic64_read(&stats->metadata_read_errors),
-               (unsigned long long)atomic64_read(&stats->flush_errors));
+               (unsigned long long)atomic64_read(&stats->flush_errors),
+               (unsigned long long)atomic64_read(&stats->streets));
         break;
     case STATUSTYPE_TABLE:
         DMEMIT("%s", dc->lower->name);
@@ -478,7 +479,7 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
     }
 }
 
-/// @brief Gives device mapper the lower device, the part of it the layout uses
+/// @brief Gives device mapper the lower device, the range of it the layout uses
 /// @details
 /// Device mapper stacks the limits of the lower device into those of the
 /// target through it, before dcorr_io_hints, checks that the area lies on the

@@ -32,7 +32,7 @@
  * The slots of a group, numbered in order across its regions, are cut into
  * DCORR_COLUMNS columns of equal length. The first DCORR_DATA_COLUMNS hold the
  * data, in order; the last DCORR_PARITY_COLUMNS are kept for parity and are
- * not part of the capacity. As a group holds whole regions, a column is
+ * outside the capacity. As a group holds whole regions, a column is
  * DCORR_COLUMN_SLOTS_PER_REGION slots per region of its group. The logical
  * sectors of the device on top fill the data columns of group 0, then of group
  * 1, and so on.

@@ -401,7 +401,7 @@ def file_digests(directory):
 def ext4_workload(logged, block_size=1024):
     """Files on ext4, each written, fsynced and marked; returns the log, the digests and the marks.
 
-    With 1 KiB blocks, which mkfs takes for a device this small anyway, the journal writes parts of
+    With 1 KiB blocks, which mkfs takes for a device this small anyway, the journal writes pieces of
     chunks; with 4 KiB blocks, whole chunks.
     """
     run(
@@ -456,7 +456,7 @@ def test_ext4_survives_a_crash_after_each_fsync(logged, block_size):
 def test_ext4_survives_a_crash_at_any_flush(logged):
     """A crash at any flush or FUA write, with other writes of the filesystem in flight.
 
-    Before the cache it failed at once: ext4 writes its superblock, part of a chunk, with FUA, and the
+    Before the cache it failed at once: ext4 writes its superblock, a piece of a chunk, with FUA, and the
     data reached the disk before the metadata write was even sent. The cache turns a FUA write into a
     write back and a flush, and sends a flush down only once every write back before it is done, so at
     these points nothing of the driver is in flight. The trailing copies of the metadata are written after
@@ -478,7 +478,7 @@ def test_ext4_survives_a_crash_at_any_flush(logged):
 
 # First writes to chunks never written: a whole chunk, one sector of another, and chunk 4 between them,
 # which shares their metadata sector and is not written.
-FIRST_WRITES = [(3 * DATA_SECTORS, pattern("whole", DATA_SECTORS)), (5 * DATA_SECTORS + 2, pattern("part", 1))]
+FIRST_WRITES = [(3 * DATA_SECTORS, pattern("whole", DATA_SECTORS)), (5 * DATA_SECTORS + 2, pattern("sector", 1))]
 
 
 def test_first_writes_cut_anywhere_read_zeros_or_new(logged_random):

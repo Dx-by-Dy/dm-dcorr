@@ -21,7 +21,7 @@ Sources: [`dm-writecache.c`][wc] and [its documentation][wc-doc], [`dm-integrity
 | Unit | A block up to a page, 4 KiB recommended | A block of 512 B to 4 KiB | Any multiple of 512 B, [9 sectors too][buf-size] |
 | Size | The whole cache device, entries allocated up front | A journal on disk, [up to 64 MiB by default][int-jsize], and its copy in RAM | One limit for all clients, [2% of RAM by default][buf-limit] |
 | When it writes | [Starts at 50% used, stops at 45%][wc-wm]; optionally by age | Journal commit [on a flush, a timer of 10 s or when filling up][int-commit]; [copy to the final place][int-writer] when 50% full | On an explicit call, [when dirty buffers outnumber clean ones three to one][buf-wm], [under memory pressure][buf-shrink] |
-| Aggregation | [Neighbours, up to 256 blocks in a request][wc-run] | [Neighbours inside one journal section][int-merge] | [One bio per buffer][buf-bio], merging left to the block layer |
+| Aggregation | [Neighbours, up to 256 blocks in a request][wc-neighbours] | [Neighbours inside one journal section][int-merge] | [One bio per buffer][buf-bio], merging left to the block layer |
 | Structure | Its own: a tree by sector, an LRU, one mutex | [A journal of its own for data][int-copy], `dm-bufio` [for tags][int-tag] | |
 | Reads | [Clean data is not kept][wc-read]; only blocks not yet written back are served | Clean data is not kept; [recent blocks come from the journal in RAM][int-jread] | Everything is kept; [a block is read whole and synchronously][buf-read] |
 | Failed write | [One error for the device][wc-err]: writes and flushes fail, reads go on, [the data stays in the cache][wc-keep], no retry | [One error for the device][int-err]: [everything fails, reads too][int-fail] | No retry: [the buffer is marked clean before the write][buf-clean], [freed on release][buf-release]; [one error per client, reported once][buf-async] |
@@ -69,8 +69,8 @@ What it requires, all still open:
 
 1. **Order against one request.** Metadata has to be durable before the data: a FUA write of the metadata, wait,
    then the data. With 8 data sectors and 1 of metadata, the first step is a row of scattered 512-byte writes, so
-   a run can no longer be one request, as [On-disk format](ARCHITECTURE.md#on-disk-format) assumed. A larger
-   metadata block per run would give two sequential requests. This raises the weight of the proportions question.
+   a street can no longer be one request, as [On-disk format](ARCHITECTURE.md#on-disk-format) assumed. A larger
+   metadata block per street would give two sequential requests. This raises the weight of the proportions question.
 2. **The old CRCs have to be known.** A write back of a chunk needs its old metadata: a read, unless metadata is
    kept in RAM.
 3. **Which CRC is current on the next overwrite.** After a completed write the new one is. After a crash a chunk
@@ -98,7 +98,7 @@ slots, so the second write back needs a flush first.
 Point 3 in the end: a chunk whose copies differ is read before its next write back, which is enough without an
 epoch, as in the steady state they are equal. The read is valid only for data that is durable, so it comes
 after the flush that a chunk written back since the last one waits for anyway. Point 1: the leading copy is a
-FUA write of one sector per write back, and the data waits for it, two requests in a row; runs will make the
+FUA write of one sector per write back, and the data waits for it, two requests in a row; streets will make the
 first a range of the metadata area.
 
 ## A failed write back: a reserved area
@@ -125,7 +125,7 @@ It is feasible, and has been done:
 What it takes:
 
 - **A superblock**, for where the area is. The capacity shrinks, and the layout in the tests changes.
-- **Narrowing.** A failed bio over a run says nothing about which chunk is bad, so each chunk is retried alone.
+- **Narrowing.** A failed bio over a street says nothing about which chunk is bad, so each chunk is retried alone.
 - **A slot holds a whole chunk with its metadata**, so it is self-describing. If the position goes into the CRC, it
   has to be the logical one.
 - **Partial chunks.** The rest of the chunk has to be read from the old place, and that may fail, so a slot needs a
@@ -306,7 +306,7 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 - **`dm-verity` is the closest model for the correction stage**: it corrects with Reed-Solomon over blocks
   interleaved across the device, and uses its hashes for the places of the erasures, as point 1 of
   [the section above](#what-follows-for-this-driver-1) plans with the CRCs. It is read only, so it never updates
-  its parity, which is the hard part for us.
+  its parity, which is the hard thing for us.
 - **Copies on one drive share its fate.** btrfs warns that an SSD may deduplicate the copies or keep them in one
   unit, as point 9 of [the section above](#what-follows-for-this-driver-1) says for our metadata; and nothing on
   one drive survives the loss of the whole drive.
@@ -318,7 +318,7 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 [wc]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-writecache.c?h=v7.2
 [wc-doc]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Documentation/admin-guide/device-mapper/writecache.rst?h=v7.2
 [wc-wm]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-writecache.c?h=v7.2#n22
-[wc-run]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-writecache.c?h=v7.2#n2029
+[wc-neighbours]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-writecache.c?h=v7.2#n2029
 [wc-read]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-writecache.c?h=v7.2#n1349
 [wc-err]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-writecache.c?h=v7.2#n1443
 [wc-keep]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-writecache.c?h=v7.2#n1729

@@ -204,7 +204,7 @@ static void written_choose(struct written_map *map, u64 group, const unsigned lo
     }
 }
 
-/// @brief Reads the used part of the header of a group: its superblock, its leading bitmap, the trailing one
+/// @brief Reads the used range of the header of a group: its superblock, its leading bitmap, the trailing one
 /// of the group before
 /// @details
 /// The leading blocks go straight into RAM, the rest into the pages given. One
@@ -534,11 +534,13 @@ int written_write_first(struct written_map *map)
 /// @details
 /// Called once the lower device has flushed the first copies. A copy that
 /// fails is counted, and is written first with the next change of its block.
-/// The caller flushes afterwards.
+/// The caller flushes afterwards, if any was sent.
 ///
 /// Expected execution context - the worker of the data cache, or postsuspend; may sleep.
-void written_write_second(struct written_map *map)
+/// @return Number of copies sent to the lower device, those that failed to write among them
+unsigned int written_write_second(struct written_map *map)
 {
+    unsigned int sent = 0;
     unsigned long idx;
 
     for_each_set_bit(idx, map->pending, map->nr_blocks)
@@ -547,6 +549,7 @@ void written_write_second(struct written_map *map)
                                                                                          : DCORR_BITMAP_LEAD;
 
         written_submit(map, idx, role);
+        sent++;
     }
     wait_event(map->wait, !atomic_read(&map->in_flight));
 
@@ -565,6 +568,8 @@ void written_write_second(struct written_map *map)
                             trail ? "trailing" : "leading", (unsigned long long)(idx % map->sb->layout.bitmap_blocks),
                             (unsigned long long)(idx / map->sb->layout.bitmap_blocks), io->error);
     }
+
+    return sent;
 }
 
 /// @brief Makes the blocks written by written_write_first dirty again, when the flush after them failed

@@ -91,12 +91,19 @@ in a run, **From reading** means it was only found in the code.
 - **Nothing tells the user in person of a failing drive.** By decision (D22): the driver counts the errors and
   raises a device mapper event at the first one, but something has to wait for it. An idea of the user, to think
   over: a daemon that reads SMART and the counters of the driver and warns.
-- **`dmsetup status` gives the counters as 26 bare numbers.** Their meaning is only their place in the line,
+- **`dmsetup status` gives the counters as 27 bare numbers.** Their meaning is only their place in the line,
   described in [the interface](ARCHITECTURE.md#interface). An idea of the user on 2026-11-17: a command of
   `dcorrsetup`, as `dcorrsetup status NAME`, that reads the status of the device and prints each counter with
   its name, grouped (waits, cache, metadata, bitmap, errors), the errors that are not zero first. Until then
   [DEMO.md](../../DEMO.md) does it with a shell function. The order of the counters is then kept in the driver,
   the utility and the tests, so a test has to check that they agree.
+- **A read with a sector across two segments of its bio is not tested.** From reading, at `867f221`: the driver
+  takes `dma_alignment` from the lower device, so over one that allows buffers aligned to 4 bytes, as NVMe does
+  (`dma_alignment` 3, not checked against the sources of v7.2), an `O_DIRECT` read may put a boundary of its
+  segments inside a sector, and `data_crc_bio` carries the CRC of that sector over to the next segment. `vdb` in
+  the VM has `dma_alignment` 511 and the tests read into page-aligned buffers, so that path never runs. Fix: an
+  emulated NVMe below the driver in the VM and a read into a buffer 4 bytes into a page; or `dma_alignment`
+  raised to 511 in `dcorr_io_hints`, which makes such a read fail with `EINVAL`.
 
 ## Correction
 
@@ -104,9 +111,9 @@ The goal of the project; only detection exists today.
 
 - **No design yet:** which code, what it corrects (bits, a sector, a whole chunk), where the
   redundancy lives and how much space it takes, and how it combines with the CRC.
-- **Recovery path:** the entry point is marked in `check_crc`. It needs a retry of the read,
+- **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
-  iterator saved in `saved_iter`, so a read can be submitted again from `complete_work`.
+  iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.
 
 ## Optimization
 
@@ -117,12 +124,10 @@ Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 1. **Test base.** Data, corruption, filesystem, fio, target, durability, crash, lower device error
    and lifecycle tests are in place, known bugs are strict `xfail` or `known_hang`, `make check` is
    clean. What is left: mark the commit before the cache.
-2. **Runs.** Neighbouring chunks written back as one bio, as decided in D12 of `DECISIONS.md`. After the format,
-   as it may change what a write back writes, and before the baseline, so that the cache is measured with them.
-3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, for the commit before
+2. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, for the commit before
    the cache, `7337848`, and for the cache, with the memory a load takes through the driver against the lower
    device: on the debug kernel KASAN and kmemleak hold freed bios back, 100 to 535 MiB under `fio` with 1 MiB
    requests, as device mapper makes a clone per 4 KiB.
-4. **Correction.** Settle the open questions of `ARCHITECTURE.md`, design the code and the format,
+3. **Correction.** Settle the open questions of `ARCHITECTURE.md`, design the code and the format,
    implement recovery.
-5. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline.
+4. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline.

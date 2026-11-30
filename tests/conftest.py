@@ -88,13 +88,14 @@ STATUS_FIELDS = (
     "write_errors",
     "metadata_read_errors",
     "flush_errors",
+    "streets",
 )
 
 
 def device_status(name=UPPER_NAME):
     """The counters of the driver in dmsetup status, see dcorr_status in dm-dcorr.c.
 
-    map_waits: reads that waited in dcorr_map for a place among the parts in flight;
+    map_waits: reads that waited in dcorr_map for a place among the reads and jobs in flight;
     free_waits: writes that waited for a free entry of the cache;
     busy_waits: writes that waited for an entry under write back;
     read_waits: reads of the lower device that waited for the write back of their chunk;
@@ -118,7 +119,8 @@ def device_status(name=UPPER_NAME):
     crc_mismatches: sectors read from the lower device that matched neither CRC of their chunk;
     write_errors: write backs that failed, at the leading metadata sector or at the data;
     metadata_read_errors: sectors of a copy of the metadata that failed to read, at each read of it;
-    flush_errors: flushes of the lower device that failed.
+    flush_errors: flushes of the lower device that failed;
+    streets: streets written back, each a write back job over a run of dirty sectors of neighbouring chunks.
     """
     fields = run("dmsetup", "status", name).stdout.split()
     assert fields[2] == "dcorr", fields
@@ -288,7 +290,7 @@ class Stack:
         drop_metadata()
 
     def map_waits(self):
-        """How many times the driver made a read wait for a place among the parts in flight."""
+        """How many times the driver made a read wait for a place among the reads and jobs in flight."""
         return self.status()["map_waits"]
 
     def open(self):

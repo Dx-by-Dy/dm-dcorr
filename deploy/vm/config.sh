@@ -1,4 +1,4 @@
-# Settings of the development VM and the helpers every part uses. Sourced by deploy/vm.sh.
+# Settings of the development VM and the helpers every script uses. Sourced by deploy/vm.sh.
 
 VM_DIR=${CORRDM_VM_DIR:-$HOME/vms/corrdm}
 SSH_PORT=${CORRDM_SSH_PORT:-2225}

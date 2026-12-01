@@ -34,7 +34,7 @@ static inline void dcorr_event(struct dcorr_events *events)
 }
 
 /// @brief Waits for the next event; called with the lock held, returns with it held
-static inline void dcorr_events_wait(struct dcorr_events *events, spinlock_t *lock)
+static inline void dcorr_events_wait(struct dcorr_events *events, spinlock_t *lock) __must_hold(lock)
 {
     u64 seen = events->count;
 

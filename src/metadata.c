@@ -28,25 +28,25 @@ static bool metadata_area_less(struct rb_node *a, const struct rb_node *b)
 }
 
 /// @brief Finds the area of a region in the tree; the lock must be held
-static struct metadata_area *metadata_find(struct metadata_cache *mc, sector_t region)
+static struct metadata_area *metadata_find(struct metadata_cache *mc, sector_t region) __must_hold(&mc->lock)
 {
     return rb_entry_safe(rb_find(&region, &mc->tree, metadata_area_cmp), struct metadata_area, node);
 }
 
 /// @brief Puts an area into the tree; the lock must be held and its region must not be there
-static void metadata_insert(struct metadata_cache *mc, struct metadata_area *area)
+static void metadata_insert(struct metadata_cache *mc, struct metadata_area *area) __must_hold(&mc->lock)
 {
     rb_add(&area->node, &mc->tree, metadata_area_less);
 }
 
 /// @brief Records that waiters may go on; the lock must be held, wake them after dropping it
-static void metadata_event(struct metadata_cache *mc)
+static void metadata_event(struct metadata_cache *mc) __must_hold(&mc->lock)
 {
     dcorr_event(&mc->events);
 }
 
 /// @brief Waits for the next event of the cache; called with the lock held, returns with it held
-static void metadata_wait(struct metadata_cache *mc)
+static void metadata_wait(struct metadata_cache *mc) __must_hold(&mc->lock)
 {
     dcorr_events_wait(&mc->events, &mc->lock);
 }
@@ -186,7 +186,7 @@ static void metadata_load(struct work_struct *work)
 
 /// @brief Takes an area for a new region: a free one, or the least recently used; the lock must be held
 /// @return The area, out of every list and tree, or NULL if all are in use or loading
-static struct metadata_area *metadata_take(struct metadata_cache *mc)
+static struct metadata_area *metadata_take(struct metadata_cache *mc) __must_hold(&mc->lock)
 {
     struct metadata_area *area = list_first_entry_or_null(&mc->free, struct metadata_area, list);
 
@@ -204,7 +204,7 @@ static struct metadata_area *metadata_take(struct metadata_cache *mc)
 }
 
 /// @brief Starts to read an area that nobody holds and waits for it; called with the lock held, returns with it
-static void metadata_load_held(struct metadata_cache *mc, struct metadata_area *area)
+static void metadata_load_held(struct metadata_cache *mc, struct metadata_area *area) __must_hold(&mc->lock)
 {
     area->state = METADATA_LOADING;
     area->users = 1;
@@ -292,7 +292,7 @@ struct metadata_area *metadata_get(struct metadata_cache *mc, sector_t sector)
 
 /// @brief Drops one hold of an area; the lock must be held
 /// @return Whether nobody holds it any more, so the waiters have to be woken after dropping the lock
-bool metadata_put_locked(struct metadata_cache *mc, struct metadata_area *area)
+bool metadata_put_locked(struct metadata_cache *mc, struct metadata_area *area) __must_hold(&mc->lock)
 {
     if (--area->users)
         return false;
@@ -367,7 +367,8 @@ blk_status_t metadata_copy_entries(struct metadata_cache *mc, sector_t sector,
 /// METADATA_CROWDED plus the reads in dcorr_map, which let theirs go at once.
 bool metadata_crowded(struct metadata_cache *mc)
 {
-    return READ_ONCE(mc->nr_busy) >= METADATA_CROWDED;
+    // Without the lock: a hint, which the worker reads again before each chunk
+    return context_unsafe(READ_ONCE(mc->nr_busy)) >= METADATA_CROWDED;
 }
 
 /// @brief Forgets every area, so that the next use of a region reads it from the lower device
@@ -448,7 +449,8 @@ struct metadata_cache *metadata_cache_create(struct dm_target *ti, struct block_
     if (!mc)
         return ERR_PTR(-ENOMEM);
 
-    spin_lock_init(&mc->lock);
+    // Nobody else sees the cache yet: the analysis takes the lock as held from here on
+    guard(spinlock_init)(&mc->lock);
     mc->tree = RB_ROOT;
     INIT_LIST_HEAD(&mc->free);
     INIT_LIST_HEAD(&mc->lru);
@@ -504,7 +506,7 @@ error:
 /// @brief Frees the metadata cache
 /// @details
 /// Expected execution context - dcorr_dtr, after the data cache is destroyed, may sleep.
-void metadata_cache_destroy(struct metadata_cache *mc)
+void metadata_cache_destroy(struct metadata_cache *mc) __context_unsafe(/* the data cache is gone: nothing else runs */)
 {
     for (unsigned int i = 0; i < METADATA_AREAS; i++)
         WARN_ON(mc->areas[i].users || mc->areas[i].state == METADATA_LOADING);

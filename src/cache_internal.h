@@ -128,39 +128,39 @@ struct cache
     spinlock_t lock;
 
     /// @brief Entries that are not free, by chunk
-    struct rb_root tree;
+    struct rb_root tree __guarded_by(&lock);
 
     /// @brief Reads of the lower device in flight, struct cache_read_node by chunk
-    struct rb_root reads;
+    struct rb_root reads __guarded_by(&lock);
 
     /// @brief Write back jobs in flight, at most one per metadata sector, by the number of the sector
-    struct rb_root sectors;
+    struct rb_root sectors __guarded_by(&lock);
 
     /// @brief Free entries
-    struct list_head free;
+    struct list_head free __guarded_by(&lock);
 
     /// @brief Dirty entries, the oldest first
-    struct list_head dirty;
+    struct list_head dirty __guarded_by(&lock);
 
     /// @brief Entries whose write back failed
-    struct list_head failed;
+    struct list_head failed __guarded_by(&lock);
 
     /// @brief Free write back jobs
-    struct list_head free_jobs;
+    struct list_head free_jobs __guarded_by(&lock);
 
-    unsigned long nr_free;
-    unsigned long nr_dirty;
-    unsigned long nr_writing;
-    unsigned long nr_failed;
+    unsigned long nr_free __guarded_by(&lock);
+    unsigned long nr_dirty __guarded_by(&lock);
+    unsigned long nr_writing __guarded_by(&lock);
+    unsigned long nr_failed __guarded_by(&lock);
 
     /// @brief Write back jobs in flight, the queued ones among them
-    unsigned int nr_jobs;
+    unsigned int nr_jobs __guarded_by(&lock);
 
     /// @brief Flushes and FUA writes waiting for the worker
-    struct bio_list flushes;
+    struct bio_list flushes __guarded_by(&lock);
 
     /// @brief Discards waiting for the worker, see cache_discard
-    struct bio_list discards;
+    struct bio_list discards __guarded_by(&lock);
 
     /// @brief Changes whenever a discard clears a bit of the bitmap of written chunks
     /// @details Changed and read only by the worker, or in postsuspend once it is cancelled.
@@ -170,23 +170,23 @@ struct cache
     u64 synced_clears;
 
     /// @brief The worker waits for the reads in flight on chunks a discard cleared, see cache_clear_region
-    bool discard_waits;
+    bool discard_waits __guarded_by(&lock);
 
     /// @brief Chunks that reads found settled in the leading copy only, for the worker to settle
-    sector_t settles[CACHE_SETTLES];
+    sector_t settles[CACHE_SETTLES] __guarded_by(&lock);
 
     /// @brief How many of settles are in use
-    unsigned int nr_settles;
+    unsigned int nr_settles __guarded_by(&lock);
 
     /// @brief The lower device has flushed since the table was created, see cache_flush_lower
     /// @details Changed and read only by the worker, or in postsuspend once it is cancelled.
     bool lower_flushed;
 
     /// @brief The worker writes back everything dirty, set during a suspend
-    bool write_all;
+    bool write_all __guarded_by(&lock);
 
     /// @brief The device is suspended: the worker does not schedule itself
-    bool suspended;
+    bool suspended __guarded_by(&lock);
 
     /// @brief An event whenever an entry or a job is given back or changes state, and when a
     /// read of a chunk under write back completes; the waits for no write back in flight are on its
@@ -249,15 +249,32 @@ static inline int cache_cmp(sector_t a, sector_t b)
 }
 
 /// @brief Records that waiters may go on; the lock must be held, wake them after dropping it
-static inline void cache_event(struct cache *cache)
+static inline void cache_event(struct cache *cache) __must_hold(&cache->lock)
 {
     dcorr_event(&cache->events);
 }
 
 /// @brief Waits for the next event of the cache; called with the lock held, returns with it held
-static inline void cache_wait(struct cache *cache)
+static inline void cache_wait(struct cache *cache) __must_hold(&cache->lock)
 {
     dcorr_events_wait(&cache->events, &cache->lock);
+}
+
+/// @brief Counters of the cache read without its lock, for the conditions of cache_wait_until
+/// @details The analysis of locks is off in them: a wait checks its condition again after each wake up.
+static inline unsigned long cache_peek_dirty(struct cache *cache) __context_unsafe(/* the condition of a wait */)
+{
+    return READ_ONCE(cache->nr_dirty);
+}
+
+static inline unsigned long cache_peek_writing(struct cache *cache) __context_unsafe(/* the condition of a wait */)
+{
+    return READ_ONCE(cache->nr_writing);
+}
+
+static inline unsigned int cache_peek_jobs(struct cache *cache) __context_unsafe(/* the condition of a wait */)
+{
+    return READ_ONCE(cache->nr_jobs);
 }
 
 /// @brief Waits, without the lock, until a condition on the counters of the cache holds
@@ -288,8 +305,8 @@ static inline void cache_schedule(struct cache *cache)
 }
 
 // cache.c
-struct cache_entry *cache_find(struct cache *cache, sector_t chunk);
-bool cache_reads_on(struct cache *cache, sector_t chunk);
+struct cache_entry *cache_find(struct cache *cache, sector_t chunk) __must_hold(&cache->lock);
+bool cache_reads_on(struct cache *cache, sector_t chunk) __must_hold(&cache->lock);
 void cache_retry_failed(struct cache *cache);
 void cache_discard_bios(struct cache *cache, struct bio_list *discards);
 

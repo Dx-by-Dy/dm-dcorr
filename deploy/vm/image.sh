@@ -76,7 +76,7 @@ cmd_provision() {
     log "Updating the guest and installing the debug kernel (several minutes)"
     gssh "sudo dnf -y -q upgrade --refresh && sudo dnf -y -q install kernel-debug kernel-debug-devel \
         gcc make fio device-mapper e2fsprogs xfsprogs rsync python3 dwarves elfutils-libelf-devel \
-        strace trace-cmd sysstat tmux python3-pytest"
+        strace trace-cmd sysstat tmux python3-pytest clang"
     gssh "kernel=\$(ls /boot/vmlinuz-*+debug | sort -V | tail -1) &&
         sudo grubby --set-default \"\$kernel\" &&
         sudo grubby --update-kernel \"\$kernel\" --args='$KERNEL_ARGS'"

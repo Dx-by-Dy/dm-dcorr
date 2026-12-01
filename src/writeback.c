@@ -92,7 +92,7 @@ static bool cache_job_less(struct rb_node *a, const struct rb_node *b)
 /// The jobs in flight cover ranges that do not overlap, so ordered by their
 /// first sector they are ordered by their last too: only the last one that
 /// starts at or before last can overlap.
-static struct cache_job *cache_find_overlap(struct cache *cache, sector_t first, sector_t last)
+static struct cache_job *cache_find_overlap(struct cache *cache, sector_t first, sector_t last) __must_hold(&cache->lock)
 {
     struct rb_node *node = cache->sectors.rb_node;
     struct cache_job *found = NULL;
@@ -122,7 +122,7 @@ static struct cache_job *cache_find_overlap(struct cache *cache, sector_t first,
 /// does not matter, as each puts only its own CRCs. A queued job is placed
 /// again when the job it waits for ends, see cache_job_end.
 /// @return Whether the job may start
-static bool cache_place_job(struct cache *cache, struct cache_job *job)
+static bool cache_place_job(struct cache *cache, struct cache_job *job) __must_hold(&cache->lock)
 {
     struct cache_job *head = cache_find_overlap(cache, job->sector, job->last);
 
@@ -141,7 +141,7 @@ static bool cache_place_job(struct cache *cache, struct cache_job *job)
 /// A written entry is freed, and the bit of its chunk set in the bitmap of
 /// written chunks, before a read can miss the entry and go below. A failed one
 /// keeps its data and waits for a retry, its bit as it was.
-static void cache_finish_entry(struct cache *cache, struct cache_entry *entry)
+static void cache_finish_entry(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
 {
     cache->nr_writing--;
 
@@ -430,7 +430,7 @@ static void cache_submit_job(struct cache *cache, struct metadata_area *area, st
 
 /// @brief The sectors of an entry its write back writes; the lock must be held
 /// @details A chunk whose bit is clear is written whole, see cache_gather.
-static u8 cache_street_mask(struct cache *cache, struct cache_entry *entry)
+static u8 cache_street_mask(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
 {
     return written_test(cache->dc->written, entry->chunk * DCORR_CHUNK_SECTORS) ? entry->mask : 0xff;
 }
@@ -446,7 +446,7 @@ static bool cache_joinable(struct cache_entry *entry)
 }
 
 /// @brief Whether two neighbouring chunks are one street across their border; the lock must be held
-static bool cache_streets_join(struct cache *cache, struct cache_entry *left, struct cache_entry *right)
+static bool cache_streets_join(struct cache *cache, struct cache_entry *left, struct cache_entry *right) __must_hold(&cache->lock)
 {
     const struct dcorr_layout *layout = &cache->dc->sb.layout;
 
@@ -456,7 +456,7 @@ static bool cache_streets_join(struct cache *cache, struct cache_entry *left, st
 }
 
 /// @brief Takes an entry for the write back of this pass; the lock must be held
-static void cache_take_for_street(struct cache *cache, struct cache_entry *entry)
+static void cache_take_for_street(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
 {
     if (entry->state == CACHE_DIRTY)
     {
@@ -685,7 +685,7 @@ static int cache_prepare_street(struct cache *cache, struct metadata_area *area,
 
     if (barrier)
     {
-        cache_wait_until(cache, !READ_ONCE(cache->nr_jobs));
+        cache_wait_until(cache, !cache_peek_jobs(cache));
         atomic64_inc(&cache->stats->barriers);
         r = cache_sync(cache, NULL, false);
         if (r)
@@ -829,7 +829,7 @@ static int cache_write_back_chunks(struct cache *cache, struct cache_entry *cons
 }
 
 /// @brief Whether the worker has to write back more to keep entries free
-static bool cache_under_pressure(struct cache *cache)
+static bool cache_under_pressure(struct cache *cache) __must_hold(&cache->lock)
 {
     return cache->nr_free + cache->nr_writing < CACHE_STOP_FREE;
 }
@@ -979,7 +979,7 @@ void cache_worker(struct work_struct *work)
 /// @brief Allocates the table of jobs and puts every job on the free list
 /// @details Expected execution context - cache_create, may sleep.
 /// @return 0, or -ENOMEM
-int cache_alloc_jobs(struct cache *cache)
+int cache_alloc_jobs(struct cache *cache) __context_unsafe(/* the cache is not shared yet */)
 {
     cache->job_table = kvcalloc(CACHE_JOBS, sizeof(*cache->job_table), GFP_KERNEL);
     if (!cache->job_table)

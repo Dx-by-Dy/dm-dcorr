@@ -771,3 +771,11 @@ discard. Пойманы 7 из 8:
 | Занятие сравнивает нижние блочные устройства, а не UUID | Упал | `test_a_copy_of_a_lower_device_in_use_is_refused` |
 | Занятие не отдаётся при сбое конструктора | Код выхода 3: KASAN slab-use-after-free в `dcorr_claim`, oops, зависание | `test_a_constructor_that_fails_after_the_claim_gives_it_back` |
 | Занятие не отдаётся в деструкторе | Код выхода 3, то же | `test_a_second_device_on_the_same_lower_device_is_refused` |
+
+Context analysis Clang, с `deploy/vm.sh check` 2026-12-01; пойманы все 3, каждая проваливает проверку:
+
+| Изменение | Результат | Где |
+| ------ | ------ | ----- |
+| `cache_counters` читает счётчики без блокировки | 3 предупреждения | `src/cache.c`: чтение `nr_dirty`, `nr_writing`, `nr_failed` требует блокировки |
+| `metadata_put` вызывает `metadata_put_locked` без блокировки | 2 предупреждения | `src/metadata.c`: вызов требует `mc->lock` |
+| `dcorr_claim` обходит список модуля без его мьютекса | 4 предупреждения | `src/dm-dcorr.c`: чтение и передача `dcorr_claims` требуют `dcorr_claims_lock`, а unlock находит его не взятым |

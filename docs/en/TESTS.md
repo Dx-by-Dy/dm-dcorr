@@ -775,3 +775,11 @@ The fixes of the review on 2026-11-30, the probe from the largest size and one d
 | The claim compares the lower block devices, not the UUIDs | Failed | `test_a_copy_of_a_lower_device_in_use_is_refused` |
 | No claim given back on a failure of the constructor | Exit code 3: KASAN slab-use-after-free in `dcorr_claim`, an oops, a hang | `test_a_constructor_that_fails_after_the_claim_gives_it_back` |
 | No claim given back in the destructor | Exit code 3, the same | `test_a_second_device_on_the_same_lower_device_is_refused` |
+
+The context analysis of Clang, with `deploy/vm.sh check` on 2026-12-01; all 3 caught, each failing the check:
+
+| Change | Result | Where |
+| ------ | ------ | ----- |
+| `cache_counters` reads the counters without the lock | 3 warnings | `src/cache.c`: reading `nr_dirty`, `nr_writing`, `nr_failed` requires the lock |
+| `metadata_put` calls `metadata_put_locked` without the lock | 2 warnings | `src/metadata.c`: the call requires `mc->lock` |
+| `dcorr_claim` walks the list of the module without its mutex | 4 warnings | `src/dm-dcorr.c`: reading and passing `dcorr_claims` requires `dcorr_claims_lock`, and the unlock finds it not held |

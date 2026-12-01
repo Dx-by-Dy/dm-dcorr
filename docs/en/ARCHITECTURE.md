@@ -400,6 +400,15 @@ waits for no job or no write back in flight without it, before a sync or a disca
 completion of the last job lowers the counters and sets the bit of its chunk in one hold of the lock, and the
 sync must not write the bitmap before that hold ends.
 
+The locks are annotated for the context analysis of Clang, which `deploy/vm.sh check` runs (D36): the fields of the
+cache and of the metadata cache that their spinlock protects are `__guarded_by` it, the functions called with it
+held are `__must_hold` it, `cache_take_entry` returns with it only when it returns an entry, and the list of the
+targets of the module is guarded by its mutex. The constructors take the lock as held from its initialization on,
+and the destructors are left out, as nothing else runs then. The counters a wait reads without the lock are read
+through `cache_peek_*`, which the analysis skips. Not annotated: the entries of the cache and the areas of the
+metadata cache, as the analysis cannot tell that the lock an entry or an area is reached through is the one its
+caller holds, and the bitmap of written chunks, which changes with atomic bit operations.
+
 ### Memory
 
 Nothing on the I/O path allocates memory. The cache, with its pages and 256 write back jobs, the metadata in RAM,

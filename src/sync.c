@@ -123,7 +123,7 @@ void cache_complete_flushes(struct cache *cache, struct bio_list *flushes)
 {
     unsigned long failed;
 
-    cache_wait_until(cache, !READ_ONCE(cache->nr_writing));
+    cache_wait_until(cache, !cache_peek_writing(cache));
 
     spin_lock(&cache->lock);
     failed = cache->nr_failed;
@@ -145,7 +145,7 @@ int cache_crowded_flush(struct cache *cache)
     if (!metadata_crowded(cache->dc->metadata))
         return 0;
 
-    cache_wait_until(cache, !READ_ONCE(cache->nr_jobs));
+    cache_wait_until(cache, !cache_peek_jobs(cache));
     atomic64_inc(&cache->stats->crowded_flushes);
     return cache_sync(cache, NULL, false);
 }

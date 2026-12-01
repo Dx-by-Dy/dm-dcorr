@@ -174,19 +174,19 @@ struct metadata_cache
     spinlock_t lock;
 
     /// @brief Areas that hold or are loading a region, by region
-    struct rb_root tree;
+    struct rb_root tree __guarded_by(&lock);
 
     /// @brief Free areas
-    struct list_head free;
+    struct list_head free __guarded_by(&lock);
 
     /// @brief Valid areas nobody holds, the least recently used first
-    struct list_head lru;
+    struct list_head lru __guarded_by(&lock);
 
     /// @brief Pinned areas
-    struct list_head pinned;
+    struct list_head pinned __guarded_by(&lock);
 
     /// @brief Areas someone holds, the loading and the pinned among them
-    unsigned int nr_busy;
+    unsigned int nr_busy __guarded_by(&lock);
 
     /// @brief An event whenever an area is loaded or let go
     struct dcorr_events events;

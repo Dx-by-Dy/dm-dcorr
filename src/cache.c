@@ -31,32 +31,32 @@ static bool cache_read_node_less(struct rb_node *a, const struct rb_node *b)
 }
 
 /// @brief Finds the entry of a chunk in the tree; the lock must be held
-struct cache_entry *cache_find(struct cache *cache, sector_t chunk)
+struct cache_entry *cache_find(struct cache *cache, sector_t chunk) __must_hold(&cache->lock)
 {
     return rb_entry_safe(rb_find(&chunk, &cache->tree, cache_entry_cmp), struct cache_entry, node);
 }
 
 /// @brief Puts an entry into the tree; the lock must be held and the chunk must not be there
-static void cache_insert(struct cache *cache, struct cache_entry *entry)
+static void cache_insert(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
 {
     rb_add(&entry->node, &cache->tree, cache_entry_less);
 }
 
 /// @brief Puts a read of a chunk into the tree of reads in flight; the lock must be held
-static void cache_insert_read(struct cache *cache, struct cache_read_node *lower, sector_t chunk)
+static void cache_insert_read(struct cache *cache, struct cache_read_node *lower, sector_t chunk) __must_hold(&cache->lock)
 {
     lower->chunk = chunk;
     rb_add(&lower->node, &cache->reads, cache_read_node_less);
 }
 
 /// @brief Whether a read of a chunk is in flight; the lock must be held
-bool cache_reads_on(struct cache *cache, sector_t chunk)
+bool cache_reads_on(struct cache *cache, sector_t chunk) __must_hold(&cache->lock)
 {
     return rb_find(&chunk, &cache->reads, cache_read_node_cmp);
 }
 
 /// @brief Whether a read of a chunk in [first, end) is in flight; the lock must be held
-static bool cache_reads_in(struct cache *cache, sector_t first, sector_t end)
+static bool cache_reads_in(struct cache *cache, sector_t first, sector_t end) __must_hold(&cache->lock)
 {
     struct rb_node *node = cache->reads.rb_node;
     sector_t found = end;
@@ -115,7 +115,7 @@ static void copy_from_entry(struct cache_entry *entry, struct bio *bio,
 }
 
 /// @brief Moves the failed entries back to the dirty ones, so the worker tries them again
-void cache_retry_failed(struct cache *cache)
+void cache_retry_failed(struct cache *cache) __must_hold(&cache->lock)
 {
     struct cache_entry *entry;
 
@@ -135,6 +135,7 @@ void cache_retry_failed(struct cache *cache)
 /// Expected execution context - dcorr_map, may sleep.
 /// @return The entry, with the lock held; or NULL, with the lock released
 static struct cache_entry *cache_take_entry(struct cache *cache, sector_t chunk)
+    __cond_acquires(nonnull, &cache->lock)
 {
     struct cache_entry *entry;
 
@@ -182,7 +183,7 @@ static struct cache_entry *cache_take_entry(struct cache *cache, sector_t chunk)
 
 /// @brief Marks sectors of an entry written and the entry dirty; the lock must be held
 static void cache_mark_dirty(struct cache *cache, struct cache_entry *entry, unsigned int first,
-                             unsigned int sectors)
+                             unsigned int sectors) __must_hold(&cache->lock)
 {
     entry->mask |= sector_mask(first, sectors);
 
@@ -465,7 +466,7 @@ void cache_discard(struct cache *cache, struct bio *bio)
 }
 
 /// @brief Finds the entry of the first chunk from this one on in the tree; the lock must be held
-static struct cache_entry *cache_find_from(struct cache *cache, sector_t chunk)
+static struct cache_entry *cache_find_from(struct cache *cache, sector_t chunk) __must_hold(&cache->lock)
 {
     struct rb_node *node = cache->tree.rb_node;
     struct cache_entry *found = NULL;
@@ -488,7 +489,7 @@ static struct cache_entry *cache_find_from(struct cache *cache, sector_t chunk)
 
 /// @brief Drops the entries of the chunks of a range, their data not yet written back; the lock must be held
 /// @details No entry may be under write back. A failed entry is dropped too: its data is discarded.
-static void cache_drop_range(struct cache *cache, sector_t first, sector_t end)
+static void cache_drop_range(struct cache *cache, sector_t first, sector_t end) __must_hold(&cache->lock)
 {
     struct cache_entry *entry = cache_find_from(cache, first);
 
@@ -587,7 +588,7 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
     struct bio *bio;
     int sync = 0;
 
-    cache_wait_until(cache, !READ_ONCE(cache->nr_writing));
+    cache_wait_until(cache, !cache_peek_writing(cache));
 
     while ((bio = bio_list_pop(discards)))
     {
@@ -652,7 +653,7 @@ void cache_suspend(struct cache *cache)
     spin_unlock(&cache->lock);
 
     cache_kick(cache);
-    cache_wait_until(cache, !READ_ONCE(cache->nr_dirty) && !READ_ONCE(cache->nr_writing));
+    cache_wait_until(cache, !cache_peek_dirty(cache) && !cache_peek_writing(cache));
     cancel_delayed_work_sync(&cache->worker);
 
     if (cache_sync(cache, NULL, false))
@@ -737,7 +738,8 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     if (!cache)
         return ERR_PTR(-ENOMEM);
 
-    spin_lock_init(&cache->lock);
+    // Nobody else sees the cache yet: the analysis takes the lock as held from here on
+    guard(spinlock_init)(&cache->lock);
     cache->tree = RB_ROOT;
     cache->reads = RB_ROOT;
     cache->sectors = RB_ROOT;
@@ -789,7 +791,7 @@ error:
 /// are lost, and named in the log.
 ///
 /// Expected execution context - dcorr_dtr, may sleep.
-void cache_destroy(struct cache *cache)
+void cache_destroy(struct cache *cache) __context_unsafe(/* suspended: nothing else runs */)
 {
     struct cache_entry *entry;
 

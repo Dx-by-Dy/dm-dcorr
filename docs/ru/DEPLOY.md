@@ -9,7 +9,7 @@ deploy/vm.sh create       # once: download the image, create and provision the V
 deploy/vm.sh start        # start the VM and wait for SSH
 deploy/vm.sh reinit       # sync the working tree, rebuild the driver and dcorrsetup, reload, recreate the device
 deploy/vm.sh test [ARGS]  # reinit, run the tests, ARGS go to pytest: -m "not slow", -k corruption
-deploy/vm.sh check        # compiler warnings at W=1, sparse, checkpatch; dcorrsetup with -Werror
+deploy/vm.sh check        # compiler warnings at W=1, sparse, context analysis of Clang, checkpatch; dcorrsetup with -Werror
 deploy/vm.sh ssh [CMD]    # shell in the VM or run CMD there
 deploy/vm.sh status       # the VM, the test disk and the driver
 deploy/vm.sh reset        # power off and start again, for a stuck kernel
@@ -77,6 +77,25 @@ deploy/vm.sh ssh 'sh /usr/src/kernels/$(uname -r)/scripts/checker-valid.sh spars
 
 Проверено с коммитом `84ec065` от 2026-10-22, у которого `--version` всё ещё говорит 0.6.4. Намеренная ошибка
 порядка байт (`md->crc[i] = current_crc` без `cpu_to_le64`) даёт `incorrect type in assignment`.
+
+## Context analysis
+
+`deploy/vm.sh check` также запускает context analysis Clang (D36), `tools/context-analysis.py`, после сборки GCC. Ядро
+Fedora собрано GCC и без `CONFIG_WARN_CONTEXT_ANALYSIS`, а kbuild не может собрать модуль Clang поверх него, так как
+передаёт флаги, которые знает только GCC. Поэтому инструмент берёт команду каждого объекта из его файла `.cmd`,
+оставляет пути include, define и опции цели и запускает Clang на исходнике с `-fsyntax-only` и флагами
+`scripts/Makefile.context-analysis`, среди них подавления ядра для его заголовков. Clang ничего не собирает, так что
+ничего из того, что он мог бы собрать, не загружается. Любое предупреждение проваливает проверку.
+
+`provision` ставит `clang`; на VM, подготовленной раньше, поставьте его один раз:
+
+```bash
+deploy/vm.sh ssh 'sudo dnf -y -q install clang'
+```
+
+Проверено с Clang 23.1.6 из Fedora 45 и ядром 7.2.15. Аннотации описаны в
+[ARCHITECTURE.md](ARCHITECTURE.md#синхронизация), намеренные поломки, которые он ловит, — в
+[TESTS.md](TESTS.md#ловят-ли-тесты-ошибки).
 
 ## Тесты и зависания
 

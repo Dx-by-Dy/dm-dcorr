@@ -9,7 +9,7 @@ deploy/vm.sh create       # once: download the image, create and provision the V
 deploy/vm.sh start        # start the VM and wait for SSH
 deploy/vm.sh reinit       # sync the working tree, rebuild the driver and dcorrsetup, reload, recreate the device
 deploy/vm.sh test [ARGS]  # reinit, run the tests, ARGS go to pytest: -m "not slow", -k corruption
-deploy/vm.sh check        # compiler warnings at W=1, sparse, checkpatch; dcorrsetup with -Werror
+deploy/vm.sh check        # compiler warnings at W=1, sparse, context analysis of Clang, checkpatch; dcorrsetup with -Werror
 deploy/vm.sh ssh [CMD]    # shell in the VM or run CMD there
 deploy/vm.sh status       # the VM, the test disk and the driver
 deploy/vm.sh reset        # power off and start again, for a stuck kernel
@@ -76,6 +76,25 @@ deploy/vm.sh ssh 'sh /usr/src/kernels/$(uname -r)/scripts/checker-valid.sh spars
 
 Checked with commit `84ec065` of 2026-10-22, whose `--version` still says 0.6.4. A deliberate endianness bug
 (`md->crc[i] = current_crc` without `cpu_to_le64`) gives `incorrect type in assignment`.
+
+## Context analysis
+
+`deploy/vm.sh check` also runs the context analysis of Clang (D36), `tools/context-analysis.py`, after the build by
+GCC. The kernel of Fedora is built by GCC and without `CONFIG_WARN_CONTEXT_ANALYSIS`, and kbuild cannot build the
+module with Clang over it, as it passes flags only GCC knows. So the tool takes the command of each object from its
+`.cmd` file, keeps the include paths, the defines and the options of the target, and runs Clang on the source with
+`-fsyntax-only` and the flags of `scripts/Makefile.context-analysis`, the suppressions of the kernel for its headers
+among them. Clang builds nothing, so nothing it would produce is loaded. Any warning fails the check.
+
+`provision` installs `clang`; on a VM provisioned before, install it once:
+
+```bash
+deploy/vm.sh ssh 'sudo dnf -y -q install clang'
+```
+
+Checked with Clang 23.1.6 of Fedora 45 and kernel 7.2.15. The annotations are in
+[ARCHITECTURE.md](ARCHITECTURE.md#synchronization), the deliberate breakages it catches in
+[TESTS.md](TESTS.md#do-the-tests-catch-bugs).
 
 ## Tests and hangs
 

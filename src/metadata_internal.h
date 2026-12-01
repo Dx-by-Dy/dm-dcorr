@@ -36,6 +36,6 @@ static inline void metadata_entries_locked(const struct metadata_area *area, sec
 sector_t metadata_copy_start(const struct metadata_area *area, enum metadata_copy copy);
 int metadata_io(struct metadata_area *area, enum metadata_copy copy, struct page *const *pages,
                 unsigned int first, unsigned int end, blk_opf_t opf);
-bool metadata_put_locked(struct metadata_cache *mc, struct metadata_area *area);
+bool metadata_put_locked(struct metadata_cache *mc, struct metadata_area *area) __must_hold(&mc->lock);
 
 #endif

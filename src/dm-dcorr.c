@@ -13,10 +13,10 @@ MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Alexey Smirnov");
 MODULE_DESCRIPTION("Device mapper target that detects damaged data with a CRC64 per sector");
 
-/// @brief The targets of the module, see dcorr_claim
-static LIST_HEAD(dcorr_claims);
 /// @brief Guards dcorr_claims
 static DEFINE_MUTEX(dcorr_claims_lock);
+/// @brief The targets of the module, see dcorr_claim
+static struct list_head dcorr_claims __guarded_by(&dcorr_claims_lock) = LIST_HEAD_INIT(dcorr_claims);
 
 /// @brief Puts the target in the list of the module, unless another device holds the same superblock
 /// @details

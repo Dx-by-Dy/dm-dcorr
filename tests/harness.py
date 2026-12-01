@@ -4,12 +4,18 @@ import fcntl
 import functools
 import mmap
 import os
+import re
 import signal
 import struct
 import subprocess
 from dataclasses import dataclass
 
 HANG_FILE = "/run/dcorr-tests.hung"
+# What counts as a report of the kernel: a test fails on one (the fixture kernel_log of conftest.py), and so does a
+# run with one while deploy/vm.sh test creates the device (guest_reports in deploy/vm/guest.sh).
+KERNEL_REPORT = re.compile(
+    r"BUG:|WARNING:|Oops|UBSAN:|blocked for more than|Kernel panic|possible circular locking"
+)
 HANG_EXIT_CODE = 3
 KILL_GRACE_SECONDS = 20
 FIO_SECONDS = 300
@@ -315,6 +321,22 @@ def pattern(seed, sectors):
         block = f"{seed}:{sector}:".encode() * 64
         data += block[:SECTOR_SIZE].ljust(SECTOR_SIZE, b"#")
     return bytes(data)
+
+
+def lockdep_on():
+    """Whether lockdep still checks: it turns itself off at its first report, for the rest of the boot.
+
+    None on a kernel without lockdep.
+    """
+    try:
+        with open("/proc/lockdep_stats") as stats:
+            for line in stats:
+                name, _, value = line.partition(":")
+                if name.strip() == "debug_locks":
+                    return value.strip() == "1"
+    except FileNotFoundError:
+        pass
+    return None
 
 
 def declare_hang(reason):

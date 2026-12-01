@@ -5,6 +5,7 @@
 #include "metadata.h"
 #include "metadata_internal.h"
 #include "log.h"
+#include "waits.h"
 
 /// @brief First sector of a copy of the metadata area of a region on the lower device
 sector_t metadata_copy_start(const struct metadata_area *area, enum metadata_copy copy)
@@ -84,7 +85,7 @@ int metadata_io(struct metadata_area *area, enum metadata_copy copy, struct page
     bio_init(&bio, area->mc->bdev, bvecs, METADATA_AREA_PAGES, opf);
     bio.bi_iter.bi_sector = metadata_copy_start(area, copy) + first;
     metadata_add_sectors(&bio, pages, first, end);
-    r = submit_bio_wait(&bio);
+    r = dcorr_submit_bio_wait(&bio);
     bio_uninit(&bio);
 
     return r;
@@ -147,6 +148,7 @@ static void metadata_load(struct work_struct *work)
     struct metadata_area *area = container_of(work, struct metadata_area, load_work);
     struct metadata_cache *mc = area->mc;
     unsigned int failed[METADATA_COPIES] = {};
+    bool cookie = dcorr_completion_begin();
     bool both = false;
 
     for (unsigned int copy = 0; copy < METADATA_COPIES; copy++)
@@ -182,6 +184,8 @@ static void metadata_load(struct work_struct *work)
     metadata_event(mc);
     spin_unlock(&mc->lock);
     dcorr_events_wake(&mc->events);
+
+    dcorr_completion_end(cookie);
 }
 
 /// @brief Takes an area for a new region: a free one, or the least recently used; the lock must be held

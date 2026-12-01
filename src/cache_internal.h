@@ -287,6 +287,7 @@ static inline unsigned int cache_peek_jobs(struct cache *cache) __context_unsafe
 #define cache_wait_until(cache, condition)                    \
     do                                                        \
     {                                                         \
+        dcorr_might_wait_completion();                        \
         wait_event((cache)->events.wait, condition);          \
         spin_lock(&(cache)->lock);                            \
         spin_unlock(&(cache)->lock);                          \

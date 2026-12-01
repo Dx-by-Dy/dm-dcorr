@@ -57,7 +57,7 @@ reaches the file. It uses Linux AIO on a real disk and its own threads on tmpfs,
 | `image.sh` | `create`, `provision`, `destroy` |
 | `power.sh` | `start`, `stop`, `reset`, `status`, the test disk |
 | `driver.sh` | `sync`, `reinit`, `test`, `check` |
-| `guest.sh` | Runs as root inside the VM: rebuilds and reloads the driver and `dcorrsetup`, formats `/dev/vdb` and creates `dcorr` on it, runs pytest |
+| `guest.sh` | Runs as root inside the VM: rebuilds and reloads the driver and `dcorrsetup`, formats `/dev/vdb` and creates `dcorr` on it, checks the kernel log for reports, runs pytest |
 
 `guest_run` sends `guest.sh` over SSH to `bash` in the VM, so the guest needs only the synced tree.
 `guest.sh` refuses to run outside a VM.
@@ -98,7 +98,8 @@ Checked with Clang 23.1.6 of Fedora 45 and kernel 7.2.15. The annotations are in
 
 ## Tests and hangs
 
-- A test also fails on `BUG`, `WARNING`, KASAN, UBSAN, lockdep and hung task reports in the kernel log.
+- A test also fails on `BUG`, `WARNING`, KASAN, UBSAN, lockdep and hung task reports in the kernel log, and so
+  does the run on one while `deploy/vm.sh test` creates the device, or when lockdep turned itself off during it.
 - A hang ends the run at once with exit code 3 and leaves the VM stuck for inspection. Blocked tasks and
   busy workqueues are in the kernel log saved to `logs/`. Then run `deploy/vm.sh reset`.
 - Before a run that should show lockdep was on all along, start from a fresh boot with

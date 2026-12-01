@@ -74,7 +74,10 @@ resume устройства. udev читает начало и конец уст
 **Журнал ядра.** Каждый тест читает журнал ядра, который он вызвал. Неизвестный отчёт `BUG`, `WARNING`, `Oops`,
 KASAN, UBSAN, lockdep или о зависшей задаче делает тест неудачным. `KNOWN_KERNEL_REPORTS` в `conftest.py`
 перечисляет отчёты ошибок, уже записанных в `TODO.md`: они считаются в конце прогона и не делают его неудачным.
-Удаляйте запись, когда её ошибка исправлена.
+Удаляйте запись, когда её ошибка исправлена. Шаблон — `KERNEL_REPORT` в `harness.py`. `deploy/vm.sh test` проверяет
+им и журнал ядра reinit, который не читает ни один тест, и проваливает прогон при отчёте там. Lockdep выключается сам
+при первом отчёте, поэтому сессия отказывается начинаться, когда `debug_locks` уже 0, и проваливает прогон, когда он
+стал 0, где бы ни был отчёт.
 
 **Зависания.** Зависание завершает весь прогон, так как застрявший ввод-вывод никогда не закончится и ни один
 последующий тест не смог бы пройти. Обнаруживается оно двумя способами, и оба печатают имя теста и выводят
@@ -779,3 +782,19 @@ Context analysis Clang, с `deploy/vm.sh check` 2026-12-01; пойманы вс�
 | `cache_counters` читает счётчики без блокировки | 3 предупреждения | `src/cache.c`: чтение `nr_dirty`, `nr_writing`, `nr_failed` требует блокировки |
 | `metadata_put` вызывает `metadata_put_locked` без блокировки | 2 предупреждения | `src/metadata.c`: вызов требует `mc->lock` |
 | `dcorr_claim` обходит список модуля без его мьютекса | 4 предупреждения | `src/dm-dcorr.c`: чтение и передача `dcorr_claims` требуют `dcorr_claims_lock`, а unlock находит его не взятым |
+
+Псевдо-блокировки lockdep из `src/waits.h`, каждая со свежей загрузки 2026-12-01; сообщено обо всех 3:
+
+| Изменение | Результат | Где |
+| ------ | ------ | ----- |
+| `lower_read_complete`, работа `io_wq`, ждёт места в полёте | Упал, `possible recursive locking` на `dcorr_completion`, `debug_locks` 0 | `test_data_corruption_fails_only_that_sector`; `test_roundtrip` прошёл, так как его чтения не доходят до нижнего устройства |
+| Воркер кэша ждёт кэша без грязных данных, то есть самого себя | `possible recursive locking` на `dcorr_worker`, `debug_locks` 0, но прогон прошёл | Отчёт пришёл, пока `deploy/vm.sh test` создавал устройство, до всех тестов, а эта часть журнала ядра очищается непрочитанной |
+| `metadata_load_held` загружает область сам, а не на workqueue, так что `dcorr_map` ждёт собственного нижнего bio | Упал, предупреждение `dcorr_submit_bio_wait` в `udev-worker` | `test_data_is_right_after_its_region_was_dropped`; `test_data_corruption_fails_only_that_sector` прошёл, так как область загрузил воркер |
+
+Вторая строка привела к проверкам прогона вне тестов. С ними:
+
+| Изменение | Результат | Где |
+| ------ | ------ | ----- |
+| Воркер кэша ждёт самого себя, как выше | Упал до тестов: `the kernel reported while the device was created` | Проверка журнала reinit в `deploy/vm.sh test` |
+| Драйвер как должно быть, в загрузке, где lockdep выключил прогон выше | Отказ, код выхода 2: `lockdep is off after a report earlier in this boot` | Сессионная фикстура `environment` |
+| Ожидание в `lower_read_complete`, как выше, с `KERNEL_REPORT`, не совпадающим ни с чем | Тест прошёл, прогон упал: `lockdep turned itself off during the run` | `pytest_sessionfinish` из `conftest.py` |

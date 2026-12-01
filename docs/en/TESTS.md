@@ -77,7 +77,10 @@ before formatting them, as a device that is only formatted would be, and builds 
 **Kernel log.** Each test reads the kernel log it caused. An unknown `BUG`, `WARNING`, `Oops`, KASAN,
 UBSAN, lockdep or hung task report fails the test. `KNOWN_KERNEL_REPORTS` in `conftest.py` lists the
 reports of bugs already in `TODO.md`: they are counted at the end of the run and do not fail it.
-Remove an entry when its bug is fixed.
+Remove an entry when its bug is fixed. The pattern is `KERNEL_REPORT` in `harness.py`. `deploy/vm.sh test` checks
+the kernel log of the reinit with it too, which no test reads, and fails the run on a report there. Lockdep turns
+itself off at its first report, so the session refuses to start when `debug_locks` is already 0, and fails the run
+when it went to 0, wherever the report was.
 
 **Hangs.** A hang ends the whole run, as stuck I/O never finishes and no later test could pass. There
 are two ways to detect one, and both print the test name and dump blocked tasks and busy workqueues to
@@ -783,3 +786,19 @@ The context analysis of Clang, with `deploy/vm.sh check` on 2026-12-01; all 3 ca
 | `cache_counters` reads the counters without the lock | 3 warnings | `src/cache.c`: reading `nr_dirty`, `nr_writing`, `nr_failed` requires the lock |
 | `metadata_put` calls `metadata_put_locked` without the lock | 2 warnings | `src/metadata.c`: the call requires `mc->lock` |
 | `dcorr_claim` walks the list of the module without its mutex | 4 warnings | `src/dm-dcorr.c`: reading and passing `dcorr_claims` requires `dcorr_claims_lock`, and the unlock finds it not held |
+
+The lockdep pseudo-locks of `src/waits.h`, each from a fresh boot on 2026-12-01; all 3 reported:
+
+| Change | Result | Where |
+| ------ | ------ | ----- |
+| `lower_read_complete`, a work of `io_wq`, waits for a place in flight | Failed, `possible recursive locking` on `dcorr_completion`, `debug_locks` 0 | `test_data_corruption_fails_only_that_sector`; `test_roundtrip` passed, as its reads never reach the lower device |
+| The worker of the cache waits for a cache with nothing dirty, so for itself | `possible recursive locking` on `dcorr_worker`, `debug_locks` 0, but the run passed | The report came while `deploy/vm.sh test` created the device, before any test, and that part of the kernel log is cleared unread |
+| `metadata_load_held` loads the area itself instead of on the workqueue, so `dcorr_map` waits for its own lower bio | Failed, the warning of `dcorr_submit_bio_wait` in `udev-worker` | `test_data_is_right_after_its_region_was_dropped`; `test_data_corruption_fails_only_that_sector` passed, as the worker had loaded the area |
+
+The second row led to the checks of the run outside the tests. With them:
+
+| Change | Result | Where |
+| ------ | ------ | ----- |
+| The worker of the cache waits for itself, as above | Failed before the tests: `the kernel reported while the device was created` | The check of the reinit log in `deploy/vm.sh test` |
+| The driver as it should be, in the boot lockdep was turned off by the run above | Refused, exit code 2: `lockdep is off after a report earlier in this boot` | The session fixture `environment` |
+| A wait in `lower_read_complete`, as above, with `KERNEL_REPORT` matching nothing | The test passed, the run failed: `lockdep turned itself off during the run` | `pytest_sessionfinish` of `conftest.py` |

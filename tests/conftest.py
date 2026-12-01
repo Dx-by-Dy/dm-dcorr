@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from harness import BlockDevice, capacity, declare_hang, format_device, layout, run
+from harness import KERNEL_REPORT, BlockDevice, capacity, declare_hang, format_device, layout, lockdep_on, run
 
 TEST_DISK = "/dev/vdb"
 REINIT_DEVICE = "dcorr"
@@ -40,10 +40,6 @@ TEST_SECONDS = 180
 WRITE_BACK_SECONDS = 3
 SLOW_TEST_SECONDS = 600
 
-KERNEL_REPORT = re.compile(
-    r"BUG:|WARNING:|Oops|UBSAN:|blocked for more than|Kernel panic|possible circular locking"
-)
-
 # Bugs already recorded in TODO.md. They are listed after the run and do not fail a test;
 # any other report does. Delete an entry when its bug is fixed.
 KNOWN_KERNEL_REPORTS = {
@@ -51,6 +47,9 @@ KNOWN_KERNEL_REPORTS = {
 
 known_report_counts = {}
 kernel_log_overruns = 0
+# Whether lockdep was on when the session started, and whether it turned itself off during it
+lockdep_at_start = None
+lockdep_lost = False
 
 
 def dmsetup_remove(name):
@@ -162,7 +161,19 @@ def drop_metadata(name=UPPER_NAME):
     run("udevadm", "settle")
 
 
+def pytest_sessionfinish(session):
+    """Fails the run if lockdep turned itself off during it: it did so at a report, which no test may have seen."""
+    global lockdep_lost
+    if lockdep_at_start and lockdep_on() is False:
+        lockdep_lost = True
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 def pytest_terminal_summary(terminalreporter):
+    if lockdep_lost:
+        terminalreporter.write_line(
+            "lockdep turned itself off during the run, so the kernel reported something: see serial.log", red=True
+        )
     if known_report_counts:
         terminalreporter.section("known kernel reports, see TODO.md")
         for item, count in sorted(known_report_counts.items()):
@@ -181,6 +192,10 @@ def environment():
         pytest.exit("not a virtual machine, refusing to overwrite the test disk", returncode=2)
     if os.geteuid() != 0:
         pytest.exit("the tests must run as root", returncode=2)
+    global lockdep_at_start
+    lockdep_at_start = lockdep_on()
+    if lockdep_at_start is False:
+        pytest.exit("lockdep is off after a report earlier in this boot, run: deploy/vm.sh reset", returncode=2)
     if "dcorr" not in run("dmsetup", "targets").stdout:
         pytest.exit("the dcorr target is not loaded, run: deploy/vm.sh reinit", returncode=2)
     for name in (*TEST_DEVICES, REINIT_DEVICE):

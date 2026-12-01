@@ -5,6 +5,8 @@
 #include <linux/types.h>
 #include <linux/wait.h>
 
+#include "waits.h"
+
 /// @brief What waiters under a spinlock wait for
 /// @details
 /// The cache and the metadata cache let their waiters go the same way: whoever
@@ -39,6 +41,7 @@ static inline void dcorr_events_wait(struct dcorr_events *events, spinlock_t *lo
     u64 seen = events->count;
 
     spin_unlock(lock);
+    dcorr_might_wait_completion();
     wait_event(events->wait, READ_ONCE(events->count) != seen);
     spin_lock(lock);
 }

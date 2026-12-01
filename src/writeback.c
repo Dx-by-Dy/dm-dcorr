@@ -10,6 +10,7 @@
 #include "events.h"
 #include "data_crc.h"
 #include "log.h"
+#include "waits.h"
 
 /// @brief Lower writes of one street
 /// @details
@@ -302,6 +303,24 @@ static void cache_job_submit(struct work_struct *work)
     submit_bio_noacct(&job->bio);
 }
 
+/// @brief The work that ends a job: cache_job_end as a section of the completion path, see waits.h
+static void cache_job_end_work(struct work_struct *work)
+{
+    bool cookie = dcorr_completion_begin();
+
+    cache_job_end(work);
+    dcorr_completion_end(cookie);
+}
+
+/// @brief The work that sends a job: cache_job_submit as a section of the completion path, see waits.h
+static void cache_job_submit_work(struct work_struct *work)
+{
+    bool cookie = dcorr_completion_begin();
+
+    cache_job_submit(work);
+    dcorr_completion_end(cookie);
+}
+
 /// @brief Completion of the bio of the leading metadata sectors of a job
 /// @details
 /// On success the sectors are durable, so cache_job_submit runs again to send
@@ -399,6 +418,7 @@ static void cache_submit_job(struct cache *cache, struct metadata_area *area, st
     }
 
     // The worker may wait here: the completions that give places back run in io_wq.
+    dcorr_might_wait_completion();
     down(&dc->in_flight);
 
     bio_init(&job->meta_bio, dc->lower->bdev, job->meta_bvecs, CACHE_STREET_META_PAGES, REQ_OP_WRITE | REQ_FUA);
@@ -910,6 +930,7 @@ void cache_worker(struct work_struct *work)
     struct bio_list discards;
     LIST_HEAD(picked);
     unsigned int abandoned = 0;
+    bool cookie = dcorr_worker_begin();
     bool all;
     int r = 0;
 
@@ -974,6 +995,8 @@ void cache_worker(struct work_struct *work)
                            time_after(due, jiffies) ? due - jiffies : 0);
     }
     spin_unlock(&cache->lock);
+
+    dcorr_worker_end(cookie);
 }
 
 /// @brief Allocates the table of jobs and puts every job on the free list
@@ -989,8 +1012,8 @@ int cache_alloc_jobs(struct cache *cache) __context_unsafe(/* the cache is not s
     {
         struct cache_job *job = &cache->job_table[i];
 
-        INIT_WORK(&job->submit_work, cache_job_submit);
-        INIT_WORK(&job->end_work, cache_job_end);
+        INIT_WORK(&job->submit_work, cache_job_submit_work);
+        INIT_WORK(&job->end_work, cache_job_end_work);
         list_add_tail(&job->list, &cache->free_jobs);
     }
 

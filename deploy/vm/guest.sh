@@ -35,6 +35,19 @@ guest_reinit() {
     tools/dcorrsetup table /dev/vdb | dmsetup create dcorr
 }
 
+# Prints the reports in the kernel log, as the tests tell them (KERNEL_REPORT in tests/harness.py), and fails if
+# there is any. deploy/vm.sh test runs it after the reinit, whose log no test reads.
+guest_reports() {
+    cd "$TREE/tests"
+    dmesg | PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys
+from harness import KERNEL_REPORT
+reports = [line for line in sys.stdin if KERNEL_REPORT.search(line)]
+sys.stdout.writelines(reports)
+sys.exit(1 if reports else 0)
+'
+}
+
 # Runs the tests, passing the arguments to pytest. Exit code 3 means a hang: the kernel is
 # stuck, reboot with deploy/vm.sh reset.
 #
@@ -68,6 +81,7 @@ main() {
     shift 2
     case $command in
         reinit) guest_reinit "$@" ;;
+        reports) guest_reports ;;
         test) set +e; guest_test "$@" ;;
         *) echo "error: unknown guest command $command" >&2; exit 2 ;;
     esac

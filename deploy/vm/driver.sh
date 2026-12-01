@@ -31,7 +31,12 @@ cmd_test() {
         reinit_arguments=(--no-sync)
         shift
     fi
+    gssh 'sudo dmesg -C'
     cmd_reinit "${reinit_arguments[@]}"
+    if ! guest_run 60 reports; then
+        echo "error: the kernel reported while the device was created, see $VM_DIR/serial.log" >&2
+        exit 1
+    fi
     stamp=$(date +%Y%m%d-%H%M%S)
     mkdir -p "$VM_DIR/logs"
     output=$VM_DIR/logs/$stamp-tests.out

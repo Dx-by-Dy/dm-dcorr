@@ -175,6 +175,7 @@ static struct cache_entry *cache_take_entry(struct cache *cache, sector_t chunk)
         atomic64_inc(&cache->stats->free_waits);
         spin_unlock(&cache->lock);
         cache_kick(cache);
+        dcorr_might_wait_worker();
         spin_lock(&cache->lock);
         if (list_empty(&cache->free) && (cache->nr_dirty || cache->nr_writing))
             cache_wait(cache);
@@ -653,6 +654,7 @@ void cache_suspend(struct cache *cache)
     spin_unlock(&cache->lock);
 
     cache_kick(cache);
+    dcorr_might_wait_worker();
     cache_wait_until(cache, !cache_peek_dirty(cache) && !cache_peek_writing(cache));
     cancel_delayed_work_sync(&cache->worker);
 

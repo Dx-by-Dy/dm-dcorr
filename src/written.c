@@ -8,6 +8,7 @@
 
 #include "written.h"
 #include "log.h"
+#include "waits.h"
 
 /// @brief The CRC of a block of a bitmap: over the salt, then over the block as if its field crc were zero
 static u64 written_crc(const struct dcorr_bitmap_block *block, const u8 *salt)
@@ -236,7 +237,7 @@ static void written_read_header(struct written_map *map, u64 group, struct page 
 
         __bio_add_page(&bio, page, DCORR_BITMAP_BLOCK_BYTES, 0);
     }
-    r = submit_bio_wait(&bio);
+    r = dcorr_submit_bio_wait(&bio);
     bio_uninit(&bio);
 
     if (!r)
@@ -569,6 +570,7 @@ int written_write_first(struct written_map *map)
         written_submit(map, idx, written_first_role(map, idx));
         written++;
     }
+    dcorr_might_wait_completion();
     wait_event(map->wait, !atomic_read(&map->in_flight));
 
     for_each_set_bit(idx, map->pending, map->nr_blocks)
@@ -610,6 +612,7 @@ unsigned int written_write_second(struct written_map *map)
         written_submit(map, idx, role);
         sent++;
     }
+    dcorr_might_wait_completion();
     wait_event(map->wait, !atomic_read(&map->in_flight));
 
     for_each_set_bit(idx, map->pending, map->nr_blocks)

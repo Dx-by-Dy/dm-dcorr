@@ -249,6 +249,9 @@ blocks. A later resume of the same table keeps its bitmap in RAM.
 - A lower read or a job never holds one element of a pool while waiting for another from the same pool.
 - The number of requests in flight is bounded.
 
+The debug kernel checks the second and the third rule at run time: lockdep through pseudo-locks on the waits, and a
+warning before a wait for a lower bio, see [Synchronization](#synchronization).
+
 Device mapper splits each read and write at chunk boundaries (`max_io_len` of 8 sectors), so each piece is within
 one chunk. A discard is not split at chunks, only by the limits of the queue.
 
@@ -408,6 +411,17 @@ and the destructors are left out, as nothing else runs then. The counters a wait
 through `cache_peek_*`, which the analysis skips. Not annotated: the entries of the cache and the areas of the
 metadata cache, as the analysis cannot tell that the lock an entry or an area is reached through is the one its
 caller holds, and the bitmap of written chunks, which changes with atomic bit operations.
+
+The waits for events, counters and the semaphore of places in flight are no locks to lockdep, so `src/waits.h` gives
+them pseudo-locks, after `dma_fence_begin_signalling()` (D36). The works of `io_wq` and the loads of the metadata
+cache are sections of the map `dcorr_completion`, the worker of the cache a section of `dcorr_worker`; every wait of
+the driver takes `dcorr_completion` once its spinlock is dropped, and the waits for a free entry and for a cache with
+nothing dirty take `dcorr_worker` as well. Lockdep then reports a wait inside a section of its own map, as recursive
+locking, and a lock held across a wait that a section takes, as a circular dependency. The waits for a metadata area
+take only `dcorr_completion`: the worker may wait there for an area that others give back, and that it never waits
+for one only it can free is a matter of counts (`METADATA_CROWDED`), which lockdep cannot see. A wait for a lower bio
+of the driver goes through `dcorr_submit_bio_wait`, which warns when `current->bio_list` is set, as it is in
+`dcorr_map`, where the bio would never be sent.
 
 ### Memory
 

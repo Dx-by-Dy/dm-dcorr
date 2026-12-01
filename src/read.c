@@ -2,6 +2,7 @@
 #include "read.h"
 #include "data_crc.h"
 #include "log.h"
+#include "waits.h"
 
 /// @brief Checks the CRCs of the data read against both copies of the entry of the chunk
 /// @details
@@ -123,6 +124,25 @@ static void lower_read_submit(struct work_struct *work)
     submit_bio_noacct(read->bio);
 }
 
+/// @brief The work that completes a read: lower_read_complete as a section of the completion path, see waits.h
+/// @details The read is freed by then, and the cookie lives on the stack.
+static void lower_read_complete_work(struct work_struct *work)
+{
+    bool cookie = dcorr_completion_begin();
+
+    lower_read_complete(work);
+    dcorr_completion_end(cookie);
+}
+
+/// @brief The work that sends a read: lower_read_submit as a section of the completion path, see waits.h
+static void lower_read_submit_work(struct work_struct *work)
+{
+    bool cookie = dcorr_completion_begin();
+
+    lower_read_submit(work);
+    dcorr_completion_end(cookie);
+}
+
 /// @brief Completion of the bio of a lower read
 /// @details
 /// On error, records the status in the read and counts it; it is logged by
@@ -171,8 +191,8 @@ void lower_read_init(struct lower_read *read, struct bio *bio, struct dcorr_ctx 
     read->status = metadata_copy_entries(dc->metadata, read->sector, read->md, &read->written);
     read->saved_iter = bio->bi_iter;
 
-    INIT_WORK(&read->submit_work, lower_read_submit);
-    INIT_WORK(&read->complete_work, lower_read_complete);
+    INIT_WORK(&read->submit_work, lower_read_submit_work);
+    INIT_WORK(&read->complete_work, lower_read_complete_work);
 
     read->orig_end_io = bio->bi_end_io;
     bio->bi_end_io = lower_read_end_io;

@@ -6,6 +6,7 @@
 #include "metadata_internal.h"
 #include "written.h"
 #include "log.h"
+#include "waits.h"
 
 /// @brief Pins an area until the next sync writes its trailing copy; the lock must be held
 static void metadata_pin_locked(struct metadata_cache *mc, struct metadata_area *area) __must_hold(&mc->lock)
@@ -474,7 +475,7 @@ static int metadata_read_chunk(struct metadata_cache *mc, sector_t sector)
     bio_init(&bio, mc->bdev, &bvec, 1, REQ_OP_READ);
     bio.bi_iter.bi_sector = layout_slot_start(&mc->sb->layout, sector);
     __bio_add_page(&bio, mc->chunk_page, DCORR_CHUNK_SECTORS * SECTOR_SIZE, 0);
-    r = submit_bio_wait(&bio);
+    r = dcorr_submit_bio_wait(&bio);
     bio_uninit(&bio);
 
     return r;

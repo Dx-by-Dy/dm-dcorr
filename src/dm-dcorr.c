@@ -5,6 +5,7 @@
 #include "cache.h"
 #include "layout.h"
 #include "log.h"
+#include "waits.h"
 #include "metadata.h"
 #include "read.h"
 #include "written.h"
@@ -15,6 +16,12 @@ MODULE_DESCRIPTION("Device mapper target that detects damaged data with a CRC64 
 
 /// @brief Guards dcorr_claims
 static DEFINE_MUTEX(dcorr_claims_lock);
+
+#ifdef CONFIG_LOCKDEP
+/// @brief The pseudo-locks of the waits lockdep does not see, see waits.h
+struct lockdep_map dcorr_completion_map = { .name = "dcorr_completion" };
+struct lockdep_map dcorr_worker_map = { .name = "dcorr_worker" };
+#endif
 /// @brief The targets of the module, see dcorr_claim
 static struct list_head dcorr_claims __guarded_by(&dcorr_claims_lock) = LIST_HEAD_INIT(dcorr_claims);
 
@@ -142,6 +149,7 @@ static void dcorr_map_read(struct dcorr_ctx *dc, struct lower_read *read, struct
     if (down_trylock(&dc->in_flight))
     {
         atomic64_inc(&dc->stats.map_waits);
+        dcorr_might_wait_completion();
         down(&dc->in_flight);
     }
 

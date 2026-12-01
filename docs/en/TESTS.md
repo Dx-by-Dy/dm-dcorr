@@ -1,6 +1,6 @@
 # Driver tests
 
-407 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+409 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 407 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 366 tests
+deploy/vm.sh test                                     # all 409 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 368 tests
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 18 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -73,6 +74,13 @@ chunks they read first.
 bit reaches the lower device only with a flush. `test_bitmap.py` fills its lower devices with random data
 before formatting them, as a device that is only formatted would be, and builds blocks of the bitmap with
 `BitmapBlock` of `harness.py`.
+
+**Pools.** The sizes of the pools of the driver come from its read only parameters, `POOLS` in `harness.py`, not
+from copies of its constants. `deploy/vm.sh test -s` builds the driver with the smallest pools of `src/pools.h`, so
+that every wait for a pool is reached; a test that needs the ordinary sizes, a cache of 64 MiB, streets of 128
+chunks, a write back twice before a flush, carries the marker `normal_pools` and is skipped there, with the reason
+in a comment above the marker. The run on the smallest pools goes with every step that changes waits or pools, and
+with every full run.
 
 **Kernel log.** Each test reads the kernel log it caused. An unknown `BUG`, `WARNING`, `Oops`, KASAN,
 UBSAN, lockdep or hung task report fails the test. `KNOWN_KERNEL_REPORTS` in `conftest.py` lists the
@@ -465,6 +473,16 @@ The memory a load takes through the driver against the lower device was measured
 dropped: on the debug kernel the difference, 100 to 535 MiB, is freed DM clones, one per 4 KiB, that KASAN and
 kmemleak hold back, not memory of the driver. It is left to the baseline, on a kernel without them.
 
+### `test_stress.py`: the lower device fails at random under load (2 tests)
+
+`fail_make_request` fails a share of the bios the lower device gets while `fio` runs for 60 s: two jobs of random
+reads and writes of 4 KiB, 16 KiB and 128 KiB at `iodepth=16` with an `fsync` every 16 writes, and one of random
+discards of 64 KiB. What the driver returns is not checked, as anything may fail. Run on the smallest pools as well.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_random_lower_errors_under_load` | 2 | 1% and 20% of the lower bios fail: the load ends in time, the kernel reports nothing, the device is removed |
+
 ## What is not tested yet
 
 Nothing of what stage 1 of `TODO.md` asked for. That a write to an entry under write back waits is not tested
@@ -802,3 +820,12 @@ The second row led to the checks of the run outside the tests. With them:
 | The worker of the cache waits for itself, as above | Failed before the tests: `the kernel reported while the device was created` | The check of the reinit log in `deploy/vm.sh test` |
 | The driver as it should be, in the boot lockdep was turned off by the run above | Refused, exit code 2: `lockdep is off after a report earlier in this boot` | The session fixture `environment` |
 | A wait in `lower_read_complete`, as above, with `KERNEL_REPORT` matching nothing | The test passed, the run failed: `lockdep turned itself off during the run` | `pytest_sessionfinish` of `conftest.py` |
+
+The smallest pools and the stress test, on 2026-12-01. The first run on the smallest pools found that one metadata
+area is too few, see [Memory](ARCHITECTURE.md#memory); the smallest pools have two since, and a `static_assert` keeps
+`METADATA_AREAS` above `METADATA_CROWDED`:
+
+| Change | Result | Where |
+| ------ | ------ | ----- |
+| One metadata area on the smallest pools | Exit code 3, a hang: `fio` in `metadata_get` from `dcorr_map`, every worker of the driver idle | `test_ordinary_load_does_not_wait`, the first test after a write back to another region |
+| A failed job keeps its place among the reads and jobs in flight | Exit code 3, a hang | `test_random_lower_errors_under_load`: `[1]` on the smallest pools, `[20]` on the ordinary ones |

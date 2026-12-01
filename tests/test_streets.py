@@ -52,6 +52,8 @@ def metadata_writes(entries, start, sectors):
     ]
 
 
+# On the smallest pools the cache holds 8 chunks, so a street never grows this long.
+@pytest.mark.normal_pools
 @pytest.mark.parametrize("again", [False, True], ids=["first write back", "written again"])
 def test_a_sequential_write_is_one_street(logged, again):
     """16 chunks written in a row go below as one FUA write of their 2 leading metadata sectors, then one
@@ -110,6 +112,8 @@ def test_the_border_of_a_region_breaks_a_street(logged):
     assert sorted(sizes) == [2 * DATA_SECTORS, 2 * DATA_SECTORS]
 
 
+# On the smallest pools the cache holds 8 chunks, so a street never grows this long.
+@pytest.mark.normal_pools
 @pytest.mark.parametrize("max_sectors_kb", [None, 64], ids=["128 chunks", "max_sectors of the lower device"])
 def test_the_limit_breaks_a_street(logged, max_sectors_kb):
     """More chunks in a row than a street may take are cut at the limit, at the border of a chunk.
@@ -130,6 +134,8 @@ def test_the_limit_breaks_a_street(logged, max_sectors_kb):
     assert sorted(sizes, reverse=True) == [limit, 2 * DATA_SECTORS]
 
 
+# On the smallest pools the cache holds 8 chunks, so a street never grows this long.
+@pytest.mark.normal_pools
 def test_a_crash_inside_a_street_leaves_each_sector_old_or_new(logged):
     """A crash at any entry between two flushes over a street, and with its data write cut at any of some
     sectors, leaves every sector of it readable with its old or its new data.
@@ -183,6 +189,8 @@ def faulty():
     stack.remove()
 
 
+# On the smallest pools the cache holds 8 chunks, so a street never grows this long.
+@pytest.mark.normal_pools
 def test_a_lower_error_inside_a_street_fails_all_its_chunks(faulty):
     """A data sector that fails to write in the middle of a street fails every chunk of it, and the next
     flush writes them all back.
@@ -201,6 +209,8 @@ def test_a_lower_error_inside_a_street_fails_all_its_chunks(faulty):
     assert faulty.upper.read(0, AREA) == new
 
 
+# On the smallest pools the cache holds 8 chunks, so a street never grows this long.
+@pytest.mark.normal_pools
 def test_a_street_takes_a_barrier_for_any_of_its_chunks(logged):
     """A street whose chunk other than the first was written back since the last flush syncs first, once."""
     written = 5 * DATA_SECTORS
@@ -248,6 +258,8 @@ def traced_on_test_disk(action):
     return events
 
 
+# On the smallest pools the cache holds 8 chunks, so a street never grows this long.
+@pytest.mark.normal_pools
 def test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable(stack):
     """On the test disk, the data write of a street is queued only after the FUA write of its leading
     metadata sectors has completed, its flush included.

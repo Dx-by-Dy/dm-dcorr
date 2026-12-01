@@ -21,7 +21,7 @@ from conftest import (
     dmsetup_remove,
     make_lower,
 )
-from harness import DATA_SECTORS, BlockDevice, capacity, declare_hang, fio, format_device, layout, pattern, run
+from harness import DATA_SECTORS, POOLS, BlockDevice, capacity, declare_hang, fio, format_device, layout, pattern, run
 
 FAULTS = "/sys/kernel/debug"
 IO_SECONDS = 15
@@ -30,8 +30,7 @@ STUCK = object()
 
 SECTORS = 64 * DATA_SECTORS
 
-# MAX_IN_FLIGHT in src/dm-dcorr.h.
-MAX_IN_FLIGHT = 4096
+MAX_IN_FLIGHT = POOLS.max_in_flight
 LIMIT_LOWER_MIB = 64
 LIMIT_READ_MIB = 32
 LIMIT_SECONDS = 3
@@ -209,6 +208,8 @@ def test_write_goes_on_with_only_the_bio_reserve(stack, injection):
     assert not isinstance(outcome, OSError), outcome
 
 
+# On the smallest pools two reads and jobs in flight are the limit, so any load waits.
+@pytest.mark.normal_pools
 def test_ordinary_load_does_not_wait(stack):
     """16 requests of 128 KiB at a time are 512 reads and jobs of 4 KiB, far below the limit, so none waits for it."""
     fio(stack.upper_path, rw="randrw", bs="128k", size="8m", iodepth=16, time_based=1, runtime=5)

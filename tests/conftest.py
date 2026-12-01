@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from harness import KERNEL_REPORT, BlockDevice, capacity, declare_hang, format_device, layout, lockdep_on, run
+from harness import KERNEL_REPORT, POOLS, BlockDevice, capacity, declare_hang, format_device, layout, lockdep_on, run
 
 TEST_DISK = "/dev/vdb"
 REINIT_DEVICE = "dcorr"
@@ -159,6 +159,11 @@ def drop_metadata(name=UPPER_NAME):
     run("dmsetup", "suspend", name)
     run("dmsetup", "resume", name)
     run("udevadm", "settle")
+
+
+def pytest_runtest_setup(item):
+    if item.get_closest_marker("normal_pools") and POOLS.small_pools:
+        pytest.skip("needs the pools of the ordinary build, not the smallest (src/pools.h)")
 
 
 def pytest_sessionfinish(session):

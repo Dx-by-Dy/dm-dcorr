@@ -35,11 +35,13 @@ Usage: deploy/vm.sh COMMAND
   status        Show the state of the VM, the test disk and the driver
   ssh [CMD]     Open a shell in the VM or run CMD there
   sync          Copy the working tree to ~/corrdm in the VM
-  reinit [--no-sync] [-d]
+  reinit [--no-sync] [-d] [-s]
                 Sync, rebuild and reload the driver, recreate the device (-d: debug build;
-                --no-sync: keep the copy in the VM, as when it was broken on purpose)
-  test [--no-sync] [ARGS]
+                -s: the smallest pools; --no-sync: keep the copy in the VM, as when it was
+                broken on purpose)
+  test [--no-sync] [-s] [ARGS]
                 Reinit and run the tests, with optional pytest ARGS; logs go to VM_DIR/logs
+                (-s: on the smallest pools)
   check         Sync and run the static checks of the driver
   destroy --yes Stop the VM and delete VM_DIR and the test disk
 

@@ -13,11 +13,9 @@
 
 #include "events.h"
 #include "layout.h"
+#include "pools.h"
 #include "stats.h"
 #include "superblock.h"
-
-/// @brief Size of the metadata kept in RAM, allocated whole in dcorr_ctr
-#define METADATA_CACHE_BYTES (4UL << 20)
 
 /// @brief Bytes of one copy of the metadata area of a region
 #define METADATA_AREA_BYTES (DCORR_REGION_METADATA_SECTORS * SECTOR_SIZE)
@@ -37,14 +35,20 @@ enum metadata_copy
     METADATA_COPIES,
 };
 
-/// @brief Number of areas kept in RAM, each with both copies
-#define METADATA_AREAS (METADATA_CACHE_BYTES / (METADATA_COPIES * METADATA_AREA_BYTES))
-
 /// @brief The worker of the data cache writes the trailing copies once this many areas are busy,
 /// see metadata_crowded
 #define METADATA_CROWDED (METADATA_AREAS / 2)
 
 static_assert(PAGE_SIZE % SECTOR_SIZE == 0, "a metadata sector must not cross a page");
+// A read in dcorr_map waits for an area, and only a sync frees a pinned one. The worker of the data cache
+// syncs before a chunk once METADATA_CROWDED areas are busy, see metadata_crowded, so the areas it holds
+// and pins stay about that many, and a read finds one only if there are more. With one area, and so a
+// METADATA_CROWDED of 0, that area stays pinned after the last write back until the next flush, and a
+// read of another region waits for ever: found by the smallest pools.
+static_assert(METADATA_CROWDED >= 1 && METADATA_AREAS > METADATA_CROWDED, "a read must always find an area");
+#ifndef DCORR_SMALL_POOLS
+static_assert(METADATA_AREAS * METADATA_COPIES * METADATA_AREA_BYTES == SZ_4M, "the areas take 4 MiB of RAM");
+#endif
 
 /// @brief Representation of one chunk's metadata stored on disk
 /// @details

@@ -323,6 +323,39 @@ def pattern(seed, sectors):
     return bytes(data)
 
 
+@dataclass(frozen=True)
+class Pools:
+    """The sizes of the pools of the driver, chosen when it was built (src/pools.h)."""
+
+    small_pools: bool
+    cache_entries: int
+    cache_jobs: int
+    cache_settles: int
+    metadata_areas: int
+    max_in_flight: int
+
+    @property
+    def cache_mib(self):
+        return self.cache_entries * CHUNK_SIZE >> 20
+
+
+def read_pools(parameters="/sys/module/dm_dcorr/parameters"):
+    """The sizes of the pools of the loaded driver, from its read only parameters."""
+    values = {}
+    try:
+        for name in Pools.__dataclass_fields__:
+            with open(os.path.join(parameters, name)) as value:
+                text = value.read().strip()
+            values[name] = text == "Y" if name == "small_pools" else int(text)
+    except FileNotFoundError:
+        raise RuntimeError("the dcorr module is not loaded, run: deploy/vm.sh reinit") from None
+    return Pools(**values)
+
+
+# Read once: the module the tests run against is loaded before them, and a reload keeps its sizes.
+POOLS = read_pools()
+
+
 def lockdep_on():
     """Whether lockdep still checks: it turns itself off at its first report, for the rest of the boot.
 

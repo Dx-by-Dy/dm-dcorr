@@ -431,6 +431,11 @@ allocated when the target is created. A lower read lives in the per-bio data of 
 chunk copied into it; a job holds its two bios. `dcorr_map` and the worker wait for an area to be read, or let go when
 all are in use; the workers of `io_wq` never wait.
 
+The sizes of the pools are in `src/pools.h`, which the build with the smallest pools changes (D36), and the module
+gives them as read only parameters. A read in `dcorr_map` finds a metadata area only while the worker keeps fewer
+areas busy than there are, so `METADATA_AREAS` must be above `METADATA_CROWDED` and that at least 1: with one area,
+the smallest pools found that area left pinned after the last write back and a read waiting for it for ever.
+
 At most 4096 lower reads and jobs are in flight per device. A bio-based device has no request queue with tags,
 so `dcorr_map` and the worker wait for a place instead, which slows down the submitter as a full disk queue would.
 Ordinary load never reaches the limit: 4096 of them are 16 MiB of data.
@@ -457,6 +462,10 @@ until the chunk is written. An error is a strong sign that the drive is failing 
 two groups, and one that already holds a valid superblock unless given `--force`; `--group-size` chooses the size
 of a group, a power of two from `16M` to `4G`, `1G` by default. `dump` prints the superblock and the layout as
 `key=value`, `table` the line for `dmsetup`.
+
+**The parameters of the module** in `/sys/module/dm_dcorr/parameters/` are read only and tell the sizes the build
+chose: `small_pools`, `cache_entries`, `cache_jobs`, `cache_settles`, `metadata_areas`, `max_in_flight`. A value given
+at load is refused.
 
 **The table line** is `0 <capacity> dcorr <lower device>`; the length must be the capacity in the superblock.
 `dmsetup table` gives the lower device as major:minor, as every target does, so the line it prints loads again.

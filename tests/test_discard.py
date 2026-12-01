@@ -162,6 +162,8 @@ def test_a_discard_survives_recreating_the_device(stack, written, flush):
     )
 
 
+# On the smallest pools the worker syncs before every chunk, so no chunk is written back twice before a flush.
+@pytest.mark.normal_pools
 def test_a_write_after_a_discard_is_written_whole_after_a_barrier(stack, written):
     """The chunk counts as never written: a write of one sector fills the rest with zeros. Its bit is still
     set on the lower device until a sync, so the driver syncs before the write back, as a barrier, and does
@@ -275,6 +277,8 @@ def test_write_zeroes_survives_recreating_the_device(stack, written, flush):
     assert stack.upper.read(WRITTEN_START, 5 * DATA_SECTORS) == zeroed(written)
 
 
+# On the smallest pools the data is written back before the write zeroes comes.
+@pytest.mark.normal_pools
 def test_write_zeroes_over_data_in_the_cache(stack, written):
     """Data written and not yet written back: the whole chunks drop it, the ends zero it in the cache."""
     new = pattern("new", 5 * DATA_SECTORS)

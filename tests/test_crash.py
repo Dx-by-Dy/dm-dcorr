@@ -319,6 +319,8 @@ def test_chunks_of_a_region_cut_between_flushes_read_old_or_new_each(logged):
         lower.close()
 
 
+# On the smallest pools the worker syncs before every chunk, so no chunk is written back twice before a flush.
+@pytest.mark.normal_pools
 def test_a_chunk_written_back_twice_between_flushes_reads_one_of_its_versions(logged):
     """Written back by age twice without a flush from above, a chunk could hold three versions.
 
@@ -549,6 +551,8 @@ def test_a_discard_cut_anywhere_reads_old_or_zeros(logged):
     assert states == {True, False}, "every point gave the same state, so the test checked nothing"
 
 
+# On the smallest pools the worker syncs before every chunk, so no chunk is written back twice before a flush.
+@pytest.mark.normal_pools
 def test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new(logged):
     """The trap of a discard: its bit cleared in RAM, still set on the device, and copies of the metadata
     that differ after a crash. A first write back of the chunk skips the settle; without a sync before it, a

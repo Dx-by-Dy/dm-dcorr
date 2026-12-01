@@ -9,6 +9,7 @@ deploy/vm.sh create       # once: download the image, create and provision the V
 deploy/vm.sh start        # start the VM and wait for SSH
 deploy/vm.sh reinit       # sync the working tree, rebuild the driver and dcorrsetup, reload, recreate the device
 deploy/vm.sh test [ARGS]  # reinit, run the tests, ARGS go to pytest: -m "not slow", -k corruption
+deploy/vm.sh test -s      # the same on the smallest pools (src/pools.h); reinit -s builds them too
 deploy/vm.sh check        # compiler warnings at W=1, sparse, context analysis of Clang, checkpatch; dcorrsetup with -Werror
 deploy/vm.sh ssh [CMD]    # shell in the VM or run CMD there
 deploy/vm.sh status       # the VM, the test disk and the driver
@@ -95,6 +96,15 @@ deploy/vm.sh ssh 'sudo dnf -y -q install clang'
 Checked with Clang 23.1.6 of Fedora 45 and kernel 7.2.15. The annotations are in
 [ARCHITECTURE.md](ARCHITECTURE.md#synchronization), the deliberate breakages it catches in
 [TESTS.md](TESTS.md#do-the-tests-catch-bugs).
+
+## The smallest pools
+
+`deploy/vm.sh test -s` and `reinit -s` build the driver with `DCORR_SMALL_POOLS` (`make small` in the VM): 8 entries
+of the cache, 1 job, 1 chunk to settle, 2 metadata areas, 2 reads and jobs in flight (D36). Every wait for a pool is
+then reached in ordinary tests, so a deadlock that needs an empty pool shows as a hang (exit code 3). The driver
+gives the sizes as read only parameters in `/sys/module/dm_dcorr/parameters/`, and the tests that need the ordinary
+ones are skipped, see [TESTS.md](TESTS.md#how-a-test-runs). Run it with every step that changes waits or pools, and
+with every full run.
 
 ## Tests and hangs
 

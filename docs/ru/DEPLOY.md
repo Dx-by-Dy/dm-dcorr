@@ -9,6 +9,7 @@ deploy/vm.sh create       # once: download the image, create and provision the V
 deploy/vm.sh start        # start the VM and wait for SSH
 deploy/vm.sh reinit       # sync the working tree, rebuild the driver and dcorrsetup, reload, recreate the device
 deploy/vm.sh test [ARGS]  # reinit, run the tests, ARGS go to pytest: -m "not slow", -k corruption
+deploy/vm.sh test -s      # the same on the smallest pools (src/pools.h); reinit -s builds them too
 deploy/vm.sh check        # compiler warnings at W=1, sparse, context analysis of Clang, checkpatch; dcorrsetup with -Werror
 deploy/vm.sh ssh [CMD]    # shell in the VM or run CMD there
 deploy/vm.sh status       # the VM, the test disk and the driver
@@ -96,6 +97,15 @@ deploy/vm.sh ssh 'sudo dnf -y -q install clang'
 Проверено с Clang 23.1.6 из Fedora 45 и ядром 7.2.15. Аннотации описаны в
 [ARCHITECTURE.md](ARCHITECTURE.md#синхронизация), намеренные поломки, которые он ловит, — в
 [TESTS.md](TESTS.md#ловят-ли-тесты-ошибки).
+
+## Минимальные пулы
+
+`deploy/vm.sh test -s` и `reinit -s` собирают драйвер с `DCORR_SMALL_POOLS` (`make small` в VM): 8 элементов кэша,
+1 задание, 1 чанк для согласования, 2 области метаданных, 2 чтения и задания в полёте (D36). Тогда каждое ожидание
+пула достигается в обычных тестах, так что deadlock, которому нужен пустой пул, проявляется как зависание (код
+выхода 3). Драйвер отдаёт размеры как параметры только для чтения в `/sys/module/dm_dcorr/parameters/`, а тесты,
+которым нужны обычные, пропускаются, см. [TESTS.md](TESTS.md#как-работает-тест). Запускайте его с каждым шагом,
+который меняет ожидания или пулы, и с каждым полным прогоном.
 
 ## Тесты и зависания
 

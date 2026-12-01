@@ -14,13 +14,8 @@
 #include "cache.h"
 #include "events.h"
 #include "layout.h"
+#include "pools.h"
 #include "stats.h"
-
-/// @brief Size of the data the cache holds, allocated whole in dcorr_ctr
-#define CACHE_SIZE_BYTES (64UL << 20)
-
-/// @brief Number of entries, one chunk of data each
-#define CACHE_ENTRIES (CACHE_SIZE_BYTES / (DCORR_CHUNK_SECTORS * SECTOR_SIZE))
 
 /// @brief Write back starts when this share of the entries is in use
 #define CACHE_START_PERCENT 50
@@ -30,12 +25,6 @@
 
 /// @brief Dirty data older than this is written back without waiting for a flush
 #define CACHE_AGE_MS 1000
-
-/// @brief Number of write back jobs, so of lower writes of the cache, in flight at once
-#define CACHE_JOBS 256
-
-/// @brief Chunks that reads may hand to the worker to settle before it runs, see cache_queue_settle
-#define CACHE_SETTLES 64
 
 /// @brief Most chunks a street may touch, so the segments of the data bio of a job
 #define CACHE_STREET_CHUNKS 128

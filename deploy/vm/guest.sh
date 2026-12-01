@@ -6,10 +6,19 @@
 
 # Rebuilds and reloads the driver and dcorrsetup, then creates the dcorr device on /dev/vdb, zeroed at
 # the start and formatted.
-# -d builds the debug version.
+# -d builds the debug version, -s the smallest pools (src/pools.h); both may be given.
 guest_reinit() {
-    local device
+    local device build=()
     cd "$TREE"
+
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -d) build+=(DCORR_DEBUG_ENABLED=1) ;;
+            -s) build+=(DCORR_SMALL_POOLS=1) ;;
+            *) echo "error: unknown reinit option $1" >&2; exit 2 ;;
+        esac
+        shift
+    done
 
     # The test devices stay behind when a test run was cut short.
     for device in dcorr dcorr-test dcorr-test-other dcorr-test-log dcorr-test-faulty dcorr-test-logdev dcorr-test-lower \
@@ -23,11 +32,7 @@ guest_reinit() {
     fi
 
     make clean
-    if [ "${1:-}" = "-d" ]; then
-        make debug
-    else
-        make
-    fi
+    make "${build[@]}"
     insmod dm-dcorr.ko
 
     dd if=/dev/zero of=/dev/vdb bs=1G count=1

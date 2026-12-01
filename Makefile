@@ -6,6 +6,11 @@ ifdef DCORR_DEBUG_ENABLED
     ccflags-y += -DDCORR_DEBUG_ENABLED
 endif
 
+# The smallest pools, see src/pools.h: make small, or deploy/vm.sh reinit -s
+ifdef DCORR_SMALL_POOLS
+    ccflags-y += -DDCORR_SMALL_POOLS
+endif
+
 KDIR := /lib/modules/$(shell uname -r)/build
 PWD  := $(shell pwd)
 
@@ -33,6 +38,9 @@ $(TOOL): tools/dcorrsetup.c src/dcorr-format.h
 debug: $(TOOL)
 	$(MAKE) -C $(KDIR) M=$(PWD) modules DCORR_DEBUG_ENABLED=1
 
+small: $(TOOL)
+	$(MAKE) -C $(KDIR) M=$(PWD) modules DCORR_SMALL_POOLS=1
+
 # Compiler warnings at W=1, sparse, the context analysis of Clang over the commands of that build
 # (tools/context-analysis.py), and checkpatch. The project indents with 4 spaces and puts opening
 # braces on their own line, so checkpatch's complaints about that are turned off.
@@ -49,4 +57,4 @@ clean:
 	$(MAKE) -C $(KDIR) M=$(PWD) clean
 	rm -f $(TOOL)
 
-.PHONY: all tools debug check clean
+.PHONY: all tools debug small check clean

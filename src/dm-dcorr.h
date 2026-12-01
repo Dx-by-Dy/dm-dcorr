@@ -8,16 +8,9 @@
 #include <linux/workqueue.h>
 
 #include "log.h"
+#include "pools.h"
 #include "stats.h"
 #include "superblock.h"
-
-/// @brief Number of lower reads and write back jobs that may be in flight at once
-/// @details
-/// A bio-based device has no request queue with tags, so without a limit the
-/// submitters fill memory with reads and jobs. 4096 of them are 16 MiB of data,
-/// far more than a disk queue of 256 requests takes, so ordinary load never
-/// reaches it.
-#define MAX_IN_FLIGHT 4096
 
 struct cache;
 struct metadata_cache;

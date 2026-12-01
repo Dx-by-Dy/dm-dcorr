@@ -19,6 +19,7 @@ from conftest import (
 )
 from harness import (
     DATA_SECTORS,
+    POOLS,
     REGION_DATA_SECTORS,
     SECTOR_SIZE,
     BlockDevice,
@@ -32,7 +33,7 @@ from harness import (
 # of the first and the last region is back in RAM at once, and only that of the others is not.
 CHUNK = 5
 FIRST = REGION_DATA_SECTORS + CHUNK * DATA_SECTORS
-CACHE_MIB = 64
+CACHE_MIB = POOLS.cache_mib
 AGE_SECONDS = 1
 WAIT_SECONDS = 10
 # A delayed sector answers reads this late on the delayed stack, and writes at once.

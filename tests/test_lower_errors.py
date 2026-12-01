@@ -31,6 +31,7 @@ from conftest import (
 from harness import (
     CHUNKS_PER_METADATA_SECTOR,
     DATA_SECTORS,
+    POOLS,
     BlockDevice,
     capacity,
     lower_mib_for_regions,
@@ -47,13 +48,12 @@ from harness import (
 # whose sector is 0, for a write to block 0, which clears a bad block 0 or fails the flush: block 0 is
 # the superblock of group 0, which is never made bad.
 LOWER_MIB = 32
-CACHE_MIB = 64
+CACHE_MIB = POOLS.cache_mib
 # Two metadata sectors of chunks: BAD_CHUNK and its neighbours share the first.
 CHUNKS = 2 * CHUNKS_PER_METADATA_SECTOR
 AREA = CHUNKS * DATA_SECTORS
 BAD_CHUNK = 1
-# METADATA_AREAS in src/metadata.h.
-METADATA_AREAS = 32
+METADATA_AREAS = POOLS.metadata_areas
 
 
 class FaultyStack:
@@ -379,6 +379,8 @@ def test_writes_fail_while_reads_go_on(faulty):
     assert faulty.upper.read(0, AREA) == pattern("again", AREA)
 
 
+# Fills a cache of the ordinary size.
+@pytest.mark.normal_pools
 def test_a_cache_full_of_failed_chunks_refuses_writes():
     """With every write back failing, the entries fill up and then new writes fail.
 
@@ -444,6 +446,8 @@ def test_a_failed_flush_is_counted(faulty):
     assert device_status()["flush_errors"] == after["flush_errors"]
 
 
+# On the smallest pools the worker syncs before every chunk, so no chunk is written back twice before a flush.
+@pytest.mark.normal_pools
 @pytest.mark.parametrize("flush", ["none", "failed"])
 def test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier(faulty, flush):
     """A chunk written back holds its old or its new data until the lower device flushes, so the next write
@@ -466,6 +470,8 @@ def test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier(faulty,
     assert faulty.upper.read(first, DATA_SECTORS) == pattern("third", DATA_SECTORS)
 
 
+# On the smallest pools the worker syncs before every chunk, so no chunk is written back twice before a flush.
+@pytest.mark.normal_pools
 def test_a_chunk_whose_barrier_fails_is_not_written_back(faulty):
     """A chunk written back since the last flush waits for a barrier before its next write back. When the flush
     of the barrier fails nothing has become durable, so the write back is given up before any I/O: the entry

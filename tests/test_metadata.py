@@ -14,9 +14,12 @@ chunks they read first.
 
 import os
 
+import pytest
+
 from conftest import wait_for_write_back
 from harness import (
     DATA_SECTORS,
+    POOLS,
     REGION_DATA_SECTORS,
     SECTOR_SIZE,
     lower_mib_for_regions,
@@ -25,8 +28,8 @@ from harness import (
     region_sector,
 )
 
-# METADATA_AREAS and METADATA_CROWDED in src/metadata.h.
-METADATA_AREAS = 32
+METADATA_AREAS = POOLS.metadata_areas
+# METADATA_CROWDED in src/metadata.h.
 METADATA_CROWDED = METADATA_AREAS // 2
 CHUNK = 5
 FIRST = REGION_DATA_SECTORS + CHUNK * DATA_SECTORS
@@ -175,6 +178,8 @@ def test_data_is_right_after_its_region_was_dropped(make_stack):
             assert stack.upper.read(sector) == expected[index * 512 :][:512], f"region {region}, sector {index}"
 
 
+# Counts on enough areas for regions below METADATA_CROWDED.
+@pytest.mark.normal_pools
 def test_the_driver_flushes_by_itself_when_half_the_areas_are_pinned(make_stack):
     """Chunks written back by age in many regions, with no flush from above, pin their areas.
 

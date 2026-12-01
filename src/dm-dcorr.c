@@ -17,6 +17,42 @@ MODULE_DESCRIPTION("Device mapper target that detects damaged data with a CRC64 
 /// @brief Guards dcorr_claims
 static DEFINE_MUTEX(dcorr_claims_lock);
 
+/// @brief Refuses a value given at load to a parameter that only tells a size the build chose
+static int dcorr_param_fixed(const char *value, const struct kernel_param *kp)
+{
+    return -EPERM;
+}
+
+static const struct kernel_param_ops dcorr_size_ops = {
+    .set = dcorr_param_fixed,
+    .get = param_get_ulong,
+};
+
+static const struct kernel_param_ops dcorr_flag_ops = {
+    .set = dcorr_param_fixed,
+    .get = param_get_bool,
+};
+
+// The sizes of the pools, see pools.h, read only, for the tests
+static bool small_pools = POOLS_SMALL;
+static unsigned long cache_entries = CACHE_ENTRIES;
+static unsigned long cache_jobs = CACHE_JOBS;
+static unsigned long cache_settles = CACHE_SETTLES;
+static unsigned long metadata_areas = METADATA_AREAS;
+static unsigned long max_in_flight = MAX_IN_FLIGHT;
+module_param_cb(small_pools, &dcorr_flag_ops, &small_pools, 0444);
+MODULE_PARM_DESC(small_pools, "Built with the smallest pools, for the tests (read only)");
+module_param_cb(cache_entries, &dcorr_size_ops, &cache_entries, 0444);
+MODULE_PARM_DESC(cache_entries, "Entries of the cache of a device, a chunk each (read only)");
+module_param_cb(cache_jobs, &dcorr_size_ops, &cache_jobs, 0444);
+MODULE_PARM_DESC(cache_jobs, "Write back jobs of a device (read only)");
+module_param_cb(cache_settles, &dcorr_size_ops, &cache_settles, 0444);
+MODULE_PARM_DESC(cache_settles, "Chunks reads may hand to the worker to settle (read only)");
+module_param_cb(metadata_areas, &dcorr_size_ops, &metadata_areas, 0444);
+MODULE_PARM_DESC(metadata_areas, "Metadata areas of a device in RAM (read only)");
+module_param_cb(max_in_flight, &dcorr_size_ops, &max_in_flight, 0444);
+MODULE_PARM_DESC(max_in_flight, "Lower reads and write back jobs of a device in flight at once (read only)");
+
 #ifdef CONFIG_LOCKDEP
 /// @brief The pseudo-locks of the waits lockdep does not see, see waits.h
 struct lockdep_map dcorr_completion_map = { .name = "dcorr_completion" };

@@ -42,7 +42,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | Chosen, not in the code yet |
 | [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | Chosen, not in the code yet |
 | [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | Chosen, not in the code yet |
-| [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | Chosen; the context analysis and the lockdep pseudo-locks in place, the rest not yet |
+| [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | Chosen; in place but the TLA+ model, which comes with the protocol of parity |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 

@@ -11,7 +11,7 @@ cmd_sync() {
         "$REPO_DIR/Makefile" "$REPO_DIR/src" "$REPO_DIR/tools" "$REPO_DIR/tests" "$REPO_DIR/benchmarks" "$REPO_DIR/deploy" corrdm:corrdm/
 }
 
-# reinit [--no-sync] [-d]: --no-sync keeps the copy in the VM, as when it was broken on purpose.
+# reinit [--no-sync] [-d] [-s]: --no-sync keeps the copy in the VM, as when it was broken on purpose.
 cmd_reinit() {
     if [ "${1:-}" = "--no-sync" ]; then
         shift
@@ -24,11 +24,15 @@ cmd_reinit() {
         || die "reinit failed; if the kernel is stuck after a hang, run: deploy/vm.sh reset"
 }
 
-# test [--no-sync] [ARGS]: ARGS go to pytest.
+# test [--no-sync] [-s] [ARGS]: ARGS go to pytest; -s builds the smallest pools.
 cmd_test() {
     local reinit_arguments=() stamp output kernel_log rc=0
     if [ "${1:-}" = "--no-sync" ]; then
         reinit_arguments=(--no-sync)
+        shift
+    fi
+    if [ "${1:-}" = "-s" ]; then
+        reinit_arguments+=(-s)
         shift
     fi
     gssh 'sudo dmesg -C'

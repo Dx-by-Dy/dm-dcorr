@@ -100,6 +100,12 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **The unused end of every group is lost.** By decision (D17): a group holds whole regions only, so 1 to 3.6 MiB
   of a group of a size other than 1 GiB is not used, and so is a tail of the device shorter than a header and two
   regions. Fix, if it matters: short regions.
+- **The metadata of parity slots has two copies.** By decision (D33), as for data, so that one code serves both. A
+  parity slot can be recomputed from the data of its stripe, so one copy may be enough. Fix, if measured to matter:
+  one copy, with a rebuild of the parity when it fails its CRC.
+- **The log of dirty stripes has a bit per stripe.** By decision (D32): each first write back to a clean stripe
+  costs a FUA write of the log. Fix, if measured to matter: a bit per band (D31), fewer writes of the log for a
+  longer resync after a crash.
 - **The regions are aligned to 128 KiB only.** The header is 1 MiB and a region 4.125 MiB, so a filesystem block of
   4 KiB stays aligned but larger units of an SSD may not. Fix, if measured to matter: pad the regions.
 
@@ -107,3 +113,5 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 
 - **Use the Crypto API to speed up CRC64.**
 - **The seed adds a CRC over 8 bytes per sector** (D19); to be measured in the baseline stage.
+- **The CRC function itself is to be chosen again**, against its cost measured in the baseline and the detection
+  the threat model asks for (D13); the format may still change until the release (D30).

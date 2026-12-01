@@ -35,8 +35,14 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
 | [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
 | [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force |
-| [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | Chosen, not in the code yet |
+| [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | Chosen, not in the code yet; its stripe cache moved to correction by D35 |
 | [D30](#d30-the-format-stays-version-1-until-the-release) | 2026-12-01 | The format stays version 1 until the release, 1.0.0 | In force |
+| [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | Chosen, not in the code yet |
+| [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | Chosen, not in the code yet |
+| [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | Chosen, not in the code yet |
+| [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | Chosen, not in the code yet |
+| [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | Chosen, not in the code yet |
+| [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | Chosen, not in place yet |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -663,3 +669,146 @@ the driver is in development, through the optimization stage; the first release 
 
 **Why.** Nothing has been released, so no device of a user holds version 1; compatibility would cost code and tests
 for formats that only the tests ever wrote, and would freeze knobs of the format before the numbers of the baseline.
+
+## D31. Stripes: columns over the group, regions inside a column
+
+**Why a choice was needed.** D17 cuts the slots of a group, numbered across its regions, into 32 columns, each 32
+slots long per region of 1024, and D29 lets c and m vary per device. A region of 1024 slots does not divide into c
+columns for most c, and when the number of regions of a group does not divide by c, as 248 at 1 GiB by 32, the ends
+of a column fall inside a region, where a street could cross into the next column and hold two members of one
+stripe.
+
+**Options.** A whole stripe inside one region, which keeps the metadata of a stripe together but puts its members a
+few chunks apart, where one burst takes them all. Columns cut over the group with the regions left as they are,
+which lets a region and a street straddle two columns. Columns cut over the group with the regions fitted into them.
+
+**Chosen**, on 2026-12-01, the choices of the user:
+
+- **Columns over the group**: the slots of a group are cut into c columns of equal length, and the slots left over
+  are not used; the size of a group stays a power of two, so D24 holds.
+- **Regions aligned to columns**: a column is L whole regions. The size of a region R is derived at the format from
+  G and c and kept in `region_chunks`: 992 chunks at G = 1 GiB for c = 32, 16, 8 and 4, 1056 for c = 20 or 10, with
+  512 chunks unused. A region holds data only or parity only.
+- **A band** is the c regions of one index, one per column: it holds whole stripes, and it is the unit of the stripe
+  cache, of the locks of a stripe, of the scrub, and of a coarser log if one is chosen.
+- **A street stays inside a region**, as now, so inside a column, and never holds two members of one stripe.
+- **c and m are kept in the fields `columns` and `parity_columns` of the superblock**, which reserve 32 and 2
+  today; k = c − m. The superblock also gives the size of the log of dirty stripes (D32).
+- **The ranges**: c from 3 to 64 for now, m ≥ 1 and k ≥ 1, and a column not shorter than the longest street.
+- Left open: whether the constant distance G / c between the members meets the bumps in the distances between
+  errors of some HDD (Schroeder FAST'10), and whether to vary it from group to group.
+
+**Why.** The members of a stripe stay G / c apart, so a burst in LBA shorter than about r × G takes at most m of
+them (D29). A region that holds one kind of slot keeps its metadata area and its streets as they work today, and a
+band gives the stripe cache, the log and the scrub a unit of whole stripes.
+
+## D32. The write hole: a log of dirty stripes
+
+**Why a choice was needed.** A crash between the write of a data member and the write of its parity leaves a stripe
+whose parity does not match its data, so a member lost later cannot be rebuilt from it.
+
+**Options.** Nothing: every rebuild is checked by the CRC of the lost member, so a stale parity only turns a
+rebuildable chunk into a detected error; but it stays so until the stripe is written again. A journal of data and
+parity, as the journal of RAID 5 in Linux, which writes everything twice. Recomputing all the parity after a crash,
+hours on a large device. A log of the stripes in flight, recomputed after a crash, as the bitmap of `md` does.
+
+**Chosen**, on 2026-12-01, the choice of the user:
+
+- **A log of dirty stripes, a bit per stripe**, as a third bitmap in the header of a group, where the format reserves
+  it today, in the block format of the bitmap of written chunks: the leading copy in the group, the trailing copy in
+  the next.
+- **Set by a FUA write before the first write back to a clean stripe**, cleared by the sync once the parity of the
+  stripe is durable. The first resume after a crash recomputes the parity of the stripes whose bit is set.
+- **Parity slots have bits in the bitmap of written chunks**, and a clear bit means zero parity. The bits of the
+  members of one stripe lie in different blocks of that bitmap, which reach the device at different syncs: a stripe
+  stays dirty in the log until all of them are durable, so the log covers that window too.
+- A rebuilt chunk is always checked by the CRC of the lost member, so the write hole can only turn a rebuildable
+  chunk into a detected error, never return wrong data.
+
+**Why.** The log costs one FUA write when a clean stripe is first written back, and a resync of the dirty stripes
+only; a bit per stripe is about 1 KiB per group of 1 GiB at c = 32. A coarser bit, per band, is left to the
+optimization stage.
+
+## D33. Parity slots: two copies of their metadata, a CRC of their physical place
+
+**Why a choice was needed.** The CRC of a data sector takes its logical sector (D19), which a parity slot does not
+have; and its metadata, if lost in both copies, fails all the chunks of a block.
+
+**Options.** For the seed: the group, the stripe and the index of the parity, as D29 put it; or the sector of the
+lower device. For the metadata of parity: two copies as for data, or one, as parity can be recomputed from its data.
+
+**Chosen**, on 2026-12-01, the choices of the user:
+
+- **The seed of the CRC of a parity slot is the salt and the sector of the lower device**, which names the same place
+  as the group, the stripe and the index, with the function of data and another number.
+- **Two copies of the metadata of parity slots**, as for data; one copy is left to the optimization stage.
+- **A metadata block lost in both copies**: its chunks lie in one column, so in different stripes, and each is
+  rebuilt as an erasure, then the block is written again.
+- **A parity slot is discarded on the lower device** once its stripe holds no data.
+
+**Why.** The sector of the lower device is unique and needs nothing new to compute, and the same code serves both
+kinds of slot. Two copies keep the metadata code as it is; the saving of one copy is a question of numbers.
+
+## D34. Metadata in blocks of 4 KiB
+
+**Why a choice was needed.** The metadata is written in sectors of 512 bytes, which a lower device with 4 KiB
+logical blocks cannot write; and with R = 992 a metadata area would be 124 sectors, which leaves the areas and the
+data out of alignment with 4 KiB.
+
+**Options.** Refuse lower devices with 4 KiB logical blocks; read, modify and write a block of 4 KiB for each
+sector of 512 bytes; write the metadata in blocks of 4 KiB.
+
+**Chosen**, on 2026-12-01, the choice of the user: the metadata is written in blocks of 4 KiB, 64 chunks a block,
+with the two copies of D10; the metadata areas are padded so that areas and data stay aligned to 4 KiB; lower
+devices with 4 KiB logical blocks are supported, and tested on a loop device with `--sector-size 4096`.
+
+**Why.** It is the one option that serves both kinds of device with one code. A block lost in both copies now
+fails 64 chunks instead of 8, but they lie in one column and are rebuilt (D33).
+
+## D35. The cache keyed by the physical slot, and the stripe cache in the correction stage
+
+**Why a choice was needed.** The cache is keyed by the logical chunk, which a parity slot does not have. And a write
+costs 1 + m reads and 1 + m writes (D29) until the stripe cache, which the stages put after correction.
+
+**Options.** A second cache for parity beside the cache of data; one cache keyed by the physical slot. The stripe
+cache in the stage of the other functional requirements, as planned; or in the correction stage.
+
+**Chosen**, on 2026-12-01, the choices of the user:
+
+- **One cache keyed by the physical slot.** A parity entry holds an accumulated delta, written back by a
+  read-modify-write of verified parity, many updates merged into one.
+- **The stripe cache is part of the correction stage**, a step of its own after the log and the resync and before
+  the rebuild at a read, and the TLA+ model of D36 covers it from the start. Its policies: a full stripe whose k data
+  members are dirty in the cache is written with parity computed in RAM, without reads; a partial stripe chooses
+  between read-modify-write and reconstruct-write, whichever needs fewer reads; write back by bands, so that stripes
+  fill before they are written; parity kept in the cache, accumulating its delta. Sizes and parameters are tuned in
+  the optimization stage. This supersedes the stripe cache of the optimization stage in D29.
+
+**Why.** With one cache a write back sees all the members of its stripe. The stripe cache changes the path of write
+back, so the rebuild, discard and the scrub are written over the final path, and the 1 + m cost of a wide stripe
+does not shape the steps that follow.
+
+## D36. Tools against deadlocks
+
+**Why a choice was needed.** Correction adds waits: for the old data at a write back, for parity entries, for the
+FUA write of the log, for the members of a stripe; lockdep sees none of the waits for a bio or a completion, and the
+rules of D3 and of the traps of the cache are kept by hand.
+
+**Options**, offered to the user on 2026-12-01: a written table of all waits; Clang context analysis; lockdep
+pseudo-locks on the waits it cannot see; a debug build with the smallest pools; a TLA+ model of the protocol; DEPT.
+
+**Chosen**, on 2026-12-01, the choices of the user:
+
+- **Clang context analysis** of kernel v7.2 (`CONFIG_WARN_CONTEXT_ANALYSIS`, Clang 23 or later, enabled per file with
+  `CONTEXT_ANALYSIS_x.o := y`, see `Documentation/dev-tools/context-analysis.rst`), set up once.
+- **Lockdep pseudo-locks on the waits lockdep cannot see**, as `dma_fence_begin_signalling()` in
+  `drivers/dma-buf/dma-fence.c` does, and `WARN_ON(current->bio_list)` before waiting for a lower bio of our own.
+- **A debug build with the smallest pools** (a few cache entries, one job, one metadata area) under the whole suite,
+  with fault injection and a short hung task timeout, and a deliberate deadlock as the positive control.
+- **A TLA+ model of the protocol of parity and of the log**, checked by TLC before their code: no deadlock, every
+  write back ends, a stripe is clean in the log only once its parity is durable.
+- Not chosen: the written table of waits; DEPT, which is not in v7.2.
+
+**Why.** Each covers what the others miss: the analysis the locks held, lockdep the order of locks and waits at run
+time, the small pools the exhaustion that makes a wait a deadlock, the model the protocol before any code. Whether
+the VM has Clang 23 is checked in their step.

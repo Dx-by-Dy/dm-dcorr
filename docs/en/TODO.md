@@ -44,8 +44,8 @@ in a run, **From reading** means it was only found in the code.
   formatted for. Fix: a feature of its own, adding groups of the same size, as `xfs_growfs` does, rewriting
   every superblock and one trailing copy of the bitmap.
 - **A parity slot has no CRC defined.** By decision on 2026-11-16: the CRC of a data sector takes its logical
-  sector, which a slot of a parity column does not have. Fix: define it in the correction stage, from the
-  physical slot or the stripe.
+  sector, which a slot of a parity column does not have. Fix: chosen in D33, the salt and the sector of the lower
+  device, to be written with the parity in the correction stage.
 - **A crash together with a lost sector of the other copy fails the chunks that were in flight.** By
   decision: between the write back of a chunk and the flush after it, only the trailing copy has the CRC of the
   old data and only the leading one that of the new. Fix, if the threat model asks for it: a third copy, or ECC.
@@ -109,9 +109,10 @@ in a run, **From reading** means it was only found in the code.
 
 The goal of the project; only detection exists today.
 
-- **The design is being settled** in [ECC.md](ECC.md): an erasure code between chunks, our own Reed-Solomon, k + m
-  per stripe, the redundancy and the width chosen per device at the format (D29), the format still version 1 (D30);
-  the write hole and the format of the group are still to agree.
+- **The design is settled on paper** in [ECC.md](ECC.md), not in the code yet: an erasure code between chunks, our
+  own Reed-Solomon, k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
+  still version 1 (D30); the layout, the write hole, the metadata of parity, metadata in blocks of 4 KiB, the cache
+  and the stripe cache, and the tools against deadlocks in D31 to D36.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.
@@ -127,12 +128,11 @@ Every functional requirement comes before the numbers (D28); the format stays ve
 1. **Correction.** The erasure code of [ECC.md](ECC.md), in steps, each its own commit: the format on paper; tools
    against deadlocks (Clang context analysis, lockdep annotations on the waits lockdep cannot see, a debug build with
    the smallest pools under stress); the metadata in blocks of 4 KiB and lower devices with 4 KiB logical blocks; the
-   layout of stripes; the cache keyed by the physical slot; a TLA+ model of the protocol of parity and of the log of
-   dirty stripes; parity at write back; the log and the resync after a crash; the rebuild at a read; discard with
-   parity; the scrub; the members of a stripe written apart in time.
-2. **The other functional requirements and the stripe cache.** Among the items above, those chosen at the start of
-   the stage (the repair of a superblock, `dcorrsetup status`, a new UUID for a copy, growth, IMA, a daemon for
-   SMART); and the policies of the stripe cache, which must come before the baseline.
+   layout of stripes; the cache keyed by the physical slot; a TLA+ model of the protocol of parity, of the stripe
+   cache and of the log of dirty stripes; parity at write back; the log and the resync after a crash; the stripe
+   cache (D35); the rebuild at a read; discard with parity; the scrub; the members of a stripe written apart in time.
+2. **The other functional requirements.** Among the items above, those chosen at the start of the stage (the repair
+   of a superblock, `dcorrsetup status`, a new UUID for a copy, growth, IMA, a daemon for SMART).
 3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
    through the driver against the lower device: on the debug kernel KASAN and kmemleak hold freed bios back, 100
    to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a clone per 4 KiB.

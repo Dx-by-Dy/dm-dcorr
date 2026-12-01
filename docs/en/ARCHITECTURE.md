@@ -136,7 +136,9 @@ a flush after it completes.
 
 Version 1, not final: nothing has been released, so a change of format needs no migration yet, and the version is
 raised only at the release, 1.0.0 (D30). The layout is computed by `src/dcorr-format.h`, which the driver and
-`dcorrsetup` share; the tests keep a copy of their own in `tests/harness.py`.
+`dcorrsetup` share; the tests keep a copy of their own in `tests/harness.py`. The correction stage changes it step by
+step, as D31 to D35 settle: c and m per device, the columns of a group fitted to whole regions, metadata in blocks of
+4 KiB, the log of dirty stripes and the metadata of parity slots. This section describes the code of now.
 
 ```text
 lower device
@@ -489,10 +491,11 @@ A zoned lower device is refused by device mapper, as the target is not zoned.
 - **Proportions.** How much data one metadata block covers: 32 KiB per sector of metadata today. A larger unit
   means less overhead and fewer metadata requests, but more read amplification for small reads, and it sets the
   unit of the cache and of ECC. To be measured against the baseline. It also has to fit a lower device with 4 KiB
-  logical blocks: then the metadata is written in blocks of 4 KiB, 64 chunks to a block.
+  logical blocks: then the metadata is written in blocks of 4 KiB, 64 chunks to a block, as D34 chose.
 - **ECC.** The code, how much space it takes, and how it combines with the CRC; being settled in [ECC.md](ECC.md),
-  where the redundancy and the width of a stripe are chosen per device at the format (D29). What the reading on drive
-  failures settled: it corrects erasures between chunks, as a drive returns an error and not damaged bits; a stripe
+  where the redundancy and the width of a stripe are chosen per device at the format (D29); the layout, the write
+  hole, the metadata of parity and the cache are settled in D31 to D35, and the tools against deadlocks in D36. What
+  the reading on drive failures settled: it corrects erasures between chunks, as a drive returns an error and not damaged bits; a stripe
   is not made of neighbours, as damage comes in consecutive blocks; on an HDD its redundancy lies far from the data;
   parity is updated only from data that passed its CRC, or one error spreads over the stripe.
 - **What correction does**: rebuild the data, write it back in place or elsewhere, and what it counts.

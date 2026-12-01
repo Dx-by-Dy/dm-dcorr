@@ -17,8 +17,9 @@ Chosen by the user on 2026-12-01:
 - **Written from scratch.** Nothing is taken over from the first version of the project.
 - **The redundancy is chosen per device at the format**, from about 10% to 50%. It counts the ECC alone, the share
   of parity among the slots: the metadata, about 3%, and the header of a group come on top.
-- **The width of a stripe is chosen at the format too**, for flexibility; the stripe cache of the optimization
-  stage is to bring down the cost of a wide stripe.
+- **The width of a stripe is chosen at the format too**, for flexibility; the stripe cache, a step of this stage
+  ([D35](DECISIONS.md#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage)), is to
+  bring down the cost of a wide stripe.
 - **The size of a group is a parameter of the format**, as it already is (`dcorrsetup format --group-size`, a power
   of two from 16 MiB to 4 GiB, 1 GiB by default); its range and default are revisited in the optimization stage.
 - **The layout does not depend on the region**, whose size of 4 MiB is not justified by anything and may change in
@@ -181,22 +182,34 @@ On 2026-12-01, the choices of the user
 - The layout of stripes is defined over the group, not over the region.
 - The other requirements above.
 
-## Leaning, to settle with the format
+## Settled with the format
 
-- **The write hole**: a log of dirty stripes will likely be needed, a stripe marked in it before its data is
-  written and its parity recomputed after a crash. Where it lives and how fine it is go with a review of the format
-  of the whole group, at this stage of planning.
-- **The members of a stripe apart in place and in time**: a street no longer than a column, or several columns by
-  the redundancy, so that one street never holds two members of a stripe; and a scheduler that keeps apart not only
-  writes that overlap on the device but the members of one stripe in time, so that an SSD is less likely to put them
-  in one page or superpage.
+On 2026-12-01, the choices of the user, in decisions of their own:
+
+- **The layout**: columns over the group, regions fitted into them, bands of whole stripes, a street inside one
+  column, c from 3 to 64 ([D31](DECISIONS.md#d31-stripes-columns-over-the-group-regions-inside-a-column)).
+- **The write hole**: a log of dirty stripes, a bit per stripe
+  ([D32](DECISIONS.md#d32-the-write-hole-a-log-of-dirty-stripes)).
+- **Parity slots**: two copies of their metadata, the CRC seeded with the sector of the lower device
+  ([D33](DECISIONS.md#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place)).
+- **Metadata in blocks of 4 KiB** and lower devices with 4 KiB logical blocks
+  ([D34](DECISIONS.md#d34-metadata-in-blocks-of-4-kib)).
+- **The cache keyed by the physical slot, and the stripe cache in this stage**
+  ([D35](DECISIONS.md#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage)).
+- **Tools against deadlocks** ([D36](DECISIONS.md#d36-tools-against-deadlocks)).
+
+## Leaning
+
+- **The members of a stripe apart in time**: a scheduler that keeps apart not only writes that overlap on the
+  device but the members of one stripe in time, so that an SSD is less likely to put them in one page or
+  superpage.
 - **An idea for the most critical places**: to make sure two writes land in different superpages, write a large
   amount of filler between them and wait. Costly; for a few places only, if at all.
 
 ## Open questions
 
-- **The ranges** of r and c that the format accepts, and the default chosen again later.
+- **The default** of r and c, chosen again later; c is from 3 to 64 for now (D31).
 - **The distance between the members**: whether a constant G / c may meet the bumps of the distances between
-  errors of some HDD, and whether to vary it from group to group.
+  errors of some HDD, and whether to vary it from group to group; left open by D31.
 - **SSDs**: how far apart in time and in bytes the members must be written not to share a page or a superpage; no
   paper gives it.

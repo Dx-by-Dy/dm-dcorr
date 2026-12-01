@@ -35,9 +35,9 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
 | [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
 | [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force |
-| [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | Chosen, not in the code yet; its stripe cache moved to correction by D35 |
+| [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | In force for the choice at the format; parity not written yet; its stripe cache moved to correction by D35 |
 | [D30](#d30-the-format-stays-version-1-until-the-release) | 2026-12-01 | The format stays version 1 until the release, 1.0.0 | In force |
-| [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | In force for the columns of whole regions, with c = 32 and m = 2; c and m per device, the bands to come |
+| [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | In force for the layout, c and m per device; the bands as units of the stripe cache and of the scrub to come |
 | [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | Chosen, not in the code yet |
 | [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | Chosen, not in the code yet |
 | [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force |
@@ -657,6 +657,9 @@ the stage are in [ECC.md](ECC.md#requirements).
   group, so the width is free to trade the cost of a write against scattered damage, and the user keeps it open.
 - At a fixed share of the space a wider MDS stripe protects better (Schroeder FAST'10, 4.1.2).
 
+**In the code**, on 2026-12-01: `dcorrsetup format` takes c with `--columns` and r with `--redundancy`, and keeps c
+and m in the superblock, see D31; the parity is not written yet.
+
 ## D30. The format stays version 1 until the release
 
 **Why a choice was needed.** Correction changes the format: the width of a stripe and the number of parities in the
@@ -710,10 +713,13 @@ allows, as the regions closer to it keep the two copies of their metadata farthe
 and reads of metadata, see [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md); up to groups of 128 MiB a column is one
 region, R = 116 at 16 MiB. The short last group is cut into c columns of fewer regions of the same size, at least one
 each, so only groups of 256 MiB and more have one. R, c and m are in the superblock and checked against the layout
-the driver computes; c = 32 and m = 2 for every device until `dcorrsetup format` takes them. The jobs go one at a
-time per metadata block numbered by region, and a street cut by its limit ends at the border of a block counted from
-the start of its region, as R need not be a multiple of 64. The bands, c and m per device and the log are not in the
-code yet.
+the driver computes. The jobs go one at a time per metadata block numbered by region, and a street cut by its limit
+ends at the border of a block counted from the start of its region, as R need not be a multiple of 64.
+`dcorrsetup format --columns C --redundancy R` takes c and r, 32 and 6.25% by default, and m is r × c rounded half
+up, at least 1; c out of its range, and an r that leaves no column for data, are refused, and so is a superblock
+with c or m out of their ranges. The bitmap of dirty stripes takes as many blocks as its L × R bits need, kept in
+the field `dirty_blocks` of the superblock: up to 11 at 4 GiB with 3 columns, still zeroed. The bands as units of
+the stripe cache, of the locks and of the scrub, and the log, are not in the code yet.
 
 ## D32. The write hole: a log of dirty stripes
 

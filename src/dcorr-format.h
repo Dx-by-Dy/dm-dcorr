@@ -30,20 +30,23 @@
  *
  * The header of group g holds a full copy of the superblock with the number of
  * the group, the leading copy of the bitmap of written chunks of group g, the
- * trailing copy of the one of group g - 1 (the last group for group 0), and two
- * blocks of the bitmap of dirty stripes, zeroed by the format until the
- * correction stage defines them:
+ * trailing copy of the one of group g - 1 (the last group for group 0), and the
+ * same two copies of the bitmap of dirty stripes, a bit for each of the L * R
+ * stripes of a group, zeroed by the format until the correction stage defines
+ * them:
  *
  *   [superblock | leading bitmap of g | trailing bitmap of g - 1 | dirty stripes, leading, trailing | reserved]
  *
  * The first c - m columns of a group hold the data, in order; the last m are
  * kept for parity and are outside the capacity. So a region holds data only or
- * parity only. The logical sectors of the device on top fill the data columns of
- * group 0, then of group 1, and so on.
+ * parity only. The c regions of one index in their columns, one in each, are a
+ * band: its slots of one index are the members of a stripe. The logical sectors
+ * of the device on top fill the data columns of group 0, then of group 1, and so
+ * on.
  *
- * Version 1 accepts only the values below, and c = DCORR_COLUMNS, m =
- * DCORR_PARITY_COLUMNS; the superblock holds them all, so that a later version
- * can change them.
+ * c and m are chosen at the format, in the ranges below, and kept in the
+ * superblock. Version 1 accepts only the other values below; the superblock
+ * holds them all, so that a later version can change them.
  */
 #ifndef DCORR_FORMAT_H
 #define DCORR_FORMAT_H
@@ -79,9 +82,13 @@
 /// @brief Metadata blocks of one copy of the metadata of a region of the largest size
 #define DCORR_MAX_REGION_METADATA_BLOCKS (DCORR_MAX_REGION_CHUNKS / DCORR_CHUNKS_PER_METADATA_BLOCK)
 
-/// @brief Columns of a group, and those of them kept for parity
-#define DCORR_COLUMNS 32
-#define DCORR_PARITY_COLUMNS 2
+/// @brief The range of the columns of a group, c; at least one of them is kept for parity, and one for data
+#define DCORR_MIN_COLUMNS 3
+#define DCORR_MAX_COLUMNS 64
+
+/// @brief Columns of a group, and those of them kept for parity, unless the format is told otherwise
+#define DCORR_DEFAULT_COLUMNS 32
+#define DCORR_DEFAULT_PARITY_COLUMNS 2
 
 /// @brief Sectors of the superblock, the first thing of the header of a group
 #define DCORR_SUPERBLOCK_SECTORS 8
@@ -156,8 +163,10 @@ struct dcorr_superblock
     __le64 last_group_regions;
     /// @brief Blocks of one copy of the bitmap of written chunks of a group
     __le64 bitmap_blocks;
+    /// @brief Blocks of one copy of the bitmap of dirty stripes of a group
+    __le64 dirty_blocks;
     __le64 crc;
-    __u8 reserved[DCORR_SUPERBLOCK_BYTES - 160];
+    __u8 reserved[DCORR_SUPERBLOCK_BYTES - 168];
 };
 
 _Static_assert(sizeof(struct dcorr_superblock) == DCORR_SUPERBLOCK_BYTES, "the superblock is one block of 4 KiB");
@@ -244,12 +253,22 @@ struct dcorr_layout
     __u64 capacity;
     /// @brief Blocks of one copy of the bitmap of written chunks of a group
     __u64 bitmap_blocks;
+    /// @brief Blocks of one copy of the bitmap of dirty stripes of a group, a bit for each of its L * R stripes
+    __u64 dirty_blocks;
 };
 
 /// @brief Whether a size of a group is one of the list
 static inline int dcorr_group_size_valid(__u64 sectors)
 {
     return sectors >= DCORR_MIN_GROUP_SECTORS && sectors <= DCORR_MAX_GROUP_SECTORS && !(sectors & (sectors - 1));
+}
+
+/// @brief Whether c columns, m of them for parity, are in the ranges: c from DCORR_MIN_COLUMNS to
+/// DCORR_MAX_COLUMNS, m at least 1 and k = c - m at least 1
+static inline int dcorr_columns_valid(__u32 columns, __u32 parity_columns)
+{
+    return columns >= DCORR_MIN_COLUMNS && columns <= DCORR_MAX_COLUMNS && parity_columns >= 1 &&
+           parity_columns < columns;
 }
 
 /// @brief Sectors of a group, or of a short last one, left for its regions after its header
@@ -279,14 +298,15 @@ static inline __u64 dcorr_header_used_sectors(const struct dcorr_layout *layout)
 /// @param parity_columns Columns of a group kept for parity, m
 /// @param layout         The layout, filled on success
 /// @return 0, or -1 if the size of the group is not one of the list, the
-/// columns do not fit it, or the device holds fewer than DCORR_MIN_GROUPS groups
+/// columns are out of their ranges or do not fit it, or the device holds fewer
+/// than DCORR_MIN_GROUPS groups
 static inline int dcorr_layout_compute(__u64 lower_sectors, __u64 group_sectors, __u32 columns,
                                        __u32 parity_columns, struct dcorr_layout *layout)
 {
     __u64 room = dcorr_group_room(group_sectors);
     __u64 last;
 
-    if (!dcorr_group_size_valid(group_sectors) || !columns || parity_columns >= columns)
+    if (!dcorr_group_size_valid(group_sectors) || !dcorr_columns_valid(columns, parity_columns))
         return -1;
 
     layout->lower_sectors = lower_sectors;
@@ -313,10 +333,9 @@ static inline int dcorr_layout_compute(__u64 lower_sectors, __u64 group_sectors,
                                                 layout->region_chunks * DCORR_CHUNK_SECTORS
                                       : 0;
     layout->bitmap_blocks = dcorr_bitmap_blocks(layout->group_regions * layout->region_chunks);
+    layout->dirty_blocks = dcorr_bitmap_blocks(layout->column_regions * layout->region_chunks);
 
-    // The dirty stripes of a group, a bit a stripe, are one block for now; the log of dirty stripes sizes them.
-    if (layout->column_regions * layout->region_chunks > DCORR_BITMAP_BLOCK_BITS ||
-        dcorr_header_used_sectors(layout) > DCORR_GROUP_HEADER_SECTORS)
+    if (dcorr_header_used_sectors(layout) > DCORR_GROUP_HEADER_SECTORS)
         return -1;
 
     return layout->groups < DCORR_MIN_GROUPS ? -1 : 0;
@@ -381,7 +400,7 @@ static inline __u64 dcorr_trail_bitmap_offset(const struct dcorr_layout *layout)
     return DCORR_SUPERBLOCK_SECTORS + layout->bitmap_blocks * DCORR_BITMAP_BLOCK_SECTORS;
 }
 
-/// @brief Offset in the header of a group of its two blocks of dirty stripes, the leading one first
+/// @brief Offset in the header of a group of the copies of the bitmap of dirty stripes, the leading one first
 static inline __u64 dcorr_dirty_offset(const struct dcorr_layout *layout)
 {
     return DCORR_SUPERBLOCK_SECTORS + 2 * layout->bitmap_blocks * DCORR_BITMAP_BLOCK_SECTORS;
@@ -390,7 +409,7 @@ static inline __u64 dcorr_dirty_offset(const struct dcorr_layout *layout)
 /// @brief Sectors at the start of the header of a group that the format writes
 static inline __u64 dcorr_header_used_sectors(const struct dcorr_layout *layout)
 {
-    return dcorr_dirty_offset(layout) + 2 * DCORR_BITMAP_BLOCK_SECTORS;
+    return dcorr_dirty_offset(layout) + 2 * layout->dirty_blocks * DCORR_BITMAP_BLOCK_SECTORS;
 }
 
 #endif

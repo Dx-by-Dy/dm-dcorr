@@ -2,7 +2,7 @@
 /*
  * dcorrsetup: formats a device for dm-dcorr and reads its superblock.
  *
- *   dcorrsetup format [--force] [--group-size SIZE] DEVICE
+ *   dcorrsetup format [--force] [--group-size SIZE] [--columns C] [--redundancy R] DEVICE
  *                          write the header of every group: the superblock, empty bitmaps;
  *                          wipe where group 1 of a smaller size of a group starts
  *   dcorrsetup dump DEVICE print the superblock and the layout as key=value
@@ -97,10 +97,14 @@ static int usage(FILE *out, int code)
             "Usage: %s COMMAND DEVICE\n"
             "\n"
             "Commands:\n"
-            "  format [--force] [--group-size SIZE] DEVICE\n"
+            "  format [--force] [--group-size SIZE] [--columns C] [--redundancy R] DEVICE\n"
             "                           write the header of every group: the superblock and empty bitmaps;\n"
             "                           --force overwrites a valid superblock; SIZE is a power of two\n"
-            "                           from 16M to 4G, 1G by default\n"
+            "                           from 16M to 4G, 1G by default; C, the columns of a group and the\n"
+            "                           width of a stripe, is from 3 to 64, 32 by default; R, the share of\n"
+            "                           them kept for parity, is a fraction such as 0.1 or a percentage such\n"
+            "                           as 10%%, 6.25%% by default, rounded to whole columns, at least one,\n"
+            "                           leaving at least one for data\n"
             "  dump DEVICE              print the superblock and the layout as key=value\n"
             "  table DEVICE             print the table line for dmsetup\n"
             "  help                     print this help\n",
@@ -158,10 +162,11 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
         return "unknown flags";
     if (le32toh(sb->chunk_sectors) != DCORR_CHUNK_SECTORS ||
         le32toh(sb->metadata_entry_bytes) != DCORR_METADATA_ENTRY_BYTES ||
-        le32toh(sb->bitmap_block_bits) != DCORR_BITMAP_BLOCK_BITS || le32toh(sb->columns) != DCORR_COLUMNS ||
-        le32toh(sb->parity_columns) != DCORR_PARITY_COLUMNS ||
+        le32toh(sb->bitmap_block_bits) != DCORR_BITMAP_BLOCK_BITS ||
         le64toh(sb->header_sectors) != DCORR_GROUP_HEADER_SECTORS)
         return "parameters other than those of version 1";
+    if (!dcorr_columns_valid(le32toh(sb->columns), le32toh(sb->parity_columns)))
+        return "columns out of range";
     size = le64toh(sb->group_sectors);
     if (!dcorr_group_size_valid(size))
         return "a size of a group not in the list";
@@ -175,7 +180,7 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
         le64toh(sb->groups) != layout->groups ||
         le64toh(sb->group_regions) != layout->group_regions ||
         le64toh(sb->last_group_regions) != layout->last_group_regions ||
-        le64toh(sb->bitmap_blocks) != layout->bitmap_blocks)
+        le64toh(sb->bitmap_blocks) != layout->bitmap_blocks || le64toh(sb->dirty_blocks) != layout->dirty_blocks)
         return "a layout other than the one computed";
     return NULL;
 }
@@ -248,7 +253,48 @@ static uint64_t parse_group_size(const char *text)
     return sectors;
 }
 
-static int cmd_format(const char *path, bool force, uint64_t group_sectors)
+/// @brief Parses the columns of a group, c: a whole number in the range
+static uint32_t parse_columns(const char *text)
+{
+    char *end;
+    unsigned long value;
+
+    errno = 0;
+    value = strtoul(text, &end, 10);
+    if (errno || end == text || *end || *text == '-' || value < DCORR_MIN_COLUMNS || value > DCORR_MAX_COLUMNS)
+        die("the columns must be a whole number from 3 to 64, not %s", text);
+    return (uint32_t)value;
+}
+
+/// @brief Parses the redundancy r: a fraction above 0 and below 1, or a percentage above 0 and below 100
+static double parse_redundancy(const char *text)
+{
+    char *end;
+    double value;
+
+    errno = 0;
+    value = strtod(text, &end);
+    if (!errno && end != text && !strcmp(end, "%"))
+        value /= 100;
+    else if (errno || end == text || *end)
+        value = 0;
+    if (!(value > 0 && value < 1))
+        die("the redundancy must be a fraction above 0 and below 1, or a percentage, not %s", text);
+    return value;
+}
+
+/// @brief The parity columns of c columns for a redundancy r: r * c rounded half up, at least 1
+static uint32_t parity_columns_of(uint32_t columns, double redundancy, const char *text)
+{
+    double share = redundancy * columns + 0.5;
+    uint32_t parity = share < 1 ? 1 : (uint32_t)share;
+
+    if (parity >= columns)
+        die("a redundancy of %s leaves no column for data", text);
+    return parity;
+}
+
+static int cmd_format(const char *path, bool force, uint64_t group_sectors, uint32_t columns, uint32_t parity_columns)
 {
     struct dcorr_superblock existing[COPIES];
     struct dcorr_layout existing_layout[COPIES];
@@ -262,7 +308,7 @@ static int cmd_format(const char *path, bool force, uint64_t group_sectors)
     int fd;
 
     fd = open_device(path, O_RDWR | O_EXCL, &sectors);
-    if (dcorr_layout_compute(sectors, group_sectors, DCORR_COLUMNS, DCORR_PARITY_COLUMNS, &layout))
+    if (dcorr_layout_compute(sectors, group_sectors, columns, parity_columns, &layout))
         die("%s is too small: it must hold two groups of the size given", path);
     if (!force && read_superblock(fd, sectors, existing, existing_layout, reason, start) >= 0)
         die("%s already holds a valid superblock; --force overwrites it", path);
@@ -287,14 +333,15 @@ static int cmd_format(const char *path, bool force, uint64_t group_sectors)
     sb->region_chunks = htole32(layout.region_chunks);
     sb->metadata_entry_bytes = htole32(DCORR_METADATA_ENTRY_BYTES);
     sb->bitmap_block_bits = htole32(DCORR_BITMAP_BLOCK_BITS);
-    sb->columns = htole32(DCORR_COLUMNS);
-    sb->parity_columns = htole32(DCORR_PARITY_COLUMNS);
+    sb->columns = htole32(columns);
+    sb->parity_columns = htole32(parity_columns);
     sb->header_sectors = htole64(DCORR_GROUP_HEADER_SECTORS);
     sb->group_sectors = htole64(layout.group_sectors);
     sb->groups = htole64(layout.groups);
     sb->group_regions = htole64(layout.group_regions);
     sb->last_group_regions = htole64(layout.last_group_regions);
     sb->bitmap_blocks = htole64(layout.bitmap_blocks);
+    sb->dirty_blocks = htole64(layout.dirty_blocks);
 
     for (uint64_t group = 0; group < layout.groups; group++)
     {
@@ -387,6 +434,7 @@ static int cmd_dump(const char *path)
     printf("group_regions=%" PRIu64 "\n", le64toh(c->group_regions));
     printf("last_group_regions=%" PRIu64 "\n", le64toh(c->last_group_regions));
     printf("bitmap_blocks=%" PRIu64 "\n", le64toh(c->bitmap_blocks));
+    printf("dirty_blocks=%" PRIu64 "\n", le64toh(c->dirty_blocks));
     return 0;
 }
 
@@ -418,6 +466,9 @@ int main(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "format"))
     {
         uint64_t group_sectors = DCORR_DEFAULT_GROUP_SECTORS;
+        uint32_t columns = DCORR_DEFAULT_COLUMNS;
+        double redundancy = (double)DCORR_DEFAULT_PARITY_COLUMNS / DCORR_DEFAULT_COLUMNS;
+        const char *redundancy_text = "the default";
         bool force = false;
         int i;
 
@@ -427,10 +478,15 @@ int main(int argc, char **argv)
                 force = true;
             else if (!strcmp(argv[i], "--group-size") && i + 2 < argc)
                 group_sectors = parse_group_size(argv[++i]);
+            else if (!strcmp(argv[i], "--columns") && i + 2 < argc)
+                columns = parse_columns(argv[++i]);
+            else if (!strcmp(argv[i], "--redundancy") && i + 2 < argc)
+                redundancy = parse_redundancy(redundancy_text = argv[++i]);
             else
                 return usage(stderr, 2);
         }
-        return cmd_format(argv[argc - 1], force, group_sectors);
+        return cmd_format(argv[argc - 1], force, group_sectors, columns,
+                          parity_columns_of(columns, redundancy, redundancy_text));
     }
     if (argc == 3 && !strcmp(argv[1], "dump"))
         return cmd_dump(argv[2]);

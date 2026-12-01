@@ -5,8 +5,10 @@ The superblock is built here by hand as well, with the layout and crc64_be of ha
 driver is seen to take one made apart from dcorrsetup, and to refuse each field that is wrong.
 """
 
+import math
 import os
 import struct
+from fractions import Fraction
 
 import pytest
 
@@ -23,6 +25,7 @@ from harness import (
     GROUP_SECTORS,
     GROUP_SIZES,
     REGION_CHUNKS,
+    SUPERBLOCK_CRC_OFFSET,
     SUPERBLOCK_SECTORS,
     TOOL,
     BlockDevice,
@@ -34,6 +37,7 @@ from harness import (
     pattern,
     physical_sector,
     run,
+    superblock_crc,
     table_line,
 )
 
@@ -60,8 +64,8 @@ FIELDS = {
     "group_regions": (128, "<Q"),
     "last_group_regions": (136, "<Q"),
     "bitmap_blocks": (144, "<Q"),
+    "dirty_blocks": (152, "<Q"),
 }
-CRC_OFFSET = 152
 # The layout fields that dump prints and harness.py computes.
 LAYOUT_FIELDS = (
     "lower_sectors",
@@ -74,16 +78,13 @@ LAYOUT_FIELDS = (
     "last_group_regions",
     "capacity",
     "bitmap_blocks",
+    "dirty_blocks",
 )
 # Groups of 256 MiB, the smallest with two regions to a column, so the smallest with a short last group: three
 # groups, the last of one region to a column.
 SHORT_GROUP_MIB = 256
 SHORT_LOWER_MIB = 641
 NO_GROUP_1 = "no valid copy at the start of group 1 for any size of a group"
-
-
-def superblock_crc(superblock):
-    return crc64_be(0, bytes(superblock[:CRC_OFFSET]) + bytes(8) + bytes(superblock[CRC_OFFSET + 8 :]))
 
 
 def get_field(superblock, name):
@@ -109,16 +110,19 @@ def dump(path, check=True):
 class Lower:
     """A zeroed lower device, formatted unless told otherwise, and the superblocks of its groups."""
 
-    def __init__(self, sectors=LOWER_MIB * 2048, formatted=True, group_sectors=GROUP_SECTORS):
+    def __init__(self, sectors=LOWER_MIB * 2048, formatted=True, group_sectors=GROUP_SECTORS, columns=None,
+                 redundancy=None):
         self.sectors = sectors
         self.group_sectors = group_sectors
+        self.columns = COLUMNS if columns is None else columns
+        self.parity_columns = parity_columns_of(self.columns, redundancy)
         self.path = make_lower(sectors)
         if formatted:
-            format_device(self.path, group_sectors=group_sectors)
+            format_device(self.path, group_sectors=group_sectors, columns=columns, redundancy=redundancy)
 
     @property
     def layout(self):
-        return layout(self.sectors, self.group_sectors)
+        return layout(self.sectors, self.group_sectors, self.columns, self.parity_columns)
 
     def read(self, sector, count):
         device = BlockDevice(self.path)
@@ -132,7 +136,7 @@ class Lower:
 
     def write_superblock(self, group, superblock, fix_crc=True):
         if fix_crc:
-            struct.pack_into("<Q", superblock, CRC_OFFSET, superblock_crc(superblock))
+            struct.pack_into("<Q", superblock, SUPERBLOCK_CRC_OFFSET, superblock_crc(superblock))
         device = BlockDevice(self.path)
         try:
             device.write(self.layout.group_start(group), bytes(superblock))
@@ -162,8 +166,23 @@ def lowers():
     dmsetup_remove(LOWER_NAME)
 
 
+def parity_columns_of(columns, redundancy):
+    """The parity columns dcorrsetup derives: the redundancy, a fraction or a percentage, 1/16 by default,
+    times the columns, rounded half up, at least 1."""
+    if redundancy is None:
+        share = Fraction(1, 16)
+    elif str(redundancy).endswith("%"):
+        share = Fraction(str(redundancy)[:-1]) / 100
+    else:
+        share = Fraction(str(redundancy))
+    return max(1, math.floor(share * columns + Fraction(1, 2)))
+
+
 def created(lower, **kwargs):
-    """Puts the driver on a lower device; returns whether it was taken and the kernel messages."""
+    """Puts the driver on a lower device; returns whether it was taken and the kernel messages. The length is
+    the capacity of the layout of the lower device, unless a size of a group or a length is given."""
+    if "group_sectors" not in kwargs and lower.layout:
+        kwargs.setdefault("length", lower.layout.capacity)
     kwargs.setdefault("group_sectors", lower.group_sectors)
     with kernel_messages() as messages:
         result = create(lower.path, lower.sectors, **kwargs)
@@ -200,7 +219,7 @@ def test_the_superblock_built_by_the_tests_is_taken(lowers):
     for group in range(2):
         superblock = lower.superblock(group)
         assert get_field(superblock, "group") == group
-        assert struct.unpack_from("<Q", superblock, CRC_OFFSET)[0] == superblock_crc(superblock), "another CRC"
+        assert struct.unpack_from("<Q", superblock, SUPERBLOCK_CRC_OFFSET)[0] == superblock_crc(superblock), "another CRC"
         set_field(superblock, "generation", 1)
         lower.write_superblock(group, superblock)
     taken, messages = created(lower)
@@ -220,8 +239,13 @@ WRONG_FIELDS = [
     ({"chunk_sectors": 16}, "parameters other than those of version 1"),
     ({"region_chunks": 2048}, "a layout other than the one computed"),
     ({"bitmap_block_bits": 32768}, "parameters other than those of version 1"),
-    ({"columns": 16}, "parameters other than those of version 1"),
-    ({"parity_columns": 3}, "parameters other than those of version 1"),
+    # Columns and parity columns in their ranges, but not those the format laid the device out for.
+    ({"columns": 16}, "a layout other than the one computed"),
+    ({"parity_columns": 3}, "a layout other than the one computed"),
+    ({"columns": 2}, "columns out of range"),
+    ({"columns": 65}, "columns out of range"),
+    ({"parity_columns": 0}, "columns out of range"),
+    ({"parity_columns": COLUMNS}, "columns out of range"),
     ({"header_sectors": 4096}, "parameters other than those of version 1"),
     ({"group_sectors": 24 * 2048}, "a size of a group not in the list"),
     ({"lower_sectors": LOWER_MIB * 2048 + 8}, "formatted for a device of another size"),
@@ -230,11 +254,12 @@ WRONG_FIELDS = [
     ({"group_regions": 4}, "a layout other than the one computed"),
     ({"last_group_regions": 2}, "a layout other than the one computed"),
     ({"bitmap_blocks": 2}, "a layout other than the one computed"),
+    ({"dirty_blocks": 2}, "a layout other than the one computed"),
 ]
 
 
 def field_id(value):
-    return next(iter(value)) if isinstance(value, dict) else None
+    return "-".join(f"{name}={value[name]}" for name in value) if isinstance(value, dict) else None
 
 
 @pytest.mark.parametrize("fields, reason", WRONG_FIELDS, ids=field_id)
@@ -382,7 +407,7 @@ def test_a_superblock_stored_as_data_does_not_win_the_probe(lowers):
     small = layout(lower.sectors, 16 * 2048)
     for name in LAYOUT_FIELDS:
         set_field(image, name, getattr(small, name))
-    struct.pack_into("<Q", image, CRC_OFFSET, superblock_crc(image))
+    struct.pack_into("<Q", image, SUPERBLOCK_CRC_OFFSET, superblock_crc(image))
     assert create(lower.path, lower.sectors, group_sectors=group_sectors).returncode == 0
     writes = [(0, pattern("first", DATA_SECTORS)), (logical, bytes(image))]
     write_and_flush(f"/dev/mapper/{UPPER_NAME}", writes)
@@ -497,18 +522,25 @@ def test_dcorrsetup_gives_the_layout_of_the_tests(lowers, sectors, group_mib):
     assert taken, messages
 
 
-@pytest.mark.parametrize("group_mib", [16, 1024], ids=lambda mib: f"{mib} MiB")
-def test_the_header_of_every_group_holds_its_superblock_and_bitmaps(lowers, group_mib):
+@pytest.mark.parametrize(
+    "group_mib, columns",
+    [(16, None), (1024, None), (1024, 3)],
+    ids=["16 MiB", "1024 MiB", "1024 MiB, 3 columns"],
+)
+def test_the_header_of_every_group_holds_its_superblock_and_bitmaps(lowers, group_mib, columns):
     """Every group: a superblock with its number; the leading bitmap of the group and the trailing one of
-    the group before, empty, numbered, each with a CRC that starts from the salt; the dirty stripes zero."""
+    the group before, empty, numbered, each with a CRC that starts from the salt; the dirty stripes zero.
+
+    With 3 columns of 83 regions at 1 GiB the dirty stripes of a group take 3 blocks."""
     group_sectors = group_mib * 2048
-    lower = lowers(2048 * 2048 if group_mib == 1024 else 42 * 2048, group_sectors=group_sectors)
+    lower = lowers(2048 * 2048 if group_mib == 1024 else 42 * 2048, group_sectors=group_sectors, columns=columns)
     device = lower.layout
+    assert device.dirty_blocks == (3 if columns else 1)
     salt = get_field(lower.superblock(0), "salt")
     for group in range(device.groups):
         superblock = lower.superblock(group)
         assert get_field(superblock, "group") == group
-        assert struct.unpack_from("<Q", superblock, CRC_OFFSET)[0] == superblock_crc(superblock)
+        assert struct.unpack_from("<Q", superblock, SUPERBLOCK_CRC_OFFSET)[0] == superblock_crc(superblock)
         for name in LAYOUT_FIELDS:
             assert get_field(superblock, name) == getattr(device, name), name
         assert get_field(superblock, "salt") == salt
@@ -521,7 +553,8 @@ def test_the_header_of_every_group_holds_its_superblock_and_bitmaps(lowers, grou
                 assert crc == bitmap_block_crc(block, salt), (group, role, index)
                 assert crc != crc64_be(0, bytes(8) + bytes(block[8:])), "the salt is not in the CRC"
                 assert block[BITMAP_HEADER_SIZE:] == bytes(BITMAP_BLOCK_SIZE - BITMAP_HEADER_SIZE)
-        assert lower.read(device.dirty_start(group), 2 * BITMAP_BLOCK_SECTORS) == bytes(2 * BITMAP_BLOCK_SIZE)
+        dirty = 2 * device.dirty_blocks
+        assert lower.read(device.dirty_start(group), dirty * BITMAP_BLOCK_SECTORS) == bytes(dirty * BITMAP_BLOCK_SIZE)
 
 
 @pytest.mark.parametrize("size", ["3M", "8M", "24M", "8G", "0M", "16", "16K"])
@@ -542,6 +575,66 @@ def test_dcorrsetup_formats_with_groups_of_1_gib_by_default(lowers):
     assert int(fields["capacity"]) == 2 * 8 * DATA_COLUMNS * 991 * DATA_SECTORS
 
 
+@pytest.mark.parametrize(
+    "columns, redundancy, expected",
+    [
+        (None, None, (32, 2)),
+        (10, None, (10, 1)),  # 10/16 rounds to 1
+        (64, None, (64, 4)),
+        (None, "25%", (32, 8)),
+        (10, "0.25", (10, 3)),  # 2.5 rounds up
+        (20, "0.1", (20, 2)),
+        (3, "0.5", (3, 2)),  # 1.5 rounds up, one column of data left
+        (3, "1%", (3, 1)),  # at least one
+        (4, "50%", (4, 2)),
+    ],
+    ids=lambda value: str(value),
+)
+def test_dcorrsetup_derives_the_parity_columns_from_the_redundancy(lowers, columns, redundancy, expected):
+    """The columns and the redundancy given, or the defaults, give c and m in the superblock, the layout of
+    harness.py for them, and a device the driver takes."""
+    lower = lowers(columns=columns, redundancy=redundancy)
+    assert (lower.columns, lower.parity_columns) == expected
+    fields, _ = dump(lower.path)
+    assert (int(fields["columns"]), int(fields["parity_columns"])) == expected
+    for name in LAYOUT_FIELDS:
+        assert int(fields[name]) == getattr(lower.layout, name), name
+    assert table_line(lower.path) == f"0 {lower.layout.capacity} dcorr {lower.path}\n"
+    taken, messages = created(lower)
+    assert taken, messages
+
+
+@pytest.mark.parametrize("columns", ["2", "65", "0", "-3", "3.5", "x", ""])
+def test_dcorrsetup_refuses_columns_out_of_range(lowers, columns):
+    lower = lowers(formatted=False)
+    result = run(TOOL, "format", "--columns", columns, "--group-size", "16M", lower.path, check=False)
+    assert result.returncode != 0 and "from 3 to 64" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("redundancy", ["0", "1", "0%", "100%", "-0.1", "x", "10%%", "0.1x"])
+def test_dcorrsetup_refuses_a_redundancy_out_of_range(lowers, redundancy):
+    lower = lowers(formatted=False)
+    result = run(TOOL, "format", "--redundancy", redundancy, "--group-size", "16M", lower.path, check=False)
+    assert result.returncode != 0 and "above 0 and below 1" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("columns, redundancy", [(3, "0.9"), (4, "90%")], ids=lambda value: str(value))
+def test_dcorrsetup_refuses_a_redundancy_that_leaves_no_data(lowers, columns, redundancy):
+    """2.7 of 3 and 3.6 of 4 round to every column; one less is taken."""
+    lower = lowers(formatted=False)
+    for parity, refused in ((columns, True), (columns - 1, False)):
+        share = redundancy if refused else f"{parity / columns:.4f}"
+        result = run(
+            TOOL, "format", "--columns", str(columns), "--redundancy", share, "--group-size", "16M", lower.path,
+            check=False,
+        )
+        if refused:
+            assert result.returncode != 0 and "leaves no column for data" in result.stderr, result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
+            assert int(dump(lower.path)[0]["parity_columns"]) == parity
+
+
 def region_chunks_of_data(device, region):
     """The first and the last logical chunk of a region, in sectors; none for a region of parity."""
     first = device.region_logical(region)
@@ -550,16 +643,23 @@ def region_chunks_of_data(device, region):
     return [first, first + (device.region_chunks - 1) * DATA_SECTORS]
 
 
-def test_every_region_lies_where_the_layout_says(lowers):
+@pytest.mark.parametrize(
+    "columns, redundancy, column_regions",
+    [(None, None, 2), (3, None, 21), (10, "0.25", 7)],
+    ids=["32 columns", "3 columns", "10 columns, 3 of parity"],
+)
+def test_every_region_lies_where_the_layout_says(lowers, columns, redundancy, column_regions):
     """A chunk at the start and at the end of the data of each region lands where harness.py puts it.
 
     The device is two full groups and a short one, so this covers the borders of the groups, of the data
     columns and of the regions of a column.
     """
-    lower = lowers(SHORT_LOWER_MIB * 2048, group_sectors=SHORT_GROUP_MIB * 2048)
+    lower = lowers(SHORT_LOWER_MIB * 2048, group_sectors=SHORT_GROUP_MIB * 2048, columns=columns,
+                   redundancy=redundancy)
     device = lower.layout
-    assert device.groups == 3 and device.column_regions == 2 and device.last_group_regions == COLUMNS
-    assert create(lower.path, lower.sectors, group_sectors=device.group_sectors).returncode == 0
+    assert device.groups == 3 and device.column_regions == column_regions
+    assert device.last_group_regions < device.group_regions
+    assert created(lower)[0]
     starts = []
     for region in range(device.regions):
         starts += region_chunks_of_data(device, region)
@@ -569,19 +669,24 @@ def test_every_region_lies_where_the_layout_says(lowers):
     below = BlockDevice(lower.path)
     try:
         for start, data in writes:
-            assert below.read(physical_sector(start, lower.sectors, device.group_sectors), DATA_SECTORS) == data, start
+            assert below.read(device.slot_sector(device.slot(start)), DATA_SECTORS) == data, start
     finally:
         below.close()
 
 
-def test_data_never_lands_in_the_parity_columns_nor_outside_the_regions(lowers):
+@pytest.mark.parametrize(
+    "columns, redundancy",
+    [(None, None), (3, "0.5"), (10, "0.25"), (64, "0.1")],
+    ids=["32 columns, 2 of parity", "3 columns, 2 of parity", "10 columns, 3 of parity", "64 columns, 6 of parity"],
+)
+def test_data_never_lands_in_the_parity_columns_nor_outside_the_regions(lowers, columns, redundancy):
     """The whole device written: the slots of the parity columns and the unused end of every group stay
     zero, and the headers keep the superblocks."""
-    sectors = 45 * 2048  # two groups and an unused end of 13 MiB, too short for a group
-    lower = lowers(sectors)
+    sectors = 39 * 2048  # two groups and an unused end of 7 MiB, too short for a group of any of these columns
+    lower = lowers(sectors, columns=columns, redundancy=redundancy)
     device = lower.layout
     assert device.groups == 2
-    assert create(lower.path, lower.sectors).returncode == 0
+    assert created(lower)[0]
     upper = BlockDevice(f"/dev/mapper/{UPPER_NAME}")
     try:
         for start in range(0, device.capacity, 2048):
@@ -597,7 +702,7 @@ def test_data_never_lands_in_the_parity_columns_nor_outside_the_regions(lowers):
             first = group * device.group_regions * device.region_chunks
             data = device.data_slots(group)
             slots = device.regions_of_group(group) * device.region_chunks
-            assert slots - data == 2 * slots // 32
+            assert slots - data == device.parity_columns * slots // device.columns
             for slot in range(first + data, first + slots):
                 assert below.read(device.slot_sector(slot), DATA_SECTORS) == zero_slot, f"slot {slot}"
             end = (
@@ -612,7 +717,8 @@ def test_data_never_lands_in_the_parity_columns_nor_outside_the_regions(lowers):
             assert below.read(device.group_start(group))[:8] == b"dm-dcorr"
     finally:
         below.close()
-    assert device.data_slots(0) == DATA_COLUMNS * device.column_regions * device.region_chunks
+    data_columns = device.columns - device.parity_columns
+    assert device.data_slots(0) == data_columns * device.column_regions * device.region_chunks
 
 
 @pytest.mark.parametrize("group_mib", [1024, 4096], ids=lambda mib: f"{mib} MiB")

@@ -30,16 +30,17 @@ from harness import (
     SALT_OFFSET,
     SALT_SIZE,
     SECTOR_SIZE,
+    SUPERBLOCK_CRC_OFFSET,
     BitmapBlock,
     BlockDevice,
     bitmap_block_sector,
     bitmap_place,
     capacity,
-    crc64_be,
     format_device,
     layout,
     pattern,
     run,
+    superblock_crc,
 )
 
 LOWER_MIB = 48  # three groups of 16 MiB, one block of the bitmap each
@@ -416,13 +417,6 @@ def test_a_discard_touching_a_read_only_block_fails_whole(device):
     assert status["refused_writes"] == before["refused_writes"] + 1
     assert status["discarded_chunks"] == before["discarded_chunks"]
     assert device.upper.read(start, 4 * DATA_SECTORS) == data, "a chunk of the next group was discarded"
-
-
-SUPERBLOCK_CRC_OFFSET = 152
-
-
-def superblock_crc(superblock):
-    return crc64_be(0, bytes(superblock[:SUPERBLOCK_CRC_OFFSET]) + bytes(8) + bytes(superblock[SUPERBLOCK_CRC_OFFSET + 8 :]))
 
 
 # How the superblock of group 2 is changed, the offset and the bytes, and the reason in the log.

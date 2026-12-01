@@ -51,10 +51,10 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
     if (le32_to_cpu(sb->chunk_sectors) != DCORR_CHUNK_SECTORS ||
         le32_to_cpu(sb->metadata_entry_bytes) != DCORR_METADATA_ENTRY_BYTES ||
         le32_to_cpu(sb->bitmap_block_bits) != DCORR_BITMAP_BLOCK_BITS ||
-        le32_to_cpu(sb->columns) != DCORR_COLUMNS ||
-        le32_to_cpu(sb->parity_columns) != DCORR_PARITY_COLUMNS ||
         le64_to_cpu(sb->header_sectors) != DCORR_GROUP_HEADER_SECTORS)
         return "parameters other than those of version 1";
+    if (!dcorr_columns_valid(le32_to_cpu(sb->columns), le32_to_cpu(sb->parity_columns)))
+        return "columns out of range";
     size = le64_to_cpu(sb->group_sectors);
     if (!dcorr_group_size_valid(size))
         return "a size of a group not in the list";
@@ -69,7 +69,8 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
         le64_to_cpu(sb->groups) != layout->groups ||
         le64_to_cpu(sb->group_regions) != layout->group_regions ||
         le64_to_cpu(sb->last_group_regions) != layout->last_group_regions ||
-        le64_to_cpu(sb->bitmap_blocks) != layout->bitmap_blocks)
+        le64_to_cpu(sb->bitmap_blocks) != layout->bitmap_blocks ||
+        le64_to_cpu(sb->dirty_blocks) != layout->dirty_blocks)
         return "a layout other than the one computed";
     return NULL;
 }

@@ -44,8 +44,11 @@ BITMAP_BLOCK_SIZE = BITMAP_BLOCK_SECTORS * SECTOR_SIZE
 BITMAP_HEADER_SIZE = 32
 BITMAP_BLOCK_BITS = (BITMAP_BLOCK_SIZE - BITMAP_HEADER_SIZE) * 8
 GROUP_HEADER_SECTORS = 2048
+# The columns of a group the tests format with, as dcorrsetup by default, and their range.
 COLUMNS = 32
 PARITY_COLUMNS = 2
+MIN_COLUMNS = 3
+MAX_COLUMNS = 64
 DATA_COLUMNS = COLUMNS - PARITY_COLUMNS
 MIN_GROUPS = 2
 GROUP_SIZES = [16 * 2048 << shift for shift in range(9)]  # 16 MiB to 4 GiB
@@ -110,6 +113,7 @@ class Layout:
     last_group_regions: int
     capacity: int
     bitmap_blocks: int
+    dirty_blocks: int
 
     @property
     def region_metadata_sectors(self):
@@ -206,6 +210,8 @@ def layout(lower_sectors, group_sectors=GROUP_SECTORS, columns=COLUMNS, parity_c
     data = columns - parity_columns
     capacity = ((groups - 1) * column_regions + last_regions // columns) * data * region_chunks * DATA_SECTORS
     bitmap_blocks = -(-regions * region_chunks // BITMAP_BLOCK_BITS)
+    # A bit for each stripe of a group: L * R.
+    dirty_blocks = -(-column_regions * region_chunks // BITMAP_BLOCK_BITS)
     return Layout(
         lower_sectors,
         group_sectors,
@@ -218,6 +224,7 @@ def layout(lower_sectors, group_sectors=GROUP_SECTORS, columns=COLUMNS, parity_c
         last_regions,
         capacity,
         bitmap_blocks,
+        dirty_blocks,
     )
 
 
@@ -324,9 +331,15 @@ def queue_limit(path, name):
         return int(limit.read())
 
 
-def format_device(path, force=False, group_sectors=GROUP_SECTORS):
-    """Writes a fresh superblock to a device with dcorrsetup, with groups of the size given."""
-    run(TOOL, "format", *(["--force"] if force else []), "--group-size", f"{group_sectors // 2048}M", path)
+def format_device(path, force=False, group_sectors=GROUP_SECTORS, columns=None, redundancy=None):
+    """Writes a fresh superblock to a device with dcorrsetup, with groups of the size given, and the columns
+    and the redundancy given, or those of dcorrsetup by default."""
+    options = ["--force"] if force else []
+    if columns is not None:
+        options += ["--columns", str(columns)]
+    if redundancy is not None:
+        options += ["--redundancy", str(redundancy)]
+    run(TOOL, "format", *options, "--group-size", f"{group_sectors // 2048}M", path)
 
 
 def table_line(path):
@@ -354,11 +367,18 @@ BITMAP_LEAD = 0
 BITMAP_TRAIL = 1
 SALT_OFFSET = 48
 SALT_SIZE = 16
+# Where the CRC of the superblock lies; it is taken over the whole superblock with this field zeroed.
+SUPERBLOCK_CRC_OFFSET = 160
 
 
 def data_crc(salt, logical, data):
     """The CRC of a data sector: over the salt of the device, the logical sector as le64, then the data."""
     return crc64_be(crc64_be(0, salt), struct.pack("<Q", logical) + bytes(data))
+
+
+def superblock_crc(superblock):
+    """The CRC of a superblock: over the whole superblock with its crc zeroed, without the salt."""
+    return crc64_be(0, bytes(superblock[:SUPERBLOCK_CRC_OFFSET]) + bytes(8) + bytes(superblock[SUPERBLOCK_CRC_OFFSET + 8 :]))
 
 
 def bitmap_block_crc(block, salt):

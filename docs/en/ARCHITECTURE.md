@@ -30,10 +30,13 @@ The terms of the project, in the order they build on each other. The source file
 | Chunk | 8 logical sectors, 4 KiB | The unit of the cache, of the metadata and of the bitmap |
 | Slot | The place of one chunk on the lower device | A chunk of data or of parity lives in a slot |
 | Region | R slots with two copies of metadata in front of them, R at most 1024, chosen at the format from the size of a group: 991 slots, 4 MiB on the lower device, in a group of 1 GiB | Keeps the metadata near its data; the unit of the metadata in RAM |
-| Group | A header of 1 MiB and 32 columns of whole regions, 1 GiB by default | A superblock in every group survives a lost range; the unit of the bitmap and of parity |
-| Header | The first 1 MiB of a group | Holds the superblock, the bitmaps and the blocks of dirty stripes |
+| Group | A header of 1 MiB and c columns of whole regions, 1 GiB by default | A superblock in every group survives a lost range; the unit of the bitmap and of parity |
+| Header | The first 1 MiB of a group | Holds the superblock, the bitmap of written chunks and the bitmap of dirty stripes |
 | Superblock | 4 KiB at the start of every header: the version, the layout, a UUID, the salt, a generation, a CRC | Lets the driver find and check the format |
-| Column, parity column, stripe | The regions of a group cut into 32 columns of L whole regions; the last 2 are kept for parity; a stripe is the same offset in every column | Room for P+Q parity, far from its data, so that a damaged range takes at most one or two members of a stripe |
+| Column, parity column, stripe | The regions of a group cut into c columns of L whole regions, c from 3 to 64, 32 by default; the last m are kept for parity; a stripe is the same offset in every column | Room for parity, far from its data, so that a damaged range takes at most m members of a stripe |
+| Redundancy | The share r of the columns kept for parity, given to `dcorrsetup format`: m is r × c rounded, at least 1, 6.25% by default, so 2 of 32 | Chooses the space given to parity per device |
+| Band | The c regions of one index in their columns, one in each | Holds whole stripes: the unit of the stripe cache, of the locks of a stripe and of the scrub to come |
+| Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap, in the header | The log of the stripes whose parity may not match their data, zeroed until the correction stage writes it |
 
 **Metadata**
 
@@ -137,9 +140,9 @@ a flush after it completes.
 Version 1, not final: nothing has been released, so a change of format needs no migration yet, and the version is
 raised only at the release, 1.0.0 (D30). The layout is computed by `src/dcorr-format.h`, which the driver and
 `dcorrsetup` share; the tests keep a copy of their own in `tests/harness.py`. The correction stage changes it step by
-step, as D31 to D35 settle: c and m per device, the log of dirty stripes and the metadata of parity slots. This
-section describes the code of now: the columns of a group are whole regions (D31) and the metadata is in blocks of
-4 KiB (D34), with c = 32 and m = 2 for every device.
+step, as D31 to D35 settle: the log of dirty stripes, the metadata of parity slots and their CRC. This
+section describes the code of now: the columns of a group are whole regions, c and m chosen per device (D31), and
+the metadata is in blocks of 4 KiB (D34). The figures below are for the default, c = 32 and m = 2.
 
 ```text
 lower device
@@ -175,16 +178,19 @@ region to a column takes as much as a whole group, so only from groups of 256 Mi
 not used. At least 2 groups.
 
 The header of group `g` holds a full copy of the superblock with the number of the group, the leading copy of the
-bitmap of written chunks of `g`, the trailing copy of the one of `g - 1` (of the last group for group 0), and two
-blocks for the dirty stripes of the parity, zeroed until the correction stage defines them; the rest is reserved.
+bitmap of written chunks of `g`, the trailing copy of the one of `g - 1` (of the last group for group 0), and the
+same two copies of the bitmap of dirty stripes, a bit for each of the L × R stripes of a group, 1 block of 4 KiB at
+1 GiB by default and up to 11 at 4 GiB with 3 columns, zeroed until the correction stage defines them; the rest is
+reserved.
 The header and the groups are aligned to 1 MiB.
 
 ### Superblock
 
 4 KiB: magic, version, the number of the group, a generation, flags, a UUID, a salt, the size of the lower device,
-the capacity, all parameters of the layout and a CRC64 over it. Version 1 accepts only the values of
-`dcorr-format.h`; they are all in the superblock, so that a later version can change them. The driver never
-writes a superblock.
+the capacity, all parameters of the layout and a CRC64 over it. Version 1 accepts c and m in their ranges and only the
+values of `dcorr-format.h` for the rest; they are all in the superblock, so that a later version can change them.
+The layout the driver computes from them must give the regions, the groups, the capacity and the blocks of both
+bitmaps the superblock records. The driver never writes a superblock.
 
 ### Regions and metadata
 
@@ -206,12 +212,15 @@ leaves each entry old or new, as D10 expects of a failed leading write.
 
 ### Parity columns
 
-The regions of a group are cut into 32 columns of L regions each. The first 30 hold the data, in order; the last 2
-are kept for P+Q parity, a stripe being the same offset in every column, and are outside the capacity. So a region
-holds data only or parity only, and a street, which stays inside a region, never holds two members of one stripe.
-A parity slot is an ordinary slot with its own metadata; it has no logical sector, so its CRC is defined in the
-correction stage. The capacity is 30 × L × R chunks a group, 929 MiB at 1 GiB: the header takes 0.1%, the metadata
-3%, the parity 6.25%.
+The regions of a group are cut into c columns of L regions each, and m of them are kept for parity, both chosen at
+the format: `dcorrsetup format --columns C --redundancy R` takes c, from 3 to 64, and the redundancy r, and m is r × c
+rounded half up, at least 1 and leaving at least one column for data (D29, D31); 32 columns and 6.25% by default, so
+30 + 2. The first c − m columns hold the data, in order; the last m are kept for parity, a stripe being the same
+offset in every column, and are outside the capacity. The c regions of one index, one in each column, are a band,
+which holds whole stripes. So a region holds data only or parity only, and a street, which stays inside a region,
+never holds two members of one stripe. A parity slot is an ordinary slot with its own metadata; it has no logical
+sector, so its CRC is defined in the correction stage. The capacity is (c − m) × L × R chunks a group, 929 MiB at
+1 GiB by default: the header takes 0.1%, the metadata 3%, the parity 6.25%.
 
 ### Bitmap of written chunks
 
@@ -473,8 +482,9 @@ until the chunk is written. An error is a strong sign that the drive is failing 
 
 **`dcorrsetup`** (`tools/dcorrsetup.c`): `format` writes the headers, refusing a device in use, one smaller than
 two groups, and one that already holds a valid superblock unless given `--force`; `--group-size` chooses the size
-of a group, a power of two from `16M` to `4G`, `1G` by default. `dump` prints the superblock and the layout as
-`key=value`, `table` the line for `dmsetup`.
+of a group, a power of two from `16M` to `4G`, `1G` by default; `--columns` the columns of a group, from 3 to 64, 32
+by default; `--redundancy` the share of them kept for parity, a fraction such as `0.1` or a percentage such as `10%`,
+`6.25%` by default. `dump` prints the superblock and the layout as `key=value`, `table` the line for `dmsetup`.
 
 **The parameters of the module** in `/sys/module/dm_dcorr/parameters/` are read only and tell the sizes the build
 chose: `small_pools`, `cache_entries`, `cache_jobs`, `cache_settles`, `metadata_areas`, `max_in_flight`. A value given

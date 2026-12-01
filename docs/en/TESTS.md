@@ -1,6 +1,6 @@
 # Driver tests
 
-421 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+463 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 421 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 380 tests
+deploy/vm.sh test                                     # all 463 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 422 tests
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 20 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
@@ -412,7 +412,7 @@ lock table, which is gone.
 | `test_the_limits_are_those_of_a_chunk_over_the_lower_device` | 1 | In sysfs: logical block 512 over a lower device of 512, physical block and minimal I/O 4096, no optimal I/O, `max_hw_sectors_kb` of the lower device, no polling, no stable pages |
 | `test_a_lower_device_with_logical_blocks_over_4k_is_refused` | 1 | An image formatted and loaded over a loop device with sectors of 512 bytes, as a control, is refused over one with sectors of 8192, by `dcorrsetup format` and by the driver, and the log says why |
 
-### `test_superblock.py`: the superblock and `dcorrsetup` (80 tests)
+### `test_superblock.py`: the superblock and `dcorrsetup` (122 tests)
 
 The superblock is also built by hand, with the layout and `crc64_be` of `harness.py`, so that the driver is
 seen to take one made apart from `dcorrsetup` and to refuse each field that is wrong. The reasons are read from
@@ -422,8 +422,8 @@ the kernel log. The device is two groups of 16 MiB unless said otherwise.
 | ---- | ----- | ------ |
 | `test_the_superblock_built_by_the_tests_is_taken` | 1 | The control of the tests below: `crc64_be` of the tests gives the check value of CRC-64/ECMA-182 and the CRC `dcorrsetup` wrote, and superblocks rewritten with it are taken |
 | `test_a_device_without_a_superblock_is_refused` | 1 | A zeroed device: no magic in group 0, no copy of group 1 for any size |
-| `test_a_wrong_field_in_both_copies_is_refused` | 15 | Version, flags, the size of a chunk, of a region and of a block of the bitmap, the columns, the parity columns, the header, a size of a group not in the list, the size of the device, the capacity, the groups, the regions of a group and of the last one, the blocks of the bitmap: each with its reason for group 0 |
-| `test_a_wrong_field_in_group_1_is_seen` | 17 | The same fields, the number of another group, and a size of a group other than that of its place, in group 1 only: the device comes up from group 0 and names the reason for group 1 |
+| `test_a_wrong_field_in_both_copies_is_refused` | 20 | Version, flags, the size of a chunk, of a region and of a block of the bitmap, the columns and the parity columns in their ranges but not those of the format, 2 and 65 columns, 0 and 32 parity columns, the header, a size of a group not in the list, the size of the device, the capacity, the groups, the regions of a group and of the last one, the blocks of the bitmap and of the dirty stripes: each with its reason for group 0 |
+| `test_a_wrong_field_in_group_1_is_seen` | 22 | The same fields, the number of another group, and a size of a group other than that of its place, in group 1 only: the device comes up from group 0 and names the reason for group 1 |
 | `test_a_group_size_with_too_few_groups_is_refused` | 1 | Group 0 says 32 MiB on a device of 32 MiB, one group |
 | `test_copies_with_the_numbers_swapped_are_refused` | 1 | Groups 0 and 1 with each other's number, as after misdirected writes |
 | `test_a_damaged_crc_is_refused` | 1 | A bit flipped in the reserved bytes of both, which only the CRC covers |
@@ -438,11 +438,15 @@ the kernel log. The device is two groups of 16 MiB unless said otherwise.
 | `test_a_device_of_another_size_is_refused` | 1 | The device below grown by 1 MiB |
 | `test_the_smallest_device` | 2 | Two groups of 16 MiB, as a short one would need a region in each column, the room of a whole group, are taken by both; a chunk less, `dcorrsetup` refuses it as too small and the driver finds no superblock |
 | `test_dcorrsetup_gives_the_layout_of_the_tests` | 8 | `dump` and `table` against `harness.py`, R and the columns among the fields, on the smallest device, 32 MiB, 32 MiB and 300 sectors, 42 MiB with an end too short for a group and 100 MiB with groups of 16 MiB, 100 MiB with 32 MiB, 641 MiB with groups of 256 MiB and a short group of one region to a column, and 2 GiB with 1 GiB, and the driver takes the device |
-| `test_the_header_of_every_group_holds_its_superblock_and_bitmaps` | 2 | With groups of 16 MiB and 1 GiB: in every header a superblock with its number and the layout, the leading bitmap of the group and the trailing one of the group before with their group, index and role, empty, with a CRC that starts from the salt, and the dirty stripes zero |
+| `test_the_header_of_every_group_holds_its_superblock_and_bitmaps` | 3 | With groups of 16 MiB and 1 GiB, and of 1 GiB with 3 columns, whose dirty stripes take 3 blocks: in every header a superblock with its number and the layout, the leading bitmap of the group and the trailing one of the group before with their group, index and role, empty, with a CRC that starts from the salt, and the dirty stripes zero |
 | `test_dcorrsetup_refuses_a_size_of_a_group_not_in_the_list` | 7 | `3M`, `8M`, `24M`, `8G`, `0M`, `16`, `16K` |
 | `test_dcorrsetup_formats_with_groups_of_1_gib_by_default` | 1 | 2 GiB without `--group-size`: two groups of 32 columns of 8 regions of 991 chunks |
-| `test_every_region_lies_where_the_layout_says` | 1 | On three groups, the last short, the first and the last chunk of data of every region land where `harness.py` puts them |
-| `test_data_never_lands_in_the_parity_columns_nor_outside_the_regions` | 1 | The whole device written: every slot of the parity columns and the unused end of every group stay zero, and every header keeps its superblock |
+| `test_dcorrsetup_derives_the_parity_columns_from_the_redundancy` | 9 | `--columns` and `--redundancy`, or their defaults, give c and m: 32 and 2 by default, 10 and 1, 64 and 4, 25% of 32, 0.25 of 10 rounded up to 3, 0.1 of 20, 0.5 of 3, 1% of 3 raised to 1, 50% of 4; `dump` and `table` agree with `harness.py`, and the driver takes the device |
+| `test_dcorrsetup_refuses_columns_out_of_range` | 7 | `2`, `65`, `0`, `-3`, `3.5`, `x` and an empty string |
+| `test_dcorrsetup_refuses_a_redundancy_out_of_range` | 8 | `0`, `1`, `0%`, `100%`, `-0.1`, `x`, `10%%`, `0.1x` |
+| `test_dcorrsetup_refuses_a_redundancy_that_leaves_no_data` | 2 | 0.9 of 3 and 90% of 4 round to every column and are refused; one parity column less is taken |
+| `test_every_region_lies_where_the_layout_says` | 3 | On three groups of 256 MiB, the last short, with 32 columns, with 3, and with 10 of which 3 of parity: the first and the last chunk of data of every region land where `harness.py` puts them |
+| `test_data_never_lands_in_the_parity_columns_nor_outside_the_regions` | 4 | With 32 columns and 2 of parity, 3 and 2, 10 and 3, 64 and 6, the whole device written: every slot of the parity columns and the unused end of every group stay zero, and every header keeps its superblock |
 | `test_a_large_device` | 2 | A sparse file of 40 GiB on a loop device, groups of 1 and 4 GiB: `dump` agrees with `harness.py`, and the first and the last chunk of groups 0, 1 and the last land where it says |
 | `test_format_keeps_a_valid_superblock_without_force` | 1 | `format` again fails and keeps the UUID; with `--force` the UUID changes |
 | `test_format_keeps_a_superblock_found_only_in_group_1` | 1 | With group 0 zeroed, `format` without `--force` still finds group 1 and refuses |
@@ -477,7 +481,7 @@ pool of metadata pages were removed with the pool: the I/O path takes no page an
 | `test_a_constructor_that_fails_after_the_claim_gives_it_back` | 1 | The first allocation of `cache_create`, the last step of the constructor, fails: the table is refused, and a table over the same lower device is taken next, so the claim of the superblock was given back |
 | `test_write_goes_on_with_only_the_bio_reserve` | 1 | `slow`: all new bios of the thread fail, and a write of 1 MiB must finish in 15 seconds |
 | `test_ordinary_load_does_not_wait` | 1 | `fio` `randrw` with `bs=128k`, `iodepth=16`, at most 512 reads and jobs: `dmsetup status` shows no wait for a place among the reads and jobs in flight |
-| `test_reads_and_jobs_in_flight_stay_under_the_limit` | 1 | `slow`: over `dm-delay` holding every lower read back 100 ms, with the chunks written and the metadata of the regions read first, `fio` asks for 32 reads of 1 MiB at a time, 8192 reads of 4 KiB: the reads in flight, by `/sys/block/<device>/inflight` of the driver, come above half the limit of 4096 and not above it (with 64 for reads completing), and reads waited in `dcorr_map`. 4096 at most in a run. The statistics of `dm-delay` count a bio only once it is sent on after the delay, so they cannot be used |
+| `test_reads_and_jobs_in_flight_stay_under_the_limit` | 1 | `slow`: over `dm-delay` holding every lower read back 100 ms, in groups of 64 MiB, so that the 17 regions read fit in the metadata areas, with the chunks written and the metadata of the regions read first, `fio` asks for 32 reads of 1 MiB at a time, 8192 reads of 4 KiB: the reads in flight, by `/sys/block/<device>/inflight` of the driver, come above half the limit of 4096 and not above it (with 64 for reads completing), and reads waited in `dcorr_map`. 4096 at most in a run. The statistics of `dm-delay` count a bio only once it is sent on after the delay, so they cannot be used |
 
 The memory a load takes through the driver against the lower device was measured here until 2026-11-14, and
 dropped: on the debug kernel the difference, 100 to 535 MiB, is freed DM clones, one per 4 KiB, that KASAN and
@@ -873,3 +877,12 @@ starts at slot 0, passes each time:
 | The metadata blocks of the jobs numbered from the start of the group, slot / 64, not from that of the region | Failed, 3 of 3 | `test_streets_sharing_a_metadata_block_go_one_at_a_time[region 1]` |
 | A street cut by its limit at a border counted from the logical chunk, not from the start of its region | Failed | `test_the_limit_cuts_a_street_at_the_border_of_a_metadata_block[region 1]` |
 | The entries of the padding of the last metadata block taken for the first slots of the next region | Failed: the write of the block is refused, as the chunks of region 1 do not match the padding | `test_a_failed_leading_block_is_rebuilt_from_the_trailing_copy[last block, padded]` |
+
+c and m per device (D31), on 2026-12-01; the variants of other columns were written for them:
+
+| Change | Result | Where |
+| ------ | ------ | ----- |
+| The driver lays out every device with 32 columns, whatever the superblock says | Failed, 12: the device is refused as of a layout other than the one computed | `test_dcorrsetup_derives_the_parity_columns_from_the_redundancy` but for 32 columns, `test_every_region_lies_where_the_layout_says` and `test_data_never_lands_in_the_parity_columns_nor_outside_the_regions` but for 32 columns |
+| No parity column taken as in range | Failed, 2 | `test_a_wrong_field_in_both_copies_is_refused[parity_columns=0-...]`, `test_a_wrong_field_in_group_1_is_seen[parity_columns=0-...]` |
+| The dirty stripes one block whatever the layout | Failed | `test_the_header_of_every_group_holds_its_superblock_and_bitmaps[1024 MiB, 3 columns]` |
+| `dcorrsetup` truncates r × c instead of rounding it | Failed, 4 | `test_dcorrsetup_derives_the_parity_columns_from_the_redundancy` for 0.25 of 10 and 0.5 of 3, `test_dcorrsetup_refuses_a_redundancy_that_leaves_no_data` |

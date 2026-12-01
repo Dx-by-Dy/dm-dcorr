@@ -32,7 +32,10 @@ STUCK = object()
 SECTORS = 64 * DATA_SECTORS
 
 MAX_IN_FLIGHT = POOLS.max_in_flight
-LIMIT_LOWER_MIB = 64
+# Groups of 64 MiB, so that the regions read, 17 of 488 slots, fit in the metadata areas: in groups of 16 MiB the
+# regions are of 116 slots, 32 MiB of reads take 71 of them, and the reads would wait for their metadata.
+LIMIT_GROUP_MIB = 64
+LIMIT_LOWER_MIB = 2 * LIMIT_GROUP_MIB
 LIMIT_READ_MIB = 32
 LIMIT_SECONDS = 3
 READ_DELAY_MS = 100
@@ -228,10 +231,10 @@ def slow_reads():
     sectors = LIMIT_LOWER_MIB * 2048
     lower = make_lower(sectors)
     run("dmsetup", "create", FAULTY_NAME, stdin=f"0 {sectors} delay {lower} 0 {READ_DELAY_MS} {lower} 0 0\n")
-    create_dcorr(f"/dev/mapper/{FAULTY_NAME}", sectors)
+    create_dcorr(f"/dev/mapper/{FAULTY_NAME}", sectors, group_sectors=LIMIT_GROUP_MIB * 2048)
     upper = BlockDevice(f"/dev/mapper/{UPPER_NAME}")
     run("dd", "if=/dev/zero", f"of=/dev/mapper/{UPPER_NAME}", "bs=1M", f"count={LIMIT_READ_MIB}", "oflag=direct", "conv=fsync")
-    device = layout(sectors)
+    device = layout(sectors, LIMIT_GROUP_MIB * 2048)
     for region in range(device.regions):
         start = device.region_logical(region)
         if start is not None and start < LIMIT_READ_MIB * 2048:

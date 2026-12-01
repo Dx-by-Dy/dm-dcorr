@@ -11,8 +11,9 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   hand, and needs `pandas` and `matplotlib`. Numbers need a non-debug kernel. Done in the baseline stage, before
   anything here is changed.
 - **Defaults are constants.** 64 MiB of cache per device, write back from 50% used down to 45%, an age of 1 s, 32
-  metadata areas (4 MiB), 4096 lower reads and jobs in flight, 256 write back jobs (D7, D11). Fix: tune them on the baseline, and
-  make the ones that depend on the device parameters of the table.
+  metadata areas (4 MiB), 4096 lower reads and jobs in flight, 256 write back jobs (D7, D11). The metadata areas are a count, so
+  the data they cover follows R: 124 MiB in groups of 1 GiB, 14.5 MiB in groups of 16 MiB. Fix: tune them on the
+  baseline, and make the ones that depend on the device parameters of the table.
 - **Proportions of the metadata.** 32 KiB of data per sector of metadata. A larger unit means less overhead and
   fewer metadata requests, but more read amplification for small reads. See the open questions of
   [ARCHITECTURE.md](ARCHITECTURE.md#open-questions).

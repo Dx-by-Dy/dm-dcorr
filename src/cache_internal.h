@@ -70,14 +70,14 @@ enum cache_state
 /// of the cache.
 struct cache_entry
 {
-    /// @brief Node in the tree of the cache, ordered by chunk, while not CACHE_FREE
+    /// @brief Node in the tree of the cache, ordered by slot number, while not CACHE_FREE
     struct rb_node node;
 
     /// @brief Node in the free, dirty or failed list; empty while CACHE_WRITING
     struct list_head list;
 
-    /// @brief Number of the chunk: its first logical sector divided by DCORR_CHUNK_SECTORS
-    sector_t chunk;
+    /// @brief Slot number of the chunk, see layout_slot
+    u64 slot;
 
     /// @brief Time in jiffies when the entry became dirty
     unsigned long dirtied;
@@ -119,10 +119,10 @@ struct cache
     /// @brief Protects everything below but the counters of waits
     spinlock_t lock;
 
-    /// @brief Entries that are not free, by chunk
+    /// @brief Entries that are not free, by slot number
     struct rb_root tree __guarded_by(&lock);
 
-    /// @brief Reads of the lower device in flight, struct cache_read_node by chunk
+    /// @brief Reads of the lower device in flight, struct cache_read_node by slot number
     struct rb_root reads __guarded_by(&lock);
 
     /// @brief Write back jobs in flight, at most one per metadata block, by the number of their first block
@@ -164,8 +164,8 @@ struct cache
     /// @brief The worker waits for the reads in flight on chunks a discard cleared, see cache_clear_region
     bool discard_waits __guarded_by(&lock);
 
-    /// @brief Chunks that reads found settled in the leading copy only, for the worker to settle
-    sector_t settles[CACHE_SETTLES] __guarded_by(&lock);
+    /// @brief Slot numbers of chunks that reads found settled in the leading copy only, for the worker to settle
+    u64 settles[CACHE_SETTLES] __guarded_by(&lock);
 
     /// @brief How many of settles are in use
     unsigned int nr_settles __guarded_by(&lock);
@@ -234,8 +234,8 @@ static inline unsigned int run_length(u8 mask, unsigned int first, unsigned int 
     return n;
 }
 
-/// @brief Order of two chunks or metadata blocks, for the trees of the cache
-static inline int cache_cmp(sector_t a, sector_t b)
+/// @brief Order of two slots or metadata blocks, for the trees of the cache
+static inline int cache_cmp(u64 a, u64 b)
 {
     return a < b ? -1 : a > b;
 }
@@ -298,8 +298,8 @@ static inline void cache_schedule(struct cache *cache)
 }
 
 // cache.c
-struct cache_entry *cache_find(struct cache *cache, sector_t chunk) __must_hold(&cache->lock);
-bool cache_reads_on(struct cache *cache, sector_t chunk) __must_hold(&cache->lock);
+struct cache_entry *cache_find(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+bool cache_reads_on(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 void cache_retry_failed(struct cache *cache);
 void cache_discard_bios(struct cache *cache, struct bio_list *discards);
 

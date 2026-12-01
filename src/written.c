@@ -48,32 +48,37 @@ static sector_t written_block_sector(const struct written_map *map, u64 idx, enu
            index * DCORR_BITMAP_BLOCK_SECTORS;
 }
 
-/// @brief The block of the chunk of a logical sector, and its bit in the block
-static u64 written_locate(const struct written_map *map, sector_t sector, unsigned int *bit)
+/// @brief Slots of a group that is not short, a bit for each in the bitmap of the group
+static u64 written_group_slots(const struct written_map *map)
 {
-    const struct dcorr_layout *layout = &map->sb->layout;
-    u64 slot = sector % layout->group_capacity / DCORR_CHUNK_SECTORS;
-
-    *bit = slot % DCORR_BITMAP_BLOCK_BITS;
-    return sector / layout->group_capacity * layout->bitmap_blocks + slot / DCORR_BITMAP_BLOCK_BITS;
+    return map->sb->layout.group_regions * map->sb->layout.region_chunks;
 }
 
-/// @brief Whether the chunk of a logical sector has been written back since the format
+/// @brief The block of a slot, and its bit in the block
+static u64 written_locate(const struct written_map *map, u64 slot, unsigned int *bit)
+{
+    u64 index = slot % written_group_slots(map);
+
+    *bit = index % DCORR_BITMAP_BLOCK_BITS;
+    return slot / written_group_slots(map) * map->sb->layout.bitmap_blocks + index / DCORR_BITMAP_BLOCK_BITS;
+}
+
+/// @brief Whether the chunk in a slot has been written back since the format
 /// @details Expected execution context - any; the data cache calls it under its lock.
-bool written_test(struct written_map *map, sector_t sector)
+bool written_test(struct written_map *map, u64 slot)
 {
     unsigned int bit;
-    u64 idx = written_locate(map, sector, &bit);
+    u64 idx = written_locate(map, slot, &bit);
 
     return test_bit_le(bit, written_block(map, idx)->bits);
 }
 
-/// @brief Records that the chunk of a logical sector has been written back, for the next sync
+/// @brief Records that the chunk in a slot has been written back, for the next sync
 /// @details Expected execution context - the completion of a write back, under the lock of the data cache.
-void written_set(struct written_map *map, sector_t sector)
+void written_set(struct written_map *map, u64 slot)
 {
     unsigned int bit;
-    u64 idx = written_locate(map, sector, &bit);
+    u64 idx = written_locate(map, slot, &bit);
     struct dcorr_bitmap_block *block = written_block(map, idx);
 
     if (test_bit_le(bit, block->bits))
@@ -82,29 +87,27 @@ void written_set(struct written_map *map, sector_t sector)
     set_bit(idx, map->dirty);
 }
 
-/// @brief Clears the bits of whole chunks from a logical sector on, up to the end of its block of the bitmap
+/// @brief Clears the bits of slots from one on, up to the end of its block of the bitmap
 /// @details
-/// The chunks of a group are consecutive slots of its data columns, so a run
-/// of chunks within one block is a run of bits. Clears at most chunks bits;
-/// the caller goes on from the sector after them.
+/// A run of slots of one group within one block is a run of bits. Clears at
+/// most chunks bits; the caller goes on from the slot after them.
 ///
 /// Expected execution context - the worker of the data cache, under its lock,
 /// so that no sync writes the block meanwhile.
 /// @param map     The bitmap
-/// @param sector  The first logical sector of a chunk
+/// @param slot    The slot number of the first chunk
 /// @param chunks  How many chunks are left to clear
 /// @param done    Set to how many chunks this call covered, at least 1
 /// @param cleared Bit at + i is set for the chunk i of the call if its bit was set
 /// @param at      Where the first chunk of the call goes in cleared
 /// @return Whether a bit was set before
-bool written_clear(struct written_map *map, sector_t sector, u64 chunks, u64 *done, unsigned long *cleared,
+bool written_clear(struct written_map *map, u64 slot, u64 chunks, u64 *done, unsigned long *cleared,
                    unsigned int at)
 {
-    const struct dcorr_layout *layout = &map->sb->layout;
     unsigned int bit;
-    u64 idx = written_locate(map, sector, &bit);
+    u64 idx = written_locate(map, slot, &bit);
     struct dcorr_bitmap_block *block = written_block(map, idx);
-    u64 group_left = (layout->group_capacity - sector % layout->group_capacity) / DCORR_CHUNK_SECTORS;
+    u64 group_left = written_group_slots(map) - slot % written_group_slots(map);
     bool any = false;
 
     *done = min3(chunks, (u64)(DCORR_BITMAP_BLOCK_BITS - bit), group_left);
@@ -122,16 +125,20 @@ bool written_clear(struct written_map *map, sector_t sector, u64 chunks, u64 *do
     return any;
 }
 
-/// @brief Whether a range of logical sectors touches a block invalid in both copies
+/// @brief Whether a range of slots touches a block invalid in both copies
 /// @details
 /// The blocks of the range are numbered in order, so the blocks between its
 /// first and its last are checked; one between them that covers only parity
 /// slots is checked too, which errs on the side of refusing.
-bool written_range_read_only(struct written_map *map, sector_t sector, sector_t sectors)
+/// @param map   The bitmap
+/// @param first The slot number of the first chunk of the range
+/// @param last  The slot number of its last chunk
+bool written_range_read_only(struct written_map *map, u64 first, u64 last)
 {
     unsigned int bit;
-    u64 first = written_locate(map, sector, &bit);
-    u64 last = written_locate(map, sector + sectors - 1, &bit);
+
+    first = written_locate(map, first, &bit);
+    last = written_locate(map, last, &bit);
 
     return find_next_bit(map->read_only, last + 1, first) <= last;
 }

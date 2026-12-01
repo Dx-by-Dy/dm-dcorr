@@ -29,23 +29,22 @@ static void metadata_pin_locked(struct metadata_cache *mc, struct metadata_area 
 /// the chunk before its next write back.
 ///
 /// Expected execution context - process, the completion of a write back job, which holds the area.
-/// @param mc     The metadata cache of the device
-/// @param area   The area of the region of the chunk
-/// @param sector Logical sector of the chunk
-/// @param mask   Sectors of the chunk the job wrote
-/// @param ok     Whether the job wrote its leading metadata block and its data
-void metadata_written(struct metadata_cache *mc, struct metadata_area *area, sector_t sector,
-                      u8 mask, bool ok)
+/// @param mc   The metadata cache of the device
+/// @param area The area of the region of the chunk
+/// @param slot The slot number of the chunk
+/// @param mask Sectors of the chunk the job wrote
+/// @param ok   Whether the job wrote its leading metadata block and its data
+void metadata_written(struct metadata_cache *mc, struct metadata_area *area, u64 slot, u8 mask, bool ok)
 {
-    unsigned int chunk = metadata_area_chunk(area, sector);
+    unsigned int chunk = metadata_area_chunk(area, slot);
 
     spin_lock(&mc->lock);
     __set_bit(chunk, area->written);
     if (ok)
     {
         area->sectors[chunk] |= mask;
-        __clear_bit(metadata_area_block(area, sector), area->bad[METADATA_LEAD]);
-        __clear_bit(metadata_area_block(area, sector), area->filled[METADATA_LEAD]);
+        __clear_bit(metadata_area_block(area, slot), area->bad[METADATA_LEAD]);
+        __clear_bit(metadata_area_block(area, slot), area->filled[METADATA_LEAD]);
     }
     if (!ok)
         __set_bit(chunk, area->write_failed);
@@ -80,12 +79,12 @@ void metadata_zero(struct metadata_cache *mc, struct metadata_area *area, const 
 }
 
 /// @brief Whether a chunk was written back since the last flush, so it needs one before the next write back
-bool metadata_written_since_flush(struct metadata_cache *mc, struct metadata_area *area, sector_t sector)
+bool metadata_written_since_flush(struct metadata_cache *mc, struct metadata_area *area, u64 slot)
 {
     bool written;
 
     spin_lock(&mc->lock);
-    written = test_bit(metadata_area_chunk(area, sector), area->written);
+    written = test_bit(metadata_area_chunk(area, slot), area->written);
     spin_unlock(&mc->lock);
 
     return written;
@@ -176,7 +175,7 @@ static void metadata_lead_to_scratch(struct metadata_area *area, __le64 *scratch
     }
 }
 
-static int metadata_read_chunk(struct metadata_cache *mc, sector_t sector);
+static int metadata_read_chunk(struct metadata_cache *mc, u64 slot);
 
 /// @brief Whether a metadata block of a copy may be written from RAM
 /// @details
@@ -233,6 +232,7 @@ static bool metadata_may_write(struct metadata_cache *mc, struct metadata_area *
     {
         struct metadata_entry entry;
         sector_t sector;
+        u64 slot = (u64)area->region * layout->region_chunks + chunk;
         u8 skip = chunk == skip_chunk ? skip_mask : 0;
 
         spin_lock(&mc->lock);
@@ -241,11 +241,11 @@ static bool metadata_may_write(struct metadata_cache *mc, struct metadata_area *
         entry = *metadata_entry_at(area, other, chunk);
         spin_unlock(&mc->lock);
 
-        if (skip == 0xff || !layout_slot_logical(layout, area->region, chunk, &sector) ||
-            !written_test(mc->written, sector))
+        if (skip == 0xff || chunk >= layout->region_chunks || !layout_slot_logical(layout, slot, &sector) ||
+            !written_test(mc->written, slot))
             continue;
 
-        if (!metadata_read_chunk(mc, sector))
+        if (!metadata_read_chunk(mc, slot))
         {
             const u8 *data = page_address(mc->chunk_page);
             unsigned int i;
@@ -261,9 +261,10 @@ static bool metadata_may_write(struct metadata_cache *mc, struct metadata_area *
                 continue;
         }
 
-        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_TRAIL_UNREADABLE, "%s metadata block %u of region %llu does not read, and the chunk at sector %llu matches only it, so it is not written\n",
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_TRAIL_UNREADABLE, "%s metadata block %u of region %llu does not read, and the chunk at sector %llu (lower sector %llu) matches only it, so it is not written\n",
                              copy == METADATA_LEAD ? "leading" : "trailing", index,
-                             (unsigned long long)area->region, (unsigned long long)sector);
+                             (unsigned long long)area->region, (unsigned long long)sector,
+                             (unsigned long long)layout_slot_start(layout, slot));
         return false;
     }
 
@@ -273,10 +274,10 @@ static bool metadata_may_write(struct metadata_cache *mc, struct metadata_area *
 /// @brief Whether the leading metadata block of a chunk may be written from RAM by its write back
 /// @details See metadata_may_write; the sectors in mask are the ones the write back writes.
 /// @return Whether the write back may go on
-bool metadata_may_write_lead(struct metadata_cache *mc, struct metadata_area *area, sector_t sector, u8 mask)
+bool metadata_may_write_lead(struct metadata_cache *mc, struct metadata_area *area, u64 slot, u8 mask)
 {
-    return metadata_may_write(mc, area, METADATA_LEAD, metadata_area_block(area, sector),
-                              metadata_area_chunk(area, sector), mask);
+    return metadata_may_write(mc, area, METADATA_LEAD, metadata_area_block(area, slot),
+                              metadata_area_chunk(area, slot), mask);
 }
 
 /// @brief Leaves out of a write of trailing metadata blocks those that may not be written, and counts them
@@ -469,14 +470,14 @@ static unsigned int metadata_write_area_trail(struct metadata_cache *mc, struct 
 
 /// @brief Reads the data of a chunk from the lower device into the chunk page of the cache
 /// @return 0, or the error of the read
-static int metadata_read_chunk(struct metadata_cache *mc, sector_t sector)
+static int metadata_read_chunk(struct metadata_cache *mc, u64 slot)
 {
     struct bio_vec bvec;
     struct bio bio;
     int r;
 
     bio_init(&bio, mc->bdev, &bvec, 1, REQ_OP_READ);
-    bio.bi_iter.bi_sector = layout_slot_start(&mc->sb->layout, sector);
+    bio.bi_iter.bi_sector = layout_slot_start(&mc->sb->layout, slot);
     __bio_add_page(&bio, mc->chunk_page, DCORR_CHUNK_SECTORS * SECTOR_SIZE, 0);
     r = dcorr_submit_bio_wait(&bio);
     bio_uninit(&bio);
@@ -506,14 +507,16 @@ static int metadata_read_chunk(struct metadata_cache *mc, sector_t sector)
 /// what the leading one holds.
 ///
 /// Expected execution context - the worker of the data cache, which holds the area; may sleep.
-/// @param mc     The metadata cache of the device
-/// @param area   The area of the region of the chunk
-/// @param sector Logical sector of the chunk
-/// @param mask   Sectors of the chunk the write back will write, or all of them after a read
-void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sector_t sector, u8 mask)
+/// @param mc   The metadata cache of the device
+/// @param area The area of the region of the chunk
+/// @param slot The slot number of the chunk
+/// @param mask Sectors of the chunk the write back will write, or all of them after a read
+void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 slot, u8 mask)
 {
-    unsigned int index = metadata_area_block(area, sector);
-    unsigned int chunk = metadata_area_chunk(area, sector);
+    const struct dcorr_layout *layout = &mc->sb->layout;
+    unsigned int index = metadata_area_block(area, slot);
+    unsigned int chunk = metadata_area_chunk(area, slot);
+    sector_t sector = layout_data_logical(layout, slot);
     struct metadata_entry md[METADATA_COPIES];
     u8 differ = 0;
     u8 to_trail = 0;
@@ -521,7 +524,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
     const u8 *data;
 
     spin_lock(&mc->lock);
-    metadata_entries_locked(area, sector, md);
+    metadata_entries_locked(area, slot, md);
     spin_unlock(&mc->lock);
 
     for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
@@ -533,12 +536,12 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
         return;
 
     atomic64_inc(&mc->stats->settle_reads);
-    if (metadata_read_chunk(mc, sector))
+    if (metadata_read_chunk(mc, slot))
     {
         atomic64_add(hweight8(differ), &mc->stats->settle_mismatches);
         dcorr_error(mc->ti);
-        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_UNREAD, "the chunk at sector %llu did not read before its write back\n",
-                             (unsigned long long)(sector - sector % DCORR_CHUNK_SECTORS));
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_UNREAD, "the chunk at sector %llu (lower sector %llu) did not read before its write back\n",
+                             (unsigned long long)sector, (unsigned long long)layout_slot_start(layout, slot));
         return;
     }
 
@@ -550,7 +553,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
         if (!(differ & BIT(i)))
             continue;
 
-        crc = data_crc_sector(mc->sb->salt_crc, sector - sector % DCORR_CHUNK_SECTORS + i, data + i * SECTOR_SIZE);
+        crc = data_crc_sector(mc->sb->salt_crc, sector + i, data + i * SECTOR_SIZE);
         if (crc == md[METADATA_LEAD].crc[i])
             to_trail |= BIT(i);
         else if (crc != md[METADATA_TRAIL].crc[i])
@@ -561,8 +564,8 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
     {
         atomic64_add(mismatches, &mc->stats->settle_mismatches);
         dcorr_error(mc->ti);
-        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_MISMATCH, "the chunk at sector %llu: %u sectors match neither copy of the metadata before its write back\n",
-                             (unsigned long long)(sector - sector % DCORR_CHUNK_SECTORS), mismatches);
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_MISMATCH, "the chunk at sector %llu (lower sector %llu): %u sectors match neither copy of the metadata before its write back\n",
+                             (unsigned long long)sector, (unsigned long long)layout_slot_start(layout, slot), mismatches);
     }
 
     if (to_trail)

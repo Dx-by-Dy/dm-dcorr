@@ -164,14 +164,17 @@ static void dcorr_take_bitmap(struct dcorr_ctx *dc)
 static bool dcorr_refused(struct dm_target *ti, struct bio *bio)
 {
     struct dcorr_ctx *dc = ti->private;
+    const struct dcorr_layout *layout = &dc->sb.layout;
+    sector_t sector = bio->bi_iter.bi_sector;
 
-    if (!written_range_read_only(dc->written, bio->bi_iter.bi_sector, bio_sectors(bio)))
+    if (!written_range_read_only(dc->written, layout_slot(layout, sector),
+                                 layout_slot(layout, sector + bio_sectors(bio) - 1)))
         return false;
 
     atomic64_inc(&dc->stats.refused_writes);
-    DCORR_DEV_ERR_LIMIT(ti, DCORR_LIMIT_REFUSED, "%s at sector %llu refused: it touches a block of the bitmap invalid in both copies\n",
+    DCORR_DEV_ERR_LIMIT(ti, DCORR_LIMIT_REFUSED, "%s at sector %llu (lower sector %llu) refused: it touches a block of the bitmap invalid in both copies\n",
                         bio_op(bio) == REQ_OP_WRITE ? "write" : bio_op(bio) == REQ_OP_DISCARD ? "discard" : "write zeroes",
-                        (unsigned long long)bio->bi_iter.bi_sector);
+                        (unsigned long long)sector, (unsigned long long)layout_data_sector(layout, sector));
     return true;
 }
 

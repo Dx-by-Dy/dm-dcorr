@@ -41,7 +41,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | Chosen, not in the code yet |
 | [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | Chosen, not in the code yet |
 | [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force |
-| [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | Chosen, not in the code yet |
+| [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | In force for the key of the cache; parity entries and the stripe cache to come |
 | [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | Chosen; in place but the TLA+ model, which comes with the protocol of parity |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
@@ -819,6 +819,13 @@ cache in the stage of the other functional requirements, as planned; or in the c
 **Why.** With one cache a write back sees all the members of its stripe. The stripe cache changes the path of write
 back, so the rebuild, discard and the scrub are written over the final path, and the 1 + m cost of a wide stripe
 does not shape the steps that follow.
+
+**In the code**, on 2026-12-01, the choices of the user when it was written: the key is the slot number, the number of
+a slot on the device, parity slots included. The cache, the tree of reads, the chunks handed to settle, the metadata
+and the bitmap of written chunks all go by it, and a logical sector becomes a slot number once, as it comes in; a slot
+of data goes back to its logical sector only for the CRC of its data and for the log. A message about a chunk of data
+names both its logical sector and its sector on the lower device, so that the place is found without the driver.
+Parity entries and the stripe cache are not written yet.
 
 ## D36. Tools against deadlocks
 

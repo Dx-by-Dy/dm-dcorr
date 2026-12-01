@@ -342,16 +342,18 @@ def test_a_chunk_from_another_device_is_detected(stack):
 
 def test_every_damaged_sector_of_a_read_is_counted_and_logged(stack, written):
     """A read checks all its sectors, past the first damaged one: crc_mismatches counts the damaged
-    sectors, and the log names the device as dmsetup does, the read and its first damaged sector."""
+    sectors, and the log names the device as dmsetup does, the read and its first damaged sector, each by its
+    logical sector and by the sector of the lower device."""
     for in_chunk in (1, 4, 6):
         stack.lower.flip_bit(physical_sector(FIRST + in_chunk, stack.lower_sectors), byte=7, bit=1)
     mismatches = device_status()["crc_mismatches"]
     assert_read_fails(stack.upper, FIRST, DATA_SECTORS)
     assert device_status()["crc_mismatches"] == mismatches + 3
 
+    lower = physical_sector(FIRST, stack.lower_sectors)
     text = (
-        f"dcorr {UPPER_NAME}: CRC mismatch in 3 of {DATA_SECTORS} sectors read at sector {FIRST}, "
-        f"the first at sector {FIRST + 1}"
+        f"dcorr {UPPER_NAME}: CRC mismatch in 3 of {DATA_SECTORS} sectors read at sector {FIRST} (lower sector "
+        f"{lower}), the first at sector {FIRST + 1} (lower sector {lower + 1})"
     )
     assert warned(lambda: assert_read_fails(stack.upper, FIRST, DATA_SECTORS), text)
 

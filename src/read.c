@@ -53,15 +53,19 @@ static void lower_read_check(struct lower_read *read)
     }
 
     if (lead_only && !read->written)
-        cache_queue_settle(read->dc->cache, read->sector / DCORR_CHUNK_SECTORS);
+        cache_queue_settle(read->dc->cache, read->node.slot);
 
     if (mismatches)
     {
+        const struct dcorr_layout *layout = &read->dc->sb.layout;
+
         atomic64_add(mismatches, &read->dc->stats.crc_mismatches);
         dcorr_error(read->dc->ti);
-        DCORR_DEV_ERR_LIMIT(read->dc->ti, DCORR_LIMIT_CRC_MISMATCH, "CRC mismatch in %u of %u sectors read at sector %llu, the first at sector %llu\n",
+        DCORR_DEV_ERR_LIMIT(read->dc->ti, DCORR_LIMIT_CRC_MISMATCH, "CRC mismatch in %u of %u sectors read at sector %llu (lower sector %llu), the first at sector %llu (lower sector %llu)\n",
                             mismatches, read->nr_sectors, (unsigned long long)read->sector,
-                            (unsigned long long)first_mismatch);
+                            (unsigned long long)layout_data_sector(layout, read->sector),
+                            (unsigned long long)first_mismatch,
+                            (unsigned long long)layout_data_sector(layout, first_mismatch));
 
         read->status = BLK_STS_IOERR;
 
@@ -93,8 +97,10 @@ static void lower_read_complete(struct work_struct *work)
     if (!read->status)
         lower_read_check(read);
     else if (read->read_failed)
-        DCORR_DEV_ERR_LIMIT(read->dc->ti, DCORR_LIMIT_READ_FAILED, "read at sector %llu (%u sectors) failed on the lower device, status=%d\n",
-                            (unsigned long long)read->sector, read->nr_sectors, read->status);
+        DCORR_DEV_ERR_LIMIT(read->dc->ti, DCORR_LIMIT_READ_FAILED, "read at sector %llu (lower sector %llu, %u sectors) failed on the lower device, status=%d\n",
+                            (unsigned long long)read->sector,
+                            (unsigned long long)layout_data_sector(&read->dc->sb.layout, read->sector),
+                            read->nr_sectors, read->status);
 
     up(&read->dc->in_flight);
 
@@ -175,7 +181,7 @@ static void lower_read_end_io(struct bio *bio)
 ///
 /// Expected execution context - dcorr_map, may sleep while the metadata area of
 /// its region is read, see metadata_get. Never fails to allocate.
-/// @param read The per-bio data of bio
+/// @param read The per-bio data of bio, its node put into the tree of reads by cache_read
 /// @param bio  Read within one chunk, bi_sector relative to the start of the target
 /// @param dc   The context of the target
 void lower_read_init(struct lower_read *read, struct bio *bio, struct dcorr_ctx *dc)
@@ -188,7 +194,7 @@ void lower_read_init(struct lower_read *read, struct bio *bio, struct dcorr_ctx 
     read->read_failed = false;
     read->first_sector = (u8)(read->sector % DCORR_CHUNK_SECTORS);
     read->nr_sectors = bio_sectors(bio);
-    read->status = metadata_copy_entries(dc->metadata, read->sector, read->md, &read->written);
+    read->status = metadata_copy_entries(dc->metadata, read->node.slot, read->md, &read->written);
     read->saved_iter = bio->bi_iter;
 
     INIT_WORK(&read->submit_work, lower_read_submit_work);

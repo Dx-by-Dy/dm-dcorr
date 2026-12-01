@@ -15,11 +15,11 @@ struct cache;
 /// a read never sees the data of one version and the CRC of another.
 struct cache_read_node
 {
-    /// @brief Node in the tree of reads, ordered by chunk; chunks may repeat
+    /// @brief Node in the tree of reads, ordered by slot number; slots may repeat
     struct rb_node node;
 
-    /// @brief Number of the chunk read
-    sector_t chunk;
+    /// @brief Slot number of the chunk read
+    u64 slot;
 };
 
 struct cache *cache_create(struct dcorr_ctx *dc);
@@ -28,7 +28,7 @@ void cache_write(struct cache *cache, struct bio *bio);
 void cache_write_zeroes(struct cache *cache, struct bio *bio);
 bool cache_read(struct cache *cache, struct bio *bio, struct cache_read_node *lower);
 void cache_read_done(struct cache *cache, struct cache_read_node *lower);
-void cache_queue_settle(struct cache *cache, sector_t chunk);
+void cache_queue_settle(struct cache *cache, u64 slot);
 void cache_flush(struct cache *cache, struct bio *bio);
 void cache_discard(struct cache *cache, struct bio *bio);
 void cache_suspend(struct cache *cache);

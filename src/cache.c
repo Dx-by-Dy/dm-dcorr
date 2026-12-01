@@ -10,67 +10,67 @@
 #include "events.h"
 #include "log.h"
 
-static int cache_entry_cmp(const void *chunk, const struct rb_node *node)
+static int cache_entry_cmp(const void *slot, const struct rb_node *node)
 {
-    return cache_cmp(*(const sector_t *)chunk, rb_entry(node, struct cache_entry, node)->chunk);
+    return cache_cmp(*(const u64 *)slot, rb_entry(node, struct cache_entry, node)->slot);
 }
 
 static bool cache_entry_less(struct rb_node *a, const struct rb_node *b)
 {
-    return rb_entry(a, struct cache_entry, node)->chunk < rb_entry(b, struct cache_entry, node)->chunk;
+    return rb_entry(a, struct cache_entry, node)->slot < rb_entry(b, struct cache_entry, node)->slot;
 }
 
-static int cache_read_node_cmp(const void *chunk, const struct rb_node *node)
+static int cache_read_node_cmp(const void *slot, const struct rb_node *node)
 {
-    return cache_cmp(*(const sector_t *)chunk, rb_entry(node, struct cache_read_node, node)->chunk);
+    return cache_cmp(*(const u64 *)slot, rb_entry(node, struct cache_read_node, node)->slot);
 }
 
 static bool cache_read_node_less(struct rb_node *a, const struct rb_node *b)
 {
-    return rb_entry(a, struct cache_read_node, node)->chunk < rb_entry(b, struct cache_read_node, node)->chunk;
+    return rb_entry(a, struct cache_read_node, node)->slot < rb_entry(b, struct cache_read_node, node)->slot;
 }
 
-/// @brief Finds the entry of a chunk in the tree; the lock must be held
-struct cache_entry *cache_find(struct cache *cache, sector_t chunk) __must_hold(&cache->lock)
+/// @brief Finds the entry of a slot in the tree; the lock must be held
+struct cache_entry *cache_find(struct cache *cache, u64 slot) __must_hold(&cache->lock)
 {
-    return rb_entry_safe(rb_find(&chunk, &cache->tree, cache_entry_cmp), struct cache_entry, node);
+    return rb_entry_safe(rb_find(&slot, &cache->tree, cache_entry_cmp), struct cache_entry, node);
 }
 
-/// @brief Puts an entry into the tree; the lock must be held and the chunk must not be there
+/// @brief Puts an entry into the tree; the lock must be held and the slot must not be there
 static void cache_insert(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
 {
     rb_add(&entry->node, &cache->tree, cache_entry_less);
 }
 
-/// @brief Puts a read of a chunk into the tree of reads in flight; the lock must be held
-static void cache_insert_read(struct cache *cache, struct cache_read_node *lower, sector_t chunk) __must_hold(&cache->lock)
+/// @brief Puts a read of a slot into the tree of reads in flight; the lock must be held
+static void cache_insert_read(struct cache *cache, struct cache_read_node *lower, u64 slot) __must_hold(&cache->lock)
 {
-    lower->chunk = chunk;
+    lower->slot = slot;
     rb_add(&lower->node, &cache->reads, cache_read_node_less);
 }
 
-/// @brief Whether a read of a chunk is in flight; the lock must be held
-bool cache_reads_on(struct cache *cache, sector_t chunk) __must_hold(&cache->lock)
+/// @brief Whether a read of a slot is in flight; the lock must be held
+bool cache_reads_on(struct cache *cache, u64 slot) __must_hold(&cache->lock)
 {
-    return rb_find(&chunk, &cache->reads, cache_read_node_cmp);
+    return rb_find(&slot, &cache->reads, cache_read_node_cmp);
 }
 
-/// @brief Whether a read of a chunk in [first, end) is in flight; the lock must be held
-static bool cache_reads_in(struct cache *cache, sector_t first, sector_t end) __must_hold(&cache->lock)
+/// @brief Whether a read of a slot in [first, end) is in flight; the lock must be held
+static bool cache_reads_in(struct cache *cache, u64 first, u64 end) __must_hold(&cache->lock)
 {
     struct rb_node *node = cache->reads.rb_node;
-    sector_t found = end;
+    u64 found = end;
 
     while (node)
     {
-        sector_t chunk = rb_entry(node, struct cache_read_node, node)->chunk;
+        u64 slot = rb_entry(node, struct cache_read_node, node)->slot;
 
-        if (chunk < first)
+        if (slot < first)
         {
             node = node->rb_right;
             continue;
         }
-        found = chunk;
+        found = slot;
         node = node->rb_left;
     }
 
@@ -126,7 +126,7 @@ void cache_retry_failed(struct cache *cache) __must_hold(&cache->lock)
     cache->nr_failed = 0;
 }
 
-/// @brief Takes the entry of a chunk for a write, the lock held on return
+/// @brief Takes the entry of the chunk of a logical sector for a write, the lock held on return
 /// @details
 /// Waits while the entry of the chunk is under write back, or while no entry
 /// is free. With no free entry and nothing that could free one, as all
@@ -134,15 +134,17 @@ void cache_retry_failed(struct cache *cache) __must_hold(&cache->lock)
 ///
 /// Expected execution context - dcorr_map, may sleep.
 /// @return The entry, with the lock held; or NULL, with the lock released
-static struct cache_entry *cache_take_entry(struct cache *cache, sector_t chunk)
+static struct cache_entry *cache_take_entry(struct cache *cache, sector_t sector)
     __cond_acquires(nonnull, &cache->lock)
 {
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    u64 slot = layout_slot(layout, sector);
     struct cache_entry *entry;
 
     spin_lock(&cache->lock);
     for (;;)
     {
-        entry = cache_find(cache, chunk);
+        entry = cache_find(cache, slot);
         if (entry && entry->state != CACHE_WRITING)
             return entry;
 
@@ -158,7 +160,7 @@ static struct cache_entry *cache_take_entry(struct cache *cache, sector_t chunk)
             entry = list_first_entry(&cache->free, struct cache_entry, list);
             list_del_init(&entry->list);
             cache->nr_free--;
-            entry->chunk = chunk;
+            entry->slot = slot;
             entry->mask = 0;
             cache_insert(cache, entry);
             return entry;
@@ -167,8 +169,8 @@ static struct cache_entry *cache_take_entry(struct cache *cache, sector_t chunk)
         if (!cache->nr_dirty && !cache->nr_writing)
         {
             spin_unlock(&cache->lock);
-            DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_CACHE_FULL, "no entry for the write at sector %llu: the cache is full of chunks that failed to write back\n",
-                                (unsigned long long)(chunk * DCORR_CHUNK_SECTORS));
+            DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_CACHE_FULL, "no entry for the write at sector %llu (lower sector %llu): the cache is full of chunks that failed to write back\n",
+                                (unsigned long long)sector, (unsigned long long)layout_data_sector(layout, sector));
             return NULL;
         }
 
@@ -214,13 +216,12 @@ static void cache_mark_dirty(struct cache *cache, struct cache_entry *entry, uns
 /// @param bio   Write with bi_sector relative to the start of the target
 void cache_write(struct cache *cache, struct bio *bio)
 {
-    sector_t chunk = bio->bi_iter.bi_sector / DCORR_CHUNK_SECTORS;
     unsigned int first = bio->bi_iter.bi_sector % DCORR_CHUNK_SECTORS;
     bool fua = bio->bi_opf & REQ_FUA;
     struct cache_entry *entry;
     bool kick;
 
-    entry = cache_take_entry(cache, chunk);
+    entry = cache_take_entry(cache, bio->bi_iter.bi_sector);
     if (!entry)
     {
         bio_io_error(bio);
@@ -252,7 +253,7 @@ static int cache_zero(struct cache *cache, sector_t sector, unsigned int sectors
     struct cache_entry *entry;
     bool kick;
 
-    entry = cache_take_entry(cache, sector / DCORR_CHUNK_SECTORS);
+    entry = cache_take_entry(cache, sector);
     if (!entry)
         return -EIO;
 
@@ -330,7 +331,7 @@ void cache_write_zeroes(struct cache *cache, struct bio *bio)
 bool cache_read(struct cache *cache, struct bio *bio, struct cache_read_node *lower)
 {
     struct written_map *written = cache->dc->written;
-    sector_t chunk = bio->bi_iter.bi_sector / DCORR_CHUNK_SECTORS;
+    u64 slot = layout_slot(&cache->dc->sb.layout, bio->bi_iter.bi_sector);
     unsigned int first = bio->bi_iter.bi_sector % DCORR_CHUNK_SECTORS;
     unsigned int sectors = bio_sectors(bio);
     struct cache_entry *entry;
@@ -342,7 +343,7 @@ bool cache_read(struct cache *cache, struct bio *bio, struct cache_read_node *lo
     spin_lock(&cache->lock);
     for (;;)
     {
-        entry = cache_find(cache, chunk);
+        entry = cache_find(cache, slot);
         if (!entry)
             break;
 
@@ -361,10 +362,10 @@ bool cache_read(struct cache *cache, struct bio *bio, struct cache_read_node *lo
 
     if (cached)
         copy_from_entry(entry, bio, first, run);
-    else if (!written_test(written, bio->bi_iter.bi_sector))
+    else if (!written_test(written, slot))
         unwritten = true;
     else
-        cache_insert_read(cache, lower, chunk);
+        cache_insert_read(cache, lower, slot);
     spin_unlock(&cache->lock);
 
     if (run < sectors)
@@ -395,7 +396,7 @@ void cache_read_done(struct cache *cache, struct cache_read_node *lower)
 
     spin_lock(&cache->lock);
     rb_erase(&lower->node, &cache->reads);
-    entry = cache_find(cache, lower->chunk);
+    entry = cache_find(cache, lower->slot);
     wake = (entry && entry->state == CACHE_WRITING) || cache->discard_waits;
     if (wake)
         cache_event(cache);
@@ -413,24 +414,24 @@ void cache_read_done(struct cache *cache, struct cache_read_node *lower)
 /// Nothing would settle it before its next write back, and the older data,
 /// put back by a drive that lost the write from its cache, would pass. So a
 /// read that matched only the leading copy in a sector hands the chunk to the
-/// worker, see cache_settle_reads. The table holds CACHE_SETTLES chunks; one
-/// already there is not added again, and when it is full the chunk is left
-/// out, for a later read to hand it again.
+/// worker, see cache_settle_reads. The table holds CACHE_SETTLES slot numbers;
+/// one already there is not added again, and when it is full the chunk is
+/// left out, for a later read to hand it again.
 ///
 /// Expected execution context - process, lower_read_complete.
-void cache_queue_settle(struct cache *cache, sector_t chunk)
+void cache_queue_settle(struct cache *cache, u64 slot)
 {
     bool queued = false;
 
     spin_lock(&cache->lock);
     for (unsigned int i = 0; i < cache->nr_settles; i++)
     {
-        if (cache->settles[i] == chunk)
+        if (cache->settles[i] == slot)
             queued = true;
     }
     if (!queued && cache->nr_settles < CACHE_SETTLES)
     {
-        cache->settles[cache->nr_settles++] = chunk;
+        cache->settles[cache->nr_settles++] = slot;
         queued = true;
     }
     spin_unlock(&cache->lock);
@@ -466,8 +467,8 @@ void cache_discard(struct cache *cache, struct bio *bio)
     cache_kick(cache);
 }
 
-/// @brief Finds the entry of the first chunk from this one on in the tree; the lock must be held
-static struct cache_entry *cache_find_from(struct cache *cache, sector_t chunk) __must_hold(&cache->lock)
+/// @brief Finds the entry of the first slot from this one on in the tree; the lock must be held
+static struct cache_entry *cache_find_from(struct cache *cache, u64 slot) __must_hold(&cache->lock)
 {
     struct rb_node *node = cache->tree.rb_node;
     struct cache_entry *found = NULL;
@@ -476,7 +477,7 @@ static struct cache_entry *cache_find_from(struct cache *cache, sector_t chunk) 
     {
         struct cache_entry *entry = rb_entry(node, struct cache_entry, node);
 
-        if (chunk > entry->chunk)
+        if (slot > entry->slot)
         {
             node = node->rb_right;
             continue;
@@ -488,13 +489,13 @@ static struct cache_entry *cache_find_from(struct cache *cache, sector_t chunk) 
     return found;
 }
 
-/// @brief Drops the entries of the chunks of a range, their data not yet written back; the lock must be held
+/// @brief Drops the entries of the slots [first, end), their data not yet written back; the lock must be held
 /// @details No entry may be under write back. A failed entry is dropped too: its data is discarded.
-static void cache_drop_range(struct cache *cache, sector_t first, sector_t end) __must_hold(&cache->lock)
+static void cache_drop_range(struct cache *cache, u64 first, u64 end) __must_hold(&cache->lock)
 {
     struct cache_entry *entry = cache_find_from(cache, first);
 
-    while (entry && entry->chunk < end)
+    while (entry && entry->slot < end)
     {
         struct rb_node *next = rb_next(&entry->node);
 
@@ -525,14 +526,14 @@ static void cache_drop_range(struct cache *cache, sector_t first, sector_t end) 
 /// of their chunk. If too many areas are busy, the worker syncs first, see
 /// cache_crowded_flush; if that fails, the chunks are not marked, and a read
 /// of them in a range read only later may return their old data.
-/// @param chunk First chunk, by its logical number
+/// @param slot  The slot number of the first chunk
 /// @param nr    Number of chunks, all of one region
 /// @param sync  Set to the error of a sync of crowded areas, after which no more chunks are marked
-static void cache_clear_region(struct cache *cache, sector_t chunk, u64 nr, int *sync)
+static void cache_clear_region(struct cache *cache, u64 slot, u64 nr, int *sync)
 {
     struct metadata_cache *metadata = cache->dc->metadata;
     struct written_map *written = cache->dc->written;
-    unsigned int index = layout_region_chunk(&cache->dc->sb.layout, chunk * DCORR_CHUNK_SECTORS);
+    unsigned int index = layout_slot_index(&cache->dc->sb.layout, slot);
     DECLARE_BITMAP(cleared, DCORR_MAX_REGION_CHUNKS);
     struct metadata_area *area;
     bool any = false;
@@ -543,7 +544,7 @@ static void cache_clear_region(struct cache *cache, sector_t chunk, u64 nr, int 
         u64 done;
 
         spin_lock(&cache->lock);
-        if (written_clear(written, (chunk + i) * DCORR_CHUNK_SECTORS, nr - i, &done, cleared, index + i))
+        if (written_clear(written, slot + i, nr - i, &done, cleared, index + i))
         {
             cache->clears++;
             any = true;
@@ -556,7 +557,7 @@ static void cache_clear_region(struct cache *cache, sector_t chunk, u64 nr, int 
 
     spin_lock(&cache->lock);
     cache->discard_waits = true;
-    while (cache_reads_in(cache, chunk, chunk + nr))
+    while (cache_reads_in(cache, slot, slot + nr))
         cache_wait(cache);
     cache->discard_waits = false;
     spin_unlock(&cache->lock);
@@ -564,7 +565,7 @@ static void cache_clear_region(struct cache *cache, sector_t chunk, u64 nr, int 
     *sync = cache_crowded_flush(cache);
     if (*sync)
         return;
-    area = metadata_get(metadata, chunk * DCORR_CHUNK_SECTORS);
+    area = metadata_get(metadata, slot);
     metadata_zero(metadata, area, cleared);
     metadata_put(metadata, area);
 }
@@ -574,9 +575,10 @@ static void cache_clear_region(struct cache *cache, sector_t chunk, u64 nr, int 
 /// The whole chunks of a write zeroes come here too; one with REQ_FUA is handed
 /// on to the flushes, which the worker takes right after.
 /// Waits for the write backs in flight first, so that no entry is under write
-/// back and no bit is set meanwhile. For the whole chunks of each discard, the
-/// entries are dropped and the bits cleared, a region at a time, see
-/// cache_clear_region. A cleared bit reaches the device with the next sync, and
+/// back and no bit is set meanwhile. For the whole chunks of each discard, a
+/// region at a time, the entries are dropped and the bits cleared, see
+/// cache_clear_region: the slots of a range of chunks run in order only within
+/// a group. A cleared bit reaches the device with the next sync, and
 /// the entries of the chunk are zeroed then, so a discard is durable once a
 /// flush from above that follows it completes; until then the chunk may hold
 /// its old data after a crash. The first write back of such a chunk syncs
@@ -596,24 +598,25 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
         sector_t first = DIV_ROUND_UP(bio->bi_iter.bi_sector, DCORR_CHUNK_SECTORS);
         sector_t end = bio_end_sector(bio) / DCORR_CHUNK_SECTORS;
         sector_t chunk = first;
-        bool wake;
-
-        spin_lock(&cache->lock);
-        cache_drop_range(cache, first, end);
-        wake = !list_empty(&cache->free);
-        cache_event(cache);
-        spin_unlock(&cache->lock);
-        if (wake)
-            dcorr_events_wake(&cache->events);
 
         while (chunk < end)
         {
             sector_t sector = chunk * DCORR_CHUNK_SECTORS;
+            u64 slot = layout_slot(layout, sector);
             u64 group_left = (layout->group_capacity - sector % layout->group_capacity) / DCORR_CHUNK_SECTORS;
-            u64 nr = min3((u64)(end - chunk), (u64)(layout->region_chunks - layout_region_chunk(layout, sector)),
+            u64 nr = min3((u64)(end - chunk), (u64)(layout->region_chunks - layout_slot_index(layout, slot)),
                           group_left);
+            bool wake;
 
-            cache_clear_region(cache, chunk, nr, &sync);
+            spin_lock(&cache->lock);
+            cache_drop_range(cache, slot, slot + nr);
+            wake = !list_empty(&cache->free);
+            cache_event(cache);
+            spin_unlock(&cache->lock);
+            if (wake)
+                dcorr_events_wake(&cache->events);
+
+            cache_clear_region(cache, slot, nr, &sync);
             chunk += nr;
             cond_resched();
         }
@@ -795,6 +798,7 @@ error:
 /// Expected execution context - dcorr_dtr, may sleep.
 void cache_destroy(struct cache *cache) __context_unsafe(/* suspended: nothing else runs */)
 {
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
     struct cache_entry *entry;
 
     cancel_delayed_work_sync(&cache->worker);
@@ -802,11 +806,13 @@ void cache_destroy(struct cache *cache) __context_unsafe(/* suspended: nothing e
     WARN_ON(cache->nr_writing || !bio_list_empty(&cache->flushes) || !bio_list_empty(&cache->discards) ||
             !RB_EMPTY_ROOT(&cache->reads) || !RB_EMPTY_ROOT(&cache->blocks));
     list_for_each_entry(entry, &cache->dirty, list)
-        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_LOST_UNWRITTEN, "the chunk at sector %llu is lost: it was never written back\n",
-                            (unsigned long long)(entry->chunk * DCORR_CHUNK_SECTORS));
+        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_LOST_UNWRITTEN, "the chunk at sector %llu (lower sector %llu) is lost: it was never written back\n",
+                            (unsigned long long)layout_data_logical(layout, entry->slot),
+                            (unsigned long long)layout_slot_start(layout, entry->slot));
     list_for_each_entry(entry, &cache->failed, list)
-        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_LOST_FAILED, "the chunk at sector %llu is lost: its write back failed\n",
-                            (unsigned long long)(entry->chunk * DCORR_CHUNK_SECTORS));
+        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_LOST_FAILED, "the chunk at sector %llu (lower sector %llu) is lost: its write back failed\n",
+                            (unsigned long long)layout_data_logical(layout, entry->slot),
+                            (unsigned long long)layout_slot_start(layout, entry->slot));
     if (cache->nr_dirty || cache->nr_failed)
         DCORR_DEV_ERR(cache->dc->ti, "%lu chunks are lost\n",
                       cache->nr_dirty + cache->nr_failed);

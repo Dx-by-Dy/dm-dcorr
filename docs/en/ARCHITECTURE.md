@@ -29,6 +29,7 @@ The terms of the project, in the order they build on each other. The source file
 | Logical sector | A sector of 512 bytes of the device on top, as the layer above sees it | Addresses the data; goes into the seed of its CRC |
 | Chunk | 8 logical sectors, 4 KiB | The unit of the cache, of the metadata and of the bitmap |
 | Slot | The place of one chunk on the lower device | A chunk of data or of parity lives in a slot |
+| Slot number | The number of a slot on the device: the group times the slots of a group, plus its index in the group, parity slots included; the slots of a group run across its regions | Below the entry points everything goes by it: the cache, the tree of reads, the metadata and the bitmap of written chunks; a logical sector becomes a slot number once, as it comes in |
 | Region | R slots with two copies of metadata in front of them, R at most 1024, chosen at the format from the size of a group: 991 slots, 4 MiB on the lower device, in a group of 1 GiB | Keeps the metadata near its data; the unit of the metadata in RAM |
 | Group | A header of 1 MiB and c columns of whole regions, 1 GiB by default | A superblock in every group survives a lost range; the unit of the bitmap and of parity |
 | Header | The first 1 MiB of a group | Holds the superblock, the bitmap of written chunks and the bitmap of dirty stripes |
@@ -59,7 +60,7 @@ The terms of the project, in the order they build on each other. The source file
 
 | Term | What it is | What it is for |
 | --- | --- | --- |
-| Cache | 64 MiB of RAM per device, an entry per chunk, a tree by chunk and a list by age | Every write is copied there and completes at once; aggregation, and pages that cannot change under their CRC |
+| Cache | 64 MiB of RAM per device, an entry per chunk, a tree by slot number and a list by age | Every write is copied there and completes at once; aggregation, and pages that cannot change under their CRC |
 | Entry of the cache | A chunk in the cache: a page, a mask of the sectors written, a state (dirty, writing, failed) | Holds the data until it is written back |
 | Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits |
 | Write back | Writing an entry to the lower device: the leading metadata block with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new |
@@ -75,7 +76,7 @@ The terms of the project, in the order they build on each other. The source file
 | Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write |
 | Pin | An area with chunks written back, or discarded, since the last flush stays in RAM | Its trailing copy is written after the flush, and the entries of the discarded chunks zeroed |
 | Crowded flush | A sync the worker makes by itself when half the areas are held or pinned | Lets pinned areas go, so that a write back never waits for ever |
-| Tree of reads | The reads of the lower device in flight, by chunk | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions |
+| Tree of reads | The reads of the lower device in flight, by slot number | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions |
 | Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device |
 | Event of the first error | A device mapper event raised once per table, at the first error counted | Wakes `dmsetup wait` or `dmeventd`, so that the user moves the data off a failing drive |
 
@@ -312,8 +313,10 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
 ### Cache
 
 Every write goes through a write back cache of 64 MiB per device, allocated when the target is created: one entry
-per chunk, with a page, a mask of the sectors written into it, a place in a tree ordered by chunk and a place in a
-list ordered by age (`src/cache.c`). Only dirty data is kept; clean data is not cached. The worker and the write
+per chunk, with a page, a mask of the sectors written into it, a place in a tree ordered by slot number and a place
+in a list ordered by age (`src/cache.c`). The chunks of a group have slot numbers in the order of their logical
+sectors, as the data columns take the first slots of the group, so neighbours stay neighbours; a parity slot, which
+has no logical sector, gets an entry the same way (D35). Only dirty data is kept; clean data is not cached. The worker and the write
 back are in `src/writeback.c`, the syncs in `src/sync.c`.
 
 The worker writes back the entries older than 1 second, as many as keep at least 55% of the entries free once more

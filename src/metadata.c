@@ -224,7 +224,7 @@ static void metadata_load_held(struct metadata_cache *mc, struct metadata_area *
         metadata_wait(mc);
 }
 
-/// @brief Gets the area of the region of a logical sector, reading it first if it is not in RAM
+/// @brief Gets the area of the region of a slot, reading it first if it is not in RAM
 /// @details
 /// Waits while the area is loading, and while every area is in use or loading
 /// and none can take the region. The area is held until metadata_put, so it
@@ -240,12 +240,12 @@ static void metadata_load_held(struct metadata_cache *mc, struct metadata_area *
 ///
 /// Expected execution context - process, dcorr_map or the worker of the data
 /// cache, may sleep.
-/// @param mc     The metadata cache of the device
-/// @param sector Logical sector
+/// @param mc   The metadata cache of the device
+/// @param slot The slot number
 /// @return The area, VALID and held
-struct metadata_area *metadata_get(struct metadata_cache *mc, sector_t sector)
+struct metadata_area *metadata_get(struct metadata_cache *mc, u64 slot)
 {
-    sector_t region = layout_region(&mc->sb->layout, sector);
+    sector_t region = layout_slot_region(&mc->sb->layout, slot);
     struct metadata_area *area;
 
     spin_lock(&mc->lock);
@@ -326,7 +326,7 @@ void metadata_put(struct metadata_cache *mc, struct metadata_area *area)
         dcorr_events_wake(&mc->events);
 }
 
-/// @brief Copies both entries of the chunk of a logical sector, for a read
+/// @brief Copies both entries of a slot, for a read
 /// @details
 /// The read is in the tree of reads of the data cache, so no write back of the
 /// chunk changes the leading entry until it completes, and the copies are what
@@ -334,33 +334,34 @@ void metadata_put(struct metadata_cache *mc, struct metadata_area *area)
 /// the other one, and a warning says the chunk has one copy.
 ///
 /// Expected execution context - dcorr_map, may sleep, see metadata_get.
-/// @param mc     The metadata cache of the device
-/// @param sector Logical sector
-/// @param md     Where to copy the entries, by enum metadata_copy
+/// @param mc      The metadata cache of the device
+/// @param slot    The slot number
+/// @param md      Where to copy the entries, by enum metadata_copy
 /// @param written Set to whether the chunk was written back since the last flush of the lower device, so
-///               that its copies differ until the next sync
+///                that its copies differ until the next sync
 /// @return BLK_STS_OK, or BLK_STS_IOERR if the metadata block of the chunk failed to read in both copies
-blk_status_t metadata_copy_entries(struct metadata_cache *mc, sector_t sector,
-                                   struct metadata_entry md[METADATA_COPIES], bool *written)
+blk_status_t metadata_copy_entries(struct metadata_cache *mc, u64 slot, struct metadata_entry md[METADATA_COPIES],
+                                   bool *written)
 {
-    struct metadata_area *area = metadata_get(mc, sector);
+    struct metadata_area *area = metadata_get(mc, slot);
     blk_status_t status = BLK_STS_OK;
     bool single;
 
     spin_lock(&mc->lock);
-    single = metadata_block_single(area, sector);
-    *written = test_bit(metadata_area_chunk(area, sector), area->written);
-    if (metadata_block_bad(area, sector))
+    single = metadata_block_single(area, slot);
+    *written = test_bit(metadata_area_chunk(area, slot), area->written);
+    if (metadata_block_bad(area, slot))
         status = BLK_STS_IOERR;
     else
-        metadata_entries_locked(area, sector, md);
+        metadata_entries_locked(area, slot, md);
     spin_unlock(&mc->lock);
 
     metadata_put(mc, area);
 
     if (single)
-        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_READ_ONE_COPY, "the chunk at sector %llu is read with one copy of its metadata\n",
-                             (unsigned long long)(sector - sector % DCORR_CHUNK_SECTORS));
+        DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_READ_ONE_COPY, "the chunk at sector %llu (lower sector %llu) is read with one copy of its metadata\n",
+                             (unsigned long long)layout_data_logical(&mc->sb->layout, slot),
+                             (unsigned long long)layout_slot_start(&mc->sb->layout, slot));
 
     return status;
 }

@@ -153,7 +153,7 @@ static void cache_finish_entry(struct cache *cache, struct cache_entry *entry) _
         return;
     }
 
-    written_set(cache->dc->written, entry->chunk * DCORR_CHUNK_SECTORS);
+    written_set(cache->dc->written, entry->slot);
     rb_erase(&entry->node, &cache->tree);
     entry->state = CACHE_FREE;
     entry->mask = 0;
@@ -180,8 +180,10 @@ static void cache_job_end(struct work_struct *work)
     struct cache_job *job = container_of(work, struct cache_job, end_work);
     struct cache *cache = job->cache;
     struct dcorr_ctx *dc = cache->dc;
+    const struct dcorr_layout *layout = &dc->sb.layout;
     blk_status_t status = job->status;
-    sector_t sector = job->entries[0]->chunk * DCORR_CHUNK_SECTORS + __ffs(job->masks[0]);
+    u64 slot = job->entries[0]->slot;
+    unsigned int first = __ffs(job->masks[0]);
     unsigned int nr_sectors = job->nr_sectors;
     bool meta_written = job->meta_written;
     struct cache_job *next;
@@ -194,8 +196,7 @@ static void cache_job_end(struct work_struct *work)
 
     bio_uninit(&job->bio);
     for (unsigned int i = 0; i < job->nr_chunks; i++)
-        metadata_written(dc->metadata, job->area, job->entries[i]->chunk * DCORR_CHUNK_SECTORS, job->masks[i],
-                         !status);
+        metadata_written(dc->metadata, job->area, job->entries[i]->slot, job->masks[i], !status);
     metadata_put(dc->metadata, job->area);
 
     spin_lock(&cache->lock);
@@ -235,8 +236,10 @@ static void cache_job_end(struct work_struct *work)
     {
         atomic64_inc(&cache->stats->write_errors);
         dcorr_error(dc->ti);
-        DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_WRITEBACK_FAILED, "write back at sector %llu (%u sectors) failed at its %s, status=%d\n",
-                            (unsigned long long)sector, nr_sectors, meta_written ? "data" : "metadata", status);
+        DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_WRITEBACK_FAILED, "write back at sector %llu (lower sector %llu, %u sectors) failed at its %s, status=%d\n",
+                            (unsigned long long)(layout_data_logical(layout, slot) + first),
+                            (unsigned long long)(layout_slot_start(layout, slot) + first), nr_sectors,
+                            meta_written ? "data" : "metadata", status);
     }
 }
 
@@ -252,13 +255,14 @@ static void cache_job_end(struct work_struct *work)
 /// until the write back ends, so nobody reads the entries meanwhile.
 static void cache_job_put_crcs(struct cache_job *job)
 {
+    const struct dcorr_layout *layout = &job->cache->dc->sb.layout;
     u64 salt_crc = job->cache->dc->sb.salt_crc;
 
     for (unsigned int c = 0; c < job->nr_chunks; c++)
     {
         struct cache_entry *entry = job->entries[c];
-        sector_t sector = entry->chunk * DCORR_CHUNK_SECTORS;
-        struct metadata_entry *md = metadata_area_entry(job->area, METADATA_LEAD, sector);
+        sector_t sector = layout_data_logical(layout, entry->slot);
+        struct metadata_entry *md = metadata_area_entry(job->area, METADATA_LEAD, entry->slot);
         char *data = kmap_local_page(entry->page);
         unsigned int offset;
 
@@ -269,7 +273,7 @@ static void cache_job_put_crcs(struct cache_job *job)
         }
         kunmap_local(data);
 
-        flush_dcache_page(metadata_block_page(job->area, METADATA_LEAD, sector, &offset));
+        flush_dcache_page(metadata_block_page(job->area, METADATA_LEAD, entry->slot, &offset));
     }
 }
 
@@ -388,9 +392,8 @@ static void cache_submit_job(struct cache *cache, struct metadata_area *area, st
     struct dcorr_ctx *dc = cache->dc;
     const struct dcorr_layout *layout = &dc->sb.layout;
     struct cache_job *job = cache_get_job(cache);
-    sector_t first = entries[0]->chunk * DCORR_CHUNK_SECTORS;
-    sector_t last = entries[nr - 1]->chunk * DCORR_CHUNK_SECTORS;
-    sector_t start_sector = first + __ffs(masks[0]);
+    u64 first = entries[0]->slot;
+    u64 last = entries[nr - 1]->slot;
     bool start;
 
     job->cache = cache;
@@ -404,7 +407,7 @@ static void cache_submit_job(struct cache *cache, struct metadata_area *area, st
     INIT_LIST_HEAD(&job->queued);
 
     bio_init(&job->bio, dc->lower->bdev, job->bvecs, CACHE_STREET_CHUNKS, REQ_OP_WRITE);
-    job->bio.bi_iter.bi_sector = layout_data_sector(layout, start_sector);
+    job->bio.bi_iter.bi_sector = layout_slot_start(layout, first) + __ffs(masks[0]);
     job->bio.bi_end_io = cache_job_data_end_io;
     for (unsigned int c = 0; c < nr; c++)
     {
@@ -428,13 +431,14 @@ static void cache_submit_job(struct cache *cache, struct metadata_area *area, st
 
     for (unsigned int c = 0; c < nr; c++)
     {
-        sector_t sector = entries[c]->chunk * DCORR_CHUNK_SECTORS;
+        u64 slot = entries[c]->slot;
 
-        if (metadata_block_bad(area, sector))
+        if (metadata_block_bad(area, slot))
             job->status = BLK_STS_IOERR;
-        else if (metadata_block_single(area, sector))
-            DCORR_DEV_WARN_LIMIT(dc->ti, DCORR_LIMIT_WRITE_ONE_COPY, "the chunk at sector %llu is written with one copy of its metadata\n",
-                                 (unsigned long long)sector);
+        else if (metadata_block_single(area, slot))
+            DCORR_DEV_WARN_LIMIT(dc->ti, DCORR_LIMIT_WRITE_ONE_COPY, "the chunk at sector %llu (lower sector %llu) is written with one copy of its metadata\n",
+                                 (unsigned long long)layout_data_logical(layout, slot),
+                                 (unsigned long long)layout_slot_start(layout, slot));
     }
 
     atomic64_inc(&cache->stats->streets);
@@ -451,7 +455,7 @@ static void cache_submit_job(struct cache *cache, struct metadata_area *area, st
 /// @details A chunk whose bit is clear is written whole, see cache_gather.
 static u8 cache_street_mask(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
 {
-    return written_test(cache->dc->written, entry->chunk * DCORR_CHUNK_SECTORS) ? entry->mask : 0xff;
+    return written_test(cache->dc->written, entry->slot) ? entry->mask : 0xff;
 }
 
 /// @brief Whether an entry may join the chunks gathered for streets; the lock must be held
@@ -469,8 +473,7 @@ static bool cache_streets_join(struct cache *cache, struct cache_entry *left, st
 {
     const struct dcorr_layout *layout = &cache->dc->sb.layout;
 
-    return layout_region(layout, left->chunk * DCORR_CHUNK_SECTORS) ==
-               layout_region(layout, right->chunk * DCORR_CHUNK_SECTORS) &&
+    return layout_slot_region(layout, left->slot) == layout_slot_region(layout, right->slot) &&
            (cache_street_mask(cache, left) & BIT(DCORR_CHUNK_SECTORS - 1)) && (cache_street_mask(cache, right) & BIT(0));
 }
 
@@ -484,7 +487,7 @@ static void cache_take_for_street(struct cache *cache, struct cache_entry *entry
         cache->nr_writing++;
     }
     list_del_init(&entry->list);
-    entry->unwritten = !written_test(cache->dc->written, entry->chunk * DCORR_CHUNK_SECTORS);
+    entry->unwritten = !written_test(cache->dc->written, entry->slot);
     entry->prepared = false;
     entry->jobs = 0;
     entry->status = BLK_STS_OK;
@@ -518,7 +521,7 @@ static unsigned int cache_gather(struct cache *cache, struct cache_entry *entry)
     unsigned int nr = 0;
 
     spin_lock(&cache->lock);
-    while (first->chunk > 0 && cache_joinable(next = cache_find(cache, first->chunk - 1)) &&
+    while (first->slot > 0 && cache_joinable(next = cache_find(cache, first->slot - 1)) &&
            cache_streets_join(cache, next, first))
         first = next;
 
@@ -526,7 +529,7 @@ static unsigned int cache_gather(struct cache *cache, struct cache_entry *entry)
     {
         cache_take_for_street(cache, entry);
         cache->gather[nr++] = entry;
-        next = cache_find(cache, entry->chunk + 1);
+        next = cache_find(cache, entry->slot + 1);
         if (nr == DCORR_MAX_REGION_CHUNKS || !cache_joinable(next) || !cache_streets_join(cache, entry, next))
             break;
     }
@@ -699,7 +702,7 @@ static int cache_prepare_street(struct cache *cache, struct metadata_area *area,
     spin_lock(&cache->lock);
     for (unsigned int i = 0; i < nr; i++)
     {
-        while (!entries[i]->prepared && cache_reads_on(cache, entries[i]->chunk))
+        while (!entries[i]->prepared && cache_reads_on(cache, entries[i]->slot))
             cache_wait(cache);
     }
     spin_unlock(&cache->lock);
@@ -710,7 +713,7 @@ static int cache_prepare_street(struct cache *cache, struct metadata_area *area,
 
         if (entry->prepared)
             continue;
-        if (metadata_written_since_flush(metadata, area, entry->chunk * DCORR_CHUNK_SECTORS) ||
+        if (metadata_written_since_flush(metadata, area, entry->slot) ||
             (entry->unwritten && cache->clears != cache->synced_clears))
             barrier = true;
         if (!entry->unwritten)
@@ -740,7 +743,7 @@ static int cache_prepare_street(struct cache *cache, struct metadata_area *area,
         if (entry->prepared)
             continue;
         if (!entry->unwritten)
-            metadata_settle(metadata, area, entry->chunk * DCORR_CHUNK_SECTORS, entry->mask);
+            metadata_settle(metadata, area, entry->slot, entry->mask);
         entry->prepared = true;
     }
 
@@ -762,20 +765,20 @@ static bool cache_lead_writable(struct cache *cache, struct metadata_area *area,
 
     for (unsigned int i = 0; i < nr; i++)
     {
-        sector_t sector = entries[i]->chunk * DCORR_CHUNK_SECTORS;
-        sector_t block = layout_metadata_block_id(layout, sector);
+        u64 slot = entries[i]->slot;
+        sector_t block = layout_metadata_block_id(layout, slot);
 
         if (i && block == previous)
             continue;
         previous = block;
-        if (!metadata_block_filled(area, METADATA_LEAD, sector))
+        if (!metadata_block_filled(area, METADATA_LEAD, slot))
             continue;
 
         spin_lock(&cache->lock);
         while (cache_find_overlap(cache, block, block))
             cache_wait(cache);
         spin_unlock(&cache->lock);
-        if (!metadata_may_write_lead(metadata, area, sector, masks[i]))
+        if (!metadata_may_write_lead(metadata, area, slot, masks[i]))
             return false;
     }
 
@@ -798,7 +801,7 @@ static int cache_write_back_chunks(struct cache *cache, struct cache_entry *cons
 {
     struct metadata_cache *metadata = cache->dc->metadata;
     // Taken before any street is sent: an entry whose streets are all sent may end and take another chunk
-    unsigned int base = layout_region_chunk(&cache->dc->sb.layout, chunks[0]->chunk * DCORR_CHUNK_SECTORS);
+    unsigned int base = layout_slot_index(&cache->dc->sb.layout, chunks[0]->slot);
     u8 masks[CACHE_STREET_CHUNKS];
     unsigned int counted = 0;
     unsigned int start;
@@ -840,7 +843,7 @@ static int cache_write_back_chunks(struct cache *cache, struct cache_entry *cons
             continue;
         }
 
-        area = metadata_get(metadata, entries[0]->chunk * DCORR_CHUNK_SECTORS);
+        area = metadata_get(metadata, entries[0]->slot);
         r = cache_prepare_street(cache, area, entries, n);
         if (r)
         {
@@ -884,24 +887,23 @@ static bool cache_under_pressure(struct cache *cache) __must_hold(&cache->lock)
 static void cache_settle_reads(struct cache *cache)
 {
     struct metadata_cache *metadata = cache->dc->metadata;
-    sector_t chunks[CACHE_SETTLES];
+    u64 slots[CACHE_SETTLES];
     unsigned int nr;
 
     spin_lock(&cache->lock);
     nr = cache->nr_settles;
-    memcpy(chunks, cache->settles, nr * sizeof(chunks[0]));
+    memcpy(slots, cache->settles, nr * sizeof(slots[0]));
     cache->nr_settles = 0;
     spin_unlock(&cache->lock);
 
     for (unsigned int i = 0; i < nr; i++)
     {
-        sector_t sector = chunks[i] * DCORR_CHUNK_SECTORS;
         struct metadata_area *area;
         struct cache_entry *entry;
         bool busy;
 
         spin_lock(&cache->lock);
-        entry = cache_find(cache, chunks[i]);
+        entry = cache_find(cache, slots[i]);
         busy = entry && entry->state == CACHE_WRITING;
         spin_unlock(&cache->lock);
         if (busy)
@@ -910,9 +912,9 @@ static void cache_settle_reads(struct cache *cache)
         if (cache_flush_before_settle(cache))
             return;
 
-        area = metadata_get(metadata, sector);
-        if (!metadata_written_since_flush(metadata, area, sector))
-            metadata_settle(metadata, area, sector, 0xff);
+        area = metadata_get(metadata, slots[i]);
+        if (!metadata_written_since_flush(metadata, area, slots[i]))
+            metadata_settle(metadata, area, slots[i], 0xff);
         metadata_put(metadata, area);
     }
 }

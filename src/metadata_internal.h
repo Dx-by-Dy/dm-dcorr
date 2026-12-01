@@ -17,18 +17,18 @@ static inline void *metadata_block_address(struct page *const *pages, unsigned i
     return page_address(pages[byte / PAGE_SIZE]) + byte % PAGE_SIZE;
 }
 
-/// @brief Copies both entries of the chunk of a logical sector, by enum metadata_copy; the lock must be held
+/// @brief Copies both entries of a slot, by enum metadata_copy; the lock must be held
 /// @details A copy whose metadata block failed to read is replaced with the other one.
-static inline void metadata_entries_locked(const struct metadata_area *area, sector_t sector,
+static inline void metadata_entries_locked(const struct metadata_area *area, u64 slot,
                                            struct metadata_entry md[METADATA_COPIES])
 {
-    unsigned int index = metadata_area_block(area, sector);
+    unsigned int index = metadata_area_block(area, slot);
 
     for (unsigned int copy = 0; copy < METADATA_COPIES; copy++)
     {
         enum metadata_copy from = test_bit(index, area->bad[copy]) ? !copy : copy;
 
-        md[copy] = *metadata_area_entry(area, from, sector);
+        md[copy] = *metadata_area_entry(area, from, slot);
     }
 }
 

@@ -21,10 +21,12 @@
  * neighbouring chunks, so that a lower device with logical blocks of 4 KiB
  * takes it.
  *
- * A logical sector is found by the slot of its chunk, see dcorr_chunk_slot:
- * the slots of a group run across its regions, and the data columns of the
- * group take its first ones, so the region and the place in the region come
- * from the slot, not from the logical sector itself.
+ * Below the entry points everything goes by the slot number, see
+ * layout_slot: the number of a slot on the device, the slots of a group
+ * running across its regions, its parity slots included. The data columns of
+ * a group take its first slots, so the chunks of a group have slot numbers in
+ * the order of their logical sectors. A slot of data goes back to its logical
+ * sector only for the CRC of its data and for the log, see layout_slot_logical.
  */
 
 static_assert(DCORR_SECTOR_SIZE == SECTOR_SIZE, "the format counts in sectors of 512 bytes");
@@ -37,65 +39,74 @@ static_assert(DCORR_MIN_GROUP_SECTORS % DCORR_CHUNK_SECTORS == 0, "a group must 
 static_assert(DCORR_BITMAP_BLOCK_SECTORS % DCORR_CHUNK_SECTORS == 0 && DCORR_SUPERBLOCK_SECTORS % DCORR_CHUNK_SECTORS == 0,
               "the blocks of a header must stay aligned to 4 KiB");
 
-/// @brief The region of the chunk of a logical sector
-static inline sector_t layout_region(const struct dcorr_layout *layout, sector_t sector)
+/// @brief The slot number of the chunk of a logical sector
+/// @details The only place below the entry points where a logical sector becomes a slot number.
+static inline u64 layout_slot(const struct dcorr_layout *layout, sector_t sector)
 {
-    return dcorr_chunk_slot(layout, sector) / layout->region_chunks;
+    return dcorr_chunk_slot(layout, sector);
 }
 
-/// @brief Index of the chunk of a logical sector in its region
-static inline unsigned int layout_region_chunk(const struct dcorr_layout *layout, sector_t sector)
+/// @brief The region of a slot
+static inline sector_t layout_slot_region(const struct dcorr_layout *layout, u64 slot)
 {
-    return (unsigned int)(dcorr_chunk_slot(layout, sector) % layout->region_chunks);
+    return slot / layout->region_chunks;
 }
 
-/// @brief A number of the metadata block of the chunk of a logical sector, the same for the chunks it covers
+/// @brief Index of a slot in its region
+static inline unsigned int layout_slot_index(const struct dcorr_layout *layout, u64 slot)
+{
+    return (unsigned int)(slot % layout->region_chunks);
+}
+
+/// @brief A number of the metadata block of a slot, the same for the slots it covers
 /// @details The blocks of a region have numbers in order, so the blocks of a street are a range.
-static inline sector_t layout_metadata_block_id(const struct dcorr_layout *layout, sector_t sector)
+static inline sector_t layout_metadata_block_id(const struct dcorr_layout *layout, u64 slot)
 {
-    u64 slot = dcorr_chunk_slot(layout, sector);
-
     return slot / layout->region_chunks * DCORR_MAX_REGION_METADATA_BLOCKS +
            slot % layout->region_chunks / DCORR_CHUNKS_PER_METADATA_BLOCK;
 }
 
-/// @brief The logical sector where the chunk in a slot of a region starts, if the slot holds data
-/// @details The data columns of a group take its first slots, so a slot past them is of parity. An index past
-/// the slots of a region is an entry of the padding of its last metadata block, of no slot.
+/// @brief The logical sector where the chunk in a slot starts, if the slot holds data
+/// @details The data columns of a group take its first slots, so a slot past them is of parity.
 /// @return Whether the slot holds data; sector is set then
-static inline bool layout_slot_logical(const struct dcorr_layout *layout, sector_t region, unsigned int index,
-                                       sector_t *sector)
+static inline bool layout_slot_logical(const struct dcorr_layout *layout, u64 slot, sector_t *sector)
 {
-    u64 group = region / layout->group_regions;
-    u64 slot = region % layout->group_regions * layout->region_chunks + index;
+    u64 group_slots = layout->group_regions * layout->region_chunks;
+    u64 group = slot / group_slots;
 
-    if (index >= layout->region_chunks || slot >= dcorr_data_slots(layout, group))
+    if (slot % group_slots >= dcorr_data_slots(layout, group))
         return false;
-    *sector = group * layout->group_capacity + slot * DCORR_CHUNK_SECTORS;
+    *sector = group * layout->group_capacity + slot % group_slots * DCORR_CHUNK_SECTORS;
     return true;
+}
+
+/// @brief The logical sector where the chunk in a slot of data starts, for the CRC of its data and for the log
+/// @details Only slots of data come here until parity is written.
+static inline sector_t layout_data_logical(const struct dcorr_layout *layout, u64 slot)
+{
+    sector_t sector = 0;
+
+    WARN_ON_ONCE(!layout_slot_logical(layout, slot, &sector));
+    return sector;
+}
+
+/// @brief The first physical sector of a slot on the lower device
+static inline sector_t layout_slot_start(const struct dcorr_layout *layout, u64 slot)
+{
+    return dcorr_region_start(layout, slot / layout->region_chunks) + 2 * layout->region_metadata_sectors +
+           slot % layout->region_chunks * DCORR_CHUNK_SECTORS;
 }
 
 /// @brief The physical sector that holds the data of a logical sector
 static inline sector_t layout_data_sector(const struct dcorr_layout *layout, sector_t sector)
 {
-    u64 slot = dcorr_chunk_slot(layout, sector);
-
-    return dcorr_region_start(layout, slot / layout->region_chunks) + 2 * layout->region_metadata_sectors +
-           slot % layout->region_chunks * DCORR_CHUNK_SECTORS + sector % DCORR_CHUNK_SECTORS;
+    return layout_slot_start(layout, layout_slot(layout, sector)) + sector % DCORR_CHUNK_SECTORS;
 }
 
-/// @brief The first physical sector of the slot of the chunk of a logical sector
-static inline sector_t layout_slot_start(const struct dcorr_layout *layout, sector_t sector)
+/// @brief The first physical sector of the leading metadata block that holds the entry of a slot
+/// @details The metadata block is shared with the neighbouring slots.
+static inline sector_t layout_lead_metadata_block(const struct dcorr_layout *layout, u64 slot)
 {
-    return layout_data_sector(layout, sector - sector % DCORR_CHUNK_SECTORS);
-}
-
-/// @brief The first physical sector of the leading metadata block that holds the entry of the chunk of a logical sector
-/// @details The metadata block is shared with the neighbouring chunks.
-static inline sector_t layout_lead_metadata_block(const struct dcorr_layout *layout, sector_t sector)
-{
-    u64 slot = dcorr_chunk_slot(layout, sector);
-
     return dcorr_region_start(layout, slot / layout->region_chunks) + layout->region_metadata_sectors +
            slot % layout->region_chunks / DCORR_CHUNKS_PER_METADATA_BLOCK * DCORR_METADATA_BLOCK_SECTORS;
 }

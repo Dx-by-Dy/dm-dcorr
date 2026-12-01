@@ -232,59 +232,58 @@ struct metadata_cache *metadata_cache_create(struct dm_target *ti, struct block_
                                              const struct superblock_info *sb, struct dcorr_stats *stats,
                                              struct written_map *written);
 void metadata_cache_destroy(struct metadata_cache *mc);
-struct metadata_area *metadata_get(struct metadata_cache *mc, sector_t sector);
+struct metadata_area *metadata_get(struct metadata_cache *mc, u64 slot);
 void metadata_put(struct metadata_cache *mc, struct metadata_area *area);
-blk_status_t metadata_copy_entries(struct metadata_cache *mc, sector_t sector,
-                                   struct metadata_entry md[METADATA_COPIES], bool *written);
-void metadata_written(struct metadata_cache *mc, struct metadata_area *area, sector_t sector,
-                      u8 mask, bool ok);
-bool metadata_written_since_flush(struct metadata_cache *mc, struct metadata_area *area, sector_t sector);
+blk_status_t metadata_copy_entries(struct metadata_cache *mc, u64 slot, struct metadata_entry md[METADATA_COPIES],
+                                   bool *written);
+void metadata_written(struct metadata_cache *mc, struct metadata_area *area, u64 slot, u8 mask, bool ok);
+bool metadata_written_since_flush(struct metadata_cache *mc, struct metadata_area *area, u64 slot);
 void metadata_zero(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks);
-void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sector_t sector, u8 mask);
-bool metadata_may_write_lead(struct metadata_cache *mc, struct metadata_area *area, sector_t sector, u8 mask);
+void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 slot, u8 mask);
+bool metadata_may_write_lead(struct metadata_cache *mc, struct metadata_area *area, u64 slot, u8 mask);
 bool metadata_crowded(struct metadata_cache *mc);
 void metadata_lead_add_to_bio(struct metadata_area *area, struct bio *bio, unsigned int first, unsigned int end);
 unsigned int metadata_write_trails(struct metadata_cache *mc);
 void metadata_unpin_all(struct metadata_cache *mc);
 void metadata_drop(struct metadata_cache *mc);
 
-/// @brief Index of the chunk of a logical sector in the area of its region
-static inline unsigned int metadata_area_chunk(const struct metadata_area *area, sector_t sector)
+/// @brief Index of a slot in the area of its region
+static inline unsigned int metadata_area_chunk(const struct metadata_area *area, u64 slot)
 {
-    return layout_region_chunk(&area->mc->sb->layout, sector);
+    return layout_slot_index(&area->mc->sb->layout, slot);
 }
 
-/// @brief Index of the metadata block of the chunk of a logical sector in the area of its region
-static inline unsigned int metadata_area_block(const struct metadata_area *area, sector_t sector)
+/// @brief Index of the metadata block of a slot in the area of its region
+static inline unsigned int metadata_area_block(const struct metadata_area *area, u64 slot)
 {
-    return metadata_area_chunk(area, sector) / DCORR_CHUNKS_PER_METADATA_BLOCK;
+    return metadata_area_chunk(area, slot) / DCORR_CHUNKS_PER_METADATA_BLOCK;
 }
 
-/// @brief Whether the metadata block of the chunk of a logical sector failed to read in both copies
-static inline bool metadata_block_bad(const struct metadata_area *area, sector_t sector)
+/// @brief Whether the metadata block of a slot failed to read in both copies
+static inline bool metadata_block_bad(const struct metadata_area *area, u64 slot)
 {
-    unsigned int index = metadata_area_block(area, sector);
+    unsigned int index = metadata_area_block(area, slot);
 
     return test_bit(index, area->bad[METADATA_LEAD]) && test_bit(index, area->bad[METADATA_TRAIL]);
 }
 
-/// @brief Whether the metadata block of the chunk of a logical sector is bad in one copy only
-static inline bool metadata_block_single(const struct metadata_area *area, sector_t sector)
+/// @brief Whether the metadata block of a slot is bad in one copy only
+static inline bool metadata_block_single(const struct metadata_area *area, u64 slot)
 {
-    unsigned int index = metadata_area_block(area, sector);
+    unsigned int index = metadata_area_block(area, slot);
 
     return test_bit(index, area->bad[METADATA_LEAD]) != test_bit(index, area->bad[METADATA_TRAIL]);
 }
 
-/// @brief The page of a copy of an area that holds the metadata block of the chunk of a logical sector
-/// @param area   The area of the region of the sector
+/// @brief The page of a copy of an area that holds the metadata block of a slot
+/// @param area   The area of the region of the slot
 /// @param copy   Which copy
-/// @param sector Logical sector
+/// @param slot   The slot number
 /// @param offset Set to the offset of the metadata block in the page
-static inline struct page *metadata_block_page(const struct metadata_area *area, enum metadata_copy copy,
-                                               sector_t sector, unsigned int *offset)
+static inline struct page *metadata_block_page(const struct metadata_area *area, enum metadata_copy copy, u64 slot,
+                                               unsigned int *offset)
 {
-    unsigned int byte = metadata_area_block(area, sector) * METADATA_BLOCK_BYTES;
+    unsigned int byte = metadata_area_block(area, slot) * METADATA_BLOCK_BYTES;
 
     *offset = byte % PAGE_SIZE;
     return area->pages[copy][byte / PAGE_SIZE];
@@ -300,17 +299,17 @@ static inline struct metadata_entry *metadata_entry_at(const struct metadata_are
     return page_address(area->pages[copy][byte / PAGE_SIZE]) + byte % PAGE_SIZE;
 }
 
-/// @brief The entry of the chunk of a logical sector in a copy of the area of its region
+/// @brief The entry of a slot in a copy of the area of its region
 static inline struct metadata_entry *metadata_area_entry(const struct metadata_area *area, enum metadata_copy copy,
-                                                         sector_t sector)
+                                                         u64 slot)
 {
-    return metadata_entry_at(area, copy, metadata_area_chunk(area, sector));
+    return metadata_entry_at(area, copy, metadata_area_chunk(area, slot));
 }
 
-/// @brief Whether the metadata block of the chunk of a logical sector was filled in RAM from the other copy
-static inline bool metadata_block_filled(const struct metadata_area *area, enum metadata_copy copy, sector_t sector)
+/// @brief Whether the metadata block of a slot was filled in RAM from the other copy
+static inline bool metadata_block_filled(const struct metadata_area *area, enum metadata_copy copy, u64 slot)
 {
-    return test_bit(metadata_area_block(area, sector), area->filled[copy]);
+    return test_bit(metadata_area_block(area, slot), area->filled[copy]);
 }
 
 #endif

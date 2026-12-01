@@ -428,13 +428,15 @@ def test_a_cache_full_of_failed_chunks_refuses_writes():
 
 
 def test_a_failed_read_is_counted_and_logged_with_the_device(faulty):
-    """read_errors counts it, and the log names the device as dmsetup does and the logical sector."""
+    """read_errors counts it, and the log names the device as dmsetup does, the logical sector and the sector
+    of the lower device."""
     bad = BAD_CHUNK * DATA_SECTORS + 3
     faulty.fail(physical_sector(bad, LOWER_MIB * 2048))
     errors = device_status()["read_errors"]
     assert fails_with_eio(lambda: faulty.upper.read(bad))
     assert device_status()["read_errors"] == errors + 1
-    text = f"dcorr {UPPER_NAME}: read at sector {bad} (1 sectors) failed on the lower device"
+    lower = physical_sector(bad, LOWER_MIB * 2048)
+    text = f"dcorr {UPPER_NAME}: read at sector {bad} (lower sector {lower}, 1 sectors) failed on the lower device"
     assert warned(lambda: fails_with_eio(lambda: faulty.upper.read(bad)), text)
 
 

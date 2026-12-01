@@ -15,7 +15,7 @@
 /// @brief Lower writes of one street
 /// @details
 /// A street is a run of dirty sectors of neighbouring chunks of one region,
-/// see cache_next_street. The job writes the range of leading metadata sectors
+/// see cache_next_street. The job writes the range of leading metadata blocks
 /// of its chunks with FUA, from the metadata area of the region in RAM, which
 /// it holds until it ends, and once that is durable the data, from the pages
 /// of the entries. So after a crash the trailing copy still has the CRCs of the
@@ -30,7 +30,7 @@ struct cache_job
     /// @brief The segments of bio, one per chunk
     struct bio_vec bvecs[CACHE_STREET_CHUNKS];
 
-    /// @brief Bio that writes the leading metadata sectors of the chunks from the area, with FUA
+    /// @brief Bio that writes the leading metadata blocks of the chunks from the area, with FUA
     struct bio meta_bio;
 
     /// @brief The segments of meta_bio
@@ -54,14 +54,14 @@ struct cache_job
     /// @brief Node in the tree of jobs in flight of the cache, while in flight
     struct rb_node node;
 
-    /// @brief Number of the first metadata sector of the street: its first chunk divided by
-    /// DCORR_CHUNKS_PER_METADATA_SECTOR
-    sector_t sector;
+    /// @brief Number of the first metadata block of the street: its first chunk divided by
+    /// DCORR_CHUNKS_PER_METADATA_BLOCK
+    sector_t block;
 
-    /// @brief Number of the last metadata sector of the street
+    /// @brief Number of the last metadata block of the street
     sector_t last;
 
-    /// @brief While in flight, jobs whose metadata sectors overlap its own, waiting for it, see cache_place_job
+    /// @brief While in flight, jobs whose metadata blocks overlap its own, waiting for it, see cache_place_job
     struct list_head queued;
 
     /// @brief The entries of the chunks of the street, in order
@@ -79,30 +79,30 @@ struct cache_job
     /// @brief meta_bio has completed, so cache_job_submit sends the data
     bool meta_written;
 
-    /// @brief Status of the job: a metadata sector failed to read in both copies, or a bio failed
+    /// @brief Status of the job: a metadata block failed to read in both copies, or a bio failed
     blk_status_t status;
 };
 
 static bool cache_job_less(struct rb_node *a, const struct rb_node *b)
 {
-    return rb_entry(a, struct cache_job, node)->sector < rb_entry(b, struct cache_job, node)->sector;
+    return rb_entry(a, struct cache_job, node)->block < rb_entry(b, struct cache_job, node)->block;
 }
 
-/// @brief Finds a job in flight whose metadata sectors overlap [first, last]; the lock must be held
+/// @brief Finds a job in flight whose metadata blocks overlap [first, last]; the lock must be held
 /// @details
 /// The jobs in flight cover ranges that do not overlap, so ordered by their
-/// first sector they are ordered by their last too: only the last one that
+/// first block they are ordered by their last too: only the last one that
 /// starts at or before last can overlap.
 static struct cache_job *cache_find_overlap(struct cache *cache, sector_t first, sector_t last) __must_hold(&cache->lock)
 {
-    struct rb_node *node = cache->sectors.rb_node;
+    struct rb_node *node = cache->blocks.rb_node;
     struct cache_job *found = NULL;
 
     while (node)
     {
         struct cache_job *job = rb_entry(node, struct cache_job, node);
 
-        if (job->sector <= last)
+        if (job->block <= last)
         {
             found = job;
             node = node->rb_right;
@@ -116,8 +116,8 @@ static struct cache_job *cache_find_overlap(struct cache *cache, sector_t first,
 
 /// @brief Puts a job into the tree of jobs in flight, or queues it on the one it overlaps; the lock must be held
 /// @details
-/// The jobs whose metadata sectors overlap go one after another: a job puts
-/// its CRCs into the area in RAM and writes the sectors from there, so a
+/// The jobs whose metadata blocks overlap go one after another: a job puts
+/// its CRCs into the area in RAM and writes the blocks from there, so a
 /// second job at once would change the memory under the write of the first,
 /// and the device below could get the CRCs of data not yet written. Their order
 /// does not matter, as each puts only its own CRCs. A queued job is placed
@@ -125,7 +125,7 @@ static struct cache_job *cache_find_overlap(struct cache *cache, sector_t first,
 /// @return Whether the job may start
 static bool cache_place_job(struct cache *cache, struct cache_job *job) __must_hold(&cache->lock)
 {
-    struct cache_job *head = cache_find_overlap(cache, job->sector, job->last);
+    struct cache_job *head = cache_find_overlap(cache, job->block, job->last);
 
     if (head)
     {
@@ -133,7 +133,7 @@ static bool cache_place_job(struct cache *cache, struct cache_job *job) __must_h
         return false;
     }
 
-    rb_add(&job->node, &cache->sectors, cache_job_less);
+    rb_add(&job->node, &cache->blocks, cache_job_less);
     return true;
 }
 
@@ -210,7 +210,7 @@ static void cache_job_end(struct work_struct *work)
             cache_finish_entry(cache, entry);
     }
 
-    rb_erase(&job->node, &cache->sectors);
+    rb_erase(&job->node, &cache->blocks);
     list_splice_init(&job->queued, &waiting);
     list_add(&job->list, &cache->free_jobs);
     cache->nr_jobs--;
@@ -248,7 +248,7 @@ static void cache_job_end(struct work_struct *work)
 /// the entries of the neighbouring chunks and the CRCs of the other sectors of
 /// these chunks stay as the area holds them, which is what the lower device
 /// holds. Called just before meta_bio is sent, when no other write of these
-/// metadata sectors is in flight: the job before it on them wrote from the
+/// metadata blocks is in flight: the job before it on them wrote from the
 /// same memory. No read of the chunks is in flight either, and none starts
 /// until the write back ends, so nobody reads the entries meanwhile.
 static void cache_job_put_crcs(struct cache_job *job)
@@ -270,16 +270,16 @@ static void cache_job_put_crcs(struct cache_job *job)
         }
         kunmap_local(data);
 
-        flush_dcache_page(metadata_sector_page(job->area, METADATA_LEAD, sector, &offset));
+        flush_dcache_page(metadata_block_page(job->area, METADATA_LEAD, sector, &offset));
     }
 }
 
 /// @brief Sends the bios of a write back job
 /// @details
 /// Runs twice: first it puts the CRCs into the leading copy in RAM and sends
-/// meta_bio, which writes those sectors from there with FUA;
+/// meta_bio, which writes those metadata blocks from there with FUA;
 /// cache_job_meta_end_io runs it again once they are durable, and the data goes
-/// then. A job with a metadata sector that did not read ends at once, without
+/// then. A job with a metadata block that did not read ends at once, without
 /// I/O.
 ///
 /// Expected execution context - process, a worker of io_wq.
@@ -321,9 +321,9 @@ static void cache_job_submit_work(struct work_struct *work)
     dcorr_completion_end(cookie);
 }
 
-/// @brief Completion of the bio of the leading metadata sectors of a job
+/// @brief Completion of the bio of the leading metadata blocks of a job
 /// @details
-/// On success the sectors are durable, so cache_job_submit runs again to send
+/// On success the blocks are durable, so cache_job_submit runs again to send
 /// the data. On error the data is not sent and the job ends with the error:
 /// the device keeps the old data, which the trailing copy matches.
 ///
@@ -374,9 +374,9 @@ static struct cache_job *cache_get_job(struct cache *cache)
 /// @brief Writes back one street
 /// @details
 /// The job holds the area given, got for it by the caller. It starts at once if
-/// no job in flight overlaps its metadata sectors, and is queued otherwise, see
-/// cache_place_job. A job with a metadata sector that failed to read in both
-/// copies fails without I/O, as the other entries of the sector are not known
+/// no job in flight overlaps its metadata blocks, and is queued otherwise, see
+/// cache_place_job. A job with a metadata block that failed to read in both
+/// copies fails without I/O, as the other entries of the block are not known
 /// and it cannot be written.
 /// @param cache   The cache of the device
 /// @param area    The metadata area of the region of the street, held for the job
@@ -396,8 +396,8 @@ static void cache_submit_job(struct cache *cache, struct metadata_area *area, st
 
     job->cache = cache;
     job->area = area;
-    job->sector = entries[0]->chunk / DCORR_CHUNKS_PER_METADATA_SECTOR;
-    job->last = entries[nr - 1]->chunk / DCORR_CHUNKS_PER_METADATA_SECTOR;
+    job->block = entries[0]->chunk / DCORR_CHUNKS_PER_METADATA_BLOCK;
+    job->last = entries[nr - 1]->chunk / DCORR_CHUNKS_PER_METADATA_BLOCK;
     job->nr_chunks = nr;
     job->nr_sectors = 0;
     job->meta_written = false;
@@ -422,18 +422,18 @@ static void cache_submit_job(struct cache *cache, struct metadata_area *area, st
     down(&dc->in_flight);
 
     bio_init(&job->meta_bio, dc->lower->bdev, job->meta_bvecs, CACHE_STREET_META_PAGES, REQ_OP_WRITE | REQ_FUA);
-    job->meta_bio.bi_iter.bi_sector = layout_lead_metadata_sector(layout, start_sector);
+    job->meta_bio.bi_iter.bi_sector = layout_lead_metadata_block(layout, first);
     job->meta_bio.bi_end_io = cache_job_meta_end_io;
-    metadata_lead_add_to_bio(area, &job->meta_bio, metadata_area_sector(area, first),
-                             metadata_area_sector(area, last) + 1);
+    metadata_lead_add_to_bio(area, &job->meta_bio, metadata_area_block(area, first),
+                             metadata_area_block(area, last) + 1);
 
     for (unsigned int c = 0; c < nr; c++)
     {
         sector_t sector = entries[c]->chunk * DCORR_CHUNK_SECTORS;
 
-        if (metadata_sector_bad(area, sector))
+        if (metadata_block_bad(area, sector))
             job->status = BLK_STS_IOERR;
-        else if (metadata_sector_single(area, sector))
+        else if (metadata_block_single(area, sector))
             DCORR_DEV_WARN_LIMIT(dc->ti, DCORR_LIMIT_WRITE_ONE_COPY, "the chunk at sector %llu is written with one copy of its metadata\n",
                                  (unsigned long long)sector);
     }
@@ -562,15 +562,19 @@ static unsigned int cache_gather(struct cache *cache, struct cache_entry *entry)
 /// A street is a run of sectors in the masks of neighbouring chunks: a clean
 /// sector ends it, and so does the limit, cache->street_sectors sectors and
 /// CACHE_STREET_CHUNKS chunks, which cuts it only at the border of a chunk.
+/// Cut by the limit, it ends at the last border of a metadata block inside it,
+/// if it has one: the street after it then shares no metadata block with it,
+/// so their jobs need not go one after another, see cache_place_job.
 /// @param chunks The masks of the gathered chunks, see cache_gather
+/// @param base   The chunk of the first of them; the others follow it in order
 /// @param nr     Their number
 /// @param c      Chunk to look from, set to the chunk after the street, or to its last one if it ends inside it
 /// @param s      Sector to look from in it, set to where the search goes on
 /// @param start  Set to the index of the first chunk of the street
 /// @param masks  Set to the sectors of the street in each of its chunks
 /// @return Number of chunks of the street, 0 if there is none left
-static unsigned int cache_next_street(struct cache *cache, const u8 *chunks, unsigned int nr, unsigned int *c,
-                                      unsigned int *s, unsigned int *start, u8 *masks)
+static unsigned int cache_next_street(struct cache *cache, const u8 *chunks, sector_t base, unsigned int nr,
+                                      unsigned int *c, unsigned int *s, unsigned int *start, u8 *masks)
 {
     unsigned int i = *c;
     unsigned int first = *s;
@@ -602,7 +606,18 @@ static unsigned int cache_next_street(struct cache *cache, const u8 *chunks, uns
         }
 
         more = i + 1 < nr ? run_length(chunks[i + 1], 0, DCORR_CHUNK_SECTORS, true) : 0;
-        if (!more || n == CACHE_STREET_CHUNKS || sectors + more > cache->street_sectors)
+        if (more && (n == CACHE_STREET_CHUNKS || sectors + more > cache->street_sectors))
+        {
+            // The chunks past the last border of a metadata block, all whole, go to the next street
+            unsigned int past = (unsigned int)((base + i + 1) % DCORR_CHUNKS_PER_METADATA_BLOCK);
+
+            if (past < n)
+                n -= past;
+            *c = *start + n;
+            *s = 0;
+            return n;
+        }
+        if (!more)
         {
             *c = i + 1;
             *s = 0;
@@ -733,11 +748,11 @@ static int cache_prepare_street(struct cache *cache, struct metadata_area *area,
     return 0;
 }
 
-/// @brief Whether the leading metadata sectors of a street may be written from RAM, see metadata_may_write_lead
+/// @brief Whether the leading metadata blocks of a street may be written from RAM, see metadata_may_write_lead
 /// @details
-/// Only a sector that failed to read in the leading copy and was filled from
-/// the trailing one is checked, once, for the first chunk of the street in it.
-/// The jobs in flight on the sector are waited for first, as the check may
+/// Only a metadata block that failed to read in the leading copy and was filled
+/// from the trailing one is checked, once, for the first chunk of the street in
+/// it. The jobs in flight on the block are waited for first, as the check may
 /// read the leading copy again into the memory they write from.
 static bool cache_lead_writable(struct cache *cache, struct metadata_area *area, struct cache_entry *const *entries,
                                 const u8 *masks, unsigned int nr)
@@ -749,14 +764,14 @@ static bool cache_lead_writable(struct cache *cache, struct metadata_area *area,
         sector_t chunk = entries[i]->chunk;
         sector_t sector = chunk * DCORR_CHUNK_SECTORS;
 
-        if (i && chunk / DCORR_CHUNKS_PER_METADATA_SECTOR == entries[i - 1]->chunk / DCORR_CHUNKS_PER_METADATA_SECTOR)
+        if (i && chunk / DCORR_CHUNKS_PER_METADATA_BLOCK == entries[i - 1]->chunk / DCORR_CHUNKS_PER_METADATA_BLOCK)
             continue;
-        if (!metadata_sector_filled(area, METADATA_LEAD, sector))
+        if (!metadata_block_filled(area, METADATA_LEAD, sector))
             continue;
 
         spin_lock(&cache->lock);
-        while (cache_find_overlap(cache, chunk / DCORR_CHUNKS_PER_METADATA_SECTOR,
-                                  chunk / DCORR_CHUNKS_PER_METADATA_SECTOR))
+        while (cache_find_overlap(cache, chunk / DCORR_CHUNKS_PER_METADATA_BLOCK,
+                                  chunk / DCORR_CHUNKS_PER_METADATA_BLOCK))
             cache_wait(cache);
         spin_unlock(&cache->lock);
         if (!metadata_may_write_lead(metadata, area, sector, masks[i]))
@@ -771,8 +786,8 @@ static bool cache_lead_writable(struct cache *cache, struct metadata_area *area,
 /// The jobs of every entry are counted first, so that no entry ends before its
 /// last street is sent. Before each street the areas are unpinned if too many
 /// are busy, see cache_crowded_flush, and its chunks are made ready, see
-/// cache_prepare_street. A street whose leading metadata sectors may not be
-/// written from RAM, see cache_lead_writable, fails as one whose sector failed
+/// cache_prepare_street. A street whose leading metadata blocks may not be
+/// written from RAM, see cache_lead_writable, fails as one whose block failed
 /// in both copies would, with its entries kept; the worker goes on with the
 /// others. Once a sync fails, the street and those after it are given up.
 /// @param abandoned Increased by the chunks given up after a failed sync
@@ -781,6 +796,8 @@ static int cache_write_back_chunks(struct cache *cache, struct cache_entry *cons
                                    unsigned int *abandoned)
 {
     struct metadata_cache *metadata = cache->dc->metadata;
+    // Taken before any street is sent: an entry whose streets are all sent may end and take another chunk
+    sector_t base = chunks[0]->chunk;
     u8 masks[CACHE_STREET_CHUNKS];
     unsigned int counted = 0;
     unsigned int start;
@@ -790,7 +807,7 @@ static int cache_write_back_chunks(struct cache *cache, struct cache_entry *cons
     int r = 0;
 
     spin_lock(&cache->lock);
-    while ((n = cache_next_street(cache, cache->gather_masks, nr, &c, &s, &start, masks)))
+    while ((n = cache_next_street(cache, cache->gather_masks, base, nr, &c, &s, &start, masks)))
     {
         for (unsigned int i = start; i < start + n; i++)
             chunks[i]->jobs++;
@@ -804,7 +821,7 @@ static int cache_write_back_chunks(struct cache *cache, struct cache_entry *cons
 
     c = 0;
     s = 0;
-    while ((n = cache_next_street(cache, cache->gather_masks, nr, &c, &s, &start, masks)))
+    while ((n = cache_next_street(cache, cache->gather_masks, base, nr, &c, &s, &start, masks)))
     {
         struct cache_entry *const *entries = chunks + start;
         struct metadata_area *area;

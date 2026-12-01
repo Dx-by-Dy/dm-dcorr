@@ -8,21 +8,21 @@
 
 #include "metadata.h"
 
-/// @brief Address of a metadata sector in the pages of one copy of an area, or of the scratch area
-/// @details The pages come from the direct map, and a sector never crosses a page.
-static inline void *metadata_sector_address(struct page *const *pages, unsigned int index)
+/// @brief Address of a metadata block in the pages of one copy of an area, or of the scratch area
+/// @details The pages come from the direct map, and a block never crosses a page.
+static inline void *metadata_block_address(struct page *const *pages, unsigned int index)
 {
-    unsigned int byte = index * SECTOR_SIZE;
+    unsigned int byte = index * METADATA_BLOCK_BYTES;
 
     return page_address(pages[byte / PAGE_SIZE]) + byte % PAGE_SIZE;
 }
 
 /// @brief Copies both entries of the chunk of a logical sector, by enum metadata_copy; the lock must be held
-/// @details A copy whose metadata sector failed to read is replaced with the other one.
+/// @details A copy whose metadata block failed to read is replaced with the other one.
 static inline void metadata_entries_locked(const struct metadata_area *area, sector_t sector,
                                            struct metadata_entry md[METADATA_COPIES])
 {
-    unsigned int index = metadata_area_sector(area, sector);
+    unsigned int index = metadata_area_block(area, sector);
 
     for (unsigned int copy = 0; copy < METADATA_COPIES; copy++)
     {

@@ -30,7 +30,7 @@ struct dcorr_ctx;
 ///   2. lower_read_submit   — submits it to the lower device
 ///   3. lower_read_complete — checks the CRCs, completes the bio
 ///
-/// When the metadata sector of the chunk did not read in either copy, the read
+/// When the metadata block of the chunk did not read in either copy, the read
 /// fails without any I/O.
 struct lower_read
 {
@@ -50,7 +50,7 @@ struct lower_read
     bio_end_io_t *orig_end_io;
 
     /// @brief Status given to bio on completion
-    /// @details An error of the lower device, a metadata sector that did not read, or a CRC mismatch.
+    /// @details An error of the lower device, a metadata block that did not read, or a CRC mismatch.
     blk_status_t status;
 
     /// @brief Logical sector where bio starts, relative to the start of the target

@@ -24,13 +24,17 @@ SECTOR_SIZE = 512
 DATA_SECTORS = 8
 CHUNK_SIZE = DATA_SECTORS * SECTOR_SIZE
 CRC_SIZE = 8
-# The metadata of a chunk: a CRC per data sector, CHUNKS_PER_METADATA_SECTOR chunks to a sector.
+# The metadata of a chunk: a CRC per data sector, CHUNKS_PER_METADATA_SECTOR chunks to a sector. The driver reads
+# and writes it in metadata blocks of 4 KiB, CHUNKS_PER_METADATA_BLOCK chunks to a block.
 METADATA_ENTRY_SIZE = DATA_SECTORS * CRC_SIZE
 CHUNKS_PER_METADATA_SECTOR = SECTOR_SIZE // METADATA_ENTRY_SIZE
+METADATA_BLOCK_SECTORS = 8
+CHUNKS_PER_METADATA_BLOCK = METADATA_BLOCK_SECTORS * CHUNKS_PER_METADATA_SECTOR
 # A region: [trailing copy of the metadata of the region before | leading copy of its own | its slots].
 # The trailing copy of the last region of a group is in the first region of the group.
 REGION_CHUNKS = 1024
-REGION_METADATA_SECTORS = REGION_CHUNKS // CHUNKS_PER_METADATA_SECTOR
+REGION_METADATA_BLOCKS = REGION_CHUNKS // CHUNKS_PER_METADATA_BLOCK
+REGION_METADATA_SECTORS = REGION_METADATA_BLOCKS * METADATA_BLOCK_SECTORS
 REGION_DATA_SECTORS = REGION_CHUNKS * DATA_SECTORS
 REGION_DATA_OFFSET = 2 * REGION_METADATA_SECTORS
 REGION_SECTORS = REGION_DATA_OFFSET + REGION_DATA_SECTORS
@@ -211,6 +215,13 @@ def trail_sector(logical, lower_sectors, group_sectors=GROUP_SECTORS):
 def metadata_sectors(logical, lower_sectors, group_sectors=GROUP_SECTORS):
     """Both copies of the metadata sector of a logical data sector: the leading one, then the trailing one."""
     return metadata_sector(logical, lower_sectors, group_sectors), trail_sector(logical, lower_sectors, group_sectors)
+
+
+def metadata_blocks(logical, lower_sectors, group_sectors=GROUP_SECTORS):
+    """The first sectors on the lower device of both copies of the metadata block of a logical data sector: the
+    leading one, then the trailing one."""
+    lead, trail = metadata_sectors(logical, lower_sectors, group_sectors)
+    return lead - lead % METADATA_BLOCK_SECTORS, trail - trail % METADATA_BLOCK_SECTORS
 
 
 def metadata_offset(logical):

@@ -60,6 +60,15 @@ def device_exists(name):
     return run("dmsetup", "info", name, check=False).returncode == 0
 
 
+def wait_until_closed(name, seconds=60):
+    """Waits until nothing holds a device open. The reads of a process that has exited, as fio when its time is
+    up, keep the device open until they complete."""
+    deadline = time.monotonic() + seconds
+    while run("dmsetup", "info", "-c", "--noheadings", "-o", "open", name).stdout.strip() != "0":
+        assert time.monotonic() < deadline, f"{name} is still open after {seconds} s"
+        time.sleep(0.1)
+
+
 STATUS_FIELDS = (
     "map_waits",
     "free_waits",
@@ -101,7 +110,7 @@ def device_status(name=UPPER_NAME):
     dirty: entries with data not yet on the lower device; failed: entries whose write back failed;
     metadata_loads: metadata areas of regions read from the lower device;
     metadata_waits: waits for a metadata area to be let go, as all were in use;
-    trail_errors: sectors of the trailing copy of the metadata that failed to write;
+    trail_errors: metadata blocks of the trailing copy that failed to write;
     crowded_flushes: flushes the driver made by itself, as too many metadata areas were busy;
     barriers: flushes it made before writing back a chunk written back since the last flush;
     settle_reads: chunks it read before a write back, as their two copies of the metadata differed;
@@ -116,8 +125,8 @@ def device_status(name=UPPER_NAME):
     discarded_chunks: whole chunks they covered, which read as zeros since;
     read_errors: reads of data from the lower device that failed;
     crc_mismatches: sectors read from the lower device that matched neither CRC of their chunk;
-    write_errors: write backs that failed, at the leading metadata sector or at the data;
-    metadata_read_errors: sectors of a copy of the metadata that failed to read, at each read of it;
+    write_errors: write backs that failed, at the leading metadata block or at the data;
+    metadata_read_errors: metadata blocks of a copy of the metadata that failed to read, at each read of it;
     flush_errors: flushes of the lower device that failed;
     streets: streets written back, each a write back job over a run of dirty sectors of neighbouring chunks.
     """

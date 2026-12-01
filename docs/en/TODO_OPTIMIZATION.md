@@ -34,11 +34,11 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 
 ## Write back and flushes
 
-- **A write back is two requests in a row.** By decision (D10): the leading metadata sectors of a street are a FUA
+- **A write back is two requests in a row.** By decision (D10): the leading metadata blocks of a street are a FUA
   write, and its data waits for it, so every street costs the latency of two writes and a FUA. Fix: the leading
   copies of a batch of streets, then a flush, then their data.
 - **Streets are to be tuned**: the longest street, whether neighbours not yet due by age join, and the scheme
-  without the queue of jobs whose metadata sectors overlap (D12).
+  without the queue of jobs whose metadata blocks overlap (D12).
 - **Two flushes of the lower device per flush from above.** By decision, for simplicity: the second makes the
   trailing copies durable before a chunk can be written back again. The flush from above completes after the
   first. Fix: leave the trailing copies to the next flush, with a state for chunks whose trailing copy is written

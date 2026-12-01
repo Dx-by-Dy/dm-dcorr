@@ -87,7 +87,8 @@ sudo mkfs.ext4 /dev/mapper/dcorr
 
 `dcorrsetup format` refuses a device in use or one that already holds a valid superblock, unless given
 `--force`; `--group-size` chooses the size of a group, `1G` by default. The device need not be zeroed: chunks
-never written read as zeros. The lower device must have logical blocks of 512 bytes.
+never written read as zeros. The lower device must have logical blocks of 512 bytes or 4 KiB; the device on top
+has those of the lower device.
 
 Watch it:
 

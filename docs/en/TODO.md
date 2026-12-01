@@ -46,7 +46,7 @@ in a run, **From reading** means it was only found in the code.
 - **A parity slot has no CRC defined.** By decision on 2026-11-16: the CRC of a data sector takes its logical
   sector, which a slot of a parity column does not have. Fix: chosen in D33, the salt and the sector of the lower
   device, to be written with the parity in the correction stage.
-- **A crash together with a lost sector of the other copy fails the chunks that were in flight.** By
+- **A crash together with a lost metadata block of the other copy fails the chunks that were in flight.** By
   decision: between the write back of a chunk and the flush after it, only the trailing copy has the CRC of the
   old data and only the leading one that of the new. Fix, if the threat model asks for it: a third copy, or ECC.
 - **A lost write passes as the old contents until the flush after its write back.** Confirmed by
@@ -61,13 +61,14 @@ in a run, **From reading** means it was only found in the code.
 - **A discard is not durable until the next flush.** By decision on 2026-11-16, as for writes: the cleared bits
   reach the device with the next sync, so after a crash before it the chunks may hold their old data.
 
-- **A metadata sector failed in both copies fails 8 chunks.** By design of the layout: a metadata sector holds
-  the entries of 8 chunks, so when neither copy reads, the reads of all of them fail, and so do the write backs,
-  which need the other entries. Fix: ECC, or a third copy if the threat model asks for it.
-- **A failed copy of a metadata sector is put right only by the next write of that sector.** By decision, for
-  simplicity: until a chunk of the sector is written back, it stays with one copy, and a warning is logged at
+- **A metadata block failed in both copies fails 64 chunks.** By design of the layout (D34): a metadata block
+  holds the entries of 64 chunks, so when neither copy reads, the reads of all of them fail, and so do the write
+  backs, which need the other entries. Fix: the rebuild at a read of the correction stage, as the 64 chunks lie in
+  one column (D33).
+- **A failed copy of a metadata block is put right only by the next write of that block.** By decision, for
+  simplicity: until a chunk of the block is written back, it stays with one copy, and a warning is logged at
   every access, rate-limited. That write reads the failed copy again first, and while it fails writes the
-  sector only if the chunks there match the copy that reads. A trailing sector that failed to write is counted,
+  block only if the chunks there match the copy that reads. A trailing block that failed to write is counted,
   not retried. Fix: rewrite the failed copy from the other once it is found, in the worker.
 
 ## Device Mapper integration
@@ -96,6 +97,12 @@ in a run, **From reading** means it was only found in the code.
   the VM has `dma_alignment` 511 and the tests read into page-aligned buffers, so that path never runs. Fix: an
   emulated NVMe below the driver in the VM and a read into a buffer 4 bytes into a page; or `dma_alignment`
   raised to 511 in `dcorr_io_hints`, which makes such a read fail with `EINVAL`.
+- **The suite runs over a lower device with logical blocks of 4 KiB only in `test_4k.py`.** By decision on
+  2026-12-01 (D34): its tests check what differs over such a device, the logical block on top, the metadata blocks
+  read again, a block failed in one copy and in both, ext4; the rest of the suite writes and reads single sectors
+  of 512 bytes from above, which a device with logical blocks of 4 KiB refuses. Fix: a run of the whole suite over
+  such a lower device, as `deploy/vm.sh test -s` runs it on the smallest pools, with the tests of single sectors
+  skipped by a marker, as `normal_pools` does.
 - **A suspend and a resume of one table keep the bitmap in RAM but read the metadata again.** From reading, at
   `03922db`: `dcorr_postsuspend` drops the metadata areas, so that the next resume reads what the device holds, but
   keeps the bitmap, which after a failed sync holds bits the device does not (D27). The two disagree only if the
@@ -111,8 +118,8 @@ The goal of the project; only detection exists today.
 
 - **The design is settled on paper** in [ECC.md](ECC.md), not in the code yet: an erasure code between chunks, our
   own Reed-Solomon, k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
-  still version 1 (D30); the layout, the write hole, the metadata of parity, metadata in blocks of 4 KiB, the cache
-  and the stripe cache, and the tools against deadlocks in D31 to D36.
+  still version 1 (D30); the layout, the write hole, the metadata of parity, the cache and the stripe cache, and the
+  tools against deadlocks in D31 to D36; of them the metadata in blocks of 4 KiB (D34) is in the code.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.

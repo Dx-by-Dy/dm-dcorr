@@ -16,8 +16,10 @@
  * The metadata of a region is kept in two copies. The leading one, next to the
  * slots, is written with each write back of a chunk; the trailing one, in the
  * next region, after the lower device has flushed, so a lost sector of one
- * copy is read from the other. A metadata sector holds the entries of
- * DCORR_CHUNKS_PER_METADATA_SECTOR neighbouring chunks.
+ * copy is read from the other. The metadata is read and written in metadata
+ * blocks of 4 KiB, each with the entries of DCORR_CHUNKS_PER_METADATA_BLOCK
+ * neighbouring chunks, so that a lower device with logical blocks of 4 KiB
+ * takes it.
  *
  * A logical sector is found by the slot of its chunk, see dcorr_chunk_slot:
  * the slots of a group run across its regions, and the data columns of the
@@ -26,12 +28,15 @@
  */
 
 static_assert(DCORR_SECTOR_SIZE == SECTOR_SIZE, "the format counts in sectors of 512 bytes");
-static_assert(DCORR_REGION_CHUNKS % DCORR_CHUNKS_PER_METADATA_SECTOR == 0,
-              "a metadata sector must not cover chunks of two regions");
-static_assert(DCORR_REGION_DATA_OFFSET % DCORR_CHUNK_SECTORS == 0, "the slots must stay aligned to a chunk");
-static_assert(DCORR_REGION_SECTORS % DCORR_CHUNK_SECTORS == 0, "every region must start aligned to a chunk");
+// A lower device with logical blocks of 4 KiB reads and writes only whole blocks of 4 KiB at their borders: the
+// chunks, the metadata blocks, the superblock and the blocks of the bitmap. A chunk is 4 KiB too.
+static_assert(DCORR_CHUNK_SECTORS == DCORR_METADATA_BLOCK_SECTORS, "a chunk and a metadata block are 4 KiB");
+static_assert(DCORR_REGION_DATA_OFFSET % DCORR_CHUNK_SECTORS == 0, "the slots must stay aligned to 4 KiB");
+static_assert(DCORR_REGION_SECTORS % DCORR_CHUNK_SECTORS == 0, "every region must start aligned to 4 KiB");
 static_assert(DCORR_GROUP_HEADER_SECTORS % DCORR_CHUNK_SECTORS == 0, "a header must keep the regions aligned");
 static_assert(DCORR_MIN_GROUP_SECTORS % DCORR_CHUNK_SECTORS == 0, "a group must keep the regions aligned");
+static_assert(DCORR_BITMAP_BLOCK_SECTORS % DCORR_CHUNK_SECTORS == 0 && DCORR_SUPERBLOCK_SECTORS % DCORR_CHUNK_SECTORS == 0,
+              "the blocks of a header must stay aligned to 4 KiB");
 
 /// @brief The region of the chunk of a logical sector
 static inline sector_t layout_region(const struct dcorr_layout *layout, sector_t sector)
@@ -75,14 +80,14 @@ static inline sector_t layout_slot_start(const struct dcorr_layout *layout, sect
     return layout_data_sector(layout, sector - sector % DCORR_CHUNK_SECTORS);
 }
 
-/// @brief The physical sector of the leading copy that holds the entry of the chunk of a logical sector
-/// @details The metadata sector is shared with the neighbouring chunks.
-static inline sector_t layout_lead_metadata_sector(const struct dcorr_layout *layout, sector_t sector)
+/// @brief The first physical sector of the leading metadata block that holds the entry of the chunk of a logical sector
+/// @details The metadata block is shared with the neighbouring chunks.
+static inline sector_t layout_lead_metadata_block(const struct dcorr_layout *layout, sector_t sector)
 {
     u64 slot = dcorr_chunk_slot(layout, sector);
 
     return dcorr_region_start(layout, slot / DCORR_REGION_CHUNKS) + DCORR_REGION_METADATA_SECTORS +
-           slot % DCORR_REGION_CHUNKS / DCORR_CHUNKS_PER_METADATA_SECTOR;
+           slot % DCORR_REGION_CHUNKS / DCORR_CHUNKS_PER_METADATA_BLOCK * DCORR_METADATA_BLOCK_SECTORS;
 }
 
 /// @brief First sector of the leading copy of the metadata of a region on the lower device

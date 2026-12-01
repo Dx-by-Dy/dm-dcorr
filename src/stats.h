@@ -30,7 +30,7 @@ struct dcorr_stats
     /// @brief Waits for a metadata area to be let go, as all were in use
     atomic64_t metadata_waits;
 
-    /// @brief Sectors of the trailing copy of the metadata that failed to write, or were left as their copy
+    /// @brief Metadata blocks of the trailing copy that failed to write, or were left as their copy
     /// did not read and a chunk there matched only it, see metadata_may_write
     atomic64_t trail_errors;
 
@@ -78,12 +78,12 @@ struct dcorr_stats
     /// @brief Sectors read from the lower device that matched neither CRC of their chunk
     atomic64_t crc_mismatches;
 
-    /// @brief Write backs that failed, at the leading metadata sector or at the data, or before it, as the
-    /// leading sector could not be written from RAM, see cache_lead_writable; and leading sectors whose
-    /// entries of discarded chunks could not be zeroed, see metadata_zero_leads
+    /// @brief Write backs that failed, at the leading metadata block or at the data, or before it, as the
+    /// leading block could not be written from RAM, see cache_lead_writable; and leading metadata blocks
+    /// whose entries of discarded chunks could not be zeroed, see metadata_zero_leads
     atomic64_t write_errors;
 
-    /// @brief Sectors of a copy of the metadata that failed to read, counted at each read of the area
+    /// @brief Metadata blocks of a copy of the metadata that failed to read, counted at each read of the area
     atomic64_t metadata_read_errors;
 
     /// @brief Flushes of the lower device that failed

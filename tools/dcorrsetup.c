@@ -109,7 +109,8 @@ static int usage(FILE *out, int code)
 }
 
 /// @brief Opens the device and gives its size in sectors
-/// @details A block device must have logical blocks of 512 bytes; a regular file is taken as it is.
+/// @details A block device must have logical blocks of 512 bytes or 4 KiB, as the driver reads and writes
+/// whole blocks of 4 KiB; a regular file is taken as it is.
 static int open_device(const char *path, int flags, uint64_t *sectors)
 {
     struct stat st;
@@ -133,8 +134,8 @@ static int open_device(const char *path, int flags, uint64_t *sectors)
 
     if (ioctl(fd, BLKGETSIZE64, &bytes) || ioctl(fd, BLKSSZGET, &logical))
         die("cannot get the size of %s", path);
-    if (logical != DCORR_SECTOR_SIZE)
-        die("%s has logical blocks other than 512 bytes", path);
+    if (logical > DCORR_METADATA_BLOCK_SECTORS * DCORR_SECTOR_SIZE)
+        die("%s has logical blocks larger than 4096 bytes", path);
     *sectors = bytes / DCORR_SECTOR_SIZE;
     return fd;
 }

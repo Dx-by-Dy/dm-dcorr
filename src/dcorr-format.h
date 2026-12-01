@@ -19,7 +19,10 @@
  *   [trailing copy of the metadata of region i - 1 | leading copy of region i | slots of region i]
  *
  * The trailing copy of the last region of a group goes into the first region
- * of the same group. A region holds DCORR_REGION_CHUNKS slots of a chunk each.
+ * of the same group. A region holds DCORR_REGION_CHUNKS slots of a chunk each,
+ * and a copy of its metadata the entries of its slots in order, in metadata
+ * blocks of DCORR_CHUNKS_PER_METADATA_BLOCK slots. Everything on the lower
+ * device starts at a border of 4 KiB.
  *
  * The header of group g holds a full copy of the superblock with the number of
  * the group, the leading copy of the bitmap of written chunks of group g, the
@@ -58,14 +61,24 @@
 /// no logical sector; the correction stage defines its CRC.
 #define DCORR_METADATA_ENTRY_BYTES 64
 
-/// @brief Chunks whose metadata shares one metadata sector
-#define DCORR_CHUNKS_PER_METADATA_SECTOR (DCORR_SECTOR_SIZE / DCORR_METADATA_ENTRY_BYTES)
+/// @brief Sectors of a metadata block, the unit in which the metadata is read and written: 4 KiB
+/// @details
+/// So a lower device with logical blocks of 4 KiB takes it. An entry never
+/// crosses a sector, so a write of a block torn at the border of a sector at a
+/// power fault leaves each entry in it old or new.
+#define DCORR_METADATA_BLOCK_SECTORS 8
+
+/// @brief Chunks whose metadata shares one metadata block
+#define DCORR_CHUNKS_PER_METADATA_BLOCK (DCORR_METADATA_BLOCK_SECTORS * DCORR_SECTOR_SIZE / DCORR_METADATA_ENTRY_BYTES)
 
 /// @brief Slots of a chunk in a region
 #define DCORR_REGION_CHUNKS 1024
 
+/// @brief Metadata blocks of one copy of the metadata of a region
+#define DCORR_REGION_METADATA_BLOCKS (DCORR_REGION_CHUNKS / DCORR_CHUNKS_PER_METADATA_BLOCK)
+
 /// @brief Sectors of one copy of the metadata of a region
-#define DCORR_REGION_METADATA_SECTORS (DCORR_REGION_CHUNKS / DCORR_CHUNKS_PER_METADATA_SECTOR)
+#define DCORR_REGION_METADATA_SECTORS (DCORR_REGION_METADATA_BLOCKS * DCORR_METADATA_BLOCK_SECTORS)
 
 /// @brief Sectors of the slots of a region
 #define DCORR_REGION_DATA_SECTORS (DCORR_REGION_CHUNKS * DCORR_CHUNK_SECTORS)
@@ -206,6 +219,11 @@ _Static_assert(DCORR_HEADER_USED_SECTORS(DCORR_MAX_GROUP_REGIONS) <= DCORR_GROUP
 _Static_assert(DCORR_MAX_GROUP_REGIONS * DCORR_COLUMN_SLOTS_PER_REGION <= DCORR_BITMAP_BLOCK_BITS,
                "the dirty stripes of a group, one bit a row, must fit one block");
 _Static_assert(DCORR_REGION_CHUNKS % DCORR_COLUMNS == 0, "a region must add whole slots to every column");
+_Static_assert(DCORR_SECTOR_SIZE % DCORR_METADATA_ENTRY_BYTES == 0, "an entry must not cross a sector");
+_Static_assert(DCORR_REGION_CHUNKS % DCORR_CHUNKS_PER_METADATA_BLOCK == 0,
+               "a metadata block must not cover slots of two regions");
+_Static_assert(DCORR_REGION_CAPACITY / DCORR_CHUNK_SECTORS % DCORR_CHUNKS_PER_METADATA_BLOCK == 0,
+               "the logical chunks of a metadata block must be those of its slots");
 
 /// @brief Where everything lies on a lower device of a given size
 struct dcorr_layout

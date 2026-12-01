@@ -744,7 +744,7 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     guard(spinlock_init)(&cache->lock);
     cache->tree = RB_ROOT;
     cache->reads = RB_ROOT;
-    cache->sectors = RB_ROOT;
+    cache->blocks = RB_ROOT;
     INIT_LIST_HEAD(&cache->free);
     INIT_LIST_HEAD(&cache->dirty);
     INIT_LIST_HEAD(&cache->failed);
@@ -800,7 +800,7 @@ void cache_destroy(struct cache *cache) __context_unsafe(/* suspended: nothing e
     cancel_delayed_work_sync(&cache->worker);
 
     WARN_ON(cache->nr_writing || !bio_list_empty(&cache->flushes) || !bio_list_empty(&cache->discards) ||
-            !RB_EMPTY_ROOT(&cache->reads) || !RB_EMPTY_ROOT(&cache->sectors));
+            !RB_EMPTY_ROOT(&cache->reads) || !RB_EMPTY_ROOT(&cache->blocks));
     list_for_each_entry(entry, &cache->dirty, list)
         DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_LOST_UNWRITTEN, "the chunk at sector %llu is lost: it was never written back\n",
                             (unsigned long long)(entry->chunk * DCORR_CHUNK_SECTORS));

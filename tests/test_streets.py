@@ -1,8 +1,9 @@
 """Streets: the write back of neighbouring dirty sectors as one write of metadata and one of data.
 
 A street is a run of dirty sectors of neighbouring chunks of one region. The worker writes it back as one
-FUA write of the range of its leading metadata sectors, then one write of its data. A clean sector, the
-border of a region and the limit, max_sectors of the lower device and 128 chunks, end it.
+FUA write of the range of its leading metadata blocks, then one write of its data. A clean sector, the
+border of a region and the limit, max_sectors of the lower device and 128 chunks, end it; cut by the limit,
+it ends at the border of a metadata block if it holds one.
 
 The tests read the log of dm-log-writes under the driver, see test_crash.py, and a stack on dm-dust for a
 lower error, see test_lower_errors.py.
@@ -13,7 +14,17 @@ import os
 import pytest
 
 from conftest import TEST_DISK, UPPER_NAME, device_status, dmsetup_remove, wait_for_write_back
-from harness import DATA_SECTORS, BlockDevice, layout, metadata_sector, pattern, physical_sector, queue_limit
+from harness import (
+    CHUNKS_PER_METADATA_BLOCK,
+    DATA_SECTORS,
+    METADATA_BLOCK_SECTORS,
+    BlockDevice,
+    layout,
+    metadata_sector,
+    pattern,
+    physical_sector,
+    queue_limit,
+)
 from logwrites import FUA, Entry, mark_index
 from test_crash import LOG_NAME, LOWER_MIB, logged, write_and_flush  # noqa: F401
 from test_lower_errors import AREA, FaultyStack, fails_with_eio, flushed_write  # noqa: F401
@@ -43,7 +54,7 @@ def data_writes(entries, start, sectors):
 
 
 def metadata_writes(entries, start, sectors):
-    """The writes of entries that cover a leading metadata sector of the chunks of [start, start + sectors)."""
+    """The writes of entries that cover the leading metadata of the chunks of [start, start + sectors)."""
     lead = {metadata_sector(sector, LOWER_SECTORS) for sector in range(start, start + sectors, DATA_SECTORS)}
     return [
         entry
@@ -56,7 +67,7 @@ def metadata_writes(entries, start, sectors):
 @pytest.mark.normal_pools
 @pytest.mark.parametrize("again", [False, True], ids=["first write back", "written again"])
 def test_a_sequential_write_is_one_street(logged, again):
-    """16 chunks written in a row go below as one FUA write of their 2 leading metadata sectors, then one
+    """16 chunks written in a row go below as one FUA write of their leading metadata block, then one
     write of their data, and count as one street.
 
     Before streets, it was 16 FUA writes of one sector and 16 writes of a chunk.
@@ -74,7 +85,7 @@ def test_a_sequential_write_is_one_street(logged, again):
     data = data_writes(entries, 0, sectors)
     metadata = metadata_writes(entries, 0, sectors)
     assert [len(entry.data) // 512 for entry in data] == [sectors], data
-    assert [len(entry.data) // 512 for entry in metadata] == [2], metadata
+    assert [len(entry.data) // 512 for entry in metadata] == [METADATA_BLOCK_SECTORS], metadata
     assert metadata[0].flags & FUA, "the leading metadata of the street is not a FUA write"
     assert metadata[0].index < data[0].index, "the data reached the disk before the leading metadata"
 
@@ -95,7 +106,7 @@ def street_sizes(logged, old, new):
 
 def test_a_clean_sector_breaks_a_street(logged):
     """Over chunks already written, a clean sector between two runs makes two streets, whose leading
-    metadata sector is the same one, written once for each."""
+    metadata block is the same one, written once for each."""
     sectors = 4 * DATA_SECTORS
     sizes, entries = street_sizes(
         logged, [(0, pattern("old", sectors))], [(0, pattern("a", 20)), (21, pattern("b", sectors - 21))]
@@ -132,6 +143,28 @@ def test_the_limit_breaks_a_street(logged, max_sectors_kb):
     sectors = limit + 2 * DATA_SECTORS
     sizes, _ = street_sizes(logged, None, [(0, pattern("long", sectors))])
     assert sorted(sizes, reverse=True) == [limit, 2 * DATA_SECTORS]
+
+
+# On the smallest pools the cache holds 8 chunks, so a street never grows this long.
+@pytest.mark.normal_pools
+def test_the_limit_cuts_a_street_at_the_border_of_a_metadata_block(logged):
+    """Cut by the limit, a street ends at the last border of a metadata block inside it, so that the next
+    one shares no metadata block with it, and their jobs need not wait for each other.
+
+    256 chunks from chunk 10, with a limit of 128 chunks, are streets of 118, 128 and 10 chunks, from
+    border to border of the blocks of 64 chunks; without the cut, two of 128, sharing a block.
+    """
+    limit = street_limit()
+    assert limit == STREET_CHUNKS * DATA_SECTORS
+    start = 10 * DATA_SECTORS
+    sectors = 2 * limit
+    sizes, entries = street_sizes(logged, None, [(start, pattern("long", sectors))])
+    border = CHUNKS_PER_METADATA_BLOCK * DATA_SECTORS
+    assert sorted(sizes) == sorted([2 * border - start, limit, start]), sizes
+    covered = [set(range(entry.sector, entry.sector + len(entry.data) // 512))
+               for entry in metadata_writes(entries, start, sectors)]
+    assert len(covered) == 3, covered
+    assert sum(map(len, covered)) == len(set().union(*covered)), "two streets share a metadata block"
 
 
 # On the smallest pools the cache holds 8 chunks, so a street never grows this long.
@@ -262,7 +295,7 @@ def traced_on_test_disk(action):
 @pytest.mark.normal_pools
 def test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable(stack):
     """On the test disk, the data write of a street is queued only after the FUA write of its leading
-    metadata sectors has completed, its flush included.
+    metadata blocks has completed, its flush included.
 
     The log of dm-log-writes cannot show it: it logs a FUA write at once and other writes at the next
     flush, so the metadata comes first there whatever the order.
@@ -282,3 +315,28 @@ def test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable(stack
     assert len(data) == 1 and events[data[0]][3] == sectors, events
     assert len(sent) == 1 and "F" in events[sent[0]][1][1:], "the leading metadata is not one FUA write"
     assert done and max(done) < data[0], "the data was sent before the leading metadata was durable"
+
+
+def test_streets_sharing_a_metadata_block_go_one_at_a_time(stack):
+    """Chunks 0 and 16 are two streets whose entries lie in different sectors of one metadata block: the FUA
+    write of the block by the second is queued only once the data of the first has completed.
+
+    Each job writes the whole block from the area in RAM, so two at once would write it from memory the other
+    changes, and the device could keep the entry of a chunk older than its data. Jobs that went one at a time
+    per sector of 512 bytes would send both writes of the block at once.
+    """
+    starts = [0, 16 * DATA_SECTORS]
+    lead = metadata_sector(0, stack.lower_sectors)
+    assert lead == metadata_sector(starts[1], stack.lower_sectors) - 2, "the chunks are not in one block"
+    data = {physical_sector(start, stack.lower_sectors) for start in starts}
+
+    def write_back():
+        for start in starts:
+            stack.upper.write(start, pattern(f"street {start}", DATA_SECTORS))
+        stack.upper.flush()
+
+    events = [event for event in traced_on_test_disk(write_back) if event[1].lstrip("F").startswith("W")]
+    sent = [i for i, (kind, _, sector, _) in enumerate(events) if kind == "queue" and sector == lead]
+    done = [i for i, (kind, _, sector, _) in enumerate(events) if kind == "complete" and sector in data]
+    assert len(sent) == 2, events
+    assert any(sent[0] < i < sent[1] for i in done), "the second job wrote the block before the first had ended"

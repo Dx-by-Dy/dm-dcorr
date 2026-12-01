@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from conftest import (
+    DEFAULT_LOWER_MIB,
     FAULTY_NAME,
     LOWER_NAME,
     UPPER_NAME,
@@ -18,6 +19,7 @@ from conftest import (
     make_lower,
 )
 from harness import (
+    CHUNK_SIZE,
     DATA_SECTORS,
     POOLS,
     REGION_DATA_SECTORS,
@@ -33,7 +35,7 @@ from harness import (
 # of the first and the last region is back in RAM at once, and only that of the others is not.
 CHUNK = 5
 FIRST = REGION_DATA_SECTORS + CHUNK * DATA_SECTORS
-CACHE_MIB = POOLS.cache_mib
+CACHE_BYTES = POOLS.cache_entries * CHUNK_SIZE
 AGE_SECONDS = 1
 WAIT_SECONDS = 10
 # A delayed sector answers reads this late on the delayed stack, and writes at once.
@@ -46,8 +48,12 @@ SETTLE_SECONDS = 0.3
 WRITE_DELAY_MS = 1000
 # The size of the lower device of DelayedStack: two groups.
 DELAYED_LOWER_MIB = 32
-# A lower device whose capacity, 135 MiB, holds more than the 96 MiB the tests write past the cache.
-LARGE_LOWER_MIB = 3 * CACHE_MIB
+# The tests past the cache write half as much again as it holds, in writes of 1 MiB, or of a quarter of the
+# cache on the smallest pools, which hold less than 1 MiB.
+WRITE_BYTES = min(1 << 20, CACHE_BYTES // 4)
+PAST_CACHE_WRITES = 3 * CACHE_BYTES // 2 // WRITE_BYTES
+# A lower device whose capacity, 135 MiB on the ordinary pools, holds more than the 96 MiB written past the cache.
+LARGE_LOWER_MIB = max(3 * CACHE_BYTES >> 20, DEFAULT_LOWER_MIB)
 
 
 def on_lower(stack, logical=FIRST, count=DATA_SECTORS):
@@ -163,13 +169,13 @@ def test_writes_larger_than_the_cache_go_through(make_stack):
     device, so the waits for free entries are checked on a slow one, in the next test.
     """
     stack = make_stack(LARGE_LOWER_MIB)
-    mib = 3 * CACHE_MIB // 2
-    blocks = [os.urandom(1 << 20) for _ in range(mib)]
+    blocks = [os.urandom(WRITE_BYTES) for _ in range(PAST_CACHE_WRITES)]
+    sectors = WRITE_BYTES // SECTOR_SIZE
     for index, block in enumerate(blocks):
-        stack.upper.write(index * 2048, block)
+        stack.upper.write(index * sectors, block)
     stack.upper.flush()
     for index, block in enumerate(blocks):
-        assert stack.upper.read(index * 2048, 2048) == block, f"MiB {index}"
+        assert stack.upper.read(index * sectors, sectors) == block, f"write {index}"
 
 
 @pytest.fixture
@@ -193,15 +199,16 @@ def test_writes_larger_than_the_cache_wait_for_free_entries(slow_writes):
     A quarter of the cache in, no write has waited; past its size, writes wait in dcorr_map for free
     entries, and all the data arrives.
     """
-    blocks = [os.urandom(1 << 20) for _ in range(3 * CACHE_MIB // 2)]
+    blocks = [os.urandom(WRITE_BYTES) for _ in range(PAST_CACHE_WRITES)]
+    sectors = WRITE_BYTES // SECTOR_SIZE
     for index, block in enumerate(blocks):
-        if index == CACHE_MIB // 4:
+        if index * WRITE_BYTES == CACHE_BYTES // 4:
             assert device_status()["free_waits"] == 0, "a write waited with the cache mostly free"
-        slow_writes.write(index * 2048, block)
+        slow_writes.write(index * sectors, block)
     assert device_status()["free_waits"] > 0
     slow_writes.flush()
     for index, block in enumerate(blocks):
-        assert slow_writes.read(index * 2048, 2048) == block, f"MiB {index}"
+        assert slow_writes.read(index * sectors, sectors) == block, f"write {index}"
 
 
 class DelayedStack:
@@ -211,8 +218,8 @@ class DelayedStack:
     dm-delay holds a bio back before it sends it, so a delayed read sees what was written meanwhile.
 
     The first write reads the metadata of the region into RAM; the driver then forgets it, so that
-    the next to need it reads it again. With the metadata sector of CHUNK delayed, that read takes a
-    second. With the data of CHUNK delayed, a read of the chunk gets its CRCs at once and its data a
+    the next to need it reads it again. With the sector of the metadata block of CHUNK that holds its
+    entry delayed, that read takes a second. With the data of CHUNK delayed, a read of the chunk gets its CRCs at once and its data a
     second later, so a write back that does not wait for the read lands in between.
     """
 
@@ -250,7 +257,7 @@ class DelayedStack:
 
 @pytest.fixture
 def delayed():
-    """Reads of the metadata sector of CHUNK are delayed."""
+    """Reads of the sector of the metadata block of CHUNK that holds its entry are delayed."""
     stack = DelayedStack(metadata_sector(FIRST, DELAYED_LOWER_MIB * 2048), 1)
     yield stack
     stack.remove()
@@ -292,11 +299,11 @@ def test_the_write_backs_of_a_chunk_wait_for_its_metadata(delayed):
     assert delayed.upper.read(FIRST, DATA_SECTORS) == expected
 
 
-def test_the_write_backs_of_chunks_sharing_a_metadata_sector_wait_for_its_metadata(delayed):
-    """CHUNK and the chunk after it keep their CRCs in one sector, and each write back merges into it.
+def test_the_write_backs_of_chunks_sharing_a_metadata_block_wait_for_its_metadata(delayed):
+    """CHUNK and the chunk after it keep their CRCs in one metadata block, and each write back merges into it.
 
     The write back of the neighbour also waits for the metadata of the region, which holds the
-    entry of CHUNK; without that, the sector would get whatever the memory held for it.
+    entry of CHUNK; without that, the block would get whatever the memory held for it.
     """
     neighbour = pattern("neighbour", DATA_SECTORS)
     one = pattern("one", 1)

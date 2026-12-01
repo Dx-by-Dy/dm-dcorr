@@ -17,8 +17,11 @@
 #include "stats.h"
 #include "superblock.h"
 
+/// @brief Bytes of a metadata block
+#define METADATA_BLOCK_BYTES (DCORR_METADATA_BLOCK_SECTORS * SECTOR_SIZE)
+
 /// @brief Bytes of one copy of the metadata area of a region
-#define METADATA_AREA_BYTES (DCORR_REGION_METADATA_SECTORS * SECTOR_SIZE)
+#define METADATA_AREA_BYTES (DCORR_REGION_METADATA_BLOCKS * METADATA_BLOCK_BYTES)
 
 /// @brief Pages of one copy of an area in RAM
 #define METADATA_AREA_PAGES DIV_ROUND_UP(METADATA_AREA_BYTES, PAGE_SIZE)
@@ -39,7 +42,7 @@ enum metadata_copy
 /// see metadata_crowded
 #define METADATA_CROWDED (METADATA_AREAS / 2)
 
-static_assert(PAGE_SIZE % SECTOR_SIZE == 0, "a metadata sector must not cross a page");
+static_assert(PAGE_SIZE % METADATA_BLOCK_BYTES == 0, "a metadata block must not cross a page");
 // A read in dcorr_map waits for an area, and only a sync frees a pinned one. The worker of the data cache
 // syncs before a chunk once METADATA_CROWDED areas are busy, see metadata_crowded, so the areas it holds
 // and pins stay about that many, and a read finds one only if there are more. With one area, and so a
@@ -72,7 +75,7 @@ enum metadata_state
     /// @brief Being read from the lower device; whoever needs it waits
     METADATA_LOADING,
 
-    /// @brief Holds the metadata of its region, except the sectors in bad
+    /// @brief Holds the metadata of its region, except the blocks in bad
     METADATA_VALID,
 };
 
@@ -83,9 +86,9 @@ struct written_map;
 /// @details
 /// Its contents follow the lower device: both copies are read from it, and
 /// after that only a write back changes the leading entries of its chunks, in
-/// place, and writes the changed sector with FUA before the data. The trailing
-/// copy keeps the CRCs of the data that is durable, so after a crash each
-/// sector matches one of the two. metadata_write_trails copies the new entries
+/// place, and writes the changed metadata block with FUA before the data. The
+/// trailing copy keeps the CRCs of the data that is durable, so after a crash
+/// each sector matches one of the two. metadata_write_trails copies the new entries
 /// into the trailing copy and writes it once the lower device has flushed the
 /// data. An area with chunks so written is pinned until then; any other one
 /// nobody holds is dropped at any time without being written.
@@ -99,7 +102,7 @@ struct written_map;
 /// crash or a failed write back, is read by metadata_settle before it is
 /// written back, so that the trailing copy holds the CRC of what is there.
 ///
-/// A sector that failed to read in one copy is filled from the other in RAM,
+/// A metadata block that failed to read in one copy is filled from the other in RAM,
 /// so the area holds what one copy of the lower device does. Protected by the
 /// lock of the metadata cache, except for the leading entries: such an entry is
 /// read or changed only by whom the data cache keeps other I/O of that chunk
@@ -124,7 +127,7 @@ struct metadata_area
     /// @brief Holders of the area, a pin among them: it is not dropped while anyone holds it
     unsigned int users;
 
-    /// @brief Some sectors failed to read in both copies. The next to get the area when nobody
+    /// @brief Some metadata blocks failed to read in both copies. The next to get the area when nobody
     /// holds it reads it again.
     bool failed;
 
@@ -132,13 +135,13 @@ struct metadata_area
     /// holds itself until metadata_write_trails or metadata_unpin_all
     bool pinned;
 
-    /// @brief Sectors of each copy that failed to read, and of the trailing copy that failed to write;
-    /// reads take such a sector from the other copy
-    DECLARE_BITMAP(bad[METADATA_COPIES], DCORR_REGION_METADATA_SECTORS);
+    /// @brief Metadata blocks of each copy that failed to read, and of the trailing copy that failed to
+    /// write; reads take such a block from the other copy
+    DECLARE_BITMAP(bad[METADATA_COPIES], DCORR_REGION_METADATA_BLOCKS);
 
-    /// @brief Of the bad sectors, those that failed to read and were filled from the other copy in RAM,
+    /// @brief Of the bad blocks, those that failed to read and were filled from the other copy in RAM,
     /// so that RAM may lack a CRC the lower device holds there; see metadata_may_write
-    DECLARE_BITMAP(filled[METADATA_COPIES], DCORR_REGION_METADATA_SECTORS);
+    DECLARE_BITMAP(filled[METADATA_COPIES], DCORR_REGION_METADATA_BLOCKS);
 
     /// @brief Chunks with a write back since the last flush of the lower device, failed or not.
     /// Their data may not be durable, so they are not written back again before a flush.
@@ -251,37 +254,37 @@ static inline unsigned int metadata_area_chunk(const struct metadata_area *area,
     return layout_region_chunk(&area->mc->sb->layout, sector);
 }
 
-/// @brief Index of the metadata sector of the chunk of a logical sector in the area of its region
-static inline unsigned int metadata_area_sector(const struct metadata_area *area, sector_t sector)
+/// @brief Index of the metadata block of the chunk of a logical sector in the area of its region
+static inline unsigned int metadata_area_block(const struct metadata_area *area, sector_t sector)
 {
-    return metadata_area_chunk(area, sector) / DCORR_CHUNKS_PER_METADATA_SECTOR;
+    return metadata_area_chunk(area, sector) / DCORR_CHUNKS_PER_METADATA_BLOCK;
 }
 
-/// @brief Whether the metadata sector of the chunk of a logical sector failed to read in both copies
-static inline bool metadata_sector_bad(const struct metadata_area *area, sector_t sector)
+/// @brief Whether the metadata block of the chunk of a logical sector failed to read in both copies
+static inline bool metadata_block_bad(const struct metadata_area *area, sector_t sector)
 {
-    unsigned int index = metadata_area_sector(area, sector);
+    unsigned int index = metadata_area_block(area, sector);
 
     return test_bit(index, area->bad[METADATA_LEAD]) && test_bit(index, area->bad[METADATA_TRAIL]);
 }
 
-/// @brief Whether the metadata sector of the chunk of a logical sector is bad in one copy only
-static inline bool metadata_sector_single(const struct metadata_area *area, sector_t sector)
+/// @brief Whether the metadata block of the chunk of a logical sector is bad in one copy only
+static inline bool metadata_block_single(const struct metadata_area *area, sector_t sector)
 {
-    unsigned int index = metadata_area_sector(area, sector);
+    unsigned int index = metadata_area_block(area, sector);
 
     return test_bit(index, area->bad[METADATA_LEAD]) != test_bit(index, area->bad[METADATA_TRAIL]);
 }
 
-/// @brief The page of a copy of an area that holds the metadata sector of the chunk of a logical sector
+/// @brief The page of a copy of an area that holds the metadata block of the chunk of a logical sector
 /// @param area   The area of the region of the sector
 /// @param copy   Which copy
 /// @param sector Logical sector
-/// @param offset Set to the offset of the metadata sector in the page
-static inline struct page *metadata_sector_page(const struct metadata_area *area, enum metadata_copy copy,
-                                                sector_t sector, unsigned int *offset)
+/// @param offset Set to the offset of the metadata block in the page
+static inline struct page *metadata_block_page(const struct metadata_area *area, enum metadata_copy copy,
+                                               sector_t sector, unsigned int *offset)
 {
-    unsigned int byte = metadata_area_sector(area, sector) * SECTOR_SIZE;
+    unsigned int byte = metadata_area_block(area, sector) * METADATA_BLOCK_BYTES;
 
     *offset = byte % PAGE_SIZE;
     return area->pages[copy][byte / PAGE_SIZE];
@@ -304,10 +307,10 @@ static inline struct metadata_entry *metadata_area_entry(const struct metadata_a
     return metadata_entry_at(area, copy, metadata_area_chunk(area, sector));
 }
 
-/// @brief Whether the metadata sector of the chunk of a logical sector was filled in RAM from the other copy
-static inline bool metadata_sector_filled(const struct metadata_area *area, enum metadata_copy copy, sector_t sector)
+/// @brief Whether the metadata block of the chunk of a logical sector was filled in RAM from the other copy
+static inline bool metadata_block_filled(const struct metadata_area *area, enum metadata_copy copy, sector_t sector)
 {
-    return test_bit(metadata_area_sector(area, sector), area->filled[copy]);
+    return test_bit(metadata_area_block(area, sector), area->filled[copy]);
 }
 
 #endif

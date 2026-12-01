@@ -266,7 +266,7 @@ def test_a_write_cut_between_data_and_metadata_reads_old_or_new(logged, sectors)
 
 
 # (chunk, first sector, sectors) written anew: chunks 3 and 5 share a metadata sector, 13 has another,
-# all in region 0.
+# all in one metadata block of region 0.
 CUT_CHUNKS = [(3, 0, DATA_SECTORS), (5, 2, 1), (13, 0, DATA_SECTORS)]
 
 
@@ -465,7 +465,7 @@ def test_ext4_survives_a_crash_at_any_flush(logged):
     such a flush, followed by another. A crash between the data and the metadata of one write is covered
     by the two copies: test_a_write_cut_between_data_and_metadata_reads_old_or_new.
 
-    Every write back writes its leading metadata sector with FUA, which makes about 270 more points
+    Every write back writes its leading metadata block with FUA, which makes about 270 more points
     than the 60 flushes; every FUA_STRIDE-th of them is checked, so that the test takes about 6 minutes.
     """
     entries, written, marks = ext4_workload(logged)

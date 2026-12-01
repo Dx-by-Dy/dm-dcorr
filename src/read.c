@@ -105,7 +105,7 @@ static void lower_read_complete(struct work_struct *work)
 
 /// @brief Submits the bio of a lower read
 /// @details
-/// Runs from io_wq once. A read whose metadata sector did not read completes at
+/// Runs from io_wq once. A read whose metadata block did not read completes at
 /// once, without I/O.
 ///
 /// Expected execution context - process, a worker of io_wq.

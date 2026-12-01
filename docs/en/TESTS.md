@@ -1,6 +1,6 @@
 # Driver tests
 
-409 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+417 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,9 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 409 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 368 tests
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 18 of them skipped
+deploy/vm.sh test                                     # all 417 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 376 tests
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 19 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -24,7 +24,7 @@ pytest through `deploy/vm/guest.sh`. Logs go to `~/vms/corrdm/logs/`: the test o
 | 0 | All tests passed or failed as expected |
 | 1 | A test failed |
 | 3 | A hang: the VM stays stuck for inspection, recover with `deploy/vm.sh reset` |
-| 124 | Nothing finished in `CORRDM_TEST_TIMEOUT` (60 minutes; a full run takes over 30), which should not happen |
+| 124 | Nothing finished in `CORRDM_TEST_TIMEOUT` (60 minutes; a full run takes over 30, and over 60 on the smallest pools, so run it there with `CORRDM_TEST_TIMEOUT=7200`), which should not happen |
 
 ## How a test runs
 
@@ -53,8 +53,10 @@ from `src/dcorr-format.h`, which the driver and `dcorrsetup` share: groups of on
 and as many whole regions as fit, the last group possibly short; regions of 1024 slots, each with 128 sectors for
 the copy of the metadata of the region before in the group, 128 sectors of its own metadata and 8192 sectors of
 slots; the slots of a group in 32 columns, the first 30 of data; an entry of 8 CRCs of 8 bytes per chunk, 8
-entries to a metadata sector. The positions depend on the size of the lower device and of a group, so
-`physical_sector`, `metadata_sector` and `region_sector`, the logical start of a region, take them, the size of a
+entries to a sector of 512 bytes and 64 to a metadata block of 4 KiB, the unit the driver reads and writes them
+in. The positions depend on the size of the lower device and of a group, so `physical_sector`, `metadata_sector`
+(the sector of an entry), `metadata_blocks` (both copies of its block) and `region_sector`, the logical start of a
+region, take them, the size of a
 group 16 MiB unless given. A change of layout has to be made there as well.
 `test_layout_of_the_chunks_at_the_borders` spells the positions out apart from both, and
 `test_dcorrsetup_gives_the_layout_of_the_tests` compares `dcorrsetup dump` with `harness.py`. `crc64_be` there is
@@ -120,7 +122,7 @@ cannot be `xfail`, as it would end the run, so it gets `known_hang`. Of the elev
 | `test_roundtrip` | 50 | Write and read back, 10 sizes from 1 to 2048 sectors at 5 start positions |
 | `test_data_lands_at_the_layout_position` | 3 | Every sector of 4 chunks is at its expected place on the lower device, at the start of a region, across the boundary of two and across the boundary of two groups |
 | `test_the_last_chunk_of_the_device` | 1 | The last chunk of the device, before the parity of the last group, lands where it should and reads back |
-| `test_metadata_is_written_outside_the_data` | 1 | Only the entry of the chunk changes in its metadata sector, in both copies; the next metadata sector does not |
+| `test_metadata_is_written_outside_the_data` | 1 | Only the entry of the chunk changes in its sector of the metadata block, in both copies; the next sector does not |
 | `test_partial_write_to_an_empty_chunk` | 8 | A one-sector write, for each sector of a chunk; the rest stays zero |
 | `test_partial_write_keeps_the_crcs_of_its_neighbours` | 8 | After a one-sector write, each sector still reads on its own |
 | `test_write_across_a_chunk_boundary` | 1 | The write lands correctly, the data around it is intact |
@@ -152,11 +154,11 @@ metadata, happen every time.
 | `test_a_partial_chunk_writes_only_its_sectors` | 1 | Sectors 1 and 5 of a chunk written: the lower device changes only there, and each sector reads with its CRC |
 | `test_a_read_of_a_partly_dirty_chunk` | 1 | One dirty sector comes from the cache, the other seven from the lower device |
 | `test_a_dirty_sector_reads_while_a_clean_one_is_damaged` | 1 | A damaged clean sector fails, the dirty one and the sectors before it read |
-| `test_writes_larger_than_the_cache_go_through` | 1 | `slow`: 96 MiB through a cache of 64 MiB, without a flush in between, all read back. Whether writes wait for free entries depends on the speed of the lower device here |
+| `test_writes_larger_than_the_cache_go_through` | 1 | `slow`: half as much again as the cache holds, without a flush in between, all read back: 96 MiB through 64 MiB in writes of 1 MiB, on the smallest pools 48 KiB through 32 KiB in writes of 8 KiB. Whether writes wait for free entries depends on the speed of the lower device here |
 | `test_writes_larger_than_the_cache_wait_for_free_entries` | 1 | `slow`: the same over `dm-delay` holding every lower write back 1 s, as a street of up to 128 chunks is two writes: no write has waited a quarter of the cache in, writes have waited for free entries at the end, and all reads back |
 | `test_a_write_back_waits_for_a_read_in_flight` | 1 | Data delayed: a read of the chunk waits for its data while the chunk is written and flushed: the read gets the old data without an error, then the new data reads |
 | `test_the_write_backs_of_a_chunk_wait_for_its_metadata` | 1 | Metadata delayed: sectors 1 and 5 written back by two lower writes, which wait for the metadata area: after the flush the whole chunk reads |
-| `test_the_write_backs_of_chunks_sharing_a_metadata_sector_wait_for_its_metadata` | 1 | Metadata delayed: a sector of the chunk and the whole next chunk, whose entries share the sector: after the flush both read |
+| `test_the_write_backs_of_chunks_sharing_a_metadata_block_wait_for_its_metadata` | 1 | Metadata delayed: a sector of the chunk and the whole next chunk, whose entries share the metadata block: after the flush both read |
 | `test_a_read_of_a_clean_sector_waits_for_the_write_back` | 1 | Metadata delayed: a read of sector 5 while sector 1 is written back waits for it, counted in `read_waits`, and reads the old data |
 
 ### `test_corruption.py`: damage is detected, and only where it is (48 tests)
@@ -234,9 +236,9 @@ is started again from the state of a replay, and the entries of both run in a ro
 | `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` | 1 | The trap of a discard: a first crash after the data leaves copies of the metadata that differ, checked on the lower device, as a read would settle them, for a chunk in region 1, which udev does not read; then the chunk is discarded and one sector written back by age: one barrier, no read to settle, and a second crash at every entry leaves what the first left, zeros, or the sector with zeros around it. Without the sync before that write back, the first entry already leaves a chunk that does not read |
 | `test_ext4_survives_a_crash_at_any_flush` | 1 | `slow`: the same at every flush after `mkfs`, and at every fourth FUA write: each write back writes its leading metadata sector with FUA, about 270 points besides 60 flushes, too many to check all in 10 minutes. Before the cache it failed at once, as ext4 writes its superblock, a piece of a chunk, with FUA |
 
-### `test_streets.py`: streets (10 tests)
+### `test_streets.py`: streets (12 tests)
 
-A street is written back as one FUA write of its leading metadata sectors and one write of its data. The tests
+A street is written back as one FUA write of its leading metadata blocks and one write of its data. The tests
 read the log of `dm-log-writes`, as `test_crash.py` does, the stack on `dm-dust` of `test_lower_errors.py`, and the
 bios queued on the test disk with the requests it completed, from the `block_bio_queue` and `block_rq_complete`
 trace events. On the code before streets every test of their shape fails: 16 chunks were 16 writes of 8 sectors,
@@ -244,14 +246,16 @@ a failed sector failed one chunk.
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
-| `test_a_sequential_write_is_one_street` | 2 | 16 chunks in a row, written for the first time or again: one FUA write of their 2 leading metadata sectors, logged before one write of their 128 sectors of data, and `streets` grows by one |
-| `test_a_clean_sector_breaks_a_street` | 1 | Over 4 chunks already written, sectors 0 to 19 and 21 to 31: two writes of data, of 20 and 11 sectors, and two writes of their shared metadata sector |
+| `test_a_sequential_write_is_one_street` | 2 | 16 chunks in a row, written for the first time or again: one FUA write of their leading metadata block, 8 sectors, logged before one write of their 128 sectors of data, and `streets` grows by one |
+| `test_a_clean_sector_breaks_a_street` | 1 | Over 4 chunks already written, sectors 0 to 19 and 21 to 31: two writes of data, of 20 and 11 sectors, and two writes of their shared metadata block |
 | `test_the_border_of_a_region_breaks_a_street` | 1 | 4 chunks across the border of regions 0 and 1: two writes of 2 chunks |
 | `test_the_limit_breaks_a_street` | 2 | Two chunks more than the limit: a write of the limit and one of 2 chunks; the limit is 128 chunks over the disk of the VM, and 16 chunks once `max_sectors_kb` of the device below is lowered to 64 |
+| `test_the_limit_cuts_a_street_at_the_border_of_a_metadata_block` | 1 | 256 chunks from chunk 10, a limit of 128: streets of 118, 128 and 10 chunks, whose FUA writes of metadata share no block; without the cut, two streets of 128 sharing a block |
 | `test_a_crash_inside_a_street_leaves_each_sector_old_or_new` | 1 | 16 chunks, then 123 sectors of them anew: a crash at every entry between the two flushes, and with the data write cut after 1, half and all but one of its sectors, leaves every sector readable, old or new |
 | `test_a_lower_error_inside_a_street_fails_all_its_chunks` | 1 | A data sector in the middle of a street of 16 chunks fails one write on `dm-dust`: the flush fails with all 16 chunks failed, and the next flush writes them back |
 | `test_a_street_takes_a_barrier_for_any_of_its_chunks` | 1 | Chunk 5 written back by age, then chunks 0 to 7 written and flushed: one barrier, though the first chunk of the street needs none |
-| `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable` | 1 | On the test disk, the data of a street is queued only after the FUA write of its leading metadata sectors has completed, its flush included; the log of `dm-log-writes` cannot show it, as it logs FUA writes at once and others at the next flush |
+| `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable` | 1 | On the test disk, the data of a street is queued only after the FUA write of its leading metadata block has completed, its flush included; the log of `dm-log-writes` cannot show it, as it logs FUA writes at once and others at the next flush |
+| `test_streets_sharing_a_metadata_block_go_one_at_a_time` | 1 | On the test disk, chunks 0 and 16, two streets with their entries in different sectors of one metadata block: the second FUA write of the block is queued only after the data of the first street has completed |
 
 ### `test_bitmap.py`: the bitmap of written chunks (30 tests)
 
@@ -318,28 +322,31 @@ block of the bitmap, then `linear` again; each test checks on the lower device t
 
 `dm-dust` with 512-byte blocks fails reads of chosen sectors of the lower device, and writes to them a
 chosen number of times; a write to such a sector clears it. Some tests load `dm-flakey` in its place.
-16 chunks are written first, whose entries fill two metadata sectors, and the second chunk gets the failures.
+128 chunks are written first, whose entries fill two metadata blocks, and the second chunk gets the failures. A
+sector of a metadata block that fails fails the whole block, as the driver reads and writes whole blocks, so the
+tests of a failed block read whole chunks: each read of a chunk of a block failed in both copies reads the area
+again, which one sector at a time would take minutes.
 The tests of the counters look at how much a counter grows, as earlier I/O of the test may count too.
 The device has two groups of three regions, so that the trailing copy of region 0 is in region 1: `dm-dust` takes an empty
-flush, whose sector is 0, for a write to block 0. A failed metadata sector is failed in both copies, but where
+flush, whose sector is 0, for a write to block 0. A failed metadata block is failed in both copies, but where
 a test says one copy; a write is followed by two flushes, so that the trailing copy is written before the test
 goes on.
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
 | `test_failed_data_sector_fails_only_its_reads` | 2 | First and last data sector: read one at a time, only that sector fails; a read over all the chunks fails; the first chunk reads correctly |
-| `test_failed_metadata_sector_fails_only_the_chunks_it_covers` | 1 | Metadata dropped from RAM first: every sector of the 8 chunks of that metadata sector fails, the other 8 chunks read, as the failed read of the area is retried one sector at a time |
-| `test_metadata_sector_failed_in_one_copy_fails_nothing_and_warns` | 2 | Metadata dropped from RAM first. The leading or the trailing sector fails: everything reads, with a warning that the chunk is read with one copy; a write of the chunk warns too and rewrites both copies, equal on the lower device, and after the metadata is read again no warning is left |
-| `test_a_failed_leading_sector_is_rebuilt_from_the_trailing_copy` | 1 | On 34 regions, so that the area of region 0 is read into one that held another region: the leading sector fails, a write of one chunk there makes it equal to the trailing one, and every chunk reads back |
-| `test_a_sector_rebuilt_from_one_copy_keeps_its_neighbours_readable` | 4 | A chunk rewritten, then the copy that holds the CRC of its data fails to read, a neighbour is written and the sector healed: with the copies equal the chunk reads; with them left as a crash after the data leaves them, the write back of the neighbour fails until the sector heals, then both read; as a crash before the data leaves them, the trailing sector is left and both read; with the failed copy healed before the neighbour is written, it is read again and both read |
-| `test_failed_trailing_write_is_counted_and_warned` | 1 | The trailing sector fails to write once: the write and its flush succeed, `trail_errors` is 1, a read warns about one copy; the next write of the chunk restores the copy |
-| `test_device_works_again_once_the_sector_reads` | 1 | Metadata dropped from RAM first. A failed data and metadata sector, then cleared: everything reads back, no error state stays in the driver, an area that failed to read is not kept |
-| `test_write_fails_when_its_metadata_sector_does_not_read` | 3 | Metadata dropped from RAM first. A whole chunk, one sector, and a whole neighbouring chunk with its entry in the same sector: the write or its flush fails with `EIO`, as the sector holds the entries it has to keep; the other chunks read. What the chunk holds after it is open |
-| `test_failed_write_is_reported` | 4 | The data or the metadata sector of a whole chunk or of one sector fails to write once: the write or its flush fails with `EIO` and `write_errors` grows, the next one succeeds, the other chunks read. The metadata is in RAM, so the write back does not read the sector, which `dm-dust` would fail too |
+| `test_failed_metadata_sector_fails_only_the_chunks_of_its_block` | 1 | Metadata dropped from RAM first: the 64 chunks of that metadata block fail, the other 64 read, as the failed read of the area is retried one block at a time |
+| `test_metadata_block_failed_in_one_copy_fails_nothing_and_warns` | 2 | Metadata dropped from RAM first. The leading or the trailing block fails: everything reads, with a warning that the chunk is read with one copy; a write of the chunk warns too and rewrites both copies, equal on the lower device, and after the metadata is read again no warning is left |
+| `test_a_failed_leading_block_is_rebuilt_from_the_trailing_copy` | 1 | On 34 regions, so that the area of region 0 is read into one that held another region: the last sector of the leading block fails, a write of one chunk there makes the block equal to the trailing one, and every chunk reads back |
+| `test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable` | 4 | A chunk rewritten, then the copy that holds the CRC of its data fails to read, a neighbour is written and the block healed: with the copies equal the chunk reads; with them left as a crash after the data leaves them, the write back of the neighbour fails until the block heals, then both read; as a crash before the data leaves them, the trailing block is left and both read; with the failed copy healed before the neighbour is written, it is read again and both read |
+| `test_failed_trailing_write_is_counted_and_warned` | 1 | A sector of the trailing block fails to write once: the write and its flush succeed, `trail_errors` is 1, a read warns about one copy; the next write of the chunk restores the copy |
+| `test_device_works_again_once_the_sector_reads` | 1 | Metadata dropped from RAM first. A failed data sector and a failed sector of a metadata block, then cleared: everything reads back, no error state stays in the driver, an area that failed to read is not kept |
+| `test_write_fails_when_its_metadata_block_does_not_read` | 3 | Metadata dropped from RAM first. A whole chunk, one sector, and a whole neighbouring chunk with its entry in the same block: the write or its flush fails with `EIO`, as the block holds the entries it has to keep; the other chunks read. What the chunk holds after it is open |
+| `test_failed_write_is_reported` | 4 | The data sector, or the sector of the metadata block, of a whole chunk or of one sector fails to write once: the write or its flush fails with `EIO` and `write_errors` grows, the next one succeeds, the other chunks read. The metadata is in RAM, so the write back does not read the block, which `dm-dust` would fail too |
 | `test_writes_fail_while_reads_go_on` | 1 | `dm-flakey` with `error_writes`: whole, partial and crossing writes fail on their flush and stay in the cache, so they read back, and every flush fails; once `dm-linear` is back a flush writes them back and the device takes writes again |
 | `test_a_cache_full_of_failed_chunks_refuses_writes` | 1 | `dm-flakey` with `error_writes` under a device larger than the cache: writes of 1 MiB are taken in until every entry has failed, at most 64 MiB, then refused with `EIO`; what was taken in reads back, and reaches the lower device once `dm-linear` is back |
 | `test_a_failed_read_is_counted_and_logged_with_the_device` | 1 | A failed data sector read alone: `read_errors` grows by 1, and the log names the device as `dmsetup` does and the logical sector |
-| `test_a_failed_metadata_read_is_counted_in_sectors` | 1 | Three sectors of the leading copy fail, metadata dropped from RAM: everything reads, and `metadata_read_errors` grows by a multiple of 3, as each read of the area counts each sector; udev reads it a number of times not known |
+| `test_a_failed_metadata_read_is_counted_in_blocks` | 1 | Three metadata blocks of the leading copy fail, metadata dropped from RAM: everything reads, and `metadata_read_errors` grows by a multiple of 3, as each read of the area counts each block; udev reads it a number of times not known |
 | `test_a_failed_flush_is_counted` | 1 | `dm-flakey` with `error_writes` and nothing to write back: the flush from above fails, `flush_errors` grows by 1 and `write_errors` not; with `dm-linear` back the flush succeeds |
 | `test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier` | 2 | A chunk written back by age twice: one barrier with no flush between, and one with a failed flush between, as it made nothing durable |
 | `test_a_chunk_whose_barrier_fails_is_not_written_back` | 1 | `dm-flakey` with `error_writes` before the second write back: its barrier fails, so the entry fails with no write back sent, `write_errors` unchanged; with `dm-linear` back a flush writes it, and it reads back |
@@ -399,8 +406,8 @@ lock table, which is gone.
 | `test_a_second_device_on_the_same_lower_device_is_refused` | 1 | A second device over the lower device of the first is refused, the log names the UUID of the superblock in use; once the first is removed, it is taken. It was a strict `xfail` until 2026-11-30 |
 | `test_a_copy_of_a_lower_device_in_use_is_refused` | 1 | A copy of the lower device made with `dd`, the same UUID: a device over it is refused while the original is in use; the copy formatted again, with a UUID of its own, is taken |
 | `test_two_targets_of_one_table_on_one_lower_device_are_refused` | 1 | A table of two targets over one lower device is refused: the exception of a reload is for two tables of one device |
-| `test_the_limits_are_those_of_a_chunk_over_the_lower_device` | 1 | In sysfs: logical block 512, physical block and minimal I/O 4096, no optimal I/O, `max_hw_sectors_kb` of the lower device, no polling, no stable pages |
-| `test_a_lower_device_with_4k_logical_blocks_is_refused` | 1 | An image formatted and loaded over a loop device with sectors of 512 bytes, as a control, is refused over one with sectors of 4096, and the log says why |
+| `test_the_limits_are_those_of_a_chunk_over_the_lower_device` | 1 | In sysfs: logical block 512 over a lower device of 512, physical block and minimal I/O 4096, no optimal I/O, `max_hw_sectors_kb` of the lower device, no polling, no stable pages |
+| `test_a_lower_device_with_logical_blocks_over_4k_is_refused` | 1 | An image formatted and loaded over a loop device with sectors of 512 bytes, as a control, is refused over one with sectors of 8192, by `dcorrsetup format` and by the driver, and the log says why |
 
 ### `test_superblock.py`: the superblock and `dcorrsetup` (79 tests)
 
@@ -482,6 +489,23 @@ discards of 64 KiB. What the driver returns is not checked, as anything may fail
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
 | `test_random_lower_errors_under_load` | 2 | 1% and 20% of the lower bios fail: the load ends in time, the kernel reports nothing, the device is removed |
+
+### `test_4k.py`: a lower device with logical blocks of 4 KiB (6 tests)
+
+The stack is the driver on `dm-dust` with blocks of 4 KiB on a loop device with sectors of 4096 over a file. The
+driver reads and writes only whole blocks of 4 KiB below, and the device on top takes the logical block of the
+lower device, so every request here is whole chunks. 128 chunks are written first, two metadata blocks of
+entries, and the second chunk gets the failures. On the code before (D34) every test fails at its setup, as
+`dcorrsetup` refused such a device, and the driver did too. The rest of the suite runs over 512 bytes; a run of all of it over 4 KiB is in
+[TODO.md](TODO.md).
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_the_device_on_top_takes_logical_blocks_of_4k` | 1 | In sysfs: the logical block of the loop device and of the device on top is 4096, the physical block too |
+| `test_data_reads_back_with_its_metadata_read_again` | 1 | Written over two metadata blocks and flushed: the data reads back once the metadata is read again, both copies of each block equal and not empty |
+| `test_a_metadata_block_failed_in_one_copy_is_read_from_the_other` | 2 | The leading or the trailing block fails: every chunk reads, with a warning; a write there leaves both copies equal, and after the metadata is read again no warning is left |
+| `test_a_metadata_block_failed_in_both_copies_fails_its_chunks` | 1 | Exactly its 64 chunks fail; healed, all 128 read back |
+| `test_ext4_keeps_a_file_across_a_new_table` | 1 | `mkfs.ext4 -b 4096` on top, 16 MiB written and synced, the device created again: `fsck -n` is clean and the file has the same SHA-256 |
 
 ## What is not tested yet
 
@@ -607,8 +631,8 @@ Metadata in RAM:
 | The driver before it (`1c44ae2`), with `test_metadata.py` | Failed, 6 | The two tests that count lower reads: 2 more for the two write backs, 2 lower reads for a read instead of 1; the other 4 for want of the counter |
 | An area let go goes to the head of the LRU, not the tail | Failed | `test_the_least_recently_used_region_is_dropped` |
 | No drop on suspend | Failed, 18 | `test_a_suspend_drops_the_metadata`, every test of damaged metadata in `test_corruption.py` (one of them an `XPASS(strict)`) and every test of a failed metadata read in `test_lower_errors.py` |
-| An area with failed sectors is kept | Failed, 4 | `test_device_works_again_once_the_sector_reads`, the 3 cases of `test_write_fails_when_its_metadata_sector_does_not_read` |
-| A failed read of an area marks all its sectors failed, without reading them one at a time | Failed | `test_failed_metadata_sector_fails_only_the_chunks_it_covers` |
+| An area with failed sectors is kept | Failed, 4 | `test_device_works_again_once_the_sector_reads`, the 3 cases of `test_write_fails_when_its_metadata_block_does_not_read` |
+| A failed read of an area marks all its sectors failed, without reading them one at a time | Failed | `test_failed_metadata_sector_fails_only_the_chunks_of_its_block` |
 | Whoever starts the read of an area does not wait for it | Failed, 3 | The 3 tests of `test_cache.py` with the metadata delayed |
 
 Both copies of the metadata, the trailing one written after a flush:
@@ -616,7 +640,7 @@ Both copies of the metadata, the trailing one written after a flush:
 | Change | Result | Where |
 | ------ | ------ | ----- |
 | A read checks the leading entry twice, ignoring the trailing one | Failed, 3 | The leading cases of `test_crc_corruption_in_one_copy_is_covered_by_the_other` and `test_a_zeroed_metadata_sector_in_one_copy_fails_nothing` |
-| A leading sector that failed to read is not filled from the trailing copy | Failed | `test_a_failed_leading_sector_is_rebuilt_from_the_trailing_copy`; `test_metadata_sector_failed_in_one_copy_fails_nothing_and_warns` passed, as the area came back into pages that held the same region |
+| A leading sector that failed to read is not filled from the trailing copy | Failed | `test_a_failed_leading_block_is_rebuilt_from_the_trailing_copy`; `test_metadata_block_failed_in_one_copy_fails_nothing_and_warns` passed, as the area came back into pages that held the same region |
 | The trailing copy is never written | Failed, 6 | *test_layout_of_the_first_chunks_of_two_regions*, since replaced by `test_layout_of_the_chunks_at_the_borders`, `test_metadata_is_written_outside_the_data`, `test_the_trailing_copy_is_written_after_a_flush`, `test_the_driver_flushes_by_itself_when_half_the_areas_are_pinned`; in a run of its own, both cases of `test_a_write_cut_between_data_and_metadata_reads_old_or_new` |
 | A failed trailing write counts as written | Failed | `test_failed_trailing_write_is_counted_and_warned` |
 | The worker never flushes by itself when the areas are busy | Hang, exit code 3 | `test_the_driver_flushes_by_itself_when_half_the_areas_are_pinned`: the write back waits for an area for ever |
@@ -762,10 +786,10 @@ Errors as a signal, stage 5, with the tests of the counters, the event and the l
 | An event at every error | Failed | `test_the_first_error_raises_one_device_mapper_event` |
 | The log names the device by major:minor | Failed, 2 | `test_a_failed_read_is_counted_and_logged_with_the_device`, `test_every_damaged_sector_of_a_read_is_counted_and_logged` |
 | A failed flush is not counted | Failed | `test_a_failed_flush_is_counted` |
-| A metadata sector filled from the other copy written from RAM unchecked (the code before 2026-11-21, `4a75b10`) | Failed, 3: the flush of the neighbour succeeds over the only CRC of the chunk, or the chunk fails for good; the copies equal pass | `test_a_sector_rebuilt_from_one_copy_keeps_its_neighbours_readable` |
+| A metadata sector filled from the other copy written from RAM unchecked (the code before 2026-11-21, `4a75b10`) | Failed, 3: the flush of the neighbour succeeds over the only CRC of the chunk, or the chunk fails for good; the copies equal pass | `test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable` |
 | An older valid copy of a block of the bitmap is not marked to be written (the code before 2026-11-21, `3a08f98`) | Failed: the chunk of the newer reads as zeros, strict `xfail` in every run before | `test_an_older_copy_is_rewritten_before_the_newer_is_lost` |
 | A failed flush unpins the areas and forgets their chunks, and a failed barrier still writes back (the code before 2026-11-21, `007c904`) | Failed: no barrier after the failed flush, and the write back sent, `write_errors` 1 | `test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier`, `test_a_chunk_whose_barrier_fails_is_not_written_back` |
-| A failed read of a copy of an area counts 1, not its sectors | Failed | `test_a_failed_metadata_read_is_counted_in_sectors` |
+| A failed read of a copy of an area counts 1, not its sectors | Failed | `test_a_failed_metadata_read_is_counted_in_blocks` |
 | A failed write back is not counted | Failed, 4 | `test_failed_write_is_reported` |
 | A failed read is not counted | Failed | `test_a_failed_read_is_counted_and_logged_with_the_device` |
 
@@ -773,7 +797,7 @@ Limits and write zeroes, stage 5:
 
 | Change | Result | Where |
 | ------ | ------ | ----- |
-| The driver before them (`e932f3c`), with these tests | Failed, 4 | `test_the_device_offers_discard_in_chunks_and_write_zeroes`, `test_write_zeroes_reads_zeros_and_keeps_the_neighbours`, `test_the_limits_are_those_of_a_chunk_over_the_lower_device`, `test_a_lower_device_with_4k_logical_blocks_is_refused`; the rest pass on ordinary writes of zeros, as they should |
+| The driver before them (`e932f3c`), with these tests | Failed, 4 | `test_the_device_offers_discard_in_chunks_and_write_zeroes`, `test_write_zeroes_reads_zeros_and_keeps_the_neighbours`, `test_the_limits_are_those_of_a_chunk_over_the_lower_device`, `test_a_lower_device_with_logical_blocks_over_4k_is_refused`; the rest pass on ordinary writes of zeros, as they should |
 | The partial chunk at the start is not zeroed | Failed, 6 | Every test of write zeroes over written data |
 | The partial chunk at the end is not zeroed | Failed, 5 | The same but the one inside one chunk, which has no end of its own |
 | The whole chunks are not cleared | Failed, 5 | The same |
@@ -829,3 +853,11 @@ area is too few, see [Memory](ARCHITECTURE.md#memory); the smallest pools have t
 | ------ | ------ | ----- |
 | One metadata area on the smallest pools | Exit code 3, a hang: `fio` in `metadata_get` from `dcorr_map`, every worker of the driver idle | `test_ordinary_load_does_not_wait`, the first test after a write back to another region |
 | A failed job keeps its place among the reads and jobs in flight | Exit code 3, a hang | `test_random_lower_errors_under_load`: `[1]` on the smallest pools, `[20]` on the ordinary ones |
+
+Metadata in blocks of 4 KiB (D34), on 2026-12-01:
+
+| Change | Result | Where |
+| ------ | ------ | ----- |
+| The code before, `8afecc2`, with these tests | Failed, 6: `dcorrsetup format` refuses the loop device of 4 KiB | Every test of `test_4k.py`, at its setup |
+| A street cut by its limit is not cut back at the border of a metadata block | Failed: streets of 1024 and 1024 sectors | `test_the_limit_cuts_a_street_at_the_border_of_a_metadata_block` |
+| The jobs go one at a time per sector of 512 bytes, not per metadata block | Passed, 43, in `test_streets.py`, `test_crash.py`, `test_cache.py`, `test_4k.py`, `test_stress.py`; then failed, 3 of 3 | `test_streets_sharing_a_metadata_block_go_one_at_a_time`, written for it; it passed 5 of 5 on the code as it is |

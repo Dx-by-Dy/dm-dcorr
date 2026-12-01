@@ -363,10 +363,11 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         goto err_destroy_wq;
     }
 
-    if (bdev_logical_block_size(dc->lower->bdev) != SECTOR_SIZE)
+    // Everything the driver reads or writes below is whole blocks of 4 KiB at their borders, see layout.h
+    if (bdev_logical_block_size(dc->lower->bdev) > DCORR_METADATA_BLOCK_SECTORS << SECTOR_SHIFT)
     {
-        ti->error = "The lower device must have logical blocks of 512 bytes";
-        DCORR_DEV_ERR(ti, "the lower device has logical blocks of %u bytes, the metadata is written in sectors of 512\n",
+        ti->error = "The lower device must have logical blocks of at most 4 KiB";
+        DCORR_DEV_ERR(ti, "the lower device has logical blocks of %u bytes, the metadata is written in blocks of 4096\n",
                       bdev_logical_block_size(dc->lower->bdev));
         r = -EINVAL;
         goto err_put_device;
@@ -603,8 +604,10 @@ static int dcorr_iterate_devices(struct dm_target *ti, iterate_devices_callout_f
 /// - no polling, as every request completes from a workqueue, and no stable
 ///   pages, as a write is copied into the cache.
 ///
-/// A lower device with logical blocks other than 512 bytes is refused by the
-/// constructor; a zoned one by device mapper, as the target is not zoned.
+/// The logical block of the device on top is that of the lower device, which
+/// device mapper takes before this: 512 bytes or 4 KiB, as the constructor
+/// refuses larger ones. Over 4 KiB every request from above is whole chunks.
+/// A zoned lower device is refused by device mapper, as the target is not zoned.
 static void dcorr_io_hints(struct dm_target *ti, struct queue_limits *limits)
 {
     limits->physical_block_size = max_t(unsigned int, limits->physical_block_size, DCORR_CHUNK_SECTORS << SECTOR_SHIFT);

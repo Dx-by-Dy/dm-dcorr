@@ -52,11 +52,11 @@ static void metadata_wait(struct metadata_cache *mc) __must_hold(&mc->lock)
     dcorr_events_wait(&mc->events, &mc->lock);
 }
 
-/// @brief Adds the sectors [first, end) of one copy of an area, or of the scratch area, to a bio
-static void metadata_add_sectors(struct bio *bio, struct page *const *pages, unsigned int first, unsigned int end)
+/// @brief Adds the metadata blocks [first, end) of one copy of an area, or of the scratch area, to a bio
+static void metadata_add_blocks(struct bio *bio, struct page *const *pages, unsigned int first, unsigned int end)
 {
-    unsigned int byte = first * SECTOR_SIZE;
-    unsigned int stop = end * SECTOR_SIZE;
+    unsigned int byte = first * METADATA_BLOCK_BYTES;
+    unsigned int stop = end * METADATA_BLOCK_BYTES;
 
     while (byte < stop)
     {
@@ -67,13 +67,13 @@ static void metadata_add_sectors(struct bio *bio, struct page *const *pages, uns
     }
 }
 
-/// @brief Adds the leading metadata sectors [first, end) of an area in RAM to a bio
+/// @brief Adds the leading metadata blocks [first, end) of an area in RAM to a bio
 void metadata_lead_add_to_bio(struct metadata_area *area, struct bio *bio, unsigned int first, unsigned int end)
 {
-    metadata_add_sectors(bio, area->pages[METADATA_LEAD], first, end);
+    metadata_add_blocks(bio, area->pages[METADATA_LEAD], first, end);
 }
 
-/// @brief Reads or writes the sectors [first, end) of a copy of an area from or to the given pages
+/// @brief Reads or writes the metadata blocks [first, end) of a copy of an area from or to the given pages
 /// @return 0, or the error of the request
 int metadata_io(struct metadata_area *area, enum metadata_copy copy, struct page *const *pages,
                 unsigned int first, unsigned int end, blk_opf_t opf)
@@ -83,8 +83,8 @@ int metadata_io(struct metadata_area *area, enum metadata_copy copy, struct page
     int r;
 
     bio_init(&bio, area->mc->bdev, bvecs, METADATA_AREA_PAGES, opf);
-    bio.bi_iter.bi_sector = metadata_copy_start(area, copy) + first;
-    metadata_add_sectors(&bio, pages, first, end);
+    bio.bi_iter.bi_sector = metadata_copy_start(area, copy) + first * DCORR_METADATA_BLOCK_SECTORS;
+    metadata_add_blocks(&bio, pages, first, end);
     r = dcorr_submit_bio_wait(&bio);
     bio_uninit(&bio);
 
@@ -93,19 +93,19 @@ int metadata_io(struct metadata_area *area, enum metadata_copy copy, struct page
 
 /// @brief Reads one copy of an area from the lower device
 /// @details
-/// Reads the copy whole in one request. If that fails, reads its sectors one
-/// at a time, and marks those that failed.
-/// @return Number of sectors that failed
+/// Reads the copy whole in one request. If that fails, reads its metadata
+/// blocks one at a time, and marks those that failed.
+/// @return Number of blocks that failed
 static unsigned int metadata_load_copy(struct metadata_area *area, enum metadata_copy copy)
 {
     unsigned int failed = 0;
     int r;
 
-    r = metadata_io(area, copy, area->pages[copy], 0, DCORR_REGION_METADATA_SECTORS, REQ_OP_READ);
+    r = metadata_io(area, copy, area->pages[copy], 0, DCORR_REGION_METADATA_BLOCKS, REQ_OP_READ);
     if (!r)
         return 0;
 
-    for (unsigned int i = 0; i < DCORR_REGION_METADATA_SECTORS; i++)
+    for (unsigned int i = 0; i < DCORR_REGION_METADATA_BLOCKS; i++)
     {
         if (metadata_io(area, copy, area->pages[copy], i, i + 1, REQ_OP_READ))
         {
@@ -116,30 +116,30 @@ static unsigned int metadata_load_copy(struct metadata_area *area, enum metadata
 
     atomic64_add(failed, &area->mc->stats->metadata_read_errors);
     dcorr_error(area->mc->ti);
-    DCORR_DEV_ERR_LIMIT(area->mc->ti, DCORR_LIMIT_METADATA_READ, "%s copy of the metadata of region %llu failed to read, err=%d, %u of its sectors fail\n",
+    DCORR_DEV_ERR_LIMIT(area->mc->ti, DCORR_LIMIT_METADATA_READ, "%s copy of the metadata of region %llu failed to read, err=%d, %u of its blocks fail\n",
                         copy == METADATA_LEAD ? "leading" : "trailing", (unsigned long long)area->region, r, failed);
 
     return failed;
 }
 
-/// @brief Copies a metadata sector from one copy of an area to the other in RAM
-static void metadata_fill_sector(struct metadata_area *area, enum metadata_copy from, unsigned int index)
+/// @brief Copies a metadata block from one copy of an area to the other in RAM
+static void metadata_fill_block(struct metadata_area *area, enum metadata_copy from, unsigned int index)
 {
     enum metadata_copy to = from == METADATA_LEAD ? METADATA_TRAIL : METADATA_LEAD;
 
-    memcpy(metadata_sector_address(area->pages[to], index), metadata_sector_address(area->pages[from], index),
-           SECTOR_SIZE);
+    memcpy(metadata_block_address(area->pages[to], index), metadata_block_address(area->pages[from], index),
+           METADATA_BLOCK_BYTES);
 }
 
 /// @brief Reads both copies of an area from the lower device
 /// @details
-/// A sector that failed to read in one copy is filled from the other, so that
-/// the next write of it from RAM puts the right entries of the other chunks
-/// there, and marked filled: after a crash the copy that failed may hold the
-/// only CRC that matches a chunk, so it is not written before metadata_may_write
-/// says it may be. A sector that failed in both fails its chunks, and the area is read
-/// again by the next who gets it while nobody holds it, so that a sector that
-/// reads again is seen.
+/// A metadata block that failed to read in one copy is filled from the other,
+/// so that the next write of it from RAM puts the right entries of the other
+/// chunks there, and marked filled: after a crash the copy that failed may hold
+/// the only CRC that matches a chunk, so it is not written before
+/// metadata_may_write says it may be. A block that failed in both fails its
+/// chunks, and the area is read again by the next who gets it while nobody
+/// holds it, so that a block that reads again is seen.
 ///
 /// Runs on the workqueue of the cache, never in io_wq, as it waits for
 /// its reads.
@@ -153,14 +153,14 @@ static void metadata_load(struct work_struct *work)
 
     for (unsigned int copy = 0; copy < METADATA_COPIES; copy++)
     {
-        bitmap_zero(area->bad[copy], DCORR_REGION_METADATA_SECTORS);
-        bitmap_zero(area->filled[copy], DCORR_REGION_METADATA_SECTORS);
+        bitmap_zero(area->bad[copy], DCORR_REGION_METADATA_BLOCKS);
+        bitmap_zero(area->filled[copy], DCORR_REGION_METADATA_BLOCKS);
         failed[copy] = metadata_load_copy(area, copy);
     }
 
     if (failed[METADATA_LEAD] || failed[METADATA_TRAIL])
     {
-        for (unsigned int i = 0; i < DCORR_REGION_METADATA_SECTORS; i++)
+        for (unsigned int i = 0; i < DCORR_REGION_METADATA_BLOCKS; i++)
         {
             bool lead = test_bit(i, area->bad[METADATA_LEAD]);
             bool trail = test_bit(i, area->bad[METADATA_TRAIL]);
@@ -168,9 +168,9 @@ static void metadata_load(struct work_struct *work)
             if (lead && trail)
                 both = true;
             else if (lead)
-                metadata_fill_sector(area, METADATA_TRAIL, i);
+                metadata_fill_block(area, METADATA_TRAIL, i);
             else if (trail)
-                metadata_fill_sector(area, METADATA_LEAD, i);
+                metadata_fill_block(area, METADATA_LEAD, i);
             if (lead != trail)
                 __set_bit(i, area->filled[lead ? METADATA_LEAD : METADATA_TRAIL]);
         }
@@ -227,8 +227,8 @@ static void metadata_load_held(struct metadata_cache *mc, struct metadata_area *
 /// @details
 /// Waits while the area is loading, and while every area is in use or loading
 /// and none can take the region. The area is held until metadata_put, so it
-/// stays in RAM. Its sectors that failed to read are marked in it, see
-/// metadata_sector_bad. An area with sectors that failed in both copies is read
+/// stays in RAM. Its metadata blocks that failed to read are marked in it, see
+/// metadata_block_bad. An area with blocks that failed in both copies is read
 /// again if nobody holds it.
 ///
 /// The waits end without the caller: a load runs on the workqueue of the cache
@@ -329,7 +329,7 @@ void metadata_put(struct metadata_cache *mc, struct metadata_area *area)
 /// @details
 /// The read is in the tree of reads of the data cache, so no write back of the
 /// chunk changes the leading entry until it completes, and the copies are what
-/// the lower device holds for it. A copy whose sector failed is replaced with
+/// the lower device holds for it. A copy whose block failed is replaced with
 /// the other one, and a warning says the chunk has one copy.
 ///
 /// Expected execution context - dcorr_map, may sleep, see metadata_get.
@@ -338,7 +338,7 @@ void metadata_put(struct metadata_cache *mc, struct metadata_area *area)
 /// @param md     Where to copy the entries, by enum metadata_copy
 /// @param written Set to whether the chunk was written back since the last flush of the lower device, so
 ///               that its copies differ until the next sync
-/// @return BLK_STS_OK, or BLK_STS_IOERR if the metadata sector of the chunk failed to read in both copies
+/// @return BLK_STS_OK, or BLK_STS_IOERR if the metadata block of the chunk failed to read in both copies
 blk_status_t metadata_copy_entries(struct metadata_cache *mc, sector_t sector,
                                    struct metadata_entry md[METADATA_COPIES], bool *written)
 {
@@ -347,9 +347,9 @@ blk_status_t metadata_copy_entries(struct metadata_cache *mc, sector_t sector,
     bool single;
 
     spin_lock(&mc->lock);
-    single = metadata_sector_single(area, sector);
+    single = metadata_block_single(area, sector);
     *written = test_bit(metadata_area_chunk(area, sector), area->written);
-    if (metadata_sector_bad(area, sector))
+    if (metadata_block_bad(area, sector))
         status = BLK_STS_IOERR;
     else
         metadata_entries_locked(area, sector, md);

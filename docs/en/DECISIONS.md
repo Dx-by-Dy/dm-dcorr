@@ -18,7 +18,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D9](#d9-metadata-in-an-area-per-region) | 2026-11-11 | Metadata in an area per region | In force |
 | [D10](#d10-the-two-copies-of-the-metadata-are-the-two-crcs) | 2026-11-14 | The two copies of the metadata are the two CRCs | In force |
 | [D11](#d11-metadata-in-ram) | 2026-11-14 | Metadata in RAM, a pool of its own | In force |
-| [D12](#d12-streets-after-the-format) | 2026-11-14 | Streets after the format, their shape decided | In force, order changed by D21 |
+| [D12](#d12-streets-after-the-format) | 2026-11-14 | Streets after the format, their shape decided | In force, order changed by D21; metadata sectors are blocks since D34 |
 | [D13](#d13-the-threat-model) | 2026-11-15 | The threat model, after the reading on drive failures | In force |
 | [D14](#d14-the-crc-stays-per-512-byte-sector) | 2026-11-15 | The CRC stays per 512-byte sector | In force |
 | [D15](#d15-no-reserved-area) | 2026-11-15 | No reserved area for failed write backs | In force |
@@ -29,7 +29,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D20](#d20-discard-through-the-bitmap) | 2026-11-16 | Discard through the bitmap; no write zeroes yet | In force; write zeroes superseded by D23 |
 | [D21](#d21-device-mapper-integration-and-docs-before-streets) | 2026-11-16 | Device mapper integration and docs before streets | In force |
 | [D22](#d22-errors-as-a-signal-counters-one-event-the-name-of-the-device) | 2026-11-16 | Errors as a signal: counters, one event, the name of the device | In force |
-| [D23](#d23-the-limits-of-the-lower-device-and-write-zeroes) | 2026-11-16 | The limits of the lower device, and write zeroes | In force; supersedes the write zeroes of D20 |
+| [D23](#d23-the-limits-of-the-lower-device-and-write-zeroes) | 2026-11-16 | The limits of the lower device, and write zeroes | In force; supersedes the write zeroes of D20; its refusal of 4 KiB logical blocks superseded by D34 |
 | [D24](#d24-the-probe-starts-from-the-largest-size-of-a-group) | 2026-11-30 | The probe of group 1 starts from the largest size of a group | In force |
 | [D25](#d25-one-device-of-the-driver-per-format) | 2026-11-30 | One device of the driver per format, by the UUID of its superblock | In force |
 | [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
@@ -40,7 +40,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | Chosen, not in the code yet |
 | [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | Chosen, not in the code yet |
 | [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | Chosen, not in the code yet |
-| [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | Chosen, not in the code yet |
+| [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force; the padding of the areas comes with the layout of D31 |
 | [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | Chosen, not in the code yet |
 | [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | Chosen; in place but the TLA+ model, which comes with the protocol of parity |
 
@@ -764,6 +764,18 @@ devices with 4 KiB logical blocks are supported, and tested on a loop device wit
 
 **Why.** It is the one option that serves both kinds of device with one code. A block lost in both copies now
 fails 64 chunks instead of 8, but they lie in one column and are rebuilt (D33).
+
+**In the code**, on 2026-12-01, the choices of the user when it was written: with R = 1024 the areas are 16 blocks
+and stay where they were, so the layout does not change, only the unit of I/O; what was per metadata sector is per
+block, the failed and the filled copies, the reads one at a time after a failed read of an area, the checks before
+a write from RAM, the jobs that go one at a time (D12), and the counters `trail_errors` and `metadata_read_errors`;
+a street cut by its limit ends at the last border of a metadata block inside it, so that the next one shares no
+block with it, as otherwise the jobs of a sequential write would wait for each other in a chain; logical blocks
+larger than 4 KiB are refused by `dcorrsetup` and by the constructor; the device on top takes the logical block of
+the lower device, so over 4 KiB every request from above is whole chunks. An entry never crosses a sector, so a
+block torn at the border of a sector leaves each entry old or new, which D10 covers; the CRC stays per sector (D14).
+The tests of 4 KiB are in `tests/test_4k.py`; a run of the whole suite over such a device is in
+[TODO.md](TODO.md).
 
 ## D35. The cache keyed by the physical slot, and the stripe cache in the correction stage
 

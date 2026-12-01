@@ -20,6 +20,7 @@ from conftest import (
     device_status,
     dmsetup_remove,
     make_lower,
+    wait_until_closed,
 )
 from harness import DATA_SECTORS, POOLS, BlockDevice, capacity, declare_hang, fio, format_device, layout, pattern, run
 
@@ -237,6 +238,8 @@ def slow_reads():
             upper.read(start)
     upper.close()
     yield f"/dev/mapper/{UPPER_NAME}"
+    # On the smallest pools the reads fio leaves behind take longer than dmsetup remove retries.
+    wait_until_closed(UPPER_NAME)
     for name in (UPPER_NAME, FAULTY_NAME, LOWER_NAME):
         dmsetup_remove(name)
 

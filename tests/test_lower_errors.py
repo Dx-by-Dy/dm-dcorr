@@ -1,11 +1,12 @@
 """Failures of the lower device: they fail only the I/O that needs the failed sector.
 
 dm-dust sits between the driver and the lower device, with 512-byte blocks, so a data sector and a
-metadata sector fail apart. Its blocks are sectors of the lower device. A block fails reads once
+metadata sector fail apart. Its blocks are sectors of the lower device. The driver reads and writes the
+metadata in metadata blocks of 4 KiB, so a metadata sector that fails fails its whole block. A block fails reads once
 added and enabled; a write to it clears it, unless it was added with a count of writes to fail
 first, and until then reads of it fail too. Some tests load dm-flakey in its place instead.
 
-The driver keeps the metadata of the regions it used in RAM, so a test about a metadata sector that
+The driver keeps the metadata of the regions it used in RAM, so a test about a metadata block that
 fails to read makes the driver forget it first, as a suspend does. The metadata has two copies.
 """
 
@@ -29,12 +30,14 @@ from conftest import (
     warned,
 )
 from harness import (
-    CHUNKS_PER_METADATA_SECTOR,
+    CHUNKS_PER_METADATA_BLOCK,
     DATA_SECTORS,
     POOLS,
     BlockDevice,
     capacity,
     lower_mib_for_regions,
+    METADATA_BLOCK_SECTORS,
+    metadata_blocks,
     metadata_sector,
     metadata_sectors,
     pattern,
@@ -49,8 +52,8 @@ from harness import (
 # the superblock of group 0, which is never made bad.
 LOWER_MIB = 32
 CACHE_MIB = POOLS.cache_mib
-# Two metadata sectors of chunks: BAD_CHUNK and its neighbours share the first.
-CHUNKS = 2 * CHUNKS_PER_METADATA_SECTOR
+# Two metadata blocks of chunks: BAD_CHUNK and its neighbours share the first.
+CHUNKS = 2 * CHUNKS_PER_METADATA_BLOCK
 AREA = CHUNKS * DATA_SECTORS
 BAD_CHUNK = 1
 METADATA_AREAS = POOLS.metadata_areas
@@ -122,19 +125,27 @@ def unreadable_sectors(device):
     return [sector for sector in range(AREA) if fails_with_eio(lambda: device.read(sector))]
 
 
+def unreadable_chunks(device):
+    """The chunks of the area that fail when read one at a time.
+
+    For a failed metadata block: each read of a chunk it covers reads the area again, as the block may
+    read now, so reading its 512 sectors one at a time would take minutes."""
+    return [chunk for chunk in range(CHUNKS) if fails_with_eio(lambda: device.read(chunk * DATA_SECTORS, DATA_SECTORS))]
+
+
 def chunk_sectors(chunk):
     return list(range(chunk * DATA_SECTORS, (chunk + 1) * DATA_SECTORS))
 
 
 def copies(chunk):
-    """The lower sectors of both copies of the metadata sector of a chunk."""
+    """The lower sectors of both copies of the metadata sector of a chunk, each in a metadata block."""
     return metadata_sectors(chunk * DATA_SECTORS, LOWER_MIB * 2048)
 
 
-def metadata_sector_chunks(chunk):
-    """The chunks whose metadata shares one sector with the metadata of this chunk."""
-    first = chunk - chunk % CHUNKS_PER_METADATA_SECTOR
-    return range(first, first + CHUNKS_PER_METADATA_SECTOR)
+def metadata_block_chunks(chunk):
+    """The chunks whose metadata shares one metadata block with the metadata of this chunk."""
+    first = chunk - chunk % CHUNKS_PER_METADATA_BLOCK
+    return range(first, first + CHUNKS_PER_METADATA_BLOCK)
 
 
 @pytest.mark.parametrize("index", [0, DATA_SECTORS - 1], ids=["first sector", "last sector"])
@@ -147,16 +158,17 @@ def test_failed_data_sector_fails_only_its_reads(faulty, index):
     assert faulty.upper.read(0, BAD_CHUNK * DATA_SECTORS) == pattern("before", AREA)[: BAD_CHUNK * DATA_SECTORS * 512]
 
 
-def test_failed_metadata_sector_fails_only_the_chunks_it_covers(faulty):
+def test_failed_metadata_sector_fails_only_the_chunks_of_its_block(faulty):
+    """One sector of a metadata block fails in both copies: the whole block does not read, so its 64 chunks
+    fail, and only they."""
     for sector in copies(BAD_CHUNK):
         faulty.fail(sector)
     drop_metadata()
-    covered = [sector for chunk in metadata_sector_chunks(BAD_CHUNK) for sector in chunk_sectors(chunk)]
-    assert unreadable_sectors(faulty.upper) == covered
+    assert unreadable_chunks(faulty.upper) == list(metadata_block_chunks(BAD_CHUNK))
 
 
 @pytest.mark.parametrize("copy", [0, 1], ids=["leading", "trailing"])
-def test_metadata_sector_failed_in_one_copy_fails_nothing_and_warns(faulty, copy):
+def test_metadata_block_failed_in_one_copy_fails_nothing_and_warns(faulty, copy):
     """The other copy serves the reads, with a warning; a write of a chunk there rewrites both copies."""
     faulty.fail(copies(BAD_CHUNK)[copy])
     drop_metadata()
@@ -178,19 +190,19 @@ def test_metadata_sector_failed_in_one_copy_fails_nothing_and_warns(faulty, copy
     assert not [message for message in messages if "one copy of its metadata" in message]
 
 
-def test_a_failed_leading_sector_is_rebuilt_from_the_trailing_copy():
-    """The other entries of a leading sector that failed to read come from the trailing copy.
+def test_a_failed_leading_block_is_rebuilt_from_the_trailing_copy():
+    """The other entries of a leading metadata block that failed to read come from the trailing copy.
 
     Every area holds another region before the region of the chunk is read again, so what RAM had for
-    the sector is of no use. A write of one chunk there writes the whole leading sector, which has to
+    the block is of no use. A write of one chunk there writes the whole leading block, which has to
     come out equal to the trailing one.
     """
     regions = METADATA_AREAS + 2
     faulty = FaultyStack(lower_mib_for_regions(regions))
     try:
         flushed_write(faulty.upper, 0, pattern("before", AREA))
-        lead, trail = metadata_sectors(BAD_CHUNK * DATA_SECTORS, faulty.lower_sectors)
-        faulty.fail(lead)
+        lead, trail = metadata_blocks(BAD_CHUNK * DATA_SECTORS, faulty.lower_sectors)
+        faulty.fail(lead + METADATA_BLOCK_SECTORS - 1)
         drop_metadata()
         for region in range(1, regions):
             faulty.upper.read(region_sector(region, faulty.lower_sectors), DATA_SECTORS)
@@ -199,7 +211,7 @@ def test_a_failed_leading_sector_is_rebuilt_from_the_trailing_copy():
         flushed_write(faulty.upper, first, new)
         lower = BlockDevice(faulty.lower)
         try:
-            assert lower.read(lead) == lower.read(trail)
+            assert lower.read(lead, METADATA_BLOCK_SECTORS) == lower.read(trail, METADATA_BLOCK_SECTORS)
         finally:
             lower.close()
         expected = bytearray(pattern("before", AREA))
@@ -219,19 +231,19 @@ def test_a_failed_leading_sector_is_rebuilt_from_the_trailing_copy():
         ("trailing", "crash before the data"),
     ],
 )
-def test_a_sector_rebuilt_from_one_copy_keeps_its_neighbours_readable(faulty, failed, state):
-    """A copy of a metadata sector that fails to read is filled from the other one in RAM, and a write of a
-    chunk there would write the whole sector from RAM. That is right while the copies agree. After a crash in a
+def test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable(faulty, failed, state):
+    """A copy of a metadata block that fails to read is filled from the other one in RAM, and a write of a
+    chunk there would write the whole block from RAM. That is right while the copies agree. After a crash in a
     write back they differ, and the data of the chunk matches only one of them: filled from the other, the
-    sector would lose the CRC that matched, and once written the chunk would fail for good, though the sector
-    reads again. So before such a sector is written, the copy is read again, and while it fails the chunks of
-    the sector are read and checked against the copy that reads.
+    block would lose the CRC that matched, and once written the chunk would fail for good, though the block
+    reads again. So before such a block is written, the copy is read again, and while it fails the chunks of
+    the block are read and checked against the copy that reads.
 
     The chunk is left as a crash leaves it: the new data with the trailing copy still old, or the old data
     with the leading copy already new. Then the copy that holds the CRC of the data fails to read, a
-    neighbouring chunk is written, and the sector is healed. With the leading copy failed the write back of
+    neighbouring chunk is written, and the block is healed. With the leading copy failed the write back of
     the neighbour fails until then, and its flush with it; with the trailing one failed the neighbour is
-    written and its trailing sector left. "copies equal" is the positive control, the copies left as the flush
+    written and its trailing block left. "copies equal" is the positive control, the copies left as the flush
     made them; "read again" heals the copy before the neighbour is written, so it is read again and written.
     """
     first = BAD_CHUNK * DATA_SECTORS
@@ -258,7 +270,7 @@ def test_a_sector_rebuilt_from_one_copy_keeps_its_neighbours_readable(faulty, fa
         faulty.heal()
     faulty.upper.write(neighbour, pattern("neighbour", DATA_SECTORS))
     if state == "crash after the data":
-        assert fails_with_eio(faulty.upper.flush), "the sector was written over the only CRC of the chunk"
+        assert fails_with_eio(faulty.upper.flush), "the block was written over the only CRC of the chunk"
         faulty.heal()
     faulty.upper.flush_settled()
     faulty.heal()
@@ -296,7 +308,7 @@ def test_device_works_again_once_the_sector_reads(faulty):
     for sector in copies(BAD_CHUNK + 1):
         faulty.fail(sector)
     drop_metadata()
-    assert set(unreadable_sectors(faulty.upper)) > set(chunk_sectors(BAD_CHUNK)), "the metadata sector read"
+    assert set(unreadable_chunks(faulty.upper)) > {BAD_CHUNK}, "the metadata block read"
     faulty.heal()
     assert faulty.upper.read(0, AREA) == pattern("before", AREA)
 
@@ -306,10 +318,10 @@ def test_device_works_again_once_the_sector_reads(faulty):
     [(BAD_CHUNK, 0, DATA_SECTORS), (BAD_CHUNK, 2, 1), (BAD_CHUNK + 1, 0, DATA_SECTORS)],
     ids=["whole chunk", "one sector", "whole neighbouring chunk"],
 )
-def test_write_fails_when_its_metadata_sector_does_not_read(faulty, chunk, start, sectors):
-    """Its CRCs cannot be merged with the other entries of the sector in either copy, so the write fails.
+def test_write_fails_when_its_metadata_block_does_not_read(faulty, chunk, start, sectors):
+    """Its CRCs cannot be merged with the other entries of the block in either copy, so the write fails.
 
-    A whole chunk too, as its metadata sector holds the entries of its neighbours. The write back fails
+    A whole chunk too, as its metadata block holds the entries of its neighbours. The write back fails
     before any I/O, so the chunk keeps its old data, which cannot be read back to check it, as its
     metadata does not read: only the error and the other chunks are checked.
     """
@@ -339,7 +351,7 @@ def test_failed_write_is_reported(faulty, lower_sector, start, sectors):
     The failed write back is counted in write_errors.
 
     The error may come from the write or from the flush after it. The metadata of the region is in
-    RAM since the fixture wrote it, so a write back does not read the metadata sector, which dm-dust
+    RAM since the fixture wrote it, so a write back does not read the metadata block, which dm-dust
     would fail as well.
     """
     errors = device_status()["write_errors"]
@@ -417,13 +429,14 @@ def test_a_failed_read_is_counted_and_logged_with_the_device(faulty):
     assert warned(lambda: fails_with_eio(lambda: faulty.upper.read(bad)), text)
 
 
-def test_a_failed_metadata_read_is_counted_in_sectors(faulty):
-    """Three sectors of the leading copy fail: each read of the area counts all three, and the reads go on.
+def test_a_failed_metadata_read_is_counted_in_blocks(faulty):
+    """Three metadata blocks of the leading copy fail: each read of the area counts all three, and the reads
+    go on.
 
     udev reads the area of region 0 again after the resume, so how many reads there are is not known;
-    a count of copies instead of sectors would give that number, rarely a multiple of three.
+    a count of copies instead of blocks would give that number, rarely a multiple of three.
     """
-    for chunk in range(BAD_CHUNK, BAD_CHUNK + 3 * CHUNKS_PER_METADATA_SECTOR, CHUNKS_PER_METADATA_SECTOR):
+    for chunk in range(BAD_CHUNK, BAD_CHUNK + 3 * CHUNKS_PER_METADATA_BLOCK, CHUNKS_PER_METADATA_BLOCK):
         faulty.fail(copies(chunk)[0])
     errors = device_status()["metadata_read_errors"]
     drop_metadata()

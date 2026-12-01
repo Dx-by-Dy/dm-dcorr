@@ -29,9 +29,12 @@
 /// @brief Most chunks a street may touch, so the segments of the data bio of a job
 #define CACHE_STREET_CHUNKS 128
 
-/// @brief Most pages the leading metadata sectors of a street lie on, so the segments of its metadata bio
-#define CACHE_STREET_META_PAGES \
-    (DIV_ROUND_UP((CACHE_STREET_CHUNKS / DCORR_CHUNKS_PER_METADATA_SECTOR + 1) * SECTOR_SIZE, PAGE_SIZE) + 1)
+/// @brief Most pages the leading metadata blocks of a street lie on, so the segments of its metadata bio
+#define CACHE_STREET_META_PAGES                                                                     \
+    (DIV_ROUND_UP((CACHE_STREET_CHUNKS / DCORR_CHUNKS_PER_METADATA_BLOCK + 1) * DCORR_METADATA_BLOCK_SECTORS * \
+                      SECTOR_SIZE,                                                                  \
+                  PAGE_SIZE) +                                                                      \
+     1)
 
 /// @brief Free entries below which the worker writes back under pressure
 #define CACHE_START_FREE (CACHE_ENTRIES * (100 - CACHE_START_PERCENT) / 100)
@@ -122,8 +125,8 @@ struct cache
     /// @brief Reads of the lower device in flight, struct cache_read_node by chunk
     struct rb_root reads __guarded_by(&lock);
 
-    /// @brief Write back jobs in flight, at most one per metadata sector, by the number of the sector
-    struct rb_root sectors __guarded_by(&lock);
+    /// @brief Write back jobs in flight, at most one per metadata block, by the number of their first block
+    struct rb_root blocks __guarded_by(&lock);
 
     /// @brief Free entries
     struct list_head free __guarded_by(&lock);
@@ -231,7 +234,7 @@ static inline unsigned int run_length(u8 mask, unsigned int first, unsigned int 
     return n;
 }
 
-/// @brief Order of two chunks or metadata sectors, for the trees of the cache
+/// @brief Order of two chunks or metadata blocks, for the trees of the cache
 static inline int cache_cmp(sector_t a, sector_t b)
 {
     return a < b ? -1 : a > b;

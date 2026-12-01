@@ -194,9 +194,10 @@ def loop_device(image, sector_size=SECTOR_SIZE):
     return run("losetup", "--find", "--show", "--sector-size", str(sector_size), str(image)).stdout.strip()
 
 
-def test_a_lower_device_with_4k_logical_blocks_is_refused(tmp_path):
-    """The metadata is written in sectors of 512 bytes. The same image, formatted, loads over a loop device
-    with sectors of 512 bytes, as a control, and is refused over one with sectors of 4 KiB."""
+def test_a_lower_device_with_logical_blocks_over_4k_is_refused(tmp_path):
+    """The driver reads and writes whole blocks of 4 KiB below, so larger logical blocks are refused, by
+    dcorrsetup and by the driver. The same image, formatted, loads over a loop device with sectors of 512
+    bytes, as a control, and is refused over one with sectors of 8 KiB; tests of 4 KiB are in test_4k.py."""
     sectors = 32 * 2048
     image = tmp_path / "lower.img"
     with open(image, "wb") as file:
@@ -210,12 +211,14 @@ def test_a_lower_device_with_4k_logical_blocks_is_refused(tmp_path):
     finally:
         run("losetup", "-d", loop)
 
-    loop = loop_device(image, 4096)
+    loop = loop_device(image, 8192)
     try:
-        assert queue_limit(loop, "logical_block_size") == 4096
+        assert queue_limit(loop, "logical_block_size") == 8192
+        refused = run(TOOL, "format", "--force", loop, check=False)
+        assert refused.returncode != 0 and "larger than 4096 bytes" in refused.stderr, refused.stderr
         with kernel_messages() as messages:
             assert create(table.format(loop)).returncode != 0
-        assert any("logical blocks of 4096 bytes" in message for message in messages), messages
+        assert any("logical blocks of 8192 bytes" in message for message in messages), messages
     finally:
         dmsetup_remove(UPPER_NAME)
         run("losetup", "-d", loop)

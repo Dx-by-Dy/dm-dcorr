@@ -98,14 +98,15 @@ int metadata_io(struct metadata_area *area, enum metadata_copy copy, struct page
 /// @return Number of blocks that failed
 static unsigned int metadata_load_copy(struct metadata_area *area, enum metadata_copy copy)
 {
+    unsigned int blocks = area->mc->sb->layout.region_metadata_blocks;
     unsigned int failed = 0;
     int r;
 
-    r = metadata_io(area, copy, area->pages[copy], 0, DCORR_REGION_METADATA_BLOCKS, REQ_OP_READ);
+    r = metadata_io(area, copy, area->pages[copy], 0, blocks, REQ_OP_READ);
     if (!r)
         return 0;
 
-    for (unsigned int i = 0; i < DCORR_REGION_METADATA_BLOCKS; i++)
+    for (unsigned int i = 0; i < blocks; i++)
     {
         if (metadata_io(area, copy, area->pages[copy], i, i + 1, REQ_OP_READ))
         {
@@ -153,14 +154,14 @@ static void metadata_load(struct work_struct *work)
 
     for (unsigned int copy = 0; copy < METADATA_COPIES; copy++)
     {
-        bitmap_zero(area->bad[copy], DCORR_REGION_METADATA_BLOCKS);
-        bitmap_zero(area->filled[copy], DCORR_REGION_METADATA_BLOCKS);
+        bitmap_zero(area->bad[copy], DCORR_MAX_REGION_METADATA_BLOCKS);
+        bitmap_zero(area->filled[copy], DCORR_MAX_REGION_METADATA_BLOCKS);
         failed[copy] = metadata_load_copy(area, copy);
     }
 
     if (failed[METADATA_LEAD] || failed[METADATA_TRAIL])
     {
-        for (unsigned int i = 0; i < DCORR_REGION_METADATA_BLOCKS; i++)
+        for (unsigned int i = 0; i < mc->sb->layout.region_metadata_blocks; i++)
         {
             bool lead = test_bit(i, area->bad[METADATA_LEAD]);
             bool trail = test_bit(i, area->bad[METADATA_TRAIL]);

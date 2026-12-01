@@ -65,6 +65,11 @@ in a run, **From reading** means it was only found in the code.
   holds the entries of 64 chunks, so when neither copy reads, the reads of all of them fail, and so do the write
   backs, which need the other entries. Fix: the rebuild at a read of the correction stage, as the 64 chunks lie in
   one column (D33).
+- **The trailing copy of the metadata of a region lies in the next region.** By decision (D10, D31): about 4 MiB
+  from the leading copy in a group of 1 GiB, so a burst of errors longer than a region can take both copies of a
+  metadata block, and with them 64 chunks. An idea of the user on 2026-12-01, to think over: put the trailing copy
+  into the region of the same number in the next column, G / c from the leading one whatever the size of a region;
+  it changes D10 and the layout.
 - **A failed copy of a metadata block is put right only by the next write of that block.** By decision, for
   simplicity: until a chunk of the block is written back, it stays with one copy, and a warning is logged at
   every access, rate-limited. That write reads the failed copy again first, and while it fails writes the
@@ -119,7 +124,8 @@ The goal of the project; only detection exists today.
 - **The design is settled on paper** in [ECC.md](ECC.md), not in the code yet: an erasure code between chunks, our
   own Reed-Solomon, k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
   still version 1 (D30); the layout, the write hole, the metadata of parity, the cache and the stripe cache, and the
-  tools against deadlocks in D31 to D36; of them the metadata in blocks of 4 KiB (D34) is in the code.
+  tools against deadlocks in D31 to D36; of them the metadata in blocks of 4 KiB (D34) and the columns of whole regions (D31), with c = 32 and m = 2 for
+  every device, are in the code.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.

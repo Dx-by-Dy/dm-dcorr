@@ -24,35 +24,35 @@ ZERO_SECTOR = bytes(SECTOR_SIZE)
 
 
 def test_capacity_excludes_metadata_and_parity(stack):
-    """32 MiB below: two groups of 16 MiB, each a header of 2048 sectors, 3 whole regions of 8448 sectors
-    and 5376 sectors unused. A region has 1024 chunks, of which 30 in 32 count: 7680 sectors."""
+    """32 MiB below: two groups of 16 MiB, each a header of 2048 sectors and 32 columns of one region of 960
+    sectors, nothing unused. A region has 116 chunks, and 30 regions in 32 hold data: 27840 sectors a group."""
     assert stack.lower_sectors == 65536
     reported = int(run("blockdev", "--getsz", stack.upper_path).stdout)
-    assert reported == 2 * 3 * 7680
+    assert reported == 2 * 30 * 116 * DATA_SECTORS
 
 
 def test_layout_of_the_chunks_at_the_borders(stack):
     """The positions spelled out, apart from harness.py. A group of 16 MiB: the header, 2048 sectors with
-    the superblock first, then regions of 8448 sectors at 2048, 10496 and 18944, each with its data after
-    256 sectors of metadata and the leading copy after the 128 sectors of the trailing copy of the region
-    before. Group 1 is the same from 32768: regions at 34816, 43264 and 51712.
+    the superblock first, then 32 regions of 960 sectors from 2048, one to a column, each with its data after
+    32 sectors of metadata, the leading copy after the 16 sectors of the trailing copy of the region before:
+    two metadata blocks for 116 chunks, the second padded. Group 1 is the same from 32768.
 
-    A group holds 3072 slots, the first 2880 data: the logical chunks 0 to 2879, 23040 sectors, of which
-    region 2 holds 832, and slot 2880, chunk 832 of region 2, is the first one of parity. Logical sector
-    23040 is the first of group 1. The trailing copy of the last region of a group goes into the first
-    region of the same group."""
-    writes = {0: 2048 + 256, 8192: 10496 + 256, 23032: 18944 + 256 + 831 * 8, 23040: 34816 + 256}
+    Regions 0 to 29 of a group hold the data, the logical chunks 0 to 3479, 27840 sectors, and regions 30 and
+    31 the parity: slot 3480, the first of region 30 at 30848, is the first one of parity. Logical sector
+    27840 is the first of group 1. The trailing copy of a region is in the next one, and that of the last
+    region of a group in the first region of the same group."""
+    writes = {0: 2048 + 32, 928: 3008 + 32, 27832: 29888 + 32 + 115 * 8, 27840: 34816 + 32}
     for logical in writes:
         stack.upper.write(logical, pattern(logical, DATA_SECTORS))
     stack.upper.flush_settled()
     assert stack.lower.read(0)[:8] == stack.lower.read(32768)[:8] == b"dm-dcorr", "the superblocks"
     for logical, physical in writes.items():
         assert stack.lower.read(physical, DATA_SECTORS) == pattern(logical, DATA_SECTORS), f"logical {logical}"
-    assert stack.lower.read(18944 + 256 + 832 * 8, DATA_SECTORS) == bytes(CHUNK_SIZE), "the first slot of parity"
+    assert stack.lower.read(30848 + 32, DATA_SECTORS) == bytes(CHUNK_SIZE), "the first slot of parity"
 
     # The leading sector and the offset of the entry of each chunk written, and where its trailing copy is.
-    leading = {0: (2048 + 128, 0), 8192: (10496 + 128, 0), 23032: (18944 + 128 + 103, 7), 23040: (34816 + 128, 0)}
-    trailing = {0: 10496, 8192: 18944, 23032: 2048 + 103, 23040: 43264}
+    leading = {0: (2048 + 16, 0), 928: (3008 + 16, 0), 27832: (29888 + 16 + 14, 3), 27840: (34816 + 16, 0)}
+    trailing = {0: 3008, 928: 3968, 27832: 30848 + 14, 27840: 35776}
     for logical, (metadata, entry) in leading.items():
         sector = stack.lower.read(metadata)
         offset = entry * METADATA_ENTRY_SIZE
@@ -60,7 +60,7 @@ def test_layout_of_the_chunks_at_the_borders(stack):
         rest = sector[:offset] + sector[offset + METADATA_ENTRY_SIZE :]
         assert rest == bytes(SECTOR_SIZE - METADATA_ENTRY_SIZE), f"sector {metadata}"
         assert stack.lower.read(trailing[logical]) == sector, f"trailing copy of logical {logical}"
-    assert stack.lower.read(34816, 128) == bytes(128 * SECTOR_SIZE), "trailing copy of region 5, not written"
+    assert stack.lower.read(34816, 16) == bytes(16 * SECTOR_SIZE), "trailing copy of region 63, of parity, not written"
 
 
 def test_fresh_device_reads_zeros(stack):
@@ -105,7 +105,7 @@ def test_metadata_is_written_outside_the_data(stack):
     chunk = 3
     stack.upper.write(chunk * DATA_SECTORS, pattern("metadata", DATA_SECTORS))
     stack.upper.flush_settled()
-    offset = metadata_offset(chunk * DATA_SECTORS)
+    offset = metadata_offset(chunk * DATA_SECTORS, stack.lower_sectors)
     next_chunk = CHUNKS_PER_METADATA_SECTOR * DATA_SECTORS
     for lower, following in zip(
         metadata_sectors(chunk * DATA_SECTORS, stack.lower_sectors), metadata_sectors(next_chunk, stack.lower_sectors)

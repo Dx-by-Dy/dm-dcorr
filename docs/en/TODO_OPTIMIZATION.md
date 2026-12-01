@@ -106,8 +106,15 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **The log of dirty stripes has a bit per stripe.** By decision (D32): each first write back to a clean stripe
   costs a FUA write of the log. Fix, if measured to matter: a bit per band (D31), fewer writes of the log for a
   longer resync after a crash.
-- **The regions are aligned to 128 KiB only.** The header is 1 MiB and a region 4.125 MiB, so a filesystem block of
-  4 KiB stays aligned but larger units of an SSD may not. Fix, if measured to matter: pad the regions.
+- **The regions are aligned to 4 KiB only.** The header is 1 MiB and a region 8184 sectors in a group of 1 GiB, as
+  the regions fill the group (D31), so a filesystem block of 4 KiB stays aligned but larger units of an SSD may not.
+  Fix, if measured to matter: pad the regions, for fewer slots.
+- **A region holds at most 1024 slots.** By decision on 2026-12-01 (D31): the format takes the largest region that
+  fits up to that bound, which is the size of a metadata area in RAM today, 64 KiB for both copies. A larger region
+  puts the trailing copy of its metadata farther from the leading one, but takes more RAM per area, and reads more
+  metadata at the first access of a region and while a block failed in both copies; a smaller one the reverse. Fix:
+  choose the bound on the baseline, by the RAM, the delay of the first read of a region and the metadata read, for
+  example with 1024, 2048 and 4096 slots.
 
 ## CRC
 

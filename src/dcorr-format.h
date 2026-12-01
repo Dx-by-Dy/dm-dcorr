@@ -9,20 +9,24 @@
  * DCORR_MIN_GROUP_SECTORS to DCORR_MAX_GROUP_SECTORS:
  *
  *   [group 0 | group 1 | ... | group G - 1 | unused]
- *   group: [header, 1 MiB | regions 0 .. Rg - 1 | unused]
+ *   group: [header, 1 MiB | regions 0 .. c * L - 1 | unused]
  *
- * Every group holds as many whole regions as fit after its header; the rest of
- * it stays unused. The last group may be short: the same header and as many
- * whole regions as fit, at least DCORR_MIN_GROUP_REGIONS, or the tail of the
- * device is not used. There is no short region. A region is
+ * The regions of a group are cut into c columns of L whole regions each, see
+ * dcorr_layout_compute: L is the smallest number for which a region of the
+ * largest size that fits holds at most DCORR_MAX_REGION_CHUNKS slots, R. The
+ * rest of the group stays unused. The last group may be short: the same header
+ * and c columns of as many whole regions of the same size as fit, or, if not
+ * one each, the tail of the device is not used. There is no short region. A
+ * region is
  *
  *   [trailing copy of the metadata of region i - 1 | leading copy of region i | slots of region i]
  *
  * The trailing copy of the last region of a group goes into the first region
- * of the same group. A region holds DCORR_REGION_CHUNKS slots of a chunk each,
- * and a copy of its metadata the entries of its slots in order, in metadata
- * blocks of DCORR_CHUNKS_PER_METADATA_BLOCK slots. Everything on the lower
- * device starts at a border of 4 KiB.
+ * of the same group. A region holds R slots of a chunk each, and a copy of its
+ * metadata the entries of its slots in order, in metadata blocks of
+ * DCORR_CHUNKS_PER_METADATA_BLOCK slots; the last block of a copy is padded if
+ * R is not a multiple of that. Everything on the lower device starts at a
+ * border of 4 KiB.
  *
  * The header of group g holds a full copy of the superblock with the number of
  * the group, the leading copy of the bitmap of written chunks of group g, the
@@ -32,16 +36,14 @@
  *
  *   [superblock | leading bitmap of g | trailing bitmap of g - 1 | dirty stripes, leading, trailing | reserved]
  *
- * The slots of a group, numbered in order across its regions, are cut into
- * DCORR_COLUMNS columns of equal length. The first DCORR_DATA_COLUMNS hold the
- * data, in order; the last DCORR_PARITY_COLUMNS are kept for parity and are
- * outside the capacity. As a group holds whole regions, a column is
- * DCORR_COLUMN_SLOTS_PER_REGION slots per region of its group. The logical
- * sectors of the device on top fill the data columns of group 0, then of group
- * 1, and so on.
+ * The first c - m columns of a group hold the data, in order; the last m are
+ * kept for parity and are outside the capacity. So a region holds data only or
+ * parity only. The logical sectors of the device on top fill the data columns of
+ * group 0, then of group 1, and so on.
  *
- * Version 1 accepts only the values below; the superblock holds them all, so
- * that a later version can change them.
+ * Version 1 accepts only the values below, and c = DCORR_COLUMNS, m =
+ * DCORR_PARITY_COLUMNS; the superblock holds them all, so that a later version
+ * can change them.
  */
 #ifndef DCORR_FORMAT_H
 #define DCORR_FORMAT_H
@@ -71,34 +73,15 @@
 /// @brief Chunks whose metadata shares one metadata block
 #define DCORR_CHUNKS_PER_METADATA_BLOCK (DCORR_METADATA_BLOCK_SECTORS * DCORR_SECTOR_SIZE / DCORR_METADATA_ENTRY_BYTES)
 
-/// @brief Slots of a chunk in a region
-#define DCORR_REGION_CHUNKS 1024
+/// @brief The most slots of a chunk in a region, R; the driver keeps the metadata of a region of this size in RAM
+#define DCORR_MAX_REGION_CHUNKS 1024
 
-/// @brief Metadata blocks of one copy of the metadata of a region
-#define DCORR_REGION_METADATA_BLOCKS (DCORR_REGION_CHUNKS / DCORR_CHUNKS_PER_METADATA_BLOCK)
-
-/// @brief Sectors of one copy of the metadata of a region
-#define DCORR_REGION_METADATA_SECTORS (DCORR_REGION_METADATA_BLOCKS * DCORR_METADATA_BLOCK_SECTORS)
-
-/// @brief Sectors of the slots of a region
-#define DCORR_REGION_DATA_SECTORS (DCORR_REGION_CHUNKS * DCORR_CHUNK_SECTORS)
-
-/// @brief Offset of the slots in a region: the trailing copy of the region before, then its leading copy
-#define DCORR_REGION_DATA_OFFSET (2 * DCORR_REGION_METADATA_SECTORS)
-
-/// @brief Sectors of a whole region on the lower device
-#define DCORR_REGION_SECTORS (DCORR_REGION_DATA_OFFSET + DCORR_REGION_DATA_SECTORS)
+/// @brief Metadata blocks of one copy of the metadata of a region of the largest size
+#define DCORR_MAX_REGION_METADATA_BLOCKS (DCORR_MAX_REGION_CHUNKS / DCORR_CHUNKS_PER_METADATA_BLOCK)
 
 /// @brief Columns of a group, and those of them kept for parity
 #define DCORR_COLUMNS 32
 #define DCORR_PARITY_COLUMNS 2
-#define DCORR_DATA_COLUMNS (DCORR_COLUMNS - DCORR_PARITY_COLUMNS)
-
-/// @brief Slots of a column for each region of its group
-#define DCORR_COLUMN_SLOTS_PER_REGION (DCORR_REGION_CHUNKS / DCORR_COLUMNS)
-
-/// @brief Logical sectors each region of a group adds to the capacity: its share of the data columns
-#define DCORR_REGION_CAPACITY (DCORR_DATA_COLUMNS * DCORR_COLUMN_SLOTS_PER_REGION * DCORR_CHUNK_SECTORS)
 
 /// @brief Sectors of the superblock, the first thing of the header of a group
 #define DCORR_SUPERBLOCK_SECTORS 8
@@ -116,16 +99,13 @@
 /// with room for later versions
 #define DCORR_GROUP_HEADER_SECTORS 2048
 
-/// @brief The sizes of a group: powers of two from 16 MiB, the smallest with more than 2 regions, to 4 GiB
+/// @brief The sizes of a group: powers of two from 16 MiB to 4 GiB
 #define DCORR_MIN_GROUP_SECTORS (16ULL << 11)
 #define DCORR_MAX_GROUP_SECTORS (4ULL << 21)
 #define DCORR_DEFAULT_GROUP_SECTORS (1ULL << 21)
 
 /// @brief Fewer groups would leave the superblock and the bitmap in one copy
 #define DCORR_MIN_GROUPS 2
-
-/// @brief Fewer regions would put the trailing copy of the metadata of a region into the region itself
-#define DCORR_MIN_GROUP_REGIONS 2
 
 #define DCORR_MAGIC "dm-dcorr"
 #define DCORR_MAGIC_BYTES 8
@@ -203,27 +183,36 @@ struct dcorr_bitmap_block
 
 _Static_assert(sizeof(struct dcorr_bitmap_block) == DCORR_BITMAP_BLOCK_BYTES, "a block of the bitmap is 4 KiB");
 
-/// @brief Regions of a group of the largest size
-#define DCORR_MAX_GROUP_REGIONS ((DCORR_MAX_GROUP_SECTORS - DCORR_GROUP_HEADER_SECTORS) / DCORR_REGION_SECTORS)
-
-/// @brief Blocks of one copy of the bitmap of written chunks of a group of this many regions
-#define DCORR_BITMAP_BLOCKS(regions) \
-    (((regions) * DCORR_REGION_CHUNKS + DCORR_BITMAP_BLOCK_BITS - 1) / DCORR_BITMAP_BLOCK_BITS)
-
-/// @brief Sectors of the header in use: the superblock, two copies of the bitmap, two blocks of dirty stripes
-#define DCORR_HEADER_USED_SECTORS(regions) \
-    (DCORR_SUPERBLOCK_SECTORS + (2 * DCORR_BITMAP_BLOCKS(regions) + 2) * DCORR_BITMAP_BLOCK_SECTORS)
-
-_Static_assert(DCORR_HEADER_USED_SECTORS(DCORR_MAX_GROUP_REGIONS) <= DCORR_GROUP_HEADER_SECTORS,
-               "the header of the largest group must hold its bitmaps");
-_Static_assert(DCORR_MAX_GROUP_REGIONS * DCORR_COLUMN_SLOTS_PER_REGION <= DCORR_BITMAP_BLOCK_BITS,
-               "the dirty stripes of a group, one bit a row, must fit one block");
-_Static_assert(DCORR_REGION_CHUNKS % DCORR_COLUMNS == 0, "a region must add whole slots to every column");
 _Static_assert(DCORR_SECTOR_SIZE % DCORR_METADATA_ENTRY_BYTES == 0, "an entry must not cross a sector");
-_Static_assert(DCORR_REGION_CHUNKS % DCORR_CHUNKS_PER_METADATA_BLOCK == 0,
-               "a metadata block must not cover slots of two regions");
-_Static_assert(DCORR_REGION_CAPACITY / DCORR_CHUNK_SECTORS % DCORR_CHUNKS_PER_METADATA_BLOCK == 0,
-               "the logical chunks of a metadata block must be those of its slots");
+_Static_assert(DCORR_MAX_REGION_CHUNKS % DCORR_CHUNKS_PER_METADATA_BLOCK == 0,
+               "the metadata of a region of the largest size must fill its blocks");
+
+/// @brief Metadata blocks of one copy of the metadata of a region of R slots, the last one padded
+static inline __u32 dcorr_region_metadata_blocks(__u32 region_chunks)
+{
+    return (region_chunks + DCORR_CHUNKS_PER_METADATA_BLOCK - 1) / DCORR_CHUNKS_PER_METADATA_BLOCK;
+}
+
+/// @brief Sectors of a region of R slots on the lower device: two copies of metadata, then the slots
+static inline __u64 dcorr_region_sectors(__u32 region_chunks)
+{
+    return 2 * dcorr_region_metadata_blocks(region_chunks) * DCORR_METADATA_BLOCK_SECTORS +
+           (__u64)region_chunks * DCORR_CHUNK_SECTORS;
+}
+
+/// @brief The most slots of a region that fits in this many sectors, its metadata with it; 0 if none fits
+static inline __u32 dcorr_region_chunks_in(__u64 sectors)
+{
+    // A full metadata block of each copy and its chunks take a fixed number of sectors.
+    const __u64 full = 2 * DCORR_METADATA_BLOCK_SECTORS + DCORR_CHUNKS_PER_METADATA_BLOCK * DCORR_CHUNK_SECTORS;
+    __u64 blocks = sectors / full;
+    __u64 rest = sectors % full;
+
+    if (rest > 2 * DCORR_METADATA_BLOCK_SECTORS)
+        return (__u32)(blocks * DCORR_CHUNKS_PER_METADATA_BLOCK +
+                       (rest - 2 * DCORR_METADATA_BLOCK_SECTORS) / DCORR_CHUNK_SECTORS);
+    return (__u32)(blocks * DCORR_CHUNKS_PER_METADATA_BLOCK);
+}
 
 /// @brief Where everything lies on a lower device of a given size
 struct dcorr_layout
@@ -232,7 +221,20 @@ struct dcorr_layout
     __u64 group_sectors;
     /// @brief Groups, the last of which may be short
     __u64 groups;
-    /// @brief Regions of a group that is not short
+    /// @brief Columns of a group, c, and those of them kept for parity, m
+    __u32 columns;
+    __u32 parity_columns;
+    /// @brief Slots of a region, R
+    __u32 region_chunks;
+    /// @brief Metadata blocks of one copy of the metadata of a region, the last one padded
+    __u32 region_metadata_blocks;
+    /// @brief Sectors of one copy of the metadata of a region
+    __u64 region_metadata_sectors;
+    /// @brief Sectors of a whole region
+    __u64 region_sectors;
+    /// @brief Regions of a column of a group that is not short, L
+    __u64 column_regions;
+    /// @brief Regions of a group that is not short, c * L
     __u64 group_regions;
     /// @brief Regions of the last group, group_regions if it is not short
     __u64 last_group_regions;
@@ -250,38 +252,72 @@ static inline int dcorr_group_size_valid(__u64 sectors)
     return sectors >= DCORR_MIN_GROUP_SECTORS && sectors <= DCORR_MAX_GROUP_SECTORS && !(sectors & (sectors - 1));
 }
 
-/// @brief Whole regions that a group, or a short last one, of this many sectors holds after its header
-static inline __u64 dcorr_group_regions(__u64 sectors)
+/// @brief Sectors of a group, or of a short last one, left for its regions after its header
+static inline __u64 dcorr_group_room(__u64 sectors)
 {
-    return sectors > DCORR_GROUP_HEADER_SECTORS ? (sectors - DCORR_GROUP_HEADER_SECTORS) / DCORR_REGION_SECTORS : 0;
+    return sectors > DCORR_GROUP_HEADER_SECTORS ? sectors - DCORR_GROUP_HEADER_SECTORS : 0;
 }
 
-/// @brief Computes the layout of a lower device
-/// @param lower_sectors Size of the lower device
-/// @param group_sectors Size of a group, one of the list
-/// @param layout        The layout, filled on success
-/// @return 0, or -1 if the size of the group is not one of the list, or the
-/// device holds fewer than DCORR_MIN_GROUPS groups
-static inline int dcorr_layout_compute(__u64 lower_sectors, __u64 group_sectors, struct dcorr_layout *layout)
+/// @brief Blocks of one copy of the bitmap of written chunks of a group of this many slots
+static inline __u64 dcorr_bitmap_blocks(__u64 slots)
 {
-    __u64 full, last;
+    return (slots + DCORR_BITMAP_BLOCK_BITS - 1) / DCORR_BITMAP_BLOCK_BITS;
+}
 
-    if (!dcorr_group_size_valid(group_sectors))
+static inline __u64 dcorr_header_used_sectors(const struct dcorr_layout *layout);
+
+/// @brief Computes the layout of a lower device
+/// @details
+/// The size of a region comes from the size of a group and c: the regions of a
+/// group are c columns of L regions, L the smallest number for which a region
+/// of the largest size that fits holds at most DCORR_MAX_REGION_CHUNKS slots.
+/// So the regions are as large as the driver allows, and the trailing copy of
+/// the metadata of a region as far from the leading one.
+/// @param lower_sectors  Size of the lower device
+/// @param group_sectors  Size of a group, one of the list
+/// @param columns        Columns of a group, c
+/// @param parity_columns Columns of a group kept for parity, m
+/// @param layout         The layout, filled on success
+/// @return 0, or -1 if the size of the group is not one of the list, the
+/// columns do not fit it, or the device holds fewer than DCORR_MIN_GROUPS groups
+static inline int dcorr_layout_compute(__u64 lower_sectors, __u64 group_sectors, __u32 columns,
+                                       __u32 parity_columns, struct dcorr_layout *layout)
+{
+    __u64 room = dcorr_group_room(group_sectors);
+    __u64 last;
+
+    if (!dcorr_group_size_valid(group_sectors) || !columns || parity_columns >= columns)
         return -1;
-
-    full = lower_sectors / group_sectors;
-    last = dcorr_group_regions(lower_sectors % group_sectors);
 
     layout->lower_sectors = lower_sectors;
     layout->group_sectors = group_sectors;
-    layout->group_regions = dcorr_group_regions(group_sectors);
-    layout->groups = full + (last >= DCORR_MIN_GROUP_REGIONS ? 1 : 0);
-    layout->last_group_regions = last >= DCORR_MIN_GROUP_REGIONS ? last : layout->group_regions;
-    layout->group_capacity = layout->group_regions * DCORR_REGION_CAPACITY;
+    layout->columns = columns;
+    layout->parity_columns = parity_columns;
+    // A region of more than DCORR_MAX_REGION_CHUNKS slots needs at least this many sectors.
+    layout->column_regions = room / (columns * dcorr_region_sectors(DCORR_MAX_REGION_CHUNKS + 1)) + 1;
+    layout->group_regions = columns * layout->column_regions;
+    layout->region_chunks = dcorr_region_chunks_in(room / layout->group_regions);
+    if (!layout->region_chunks)
+        return -1;
+    layout->region_metadata_blocks = dcorr_region_metadata_blocks(layout->region_chunks);
+    layout->region_metadata_sectors = (__u64)layout->region_metadata_blocks * DCORR_METADATA_BLOCK_SECTORS;
+    layout->region_sectors = dcorr_region_sectors(layout->region_chunks);
+
+    last = dcorr_group_room(lower_sectors % group_sectors) / layout->region_sectors / columns * columns;
+    layout->groups = lower_sectors / group_sectors + (last ? 1 : 0);
+    layout->last_group_regions = last ? last : layout->group_regions;
+    layout->group_capacity = (__u64)(columns - parity_columns) * layout->column_regions * layout->region_chunks *
+                             DCORR_CHUNK_SECTORS;
     layout->capacity = layout->groups ? (layout->groups - 1) * layout->group_capacity +
-                                            layout->last_group_regions * DCORR_REGION_CAPACITY
+                                            layout->last_group_regions / columns * (columns - parity_columns) *
+                                                layout->region_chunks * DCORR_CHUNK_SECTORS
                                       : 0;
-    layout->bitmap_blocks = DCORR_BITMAP_BLOCKS(layout->group_regions);
+    layout->bitmap_blocks = dcorr_bitmap_blocks(layout->group_regions * layout->region_chunks);
+
+    // The dirty stripes of a group, a bit a stripe, are one block for now; the log of dirty stripes sizes them.
+    if (layout->column_regions * layout->region_chunks > DCORR_BITMAP_BLOCK_BITS ||
+        dcorr_header_used_sectors(layout) > DCORR_GROUP_HEADER_SECTORS)
+        return -1;
 
     return layout->groups < DCORR_MIN_GROUPS ? -1 : 0;
 }
@@ -308,7 +344,7 @@ static inline __u64 dcorr_regions(const struct dcorr_layout *layout)
 static inline __u64 dcorr_region_start(const struct dcorr_layout *layout, __u64 region)
 {
     return dcorr_group_start(layout, region / layout->group_regions) + DCORR_GROUP_HEADER_SECTORS +
-           region % layout->group_regions * DCORR_REGION_SECTORS;
+           region % layout->group_regions * layout->region_sectors;
 }
 
 /// @brief The region whose leading area of metadata is followed by the trailing copy of this one
@@ -325,8 +361,15 @@ static inline __u64 dcorr_trail_region(const struct dcorr_layout *layout, __u64 
 /// @details The data columns of a group come first in it, so its logical chunks take its first slots in order.
 static inline __u64 dcorr_chunk_slot(const struct dcorr_layout *layout, __u64 sector)
 {
-    return sector / layout->group_capacity * layout->group_regions * DCORR_REGION_CHUNKS +
+    return sector / layout->group_capacity * layout->group_regions * layout->region_chunks +
            sector % layout->group_capacity / DCORR_CHUNK_SECTORS;
+}
+
+/// @brief Slots of a group in its data columns, its first ones
+static inline __u64 dcorr_data_slots(const struct dcorr_layout *layout, __u64 group)
+{
+    return dcorr_regions_of_group(layout, group) / layout->columns * (layout->columns - layout->parity_columns) *
+           layout->region_chunks;
 }
 
 /// @brief Offset in the header of a group of the leading copy of its bitmap, right after the superblock

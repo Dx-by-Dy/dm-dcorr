@@ -30,18 +30,13 @@ METADATA_ENTRY_SIZE = DATA_SECTORS * CRC_SIZE
 CHUNKS_PER_METADATA_SECTOR = SECTOR_SIZE // METADATA_ENTRY_SIZE
 METADATA_BLOCK_SECTORS = 8
 CHUNKS_PER_METADATA_BLOCK = METADATA_BLOCK_SECTORS * CHUNKS_PER_METADATA_SECTOR
-# A region: [trailing copy of the metadata of the region before | leading copy of its own | its slots].
+# A region: [trailing copy of the metadata of the region before | leading copy of its own | its slots]. Its size R
+# comes from the size of a group and the number of columns, see Layout; the last metadata block of a copy is padded.
 # The trailing copy of the last region of a group is in the first region of the group.
-REGION_CHUNKS = 1024
-REGION_METADATA_BLOCKS = REGION_CHUNKS // CHUNKS_PER_METADATA_BLOCK
-REGION_METADATA_SECTORS = REGION_METADATA_BLOCKS * METADATA_BLOCK_SECTORS
-REGION_DATA_SECTORS = REGION_CHUNKS * DATA_SECTORS
-REGION_DATA_OFFSET = 2 * REGION_METADATA_SECTORS
-REGION_SECTORS = REGION_DATA_OFFSET + REGION_DATA_SECTORS
-# The lower device is a sequence of groups: [header of 1 MiB | whole regions | unused]. The last group may
-# be short, with at least MIN_GROUP_REGIONS regions. The slots of a group are cut into 32 columns; the first
-# 30 hold the data, in order, the last 2 are kept for parity. A copy of src/dcorr-format.h of its own, so
-# that the tests check the layout of the driver.
+MAX_REGION_CHUNKS = 1024
+# The lower device is a sequence of groups: [header of 1 MiB | c columns of L whole regions | unused]. The last
+# group may be short, with c columns of fewer regions. The first c - m columns hold the data, in order, the last m
+# are kept for parity. A copy of src/dcorr-format.h of its own, so that the tests check the layout of the driver.
 SUPERBLOCK_SECTORS = 8
 SUPERBLOCK_SIZE = SUPERBLOCK_SECTORS * SECTOR_SIZE
 BITMAP_BLOCK_SECTORS = 8
@@ -52,27 +47,52 @@ GROUP_HEADER_SECTORS = 2048
 COLUMNS = 32
 PARITY_COLUMNS = 2
 DATA_COLUMNS = COLUMNS - PARITY_COLUMNS
-COLUMN_SLOTS_PER_REGION = REGION_CHUNKS // COLUMNS
-REGION_CAPACITY = DATA_COLUMNS * COLUMN_SLOTS_PER_REGION * DATA_SECTORS
 MIN_GROUPS = 2
-MIN_GROUP_REGIONS = 2
 GROUP_SIZES = [16 * 2048 << shift for shift in range(9)]  # 16 MiB to 4 GiB
 DEFAULT_GROUP_SECTORS = 1024 * 2048
 # The size of a group the tests format with, unless told otherwise: the smallest, so that a device of a few
 # tens of MiB has several groups.
 GROUP_SECTORS = GROUP_SIZES[0]
 
+
+def region_metadata_blocks(region_chunks):
+    """Metadata blocks of one copy of the metadata of a region, the last one padded."""
+    return -(-region_chunks // CHUNKS_PER_METADATA_BLOCK)
+
+
+def region_sectors(region_chunks):
+    """Sectors of a region on the lower device: two copies of its metadata, then its slots."""
+    return 2 * region_metadata_blocks(region_chunks) * METADATA_BLOCK_SECTORS + region_chunks * DATA_SECTORS
+
+
+def region_chunks_in(sectors):
+    """The most slots of a region that fits in this many sectors, its metadata with it."""
+    chunks = 0
+    while region_sectors(chunks + 1) <= sectors:
+        chunks += 1
+    return chunks
+
+
+@functools.cache
+def group_shape(group_sectors, columns=COLUMNS):
+    """Regions of a column L and slots of a region R of a group: L is the smallest number for which a region
+    of the largest size that fits holds at most MAX_REGION_CHUNKS slots."""
+    room = group_sectors - GROUP_HEADER_SECTORS
+    column_regions = 1
+    while region_chunks_in(room // (columns * column_regions)) > MAX_REGION_CHUNKS:
+        column_regions += 1
+    return column_regions, region_chunks_in(room // (columns * column_regions))
+
+
+# A region of the groups the tests format with: smaller than the largest, so its last metadata block is padded.
+REGION_CHUNKS = group_shape(GROUP_SECTORS)[1]
+REGION_METADATA_BLOCKS = region_metadata_blocks(REGION_CHUNKS)
+REGION_METADATA_SECTORS = REGION_METADATA_BLOCKS * METADATA_BLOCK_SECTORS
+REGION_DATA_SECTORS = REGION_CHUNKS * DATA_SECTORS
+REGION_DATA_OFFSET = 2 * REGION_METADATA_SECTORS
+REGION_SECTORS = region_sectors(REGION_CHUNKS)
+
 TOOL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "dcorrsetup")
-
-
-def group_regions(sectors):
-    """Whole regions a group, or a short last one, of this many sectors holds after its header."""
-    return max(sectors - GROUP_HEADER_SECTORS, 0) // REGION_SECTORS
-
-
-def bitmap_blocks(regions):
-    """Blocks of one copy of the bitmap of written chunks of a group of this many regions."""
-    return -(-regions * REGION_CHUNKS // BITMAP_BLOCK_BITS)
 
 
 @dataclass(frozen=True)
@@ -82,15 +102,33 @@ class Layout:
     lower_sectors: int
     group_sectors: int
     groups: int
+    columns: int
+    parity_columns: int
+    region_chunks: int
+    column_regions: int
     group_regions: int
     last_group_regions: int
     capacity: int
     bitmap_blocks: int
 
     @property
+    def region_metadata_sectors(self):
+        """Sectors of one copy of the metadata of a region."""
+        return region_metadata_blocks(self.region_chunks) * METADATA_BLOCK_SECTORS
+
+    @property
+    def region_sectors(self):
+        return region_sectors(self.region_chunks)
+
+    @property
+    def region_data_offset(self):
+        """Offset of the slots in a region, after both copies of metadata."""
+        return 2 * self.region_metadata_sectors
+
+    @property
     def group_capacity(self):
         """Logical sectors of a group that is not short."""
-        return self.group_regions * REGION_CAPACITY
+        return (self.columns - self.parity_columns) * self.column_regions * self.region_chunks * DATA_SECTORS
 
     @property
     def regions(self):
@@ -105,7 +143,7 @@ class Layout:
 
     def region_start(self, region):
         group, index = divmod(region, self.group_regions)
-        return self.group_start(group) + GROUP_HEADER_SECTORS + index * REGION_SECTORS
+        return self.group_start(group) + GROUP_HEADER_SECTORS + index * self.region_sectors
 
     def trail_region(self, region):
         """The region that holds the trailing copy of the metadata of this one, in the same group."""
@@ -115,23 +153,31 @@ class Layout:
     def slot(self, logical):
         """The slot of the chunk of a logical sector, numbered across the regions of the device."""
         group, in_group = divmod(logical, self.group_capacity)
-        return group * self.group_regions * REGION_CHUNKS + in_group // DATA_SECTORS
+        return group * self.group_regions * self.region_chunks + in_group // DATA_SECTORS
 
     def data_slots(self, group):
         """Slots of a group in its data columns, its first ones."""
-        return self.regions_of_group(group) * COLUMN_SLOTS_PER_REGION * DATA_COLUMNS
+        return self.regions_of_group(group) // self.columns * (self.columns - self.parity_columns) * self.region_chunks
 
     def region_logical(self, region):
         """The logical sector of the first chunk of a region, None if the region holds only parity."""
         group, index = divmod(region, self.group_regions)
-        if index * REGION_CHUNKS >= self.data_slots(group):
+        if index * self.region_chunks >= self.data_slots(group):
             return None
-        return group * self.group_capacity + index * REGION_CHUNKS * DATA_SECTORS
+        return group * self.group_capacity + index * self.region_chunks * DATA_SECTORS
 
     def slot_sector(self, slot):
         """First sector of a slot on the lower device."""
-        region, index = divmod(slot, REGION_CHUNKS)
-        return self.region_start(region) + REGION_DATA_OFFSET + index * DATA_SECTORS
+        region, index = divmod(slot, self.region_chunks)
+        return self.region_start(region) + self.region_data_offset + index * DATA_SECTORS
+
+    def lead_area_start(self, region):
+        """First sector of the leading copy of the metadata of a region."""
+        return self.region_start(region) + self.region_metadata_sectors
+
+    def trail_area_start(self, region):
+        """First sector of the trailing copy of the metadata of a region, in the region after it."""
+        return self.region_start(self.trail_region(region))
 
     def lead_bitmap_start(self, group):
         return self.group_start(group) + SUPERBLOCK_SECTORS
@@ -146,19 +192,33 @@ class Layout:
 
 
 @functools.cache
-def layout(lower_sectors, group_sectors=GROUP_SECTORS):
+def layout(lower_sectors, group_sectors=GROUP_SECTORS, columns=COLUMNS, parity_columns=PARITY_COLUMNS):
     """The layout of a lower device, None if it holds fewer than MIN_GROUPS groups."""
     assert group_sectors in GROUP_SIZES, f"{group_sectors} is not a size of a group"
+    column_regions, region_chunks = group_shape(group_sectors, columns)
     full, rest = divmod(lower_sectors, group_sectors)
-    regions = group_regions(group_sectors)
-    last = group_regions(rest)
-    short = last >= MIN_GROUP_REGIONS
-    groups = full + short
+    regions = columns * column_regions
+    last = max(rest - GROUP_HEADER_SECTORS, 0) // region_sectors(region_chunks) // columns * columns
+    groups = full + (last > 0)
     if groups < MIN_GROUPS:
         return None
-    last_regions = last if short else regions
-    capacity = ((groups - 1) * regions + last_regions) * REGION_CAPACITY
-    return Layout(lower_sectors, group_sectors, groups, regions, last_regions, capacity, bitmap_blocks(regions))
+    last_regions = last or regions
+    data = columns - parity_columns
+    capacity = ((groups - 1) * column_regions + last_regions // columns) * data * region_chunks * DATA_SECTORS
+    bitmap_blocks = -(-regions * region_chunks // BITMAP_BLOCK_BITS)
+    return Layout(
+        lower_sectors,
+        group_sectors,
+        groups,
+        columns,
+        parity_columns,
+        region_chunks,
+        column_regions,
+        regions,
+        last_regions,
+        capacity,
+        bitmap_blocks,
+    )
 
 
 def capacity(lower_sectors, group_sectors=GROUP_SECTORS):
@@ -166,14 +226,38 @@ def capacity(lower_sectors, group_sectors=GROUP_SECTORS):
     return layout(lower_sectors, group_sectors).capacity
 
 
+def data_regions(device):
+    """The regions of a layout that hold data, in order; those of the parity columns are left out."""
+    return [region for region in range(device.regions) if device.region_logical(region) is not None]
+
+
 def lower_mib_for_regions(regions, group_sectors=GROUP_SECTORS):
-    """The smallest lower device in MiB with at least this many regions, every one holding data."""
+    """The smallest lower device in MiB with at least this many regions that hold data."""
     mib = 1
     while True:
         device = layout(mib * 2048, group_sectors)
-        if device and device.regions >= regions and all(device.region_logical(r) is not None for r in range(regions)):
+        if device and len(data_regions(device)) >= regions:
             return mib
         mib += 1
+
+
+# udev reads the first 2.5 MiB of a device and some of its last MiB when it is created and after each resume,
+# which loads the metadata areas of the regions there. The regions of data from QUIET_REGION on, in groups of
+# GROUP_SECTORS, start past the first 4 MiB, and those QUIET_MARGIN_REGIONS from the end are kept away from its
+# last 4 MiB: no one reads them but a test.
+QUIET_REGION = -(-(4 << 11) // REGION_DATA_SECTORS)
+QUIET_MARGIN_REGIONS = QUIET_REGION
+QUIET_SECTOR = QUIET_REGION * REGION_DATA_SECTORS
+
+
+def quiet_region_sector(index, lower_sectors):
+    """The logical sector of the first chunk of a region of data that udev does not read, from 0."""
+    return data_region_sector(QUIET_REGION + index, lower_sectors)
+
+
+def lower_mib_for_quiet_regions(regions):
+    """The smallest lower device in MiB with this many regions of data that udev does not read."""
+    return lower_mib_for_regions(QUIET_REGION + regions + QUIET_MARGIN_REGIONS)
 
 
 def lower_mib_for_capacity(mib, group_sectors=GROUP_SECTORS):
@@ -184,11 +268,13 @@ def lower_mib_for_capacity(mib, group_sectors=GROUP_SECTORS):
     return lower
 
 
-def region_sector(region, lower_sectors, group_sectors=GROUP_SECTORS):
-    """The logical sector of the first chunk of a region."""
-    logical = layout(lower_sectors, group_sectors).region_logical(region)
-    assert logical is not None, f"region {region} holds no data"
-    return logical
+def data_region_sector(index, lower_sectors, group_sectors=GROUP_SECTORS):
+    """The logical sector of the first chunk of the region that holds data with this index among them, from 0.
+
+    The regions of the parity columns hold no data, so the index of a region among those that do is its number
+    only up to the first parity column of group 0."""
+    device = layout(lower_sectors, group_sectors)
+    return device.region_logical(data_regions(device)[index])
 
 
 def physical_sector(logical, lower_sectors, group_sectors=GROUP_SECTORS):
@@ -201,15 +287,15 @@ def metadata_sector(logical, lower_sectors, group_sectors=GROUP_SECTORS):
     """Sector on the lower device that holds the leading copy of the CRCs for a logical data sector,
     among other chunks."""
     device = layout(lower_sectors, group_sectors)
-    region, index = divmod(device.slot(logical), REGION_CHUNKS)
-    return device.region_start(region) + REGION_METADATA_SECTORS + index // CHUNKS_PER_METADATA_SECTOR
+    region, index = divmod(device.slot(logical), device.region_chunks)
+    return device.lead_area_start(region) + index // CHUNKS_PER_METADATA_SECTOR
 
 
 def trail_sector(logical, lower_sectors, group_sectors=GROUP_SECTORS):
     """Sector on the lower device that holds the trailing copy of the CRCs for a logical data sector."""
     device = layout(lower_sectors, group_sectors)
-    region, index = divmod(device.slot(logical), REGION_CHUNKS)
-    return device.region_start(device.trail_region(region)) + index // CHUNKS_PER_METADATA_SECTOR
+    region, index = divmod(device.slot(logical), device.region_chunks)
+    return device.trail_area_start(region) + index // CHUNKS_PER_METADATA_SECTOR
 
 
 def metadata_sectors(logical, lower_sectors, group_sectors=GROUP_SECTORS):
@@ -224,12 +310,11 @@ def metadata_blocks(logical, lower_sectors, group_sectors=GROUP_SECTORS):
     return lead - lead % METADATA_BLOCK_SECTORS, trail - trail % METADATA_BLOCK_SECTORS
 
 
-def metadata_offset(logical):
-    """Offset in bytes of the entry of the chunk of a logical sector in its metadata sector.
-
-    A group adds a multiple of CHUNKS_PER_METADATA_SECTOR chunks to the capacity and to the slots, so
-    the offset does not depend on the layout."""
-    return logical // DATA_SECTORS % CHUNKS_PER_METADATA_SECTOR * METADATA_ENTRY_SIZE
+def metadata_offset(logical, lower_sectors, group_sectors=GROUP_SECTORS):
+    """Offset in bytes of the entry of the chunk of a logical sector in its metadata sector, by its index in
+    its region."""
+    device = layout(lower_sectors, group_sectors)
+    return device.slot(logical) % device.region_chunks % CHUNKS_PER_METADATA_SECTOR * METADATA_ENTRY_SIZE
 
 
 def queue_limit(path, name):

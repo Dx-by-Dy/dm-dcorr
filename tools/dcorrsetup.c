@@ -156,7 +156,7 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
         return "the number of another group";
     if (le64toh(sb->flags))
         return "unknown flags";
-    if (le32toh(sb->chunk_sectors) != DCORR_CHUNK_SECTORS || le32toh(sb->region_chunks) != DCORR_REGION_CHUNKS ||
+    if (le32toh(sb->chunk_sectors) != DCORR_CHUNK_SECTORS ||
         le32toh(sb->metadata_entry_bytes) != DCORR_METADATA_ENTRY_BYTES ||
         le32toh(sb->bitmap_block_bits) != DCORR_BITMAP_BLOCK_BITS || le32toh(sb->columns) != DCORR_COLUMNS ||
         le32toh(sb->parity_columns) != DCORR_PARITY_COLUMNS ||
@@ -169,9 +169,10 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
         return "a size of a group other than the one of its place";
     if (le64toh(sb->lower_sectors) != lower_sectors)
         return "formatted for a device of another size";
-    if (dcorr_layout_compute(lower_sectors, size, layout))
+    if (dcorr_layout_compute(lower_sectors, size, le32toh(sb->columns), le32toh(sb->parity_columns), layout))
         return "too few groups for its size of a group";
-    if (le64toh(sb->capacity) != layout->capacity || le64toh(sb->groups) != layout->groups ||
+    if (le32toh(sb->region_chunks) != layout->region_chunks || le64toh(sb->capacity) != layout->capacity ||
+        le64toh(sb->groups) != layout->groups ||
         le64toh(sb->group_regions) != layout->group_regions ||
         le64toh(sb->last_group_regions) != layout->last_group_regions ||
         le64toh(sb->bitmap_blocks) != layout->bitmap_blocks)
@@ -261,8 +262,8 @@ static int cmd_format(const char *path, bool force, uint64_t group_sectors)
     int fd;
 
     fd = open_device(path, O_RDWR | O_EXCL, &sectors);
-    if (dcorr_layout_compute(sectors, group_sectors, &layout))
-        die("%s is too small: it must hold two groups of the size given, each with two regions", path);
+    if (dcorr_layout_compute(sectors, group_sectors, DCORR_COLUMNS, DCORR_PARITY_COLUMNS, &layout))
+        die("%s is too small: it must hold two groups of the size given", path);
     if (!force && read_superblock(fd, sectors, existing, existing_layout, reason, start) >= 0)
         die("%s already holds a valid superblock; --force overwrites it", path);
 
@@ -283,7 +284,7 @@ static int cmd_format(const char *path, bool force, uint64_t group_sectors)
     sb->lower_sectors = htole64(layout.lower_sectors);
     sb->capacity = htole64(layout.capacity);
     sb->chunk_sectors = htole32(DCORR_CHUNK_SECTORS);
-    sb->region_chunks = htole32(DCORR_REGION_CHUNKS);
+    sb->region_chunks = htole32(layout.region_chunks);
     sb->metadata_entry_bytes = htole32(DCORR_METADATA_ENTRY_BYTES);
     sb->bitmap_block_bits = htole32(DCORR_BITMAP_BLOCK_BITS);
     sb->columns = htole32(DCORR_COLUMNS);

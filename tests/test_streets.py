@@ -18,6 +18,7 @@ from harness import (
     CHUNKS_PER_METADATA_BLOCK,
     DATA_SECTORS,
     METADATA_BLOCK_SECTORS,
+    REGION_DATA_SECTORS,
     BlockDevice,
     layout,
     metadata_sector,
@@ -26,11 +27,14 @@ from harness import (
     queue_limit,
 )
 from logwrites import FUA, Entry, mark_index
-from test_crash import LOG_NAME, LOWER_MIB, logged, write_and_flush  # noqa: F401
+from test_crash import LOG_NAME, LoggedStack, logged, remove_logged, write_and_flush  # noqa: F401
 from test_lower_errors import AREA, FaultyStack, fails_with_eio, flushed_write  # noqa: F401
 from test_lower_errors import LOWER_MIB as FAULTY_LOWER_MIB
 
-LOWER_SECTORS = LOWER_MIB * 2048
+# The limit of a street is longer than a region of the groups of 16 MiB, R = 116: the tests of the limit use groups
+# of 64 MiB, whose regions hold 488 slots.
+LONG_GROUP_SECTORS = 64 * 2048
+LONG_LOWER_MIB = 128
 # CACHE_STREET_CHUNKS in src/cache_internal.h.
 STREET_CHUNKS = 128
 TRACING = "/sys/kernel/tracing"
@@ -47,15 +51,18 @@ def between(entries, first, last):
     return entries[mark_index(entries, first) + 1 : mark_index(entries, last)]
 
 
-def data_writes(entries, start, sectors):
+def data_writes(stack, entries, start, sectors):
     """The writes of data between two marks within the data of logical sectors [start, start + sectors)."""
-    lower = {physical_sector(sector, LOWER_SECTORS) for sector in range(start, start + sectors)}
+    lower = {physical_sector(sector, stack.lower_sectors, stack.group_sectors) for sector in range(start, start + sectors)}
     return [entry for entry in entries if entry.data and entry.sector in lower]
 
 
-def metadata_writes(entries, start, sectors):
+def metadata_writes(stack, entries, start, sectors):
     """The writes of entries that cover the leading metadata of the chunks of [start, start + sectors)."""
-    lead = {metadata_sector(sector, LOWER_SECTORS) for sector in range(start, start + sectors, DATA_SECTORS)}
+    lead = {
+        metadata_sector(sector, stack.lower_sectors, stack.group_sectors)
+        for sector in range(start, start + sectors, DATA_SECTORS)
+    }
     return [
         entry
         for entry in entries
@@ -82,8 +89,8 @@ def test_a_sequential_write_is_one_street(logged, again):
     logged.mark("end")
     entries = between(logged.finish(), "start", "end")
 
-    data = data_writes(entries, 0, sectors)
-    metadata = metadata_writes(entries, 0, sectors)
+    data = data_writes(logged, entries, 0, sectors)
+    metadata = metadata_writes(logged, entries, 0, sectors)
     assert [len(entry.data) // 512 for entry in data] == [sectors], data
     assert [len(entry.data) // 512 for entry in metadata] == [METADATA_BLOCK_SECTORS], metadata
     assert metadata[0].flags & FUA, "the leading metadata of the street is not a FUA write"
@@ -100,7 +107,7 @@ def street_sizes(logged, old, new):
     entries = between(logged.finish(), "start", "end")
     sizes = []
     for start, data in new:
-        sizes += [len(entry.data) // 512 for entry in data_writes(entries, start, len(data) // 512)]
+        sizes += [len(entry.data) // 512 for entry in data_writes(logged, entries, start, len(data) // 512)]
     return sizes, entries
 
 
@@ -112,21 +119,29 @@ def test_a_clean_sector_breaks_a_street(logged):
         logged, [(0, pattern("old", sectors))], [(0, pattern("a", 20)), (21, pattern("b", sectors - 21))]
     )
     assert sorted(sizes) == [11, 20]
-    assert len(metadata_writes(entries, 0, sectors)) == 2
+    assert len(metadata_writes(logged, entries, 0, sectors)) == 2
 
 
 def test_the_border_of_a_region_breaks_a_street(logged):
     """Four chunks across the border of regions 0 and 1 are two streets, one in each region."""
-    border = layout(LOWER_SECTORS).region_logical(1)
+    border = layout(logged.lower_sectors).region_logical(1)
     start = border - 2 * DATA_SECTORS
     sizes, _ = street_sizes(logged, None, [(start, pattern("across", 4 * DATA_SECTORS))])
     assert sorted(sizes) == [2 * DATA_SECTORS, 2 * DATA_SECTORS]
 
 
+@pytest.fixture
+def long_logged():
+    """A LoggedStack with groups of 64 MiB, whose regions are longer than the limit of a street."""
+    stack = LoggedStack(lower_mib=LONG_LOWER_MIB, group_sectors=LONG_GROUP_SECTORS)
+    yield stack
+    remove_logged()
+
+
 # On the smallest pools the cache holds 8 chunks, so a street never grows this long.
 @pytest.mark.normal_pools
 @pytest.mark.parametrize("max_sectors_kb", [None, 64], ids=["128 chunks", "max_sectors of the lower device"])
-def test_the_limit_breaks_a_street(logged, max_sectors_kb):
+def test_the_limit_breaks_a_street(long_logged, max_sectors_kb):
     """More chunks in a row than a street may take are cut at the limit, at the border of a chunk.
 
     The disk of the VM takes requests of 4 MiB, so the limit is 128 chunks; with max_sectors of the device
@@ -137,32 +152,35 @@ def test_the_limit_breaks_a_street(logged, max_sectors_kb):
         device = os.path.basename(os.path.realpath(f"/dev/mapper/{LOG_NAME}"))
         with open(f"/sys/block/{device}/queue/max_sectors_kb", "w") as limit_file:
             limit_file.write(str(max_sectors_kb))
-        logged.create_upper(f"/dev/mapper/{LOG_NAME}")
+        long_logged.create_upper(f"/dev/mapper/{LOG_NAME}")
     limit = street_limit()
     assert limit == (max_sectors_kb * 2 if max_sectors_kb else STREET_CHUNKS * DATA_SECTORS)
     sectors = limit + 2 * DATA_SECTORS
-    sizes, _ = street_sizes(logged, None, [(0, pattern("long", sectors))])
+    sizes, _ = street_sizes(long_logged, None, [(0, pattern("long", sectors))])
     assert sorted(sizes, reverse=True) == [limit, 2 * DATA_SECTORS]
 
 
 # On the smallest pools the cache holds 8 chunks, so a street never grows this long.
 @pytest.mark.normal_pools
-def test_the_limit_cuts_a_street_at_the_border_of_a_metadata_block(logged):
+@pytest.mark.parametrize("region", [0, 1], ids=["region 0", "region 1"])
+def test_the_limit_cuts_a_street_at_the_border_of_a_metadata_block(long_logged, region):
     """Cut by the limit, a street ends at the last border of a metadata block inside it, so that the next
     one shares no metadata block with it, and their jobs need not wait for each other.
 
-    256 chunks from chunk 10, with a limit of 128 chunks, are streets of 118, 128 and 10 chunks, from
-    border to border of the blocks of 64 chunks; without the cut, two of 128, sharing a block.
+    256 chunks from chunk 10 of a region, with a limit of 128 chunks, are streets of 118, 128 and 10 chunks,
+    from border to border of the blocks of 64 chunks; without the cut, two of 128, sharing a block. The
+    blocks start at the start of a region: region 1 starts at slot 488, not a multiple of 64.
     """
     limit = street_limit()
     assert limit == STREET_CHUNKS * DATA_SECTORS
-    start = 10 * DATA_SECTORS
+    offset = 10 * DATA_SECTORS
+    start = layout(long_logged.lower_sectors, long_logged.group_sectors).region_logical(region) + offset
     sectors = 2 * limit
-    sizes, entries = street_sizes(logged, None, [(start, pattern("long", sectors))])
+    sizes, entries = street_sizes(long_logged, None, [(start, pattern("long", sectors))])
     border = CHUNKS_PER_METADATA_BLOCK * DATA_SECTORS
-    assert sorted(sizes) == sorted([2 * border - start, limit, start]), sizes
+    assert sorted(sizes) == sorted([2 * border - offset, limit, offset]), sizes
     covered = [set(range(entry.sector, entry.sector + len(entry.data) // 512))
-               for entry in metadata_writes(entries, start, sectors)]
+               for entry in metadata_writes(long_logged, entries, start, sectors)]
     assert len(covered) == 3, covered
     assert sum(map(len, covered)) == len(set().union(*covered)), "two streets share a metadata block"
 
@@ -205,7 +223,7 @@ def test_a_crash_inside_a_street_leaves_each_sector_old_or_new(logged):
     for index in range(first, last + 1):
         check(entries[: index + 1], f"at entry {index}")
 
-    data = data_writes(entries[first:last], start, length)
+    data = data_writes(logged, entries[first:last], start, length)
     assert len(data) == 1, data
     cut = data[0]
     count = len(cut.data) // 512
@@ -317,16 +335,19 @@ def test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable(stack
     assert done and max(done) < data[0], "the data was sent before the leading metadata was durable"
 
 
-def test_streets_sharing_a_metadata_block_go_one_at_a_time(stack):
-    """Chunks 0 and 16 are two streets whose entries lie in different sectors of one metadata block: the FUA
-    write of the block by the second is queued only once the data of the first has completed.
+@pytest.mark.parametrize("first", [0, REGION_DATA_SECTORS], ids=["region 0", "region 1"])
+def test_streets_sharing_a_metadata_block_go_one_at_a_time(stack, first):
+    """Chunks 0 and 16 of a region are two streets whose entries lie in different sectors of one metadata block:
+    the FUA write of the block by the second is queued only once the data of the first has completed.
 
     Each job writes the whole block from the area in RAM, so two at once would write it from memory the other
     changes, and the device could keep the entry of a chunk older than its data. Jobs that went one at a time
-    per sector of 512 bytes would send both writes of the block at once.
+    per sector of 512 bytes would send both writes of the block at once, and so would jobs whose blocks were
+    numbered from the start of the group: region 1 starts at slot 116, so its chunks 0 and 16 are slots 116 and
+    132, which such numbers would put in two blocks.
     """
-    starts = [0, 16 * DATA_SECTORS]
-    lead = metadata_sector(0, stack.lower_sectors)
+    starts = [first, first + 16 * DATA_SECTORS]
+    lead = metadata_sector(first, stack.lower_sectors)
     assert lead == metadata_sector(starts[1], stack.lower_sectors) - 2, "the chunks are not in one block"
     data = {physical_sector(start, stack.lower_sectors) for start in starts}
 

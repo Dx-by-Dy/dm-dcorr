@@ -54,8 +54,7 @@ struct cache_job
     /// @brief Node in the tree of jobs in flight of the cache, while in flight
     struct rb_node node;
 
-    /// @brief Number of the first metadata block of the street: its first chunk divided by
-    /// DCORR_CHUNKS_PER_METADATA_BLOCK
+    /// @brief Number of the first metadata block of the street, see layout_metadata_block_id
     sector_t block;
 
     /// @brief Number of the last metadata block of the street
@@ -396,8 +395,8 @@ static void cache_submit_job(struct cache *cache, struct metadata_area *area, st
 
     job->cache = cache;
     job->area = area;
-    job->block = entries[0]->chunk / DCORR_CHUNKS_PER_METADATA_BLOCK;
-    job->last = entries[nr - 1]->chunk / DCORR_CHUNKS_PER_METADATA_BLOCK;
+    job->block = layout_metadata_block_id(layout, first);
+    job->last = layout_metadata_block_id(layout, last);
     job->nr_chunks = nr;
     job->nr_sectors = 0;
     job->meta_written = false;
@@ -528,7 +527,7 @@ static unsigned int cache_gather(struct cache *cache, struct cache_entry *entry)
         cache_take_for_street(cache, entry);
         cache->gather[nr++] = entry;
         next = cache_find(cache, entry->chunk + 1);
-        if (nr == DCORR_REGION_CHUNKS || !cache_joinable(next) || !cache_streets_join(cache, entry, next))
+        if (nr == DCORR_MAX_REGION_CHUNKS || !cache_joinable(next) || !cache_streets_join(cache, entry, next))
             break;
     }
     spin_unlock(&cache->lock);
@@ -566,14 +565,14 @@ static unsigned int cache_gather(struct cache *cache, struct cache_entry *entry)
 /// if it has one: the street after it then shares no metadata block with it,
 /// so their jobs need not go one after another, see cache_place_job.
 /// @param chunks The masks of the gathered chunks, see cache_gather
-/// @param base   The chunk of the first of them; the others follow it in order
+/// @param base   The index in its region of the first of them; the others follow it in order, in the region
 /// @param nr     Their number
 /// @param c      Chunk to look from, set to the chunk after the street, or to its last one if it ends inside it
 /// @param s      Sector to look from in it, set to where the search goes on
 /// @param start  Set to the index of the first chunk of the street
 /// @param masks  Set to the sectors of the street in each of its chunks
 /// @return Number of chunks of the street, 0 if there is none left
-static unsigned int cache_next_street(struct cache *cache, const u8 *chunks, sector_t base, unsigned int nr,
+static unsigned int cache_next_street(struct cache *cache, const u8 *chunks, unsigned int base, unsigned int nr,
                                       unsigned int *c, unsigned int *s, unsigned int *start, u8 *masks)
 {
     unsigned int i = *c;
@@ -609,7 +608,7 @@ static unsigned int cache_next_street(struct cache *cache, const u8 *chunks, sec
         if (more && (n == CACHE_STREET_CHUNKS || sectors + more > cache->street_sectors))
         {
             // The chunks past the last border of a metadata block, all whole, go to the next street
-            unsigned int past = (unsigned int)((base + i + 1) % DCORR_CHUNKS_PER_METADATA_BLOCK);
+            unsigned int past = (base + i + 1) % DCORR_CHUNKS_PER_METADATA_BLOCK;
 
             if (past < n)
                 n -= past;
@@ -758,20 +757,22 @@ static bool cache_lead_writable(struct cache *cache, struct metadata_area *area,
                                 const u8 *masks, unsigned int nr)
 {
     struct metadata_cache *metadata = cache->dc->metadata;
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    sector_t previous = 0;
 
     for (unsigned int i = 0; i < nr; i++)
     {
-        sector_t chunk = entries[i]->chunk;
-        sector_t sector = chunk * DCORR_CHUNK_SECTORS;
+        sector_t sector = entries[i]->chunk * DCORR_CHUNK_SECTORS;
+        sector_t block = layout_metadata_block_id(layout, sector);
 
-        if (i && chunk / DCORR_CHUNKS_PER_METADATA_BLOCK == entries[i - 1]->chunk / DCORR_CHUNKS_PER_METADATA_BLOCK)
+        if (i && block == previous)
             continue;
+        previous = block;
         if (!metadata_block_filled(area, METADATA_LEAD, sector))
             continue;
 
         spin_lock(&cache->lock);
-        while (cache_find_overlap(cache, chunk / DCORR_CHUNKS_PER_METADATA_BLOCK,
-                                  chunk / DCORR_CHUNKS_PER_METADATA_BLOCK))
+        while (cache_find_overlap(cache, block, block))
             cache_wait(cache);
         spin_unlock(&cache->lock);
         if (!metadata_may_write_lead(metadata, area, sector, masks[i]))
@@ -797,7 +798,7 @@ static int cache_write_back_chunks(struct cache *cache, struct cache_entry *cons
 {
     struct metadata_cache *metadata = cache->dc->metadata;
     // Taken before any street is sent: an entry whose streets are all sent may end and take another chunk
-    sector_t base = chunks[0]->chunk;
+    unsigned int base = layout_region_chunk(&cache->dc->sb.layout, chunks[0]->chunk * DCORR_CHUNK_SECTORS);
     u8 masks[CACHE_STREET_CHUNKS];
     unsigned int counted = 0;
     unsigned int start;

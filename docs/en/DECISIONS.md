@@ -37,10 +37,10 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force |
 | [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | Chosen, not in the code yet; its stripe cache moved to correction by D35 |
 | [D30](#d30-the-format-stays-version-1-until-the-release) | 2026-12-01 | The format stays version 1 until the release, 1.0.0 | In force |
-| [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | Chosen, not in the code yet |
+| [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | In force for the columns of whole regions, with c = 32 and m = 2; c and m per device, the bands to come |
 | [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | Chosen, not in the code yet |
 | [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | Chosen, not in the code yet |
-| [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force; the padding of the areas comes with the layout of D31 |
+| [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force |
 | [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | Chosen, not in the code yet |
 | [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | Chosen; in place but the TLA+ model, which comes with the protocol of parity |
 
@@ -687,20 +687,33 @@ which lets a region and a street straddle two columns. Columns cut over the grou
 - **Columns over the group**: the slots of a group are cut into c columns of equal length, and the slots left over
   are not used; the size of a group stays a power of two, so D24 holds.
 - **Regions aligned to columns**: a column is L whole regions. The size of a region R is derived at the format from
-  G and c and kept in `region_chunks`: 992 chunks at G = 1 GiB for c = 32, 16, 8 and 4, 1056 for c = 20 or 10, with
-  512 chunks unused. A region holds data only or parity only.
+  G and c and kept in `region_chunks`: L is the smallest number of regions to a column for which R is at most 1024,
+  and R the largest that fits, the metadata areas padded (D34): 991 chunks at G = 1 GiB for c = 32, 16, 8 and 4, 975
+  for c = 20, 1015 for c = 10. Numbers corrected on 2026-12-01, when the rule was chosen: 992 and 1056 left the
+  padding and the header out. A region holds data only or parity only.
 - **A band** is the c regions of one index, one per column: it holds whole stripes, and it is the unit of the stripe
   cache, of the locks of a stripe, of the scrub, and of a coarser log if one is chosen.
 - **A street stays inside a region**, as now, so inside a column, and never holds two members of one stripe.
 - **c and m are kept in the fields `columns` and `parity_columns` of the superblock**, which reserve 32 and 2
   today; k = c − m. The superblock also gives the size of the log of dirty stripes (D32).
-- **The ranges**: c from 3 to 64 for now, m ≥ 1 and k ≥ 1, and a column not shorter than the longest street.
+- **The ranges**: c from 3 to 64 for now, m ≥ 1 and k ≥ 1. A column is never shorter than the longest street, as a
+  street stays inside a region, which the user noted on 2026-12-01, so that needs no check.
 - Left open: whether the constant distance G / c between the members meets the bumps in the distances between
   errors of some HDD (Schroeder FAST'10), and whether to vary it from group to group.
 
 **Why.** The members of a stripe stay G / c apart, so a burst in LBA shorter than about r × G takes at most m of
 them (D29). A region that holds one kind of slot keeps its metadata area and its streets as they work today, and a
 band gives the stripe cache, the log and the scrub a unit of whole stripes.
+
+**In the code**, on 2026-12-01, the choices of the user when it was written: the regions are as large as the bound
+allows, as the regions closer to it keep the two copies of their metadata farther apart, and a larger bound costs RAM
+and reads of metadata, see [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md); up to groups of 128 MiB a column is one
+region, R = 116 at 16 MiB. The short last group is cut into c columns of fewer regions of the same size, at least one
+each, so only groups of 256 MiB and more have one. R, c and m are in the superblock and checked against the layout
+the driver computes; c = 32 and m = 2 for every device until `dcorrsetup format` takes them. The jobs go one at a
+time per metadata block numbered by region, and a street cut by its limit ends at the border of a block counted from
+the start of its region, as R need not be a multiple of 64. The bands, c and m per device and the log are not in the
+code yet.
 
 ## D32. The write hole: a log of dirty stripes
 
@@ -775,7 +788,8 @@ larger than 4 KiB are refused by `dcorrsetup` and by the constructor; the device
 the lower device, so over 4 KiB every request from above is whole chunks. An entry never crosses a sector, so a
 block torn at the border of a sector leaves each entry old or new, which D10 covers; the CRC stays per sector (D14).
 The tests of 4 KiB are in `tests/test_4k.py`; a run of the whole suite over such a device is in
-[TODO.md](TODO.md).
+[TODO.md](TODO.md). Since D31 is in the code, R is chosen at the format, and an area is R / 64 blocks rounded up,
+the last one padded, so the areas and the data stay aligned to 4 KiB.
 
 ## D35. The cache keyed by the physical slot, and the stripe cache in the correction stage
 

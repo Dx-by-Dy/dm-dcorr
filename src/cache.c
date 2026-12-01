@@ -533,11 +533,11 @@ static void cache_clear_region(struct cache *cache, sector_t chunk, u64 nr, int 
     struct metadata_cache *metadata = cache->dc->metadata;
     struct written_map *written = cache->dc->written;
     unsigned int index = layout_region_chunk(&cache->dc->sb.layout, chunk * DCORR_CHUNK_SECTORS);
-    DECLARE_BITMAP(cleared, DCORR_REGION_CHUNKS);
+    DECLARE_BITMAP(cleared, DCORR_MAX_REGION_CHUNKS);
     struct metadata_area *area;
     bool any = false;
 
-    bitmap_zero(cleared, DCORR_REGION_CHUNKS);
+    bitmap_zero(cleared, DCORR_MAX_REGION_CHUNKS);
     for (u64 i = 0; i < nr;)
     {
         u64 done;
@@ -610,7 +610,7 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
         {
             sector_t sector = chunk * DCORR_CHUNK_SECTORS;
             u64 group_left = (layout->group_capacity - sector % layout->group_capacity) / DCORR_CHUNK_SECTORS;
-            u64 nr = min3((u64)(end - chunk), (u64)(DCORR_REGION_CHUNKS - layout_region_chunk(layout, sector)),
+            u64 nr = min3((u64)(end - chunk), (u64)(layout->region_chunks - layout_region_chunk(layout, sector)),
                           group_left);
 
             cache_clear_region(cache, chunk, nr, &sync);
@@ -760,8 +760,8 @@ struct cache *cache_create(struct dcorr_ctx *dc)
                                     DCORR_CHUNK_SECTORS, CACHE_STREET_CHUNKS * DCORR_CHUNK_SECTORS);
 
     cache->entries = kvcalloc(CACHE_ENTRIES, sizeof(*cache->entries), GFP_KERNEL);
-    cache->gather = kvcalloc(DCORR_REGION_CHUNKS, sizeof(*cache->gather), GFP_KERNEL);
-    cache->gather_masks = kvcalloc(DCORR_REGION_CHUNKS, sizeof(*cache->gather_masks), GFP_KERNEL);
+    cache->gather = kvcalloc(DCORR_MAX_REGION_CHUNKS, sizeof(*cache->gather), GFP_KERNEL);
+    cache->gather_masks = kvcalloc(DCORR_MAX_REGION_CHUNKS, sizeof(*cache->gather_masks), GFP_KERNEL);
     cache->wq = alloc_ordered_workqueue("dcorr_write_back", WQ_MEM_RECLAIM);
     if (!cache->entries || !cache->gather || !cache->gather_masks || !cache->wq || cache_alloc_jobs(cache))
         goto error;

@@ -20,8 +20,8 @@
 /// @brief Bytes of a metadata block
 #define METADATA_BLOCK_BYTES (DCORR_METADATA_BLOCK_SECTORS * SECTOR_SIZE)
 
-/// @brief Bytes of one copy of the metadata area of a region
-#define METADATA_AREA_BYTES (DCORR_REGION_METADATA_BLOCKS * METADATA_BLOCK_BYTES)
+/// @brief Bytes of one copy of the metadata area of a region of the largest size, which an area in RAM takes
+#define METADATA_AREA_BYTES (DCORR_MAX_REGION_METADATA_BLOCKS * METADATA_BLOCK_BYTES)
 
 /// @brief Pages of one copy of an area in RAM
 #define METADATA_AREA_PAGES DIV_ROUND_UP(METADATA_AREA_BYTES, PAGE_SIZE)
@@ -137,26 +137,26 @@ struct metadata_area
 
     /// @brief Metadata blocks of each copy that failed to read, and of the trailing copy that failed to
     /// write; reads take such a block from the other copy
-    DECLARE_BITMAP(bad[METADATA_COPIES], DCORR_REGION_METADATA_BLOCKS);
+    DECLARE_BITMAP(bad[METADATA_COPIES], DCORR_MAX_REGION_METADATA_BLOCKS);
 
     /// @brief Of the bad blocks, those that failed to read and were filled from the other copy in RAM,
     /// so that RAM may lack a CRC the lower device holds there; see metadata_may_write
-    DECLARE_BITMAP(filled[METADATA_COPIES], DCORR_REGION_METADATA_BLOCKS);
+    DECLARE_BITMAP(filled[METADATA_COPIES], DCORR_MAX_REGION_METADATA_BLOCKS);
 
     /// @brief Chunks with a write back since the last flush of the lower device, failed or not.
     /// Their data may not be durable, so they are not written back again before a flush.
-    DECLARE_BITMAP(written, DCORR_REGION_CHUNKS);
+    DECLARE_BITMAP(written, DCORR_MAX_REGION_CHUNKS);
 
     /// @brief Of the written chunks, those with a write back that failed: their data is not known,
     /// and their trailing copy stays
-    DECLARE_BITMAP(write_failed, DCORR_REGION_CHUNKS);
+    DECLARE_BITMAP(write_failed, DCORR_MAX_REGION_CHUNKS);
 
     /// @brief Sectors of each written chunk whose write back succeeded, which the trailing copy takes
-    u8 sectors[DCORR_REGION_CHUNKS];
+    u8 sectors[DCORR_MAX_REGION_CHUNKS];
 
     /// @brief Chunks whose bit a discard cleared since the last flush of the lower device, see metadata_zero.
     /// Their entries are zeroed in both copies by the sync that makes the clear durable.
-    DECLARE_BITMAP(zeroed, DCORR_REGION_CHUNKS);
+    DECLARE_BITMAP(zeroed, DCORR_MAX_REGION_CHUNKS);
 
     /// @brief The metadata, METADATA_AREA_BYTES of each copy
     struct page *pages[METADATA_COPIES][METADATA_AREA_PAGES];

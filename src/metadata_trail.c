@@ -74,7 +74,7 @@ void metadata_written(struct metadata_cache *mc, struct metadata_area *area, sec
 void metadata_zero(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks)
 {
     spin_lock(&mc->lock);
-    bitmap_or(area->zeroed, area->zeroed, chunks, DCORR_REGION_CHUNKS);
+    bitmap_or(area->zeroed, area->zeroed, chunks, DCORR_MAX_REGION_CHUNKS);
     metadata_pin_locked(mc, area);
     spin_unlock(&mc->lock);
 }
@@ -111,9 +111,9 @@ static void metadata_unpin(struct metadata_cache *mc, struct metadata_area *area
     bool wake;
 
     spin_lock(&mc->lock);
-    bitmap_zero(area->written, DCORR_REGION_CHUNKS);
-    bitmap_zero(area->write_failed, DCORR_REGION_CHUNKS);
-    bitmap_zero(area->zeroed, DCORR_REGION_CHUNKS);
+    bitmap_zero(area->written, DCORR_MAX_REGION_CHUNKS);
+    bitmap_zero(area->write_failed, DCORR_MAX_REGION_CHUNKS);
+    bitmap_zero(area->zeroed, DCORR_MAX_REGION_CHUNKS);
     memset(area->sectors, 0, sizeof(area->sectors));
     area->pinned = false;
     wake = metadata_put_locked(mc, area);
@@ -285,7 +285,7 @@ static void metadata_check_trails(struct metadata_cache *mc, struct metadata_are
 {
     unsigned int index;
 
-    for_each_set_bit(index, blocks, DCORR_REGION_METADATA_BLOCKS)
+    for_each_set_bit(index, blocks, DCORR_MAX_REGION_METADATA_BLOCKS)
     {
         if (metadata_may_write(mc, area, METADATA_TRAIL, index, skip_chunk, skip_mask))
             continue;
@@ -371,15 +371,15 @@ static unsigned int metadata_write_lead_range(struct metadata_cache *mc, struct 
 /// @return Number of blocks sent to the lower device, those that failed to write among them
 static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metadata_area *area)
 {
-    DECLARE_BITMAP(blocks, DCORR_REGION_METADATA_BLOCKS);
+    DECLARE_BITMAP(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
     unsigned int failed = 0;
     unsigned int chunk;
     unsigned int first;
     unsigned int end;
 
-    bitmap_zero(blocks, DCORR_REGION_METADATA_BLOCKS);
+    bitmap_zero(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
     spin_lock(&mc->lock);
-    for_each_set_bit(chunk, area->zeroed, DCORR_REGION_CHUNKS)
+    for_each_set_bit(chunk, area->zeroed, DCORR_MAX_REGION_CHUNKS)
     {
         unsigned int index = chunk / DCORR_CHUNKS_PER_METADATA_BLOCK;
 
@@ -389,16 +389,16 @@ static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metada
     spin_unlock(&mc->lock);
 
     // Before the entries change: the check may read the leading block again into RAM.
-    for_each_set_bit(first, blocks, DCORR_REGION_METADATA_BLOCKS)
+    for_each_set_bit(first, blocks, DCORR_MAX_REGION_METADATA_BLOCKS)
     {
-        if (metadata_may_write(mc, area, METADATA_LEAD, first, DCORR_REGION_CHUNKS, 0))
+        if (metadata_may_write(mc, area, METADATA_LEAD, first, DCORR_MAX_REGION_CHUNKS, 0))
             continue;
         __clear_bit(first, blocks);
         failed++;
     }
 
     spin_lock(&mc->lock);
-    for_each_set_bit(chunk, area->zeroed, DCORR_REGION_CHUNKS)
+    for_each_set_bit(chunk, area->zeroed, DCORR_MAX_REGION_CHUNKS)
     {
         if (!test_bit(chunk / DCORR_CHUNKS_PER_METADATA_BLOCK, blocks))
             continue;
@@ -407,10 +407,10 @@ static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metada
         __clear_bit(chunk, area->write_failed);
         area->sectors[chunk] = 0xff;
     }
-    bitmap_zero(area->zeroed, DCORR_REGION_CHUNKS);
+    bitmap_zero(area->zeroed, DCORR_MAX_REGION_CHUNKS);
     spin_unlock(&mc->lock);
 
-    for_each_set_bitrange(first, end, blocks, DCORR_REGION_METADATA_BLOCKS)
+    for_each_set_bitrange(first, end, blocks, DCORR_MAX_REGION_METADATA_BLOCKS)
         failed += metadata_write_lead_range(mc, area, first, end);
 
     if (failed)
@@ -421,7 +421,7 @@ static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metada
                              failed, (unsigned long long)area->region);
     }
 
-    return bitmap_weight(blocks, DCORR_REGION_METADATA_BLOCKS);
+    return bitmap_weight(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
 }
 
 /// @brief Writes the trailing metadata blocks of an area that cover the chunks written back since the last flush
@@ -433,24 +433,24 @@ static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metada
 /// @return Number of blocks sent to the lower device, those that failed to write among them
 static unsigned int metadata_write_area_trail(struct metadata_cache *mc, struct metadata_area *area)
 {
-    DECLARE_BITMAP(blocks, DCORR_REGION_METADATA_BLOCKS);
+    DECLARE_BITMAP(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
     unsigned int sent = 0;
     unsigned int chunk;
     unsigned int first;
     unsigned int end;
 
-    if (!bitmap_empty(area->zeroed, DCORR_REGION_CHUNKS))
+    if (!bitmap_empty(area->zeroed, DCORR_MAX_REGION_CHUNKS))
         sent = metadata_zero_leads(mc, area);
 
-    bitmap_zero(blocks, DCORR_REGION_METADATA_BLOCKS);
-    for_each_set_bit(chunk, area->written, DCORR_REGION_CHUNKS)
+    bitmap_zero(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
+    for_each_set_bit(chunk, area->written, DCORR_MAX_REGION_CHUNKS)
     {
         if (!test_bit(chunk, area->write_failed) && area->sectors[chunk])
             __set_bit(chunk / DCORR_CHUNKS_PER_METADATA_BLOCK, blocks);
     }
-    metadata_check_trails(mc, area, blocks, DCORR_REGION_CHUNKS, 0);
+    metadata_check_trails(mc, area, blocks, DCORR_MAX_REGION_CHUNKS, 0);
 
-    for_each_set_bit(first, blocks, DCORR_REGION_METADATA_BLOCKS)
+    for_each_set_bit(first, blocks, DCORR_MAX_REGION_METADATA_BLOCKS)
     {
         __le64 *scratch = metadata_trail_to_scratch(mc, area, first);
 
@@ -461,10 +461,10 @@ static unsigned int metadata_write_area_trail(struct metadata_cache *mc, struct 
         }
     }
 
-    for_each_set_bitrange(first, end, blocks, DCORR_REGION_METADATA_BLOCKS)
+    for_each_set_bitrange(first, end, blocks, DCORR_MAX_REGION_METADATA_BLOCKS)
         metadata_write_trail_range(mc, area, first, end, REQ_OP_WRITE);
 
-    return sent + bitmap_weight(blocks, DCORR_REGION_METADATA_BLOCKS);
+    return sent + bitmap_weight(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
 }
 
 /// @brief Reads the data of a chunk from the lower device into the chunk page of the cache
@@ -567,9 +567,9 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, sect
 
     if (to_trail)
     {
-        DECLARE_BITMAP(blocks, DCORR_REGION_METADATA_BLOCKS);
+        DECLARE_BITMAP(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
 
-        bitmap_zero(blocks, DCORR_REGION_METADATA_BLOCKS);
+        bitmap_zero(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
         __set_bit(index, blocks);
         metadata_check_trails(mc, area, blocks, chunk, to_trail);
         if (!test_bit(index, blocks))

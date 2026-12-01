@@ -49,7 +49,6 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
     if (le64_to_cpu(sb->flags))
         return "unknown flags";
     if (le32_to_cpu(sb->chunk_sectors) != DCORR_CHUNK_SECTORS ||
-        le32_to_cpu(sb->region_chunks) != DCORR_REGION_CHUNKS ||
         le32_to_cpu(sb->metadata_entry_bytes) != DCORR_METADATA_ENTRY_BYTES ||
         le32_to_cpu(sb->bitmap_block_bits) != DCORR_BITMAP_BLOCK_BITS ||
         le32_to_cpu(sb->columns) != DCORR_COLUMNS ||
@@ -63,9 +62,10 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
         return "a size of a group other than the one of its place";
     if (le64_to_cpu(sb->lower_sectors) != lower_sectors)
         return "formatted for a device of another size";
-    if (dcorr_layout_compute(lower_sectors, size, layout))
+    if (dcorr_layout_compute(lower_sectors, size, le32_to_cpu(sb->columns), le32_to_cpu(sb->parity_columns), layout))
         return "too few groups for its size of a group";
-    if (le64_to_cpu(sb->capacity) != layout->capacity ||
+    if (le32_to_cpu(sb->region_chunks) != layout->region_chunks ||
+        le64_to_cpu(sb->capacity) != layout->capacity ||
         le64_to_cpu(sb->groups) != layout->groups ||
         le64_to_cpu(sb->group_regions) != layout->group_regions ||
         le64_to_cpu(sb->last_group_regions) != layout->last_group_regions ||

@@ -22,7 +22,8 @@ from conftest import (
 )
 from harness import (
     DATA_SECTORS,
-    REGION_CHUNKS,
+    GROUP_SECTORS,
+    QUIET_SECTOR,
     BlockDevice,
     capacity,
     format_device,
@@ -50,8 +51,9 @@ class LoggedStack:
     which starts from the same zeroed or filled device, has it.
     """
 
-    def __init__(self, fill=None):
-        self.lower_sectors = LOWER_MIB * 2048
+    def __init__(self, fill=None, lower_mib=LOWER_MIB, group_sectors=GROUP_SECTORS):
+        self.lower_sectors = lower_mib * 2048
+        self.group_sectors = group_sectors
         self.lower_path = make_lower(self.lower_sectors)
         self.fill = fill
         if fill:
@@ -73,7 +75,7 @@ class LoggedStack:
             stdin=f"0 {self.lower_sectors} log-writes {self.lower_path} {self.log_device_path}\n",
         )
         if format:
-            format_device(f"/dev/mapper/{LOG_NAME}")
+            format_device(f"/dev/mapper/{LOG_NAME}", group_sectors=self.group_sectors)
         self.create_upper(f"/dev/mapper/{LOG_NAME}")
 
     def log_again(self):
@@ -94,10 +96,10 @@ class LoggedStack:
 
     @property
     def sectors(self):
-        return capacity(self.lower_sectors)
+        return capacity(self.lower_sectors, self.group_sectors)
 
     def create_upper(self, lower):
-        run("dmsetup", "create", UPPER_NAME, stdin=f"0 {capacity(self.lower_sectors)} dcorr {lower}\n")
+        run("dmsetup", "create", UPPER_NAME, stdin=f"0 {self.sectors} dcorr {lower}\n")
         self.upper_path = f"/dev/mapper/{UPPER_NAME}"
 
     def mark(self, name):
@@ -114,7 +116,7 @@ class LoggedStack:
         log_again returns it; close it after use. With upper false, only the lower device is written."""
         dmsetup_remove(UPPER_NAME)
         if base is None and not self.fill:
-            run("dd", "if=/dev/zero", f"of={self.lower_path}", "bs=1M", "oflag=direct", f"count={LOWER_MIB}")
+            run("dd", "if=/dev/zero", f"of={self.lower_path}", "bs=1M", "oflag=direct", f"count={self.lower_sectors // 2048}")
         lower = BlockDevice(self.lower_path)
         try:
             if base is not None:
@@ -355,9 +357,9 @@ def test_a_second_crash_after_one_between_the_copies(logged, cut):
     data, the new data matches the leading copy, so the driver writes its CRC into the trailing copy
     before the leading one changes again: otherwise a second crash would leave the new data with
     neither copy matching it. A read after the first crash does it already, as it matches only the
-    leading copy; with no read, in region 1, which udev does not read, the write back does it.
+    leading copy; with no read, in a region udev does not read, the write back does it.
     """
-    chunk = REGION_CHUNKS + 3 if cut == "data, not read" else 3
+    chunk = QUIET_SECTOR // DATA_SECTORS + 3 if cut == "data, not read" else 3
     start = chunk * DATA_SECTORS
     entries, old, new = write_old_and_new(logged, start, DATA_SECTORS)
     data, metadata = chunk_entries(entries, mark_index(entries, "old"), mark_index(entries, "new"), chunk)
@@ -563,9 +565,9 @@ def test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new(logged):
     of the first crash, zeros, or the new sector with zeros around it.
 
     A read of the chunk would settle it, so the state after the first crash is checked on the lower device,
-    and the chunk lies in region 1, which udev does not read when the device is created.
+    and the chunk lies in a region udev does not read when the device is created.
     """
-    chunk = REGION_CHUNKS + 3
+    chunk = QUIET_SECTOR // DATA_SECTORS + 3
     start = chunk * DATA_SECTORS
     entries, old, new = write_old_and_new(logged, start, DATA_SECTORS)
     data, metadata = chunk_entries(entries, mark_index(entries, "old"), mark_index(entries, "new"), chunk)

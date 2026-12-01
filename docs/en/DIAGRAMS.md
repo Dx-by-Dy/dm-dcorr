@@ -45,15 +45,15 @@ flowchart TB
     end
     subgraph group["Group of 1 GiB"]
         direction LR
-        header["header, 1 MiB: superblock, leading bitmap of this group, trailing bitmap of the group before, dirty stripes"] --- r0["region 0"] --- rdots["..."] --- r247["region 247"]
+        header["header, 1 MiB: superblock, leading bitmap of this group, trailing bitmap of the group before, dirty stripes"] --- r0["region 0"] --- rdots["..."] --- r255["region 255"]
     end
-    subgraph region["Region i, 4.125 MiB"]
+    subgraph region["Region i of a group of 1 GiB, 4 MiB"]
         direction LR
-        trail["trailing copy of region i-1, 128 sectors"] --- lead["leading copy of region i, 128 sectors"] --- slots["1024 slots of 8 sectors"]
+        trail["trailing copy of region i-1, 128 sectors"] --- lead["leading copy of region i, 128 sectors"] --- slots["991 slots of 8 sectors"]
     end
-    subgraph columns["The slots of a group in 32 columns"]
+    subgraph columns["The regions of a group in 32 columns of 8"]
         direction LR
-        data["columns 0 to 29: data, in logical order"] --- parity["columns 30 and 31: P and Q parity, reserved"]
+        data["columns 0 to 29, regions 0 to 239: data, in logical order"] --- parity["columns 30 and 31, regions 240 to 255: P and Q parity, reserved"]
     end
     device --> group --> region
     group --> columns

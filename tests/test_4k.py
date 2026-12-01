@@ -19,6 +19,7 @@ from harness import (
     CHUNKS_PER_METADATA_BLOCK,
     DATA_SECTORS,
     METADATA_BLOCK_SECTORS,
+    REGION_CHUNKS,
     BlockDevice,
     capacity,
     format_device,
@@ -31,8 +32,8 @@ from test_filesystem import MOUNTPOINT, sha256
 
 LOWER_MIB = 64
 BLOCK_SIZE = 4096
-# Two metadata blocks of chunks, the first of them shared by BAD_CHUNK.
-CHUNKS = 2 * CHUNKS_PER_METADATA_BLOCK
+# The chunks of region 0, two metadata blocks, the second padded; the first is shared by BAD_CHUNK.
+CHUNKS = REGION_CHUNKS
 AREA = CHUNKS * DATA_SECTORS
 BAD_CHUNK = 1
 

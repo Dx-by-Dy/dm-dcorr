@@ -16,7 +16,7 @@ import pytest
 from harness import (
     DATA_SECTORS,
     METADATA_ENTRY_SIZE,
-    REGION_CHUNKS,
+    QUIET_SECTOR,
     SECTOR_SIZE,
     BlockDevice,
     metadata_offset,
@@ -103,7 +103,7 @@ def test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk(stack
     then zeroes the entry of the chunk in both copies, which matches no data; the entries of its neighbours in
     the same metadata sectors stay."""
     copies = metadata_sectors(FIRST, stack.lower_sectors)
-    entry = slice(metadata_offset(FIRST), metadata_offset(FIRST) + METADATA_ENTRY_SIZE)
+    entry = slice(metadata_offset(FIRST, stack.lower_sectors), metadata_offset(FIRST, stack.lower_sectors) + METADATA_ENTRY_SIZE)
     before = [stack.lower.read(sector) for sector in copies]
     assert all(any(sector[entry]) for sector in before), "the entry of the written chunk is zeros already"
 
@@ -119,8 +119,8 @@ def test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk(stack
 def test_a_discard_of_chunks_never_written_reads_no_metadata(stack):
     """Only a chunk whose bit was set has its entries zeroed, so a discard over chunks never written, as a
     fstrim of free space, costs no read of their metadata area. The positive control is a discard of a
-    written chunk of the same region, region 1, which udev does not read: its area is read then."""
-    written = (REGION_CHUNKS + 3) * DATA_SECTORS
+    written chunk of the same region, which udev does not read: its area is read then."""
+    written = QUIET_SECTOR + 3 * DATA_SECTORS
     data = pattern("written", DATA_SECTORS)
     stack.upper.write(written, data)
     stack.upper.flush_settled()

@@ -15,16 +15,14 @@ from harness import (
     BITMAP_BLOCK_SECTORS,
     BITMAP_BLOCK_SIZE,
     BITMAP_HEADER_SIZE,
-    COLUMN_SLOTS_PER_REGION,
+    COLUMNS,
     DATA_COLUMNS,
     DATA_SECTORS,
     DEFAULT_GROUP_SECTORS,
     GROUP_HEADER_SECTORS,
     GROUP_SECTORS,
     GROUP_SIZES,
-    REGION_CAPACITY,
     REGION_CHUNKS,
-    REGION_SECTORS,
     SUPERBLOCK_SECTORS,
     TOOL,
     BlockDevice,
@@ -65,7 +63,22 @@ FIELDS = {
 }
 CRC_OFFSET = 152
 # The layout fields that dump prints and harness.py computes.
-LAYOUT_FIELDS = ("lower_sectors", "group_sectors", "groups", "group_regions", "last_group_regions", "capacity", "bitmap_blocks")
+LAYOUT_FIELDS = (
+    "lower_sectors",
+    "group_sectors",
+    "groups",
+    "columns",
+    "parity_columns",
+    "region_chunks",
+    "group_regions",
+    "last_group_regions",
+    "capacity",
+    "bitmap_blocks",
+)
+# Groups of 256 MiB, the smallest with two regions to a column, so the smallest with a short last group: three
+# groups, the last of one region to a column.
+SHORT_GROUP_MIB = 256
+SHORT_LOWER_MIB = 641
 NO_GROUP_1 = "no valid copy at the start of group 1 for any size of a group"
 
 
@@ -205,7 +218,7 @@ WRONG_FIELDS = [
     ({"version": 2}, "unsupported version"),
     ({"flags": 1}, "unknown flags"),
     ({"chunk_sectors": 16}, "parameters other than those of version 1"),
-    ({"region_chunks": 2048}, "parameters other than those of version 1"),
+    ({"region_chunks": 2048}, "a layout other than the one computed"),
     ({"bitmap_block_bits": 32768}, "parameters other than those of version 1"),
     ({"columns": 16}, "parameters other than those of version 1"),
     ({"parity_columns": 3}, "parameters other than those of version 1"),
@@ -431,14 +444,14 @@ def test_a_device_of_another_size_is_refused(lowers):
     assert logged(messages, "group 0: formatted for a device of another size"), messages
 
 
-# A full group, then a short one of the smallest size: its header and two whole regions.
-SMALLEST = GROUP_SECTORS + GROUP_HEADER_SECTORS + 2 * REGION_SECTORS
+# Two full groups of the smallest size: a short one would need a region in each column, which with one region to a
+# column takes the room of a whole group.
+SMALLEST = 2 * GROUP_SECTORS
 
 
 @pytest.mark.parametrize("change", [-DATA_SECTORS, 0], ids=["too small", "smallest"])
 def test_the_smallest_device(lowers, change):
-    """Two groups, the second short with two regions; a chunk less, and neither the tool nor the driver
-    takes it."""
+    """Two groups; a chunk less, and neither the tool nor the driver takes it."""
     sectors = SMALLEST + change
     lower = lowers(sectors, formatted=False)
     result = run(TOOL, "format", "--group-size", "16M", lower.path, check=False)
@@ -450,8 +463,8 @@ def test_the_smallest_device(lowers, change):
         assert logged(messages, "no valid superblock"), messages
     else:
         assert result.returncode == 0, result.stderr
-        assert capacity(sectors) == (layout(sectors).group_regions + 2) * REGION_CAPACITY
-        assert layout(sectors).groups == 2 and layout(sectors).last_group_regions == 2
+        assert capacity(sectors) == 2 * DATA_COLUMNS * REGION_CHUNKS * DATA_SECTORS
+        assert layout(sectors).groups == 2 and layout(sectors).last_group_regions == COLUMNS
         taken, messages = created(lower)
         assert taken, messages
 
@@ -462,9 +475,10 @@ def test_the_smallest_device(lowers, change):
         (SMALLEST, 16),
         (LOWER_MIB * 2048, 16),
         (LOWER_MIB * 2048 + 300, 16),
-        (42 * 2048, 16),  # a short last group of two regions
+        (42 * 2048, 16),  # the end too short for a group
         (100 * 2048, 16),
         (100 * 2048, 32),
+        (SHORT_LOWER_MIB * 2048, SHORT_GROUP_MIB),  # a short last group of one region to a column
         (2048 * 2048, 1024),
     ],
     ids=lambda value: str(value),
@@ -522,28 +536,30 @@ def test_dcorrsetup_formats_with_groups_of_1_gib_by_default(lowers):
     run(TOOL, "format", lower.path)
     fields, _ = dump(lower.path)
     assert int(fields["group_sectors"]) == DEFAULT_GROUP_SECTORS
-    assert int(fields["group_regions"]) == 248 and int(fields["groups"]) == 2
-    assert int(fields["capacity"]) == 2 * 248 * REGION_CAPACITY
+    # Eight regions to a column of 991 slots, the largest that fit with at most 1024
+    assert int(fields["group_regions"]) == 8 * COLUMNS and int(fields["groups"]) == 2
+    assert int(fields["region_chunks"]) == 991
+    assert int(fields["capacity"]) == 2 * 8 * DATA_COLUMNS * 991 * DATA_SECTORS
 
 
 def region_chunks_of_data(device, region):
-    """The first and the last logical chunk of a region, in sectors."""
+    """The first and the last logical chunk of a region, in sectors; none for a region of parity."""
     first = device.region_logical(region)
-    group, index = divmod(region, device.group_regions)
-    chunks = min(REGION_CHUNKS, device.data_slots(group) - index * REGION_CHUNKS)
-    return first, first + (chunks - 1) * DATA_SECTORS
+    if first is None:
+        return []
+    return [first, first + (device.region_chunks - 1) * DATA_SECTORS]
 
 
 def test_every_region_lies_where_the_layout_says(lowers):
     """A chunk at the start and at the end of the data of each region lands where harness.py puts it.
 
-    The device is two full groups and a short one, so this covers the borders of the groups and of the
-    data columns, which fall inside a region.
+    The device is two full groups and a short one, so this covers the borders of the groups, of the data
+    columns and of the regions of a column.
     """
-    lower = lowers(42 * 2048)
+    lower = lowers(SHORT_LOWER_MIB * 2048, group_sectors=SHORT_GROUP_MIB * 2048)
     device = lower.layout
-    assert device.groups == 3 and device.last_group_regions == 2
-    assert create(lower.path, lower.sectors).returncode == 0
+    assert device.groups == 3 and device.column_regions == 2 and device.last_group_regions == COLUMNS
+    assert create(lower.path, lower.sectors, group_sectors=device.group_sectors).returncode == 0
     starts = []
     for region in range(device.regions):
         starts += region_chunks_of_data(device, region)
@@ -553,7 +569,7 @@ def test_every_region_lies_where_the_layout_says(lowers):
     below = BlockDevice(lower.path)
     try:
         for start, data in writes:
-            assert below.read(physical_sector(start, lower.sectors), DATA_SECTORS) == data, start
+            assert below.read(physical_sector(start, lower.sectors, device.group_sectors), DATA_SECTORS) == data, start
     finally:
         below.close()
 
@@ -561,10 +577,10 @@ def test_every_region_lies_where_the_layout_says(lowers):
 def test_data_never_lands_in_the_parity_columns_nor_outside_the_regions(lowers):
     """The whole device written: the slots of the parity columns and the unused end of every group stay
     zero, and the headers keep the superblocks."""
-    sectors = 45 * 2048  # three groups, the last short with two regions and an unused end of 3.75 MiB
+    sectors = 45 * 2048  # two groups and an unused end of 13 MiB, too short for a group
     lower = lowers(sectors)
     device = lower.layout
-    assert device.groups == 3
+    assert device.groups == 2
     assert create(lower.path, lower.sectors).returncode == 0
     upper = BlockDevice(f"/dev/mapper/{UPPER_NAME}")
     try:
@@ -578,21 +594,25 @@ def test_data_never_lands_in_the_parity_columns_nor_outside_the_regions(lowers):
     below = BlockDevice(lower.path)
     try:
         for group in range(device.groups):
-            first = group * device.group_regions * REGION_CHUNKS
+            first = group * device.group_regions * device.region_chunks
             data = device.data_slots(group)
-            slots = device.regions_of_group(group) * REGION_CHUNKS
+            slots = device.regions_of_group(group) * device.region_chunks
             assert slots - data == 2 * slots // 32
             for slot in range(first + data, first + slots):
                 assert below.read(device.slot_sector(slot), DATA_SECTORS) == zero_slot, f"slot {slot}"
-            end = device.region_start(group * device.group_regions + device.regions_of_group(group) - 1) + REGION_SECTORS
+            end = (
+                device.region_start(group * device.group_regions + device.regions_of_group(group) - 1)
+                + device.region_sectors
+            )
             limit = device.group_start(group + 1) if group + 1 < device.groups else sectors
             if group + 1 < device.groups:
-                assert end < limit
-            assert below.read(end, limit - end) == bytes((limit - end) * 512), f"after the regions of group {group}"
+                assert end <= limit
+            if end < limit:
+                assert below.read(end, limit - end) == bytes((limit - end) * 512), f"after the regions of group {group}"
             assert below.read(device.group_start(group))[:8] == b"dm-dcorr"
     finally:
         below.close()
-    assert device.data_slots(0) == DATA_COLUMNS * COLUMN_SLOTS_PER_REGION * device.group_regions
+    assert device.data_slots(0) == DATA_COLUMNS * device.column_regions * device.region_chunks
 
 
 @pytest.mark.parametrize("group_mib", [1024, 4096], ids=lambda mib: f"{mib} MiB")

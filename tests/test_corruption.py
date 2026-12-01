@@ -22,13 +22,13 @@ from harness import (
     SECTOR_SIZE,
     BlockDevice,
     data_crc,
+    data_region_sector,
     format_device,
     metadata_offset,
     metadata_sector,
     metadata_sectors,
     pattern,
     physical_sector,
-    region_sector,
     run,
 )
 
@@ -84,7 +84,7 @@ def test_any_bit_of_a_sector_is_covered(stack, written, position):
 @pytest.mark.parametrize("in_chunk", range(DATA_SECTORS))
 def test_crc_corruption_fails_only_that_sector(stack, written, in_chunk):
     for sector in copies(stack, FIRST):
-        stack.lower.flip_bit(sector, byte=metadata_offset(FIRST) + in_chunk * CRC_SIZE, bit=0)
+        stack.lower.flip_bit(sector, byte=metadata_offset(FIRST, stack.lower_sectors) + in_chunk * CRC_SIZE, bit=0)
     stack.drop_metadata()
 
     assert_read_fails(stack.upper, FIRST + in_chunk)
@@ -97,7 +97,7 @@ def test_crc_corruption_fails_only_that_sector(stack, written, in_chunk):
 @pytest.mark.parametrize("copy", [0, 1], ids=["leading", "trailing"])
 @pytest.mark.parametrize("in_chunk", [0, DATA_SECTORS - 1], ids=["first sector", "last sector"])
 def test_crc_corruption_in_one_copy_is_covered_by_the_other(stack, written, copy, in_chunk):
-    stack.lower.flip_bit(copies(stack, FIRST)[copy], byte=metadata_offset(FIRST) + in_chunk * CRC_SIZE, bit=0)
+    stack.lower.flip_bit(copies(stack, FIRST)[copy], byte=metadata_offset(FIRST, stack.lower_sectors) + in_chunk * CRC_SIZE, bit=0)
     stack.drop_metadata()
     assert stack.upper.read(FIRST - DATA_SECTORS, 3 * DATA_SECTORS) == written
 
@@ -105,7 +105,7 @@ def test_crc_corruption_in_one_copy_is_covered_by_the_other(stack, written, copy
 def test_zeroed_metadata_is_detected(stack, written):
     """The scenario of the original tests.py, without damaging the entries of the neighbouring chunks."""
     for sector in copies(stack, FIRST):
-        stack.lower.patch(sector, metadata_offset(FIRST), bytes(METADATA_ENTRY_SIZE))
+        stack.lower.patch(sector, metadata_offset(FIRST, stack.lower_sectors), bytes(METADATA_ENTRY_SIZE))
     stack.drop_metadata()
     assert_read_fails(stack.upper, FIRST, DATA_SECTORS)
     assert stack.upper.read(FIRST + DATA_SECTORS) == sector_of(written, FIRST + DATA_SECTORS)
@@ -129,7 +129,7 @@ def test_a_zeroed_metadata_sector_in_one_copy_fails_nothing(stack, written, copy
 def test_the_entry_of_a_neighbour_does_not_cover_this_chunk(stack, written):
     neighbour = FIRST + DATA_SECTORS
     for sector in copies(stack, neighbour):
-        stack.lower.flip_bit(sector, byte=metadata_offset(neighbour), bit=0)
+        stack.lower.flip_bit(sector, byte=metadata_offset(neighbour, stack.lower_sectors), bit=0)
     stack.drop_metadata()
     assert stack.upper.read(FIRST, DATA_SECTORS) == written[DATA_SECTORS * SECTOR_SIZE :][: DATA_SECTORS * SECTOR_SIZE]
     assert_read_fails(stack.upper, neighbour)
@@ -166,7 +166,7 @@ def test_a_sector_whose_copies_differ_is_read_before_it_is_written(stack, writte
     which settles it before the write: one settle either way.
     """
     before = settle_counts(stack)
-    stack.lower.flip_bit(copies(stack, FIRST)[copy], byte=metadata_offset(FIRST), bit=0)
+    stack.lower.flip_bit(copies(stack, FIRST)[copy], byte=metadata_offset(FIRST, stack.lower_sectors), bit=0)
     stack.drop_metadata()
     update = pattern("update", 1)
     stack.upper.write(FIRST, update)
@@ -183,7 +183,7 @@ def test_only_the_sectors_written_are_read_first(stack, written):
     Neither read first, nor put into the trailing copy after the flush: the sector would then have the
     damaged CRC in both copies.
     """
-    stack.lower.flip_bit(copies(stack, FIRST)[0], byte=metadata_offset(FIRST) + 5 * CRC_SIZE, bit=0)
+    stack.lower.flip_bit(copies(stack, FIRST)[0], byte=metadata_offset(FIRST, stack.lower_sectors) + 5 * CRC_SIZE, bit=0)
     stack.drop_metadata()
     before = settle_counts(stack)
     update = pattern("update", 1)
@@ -198,7 +198,7 @@ def test_only_the_sectors_written_are_read_first(stack, written):
 
 def test_a_sector_matching_neither_copy_is_counted_before_it_is_written(stack, written):
     """Damaged data with copies that differ: the read before the write counts it, and the write goes on."""
-    stack.lower.flip_bit(copies(stack, FIRST)[0], byte=metadata_offset(FIRST), bit=0)
+    stack.lower.flip_bit(copies(stack, FIRST)[0], byte=metadata_offset(FIRST, stack.lower_sectors), bit=0)
     stack.lower.flip_bit(physical_sector(FIRST, stack.lower_sectors), byte=100, bit=3)
     stack.drop_metadata()
     before = settle_counts(stack)
@@ -231,7 +231,7 @@ def salt(stack):
 
 def entry(stack, sector, logical):
     """The CRCs of the chunk of a logical sector in a copy of its metadata sector on the lower device."""
-    offset = metadata_offset(logical)
+    offset = metadata_offset(logical, stack.lower_sectors)
     return list(struct.unpack("<8Q", stack.lower.read(sector)[offset : offset + METADATA_ENTRY_SIZE]))
 
 
@@ -249,7 +249,7 @@ def test_the_crcs_on_the_device_are_those_of_the_model(stack, written):
 def test_zeroed_chunk_is_detected(stack, written):
     stack.lower.write(physical_sector(FIRST, stack.lower_sectors), bytes(DATA_SECTORS * SECTOR_SIZE))
     for sector in copies(stack, FIRST):
-        stack.lower.patch(sector, metadata_offset(FIRST), bytes(METADATA_ENTRY_SIZE))
+        stack.lower.patch(sector, metadata_offset(FIRST, stack.lower_sectors), bytes(METADATA_ENTRY_SIZE))
     stack.drop_metadata()
     assert_read_fails(stack.upper, FIRST, DATA_SECTORS)
 
@@ -257,10 +257,10 @@ def test_zeroed_chunk_is_detected(stack, written):
 def test_chunk_copied_elsewhere_is_detected(stack, written):
     target = FIRST + DATA_SECTORS
     stack.lower.write(physical_sector(target, stack.lower_sectors), stack.lower.read(physical_sector(FIRST, stack.lower_sectors), DATA_SECTORS))
-    offset = metadata_offset(FIRST)
+    offset = metadata_offset(FIRST, stack.lower_sectors)
     entry = stack.lower.read(metadata_sector(FIRST, stack.lower_sectors))[offset : offset + METADATA_ENTRY_SIZE]
     for sector in copies(stack, target):
-        stack.lower.patch(sector, metadata_offset(target), entry)
+        stack.lower.patch(sector, metadata_offset(target, stack.lower_sectors), entry)
     stack.drop_metadata()
     assert_read_fails(stack.upper, FIRST + DATA_SECTORS, DATA_SECTORS)
 
@@ -274,7 +274,7 @@ def test_sectors_swapped_inside_a_chunk_with_their_crcs_are_detected(stack, writ
     for sector in copies(stack, FIRST):
         crcs = entry(stack, sector, FIRST)
         crcs[0], crcs[1] = crcs[1], crcs[0]
-        stack.lower.patch(sector, metadata_offset(FIRST), struct.pack("<8Q", *crcs))
+        stack.lower.patch(sector, metadata_offset(FIRST, stack.lower_sectors), struct.pack("<8Q", *crcs))
     stack.drop_metadata()
     assert_read_fails(stack.upper, FIRST)
     assert_read_fails(stack.upper, FIRST + 1)
@@ -285,7 +285,7 @@ def test_a_zeroed_region_with_its_chunks_written_is_detected(stack):
     """A region lost or trimmed whole, its leading metadata with it, while the bitmap says its chunks were written.
 
     The trailing copy of its metadata, in the next region, is left; the zeros match neither copy."""
-    start = region_sector(1, stack.lower_sectors)
+    start = data_region_sector(1, stack.lower_sectors)
     data = pattern("region", 3 * DATA_SECTORS)
     stack.upper.write(start, data)
     stack.upper.flush_settled()
@@ -300,7 +300,7 @@ def test_a_region_shifted_whole_with_its_metadata_is_detected(stack):
     """As a table off by a whole region, or a misdirected write of a region: data and leading metadata
     of region 0 over region 1, where the same chunk was written with other data."""
     index = CHUNK
-    starts = [region_sector(region, stack.lower_sectors) + index * DATA_SECTORS for region in (0, 1)]
+    starts = [data_region_sector(region, stack.lower_sectors) + index * DATA_SECTORS for region in (0, 1)]
     for start in starts:
         stack.upper.write(start, pattern(start, DATA_SECTORS))
     stack.upper.flush_settled()

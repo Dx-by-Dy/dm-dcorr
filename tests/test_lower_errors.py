@@ -32,18 +32,20 @@ from conftest import (
 from harness import (
     CHUNKS_PER_METADATA_BLOCK,
     DATA_SECTORS,
+    GROUP_SECTORS,
+    METADATA_BLOCK_SECTORS,
     POOLS,
+    REGION_CHUNKS,
     BlockDevice,
     capacity,
+    data_region_sector,
     lower_mib_for_regions,
-    METADATA_BLOCK_SECTORS,
     metadata_blocks,
     metadata_sector,
     metadata_sectors,
     pattern,
     physical_sector,
     queue_limit,
-    region_sector,
     run,
 )
 
@@ -52,8 +54,8 @@ from harness import (
 # the superblock of group 0, which is never made bad.
 LOWER_MIB = 32
 CACHE_MIB = POOLS.cache_mib
-# Two metadata blocks of chunks: BAD_CHUNK and its neighbours share the first.
-CHUNKS = 2 * CHUNKS_PER_METADATA_BLOCK
+# The chunks of region 0, two metadata blocks, the second padded: BAD_CHUNK and its neighbours share the first.
+CHUNKS = REGION_CHUNKS
 AREA = CHUNKS * DATA_SECTORS
 BAD_CHUNK = 1
 METADATA_AREAS = POOLS.metadata_areas
@@ -62,13 +64,14 @@ METADATA_AREAS = POOLS.metadata_areas
 class FaultyStack:
     """The driver on dm-dust on a zeroed lower device."""
 
-    def __init__(self, lower_mib=LOWER_MIB):
+    def __init__(self, lower_mib=LOWER_MIB, group_sectors=GROUP_SECTORS):
         sectors = lower_mib * 2048
         self.lower = make_lower(sectors)
         self.lower_sectors = sectors
+        self.group_sectors = group_sectors
         run("dmsetup", "create", FAULTY_NAME, stdin=f"0 {sectors} dust {self.lower} 0 512\n")
-        create_dcorr(f"/dev/mapper/{FAULTY_NAME}", sectors)
-        self.sectors = capacity(sectors)
+        create_dcorr(f"/dev/mapper/{FAULTY_NAME}", sectors, group_sectors=group_sectors)
+        self.sectors = capacity(sectors, group_sectors)
         self.upper = BlockDevice(f"/dev/mapper/{UPPER_NAME}")
 
     def message(self, *words):
@@ -190,23 +193,29 @@ def test_metadata_block_failed_in_one_copy_fails_nothing_and_warns(faulty, copy)
     assert not [message for message in messages if "one copy of its metadata" in message]
 
 
-def test_a_failed_leading_block_is_rebuilt_from_the_trailing_copy():
+@pytest.mark.parametrize("chunk", [BAD_CHUNK, CHUNKS_PER_METADATA_BLOCK + 6], ids=["first block", "last block, padded"])
+def test_a_failed_leading_block_is_rebuilt_from_the_trailing_copy(chunk):
     """The other entries of a leading metadata block that failed to read come from the trailing copy.
 
     Every area holds another region before the region of the chunk is read again, so what RAM had for
     the block is of no use. A write of one chunk there writes the whole leading block, which has to
     come out equal to the trailing one.
+
+    The last block of region 0 is padded past its 116 chunks. The first chunks of region 1 are written too:
+    the check before the write must take the entries of the padding for no chunk, not for those.
     """
     regions = METADATA_AREAS + 2
     faulty = FaultyStack(lower_mib_for_regions(regions))
     try:
         flushed_write(faulty.upper, 0, pattern("before", AREA))
-        lead, trail = metadata_blocks(BAD_CHUNK * DATA_SECTORS, faulty.lower_sectors)
+        next_region = data_region_sector(1, faulty.lower_sectors)
+        flushed_write(faulty.upper, next_region, pattern("next", CHUNKS_PER_METADATA_BLOCK * DATA_SECTORS))
+        lead, trail = metadata_blocks(chunk * DATA_SECTORS, faulty.lower_sectors)
         faulty.fail(lead + METADATA_BLOCK_SECTORS - 1)
         drop_metadata()
         for region in range(1, regions):
-            faulty.upper.read(region_sector(region, faulty.lower_sectors), DATA_SECTORS)
-        first = BAD_CHUNK * DATA_SECTORS
+            faulty.upper.read(data_region_sector(region, faulty.lower_sectors), DATA_SECTORS)
+        first = chunk * DATA_SECTORS
         new = pattern("after", DATA_SECTORS)
         flushed_write(faulty.upper, first, new)
         lower = BlockDevice(faulty.lower)
@@ -429,20 +438,29 @@ def test_a_failed_read_is_counted_and_logged_with_the_device(faulty):
     assert warned(lambda: fails_with_eio(lambda: faulty.upper.read(bad)), text)
 
 
-def test_a_failed_metadata_read_is_counted_in_blocks(faulty):
+def test_a_failed_metadata_read_is_counted_in_blocks():
     """Three metadata blocks of the leading copy fail: each read of the area counts all three, and the reads
     go on.
 
     udev reads the area of region 0 again after the resume, so how many reads there are is not known;
-    a count of copies instead of blocks would give that number, rarely a multiple of three.
+    a count of copies instead of blocks would give that number, rarely a multiple of three. Groups of 64 MiB,
+    whose regions hold more than three blocks.
     """
-    for chunk in range(BAD_CHUNK, BAD_CHUNK + 3 * CHUNKS_PER_METADATA_BLOCK, CHUNKS_PER_METADATA_BLOCK):
-        faulty.fail(copies(chunk)[0])
-    errors = device_status()["metadata_read_errors"]
-    drop_metadata()
-    assert faulty.upper.read(0, AREA) == pattern("before", AREA)
-    counted = device_status()["metadata_read_errors"] - errors
-    assert counted >= 3 and counted % 3 == 0, counted
+    group_sectors = 64 * 2048
+    faulty = FaultyStack(2 * group_sectors // 2048, group_sectors)
+    try:
+        chunks = 3 * CHUNKS_PER_METADATA_BLOCK
+        area = chunks * DATA_SECTORS
+        flushed_write(faulty.upper, 0, pattern("before", area))
+        for chunk in range(BAD_CHUNK, chunks, CHUNKS_PER_METADATA_BLOCK):
+            faulty.fail(metadata_sector(chunk * DATA_SECTORS, faulty.lower_sectors, group_sectors))
+        errors = device_status()["metadata_read_errors"]
+        drop_metadata()
+        assert faulty.upper.read(0, area) == pattern("before", area)
+        counted = device_status()["metadata_read_errors"] - errors
+        assert counted >= 3 and counted % 3 == 0, counted
+    finally:
+        faulty.remove()
 
 
 def test_a_failed_flush_is_counted(faulty):

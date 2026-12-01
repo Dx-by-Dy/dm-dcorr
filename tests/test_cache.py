@@ -22,7 +22,7 @@ from harness import (
     CHUNK_SIZE,
     DATA_SECTORS,
     POOLS,
-    REGION_DATA_SECTORS,
+    QUIET_SECTOR,
     SECTOR_SIZE,
     BlockDevice,
     metadata_sector,
@@ -31,10 +31,10 @@ from harness import (
     run,
 )
 
-# In region 1: udev reads the start and the end of the device after it is resumed, so the metadata
-# of the first and the last region is back in RAM at once, and only that of the others is not.
+# In a region udev does not read: it reads the start and the end of the device after it is resumed, so the
+# metadata of the regions there is back in RAM at once, and only that of the others is not.
 CHUNK = 5
-FIRST = REGION_DATA_SECTORS + CHUNK * DATA_SECTORS
+FIRST = QUIET_SECTOR + CHUNK * DATA_SECTORS
 CACHE_BYTES = POOLS.cache_entries * CHUNK_SIZE
 AGE_SECONDS = 1
 WAIT_SECONDS = 10

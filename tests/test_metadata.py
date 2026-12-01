@@ -20,19 +20,23 @@ from conftest import wait_for_write_back
 from harness import (
     DATA_SECTORS,
     POOLS,
+    QUIET_SECTOR,
     REGION_DATA_SECTORS,
     SECTOR_SIZE,
+    data_region_sector,
+    lower_mib_for_quiet_regions,
     lower_mib_for_regions,
     metadata_sectors,
     pattern,
-    region_sector,
+    quiet_region_sector,
 )
 
 METADATA_AREAS = POOLS.metadata_areas
 # METADATA_CROWDED in src/metadata.h.
 METADATA_CROWDED = METADATA_AREAS // 2
 CHUNK = 5
-FIRST = REGION_DATA_SECTORS + CHUNK * DATA_SECTORS
+# In a region udev does not read, see QUIET_REGION.
+FIRST = QUIET_SECTOR + CHUNK * DATA_SECTORS
 
 
 def lower_reads(stack):
@@ -102,18 +106,17 @@ def test_a_read_takes_one_lower_read_when_the_metadata_is_in_ram(stack):
 def test_a_region_is_read_once(make_stack):
     """Reads of many chunks of a region read its metadata once, and another region reads its own.
 
-    Five whole regions, so that udev, which reads the end of the device after the resume, keeps away
-    from regions 1 and 2.
+    Two regions udev keeps away from, as it reads the start and the end of the device after the resume.
     """
-    stack = make_stack(lower_mib_for_regions(5))
-    chunks = [region_sector(1, stack.lower_sectors) + chunk * DATA_SECTORS
-              for chunk in range(0, REGION_DATA_SECTORS // DATA_SECTORS, 97)]
-    written_then_dropped(stack, [*chunks, region_sector(2, stack.lower_sectors)])
+    stack = make_stack(lower_mib_for_quiet_regions(2))
+    chunks = [quiet_region_sector(0, stack.lower_sectors) + chunk * DATA_SECTORS
+              for chunk in range(0, REGION_DATA_SECTORS // DATA_SECTORS, 17)]
+    written_then_dropped(stack, [*chunks, quiet_region_sector(1, stack.lower_sectors)])
     first = loads(stack)
     for start in chunks:
         stack.upper.read(start, DATA_SECTORS)
     assert loads(stack) == first + 1
-    stack.upper.read(region_sector(2, stack.lower_sectors), DATA_SECTORS)
+    stack.upper.read(quiet_region_sector(1, stack.lower_sectors), DATA_SECTORS)
     assert loads(stack) == first + 2
 
 
@@ -132,15 +135,15 @@ def test_a_suspend_drops_the_metadata(stack):
 def test_the_least_recently_used_region_is_dropped(make_stack):
     """With every area in use, a new region takes the place of the one used longest ago.
 
-    Regions 1 to METADATA_AREAS fill the areas, pushing out what udev read. Region 1 is used again
-    just before one more region comes, so region 2 has to go instead.
+    Regions 1 to METADATA_AREAS, of those udev does not read, fill the areas, pushing out what udev read.
+    Region 1 is used again just before one more region comes, so region 2 has to go instead.
     """
     last = METADATA_AREAS + 1
-    stack = make_stack(lower_mib_for_regions(last + 2))
-    written_then_dropped(stack, [region_sector(region, stack.lower_sectors) for region in range(1, last + 1)])
+    stack = make_stack(lower_mib_for_quiet_regions(last + 1))
+    written_then_dropped(stack, [quiet_region_sector(region, stack.lower_sectors) for region in range(1, last + 1)])
 
     def read_region(region):
-        stack.upper.read(region_sector(region, stack.lower_sectors), DATA_SECTORS)
+        stack.upper.read(quiet_region_sector(region, stack.lower_sectors), DATA_SECTORS)
 
     for region in range(1, last):
         read_region(region)
@@ -161,7 +164,7 @@ def test_data_is_right_after_its_region_was_dropped(make_stack):
     stack = make_stack(lower_mib_for_regions(regions))
 
     def start(region):
-        return region_sector(region, stack.lower_sectors) + CHUNK * DATA_SECTORS
+        return data_region_sector(region, stack.lower_sectors) + CHUNK * DATA_SECTORS
 
     for region in range(regions):
         written_and_flushed(stack, start(region), pattern(region, DATA_SECTORS))
@@ -191,7 +194,7 @@ def test_the_driver_flushes_by_itself_when_half_the_areas_are_pinned(make_stack)
     stack = make_stack(lower_mib_for_regions(regions + 2))
 
     def start(region):
-        return region_sector(region, stack.lower_sectors) + CHUNK * DATA_SECTORS
+        return data_region_sector(region, stack.lower_sectors) + CHUNK * DATA_SECTORS
 
     for region in range(1, METADATA_CROWDED - 2):
         stack.upper.write(start(region), pattern(region, DATA_SECTORS))

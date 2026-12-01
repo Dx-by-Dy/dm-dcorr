@@ -29,11 +29,11 @@ The terms of the project, in the order they build on each other. The source file
 | Logical sector | A sector of 512 bytes of the device on top, as the layer above sees it | Addresses the data; goes into the seed of its CRC |
 | Chunk | 8 logical sectors, 4 KiB | The unit of the cache, of the metadata and of the bitmap |
 | Slot | The place of one chunk on the lower device | A chunk of data or of parity lives in a slot |
-| Region | 1024 slots with two copies of metadata in front of them, 4.125 MiB on the lower device | Keeps the metadata near its data; the unit of the metadata in RAM |
-| Group | A header of 1 MiB and as many whole regions as fit, 1 GiB by default | A superblock in every group survives a lost range; the unit of the bitmap and of parity |
+| Region | R slots with two copies of metadata in front of them, R at most 1024, chosen at the format from the size of a group: 991 slots, 4 MiB on the lower device, in a group of 1 GiB | Keeps the metadata near its data; the unit of the metadata in RAM |
+| Group | A header of 1 MiB and 32 columns of whole regions, 1 GiB by default | A superblock in every group survives a lost range; the unit of the bitmap and of parity |
 | Header | The first 1 MiB of a group | Holds the superblock, the bitmaps and the blocks of dirty stripes |
 | Superblock | 4 KiB at the start of every header: the version, the layout, a UUID, the salt, a generation, a CRC | Lets the driver find and check the format |
-| Column, parity column, stripe | The slots of a group cut into 32 columns; the last 2 are kept for parity; a stripe is the same offset in every column | Room for P+Q parity, far from its data, so that a damaged range takes at most one or two members of a stripe |
+| Column, parity column, stripe | The regions of a group cut into 32 columns of L whole regions; the last 2 are kept for parity; a stripe is the same offset in every column | Room for P+Q parity, far from its data, so that a damaged range takes at most one or two members of a stripe |
 
 **Metadata**
 
@@ -44,7 +44,7 @@ The terms of the project, in the order they build on each other. The source file
 | Seed | Where the CRC of a sector starts: the CRC of the salt and of the logical sector | Data in the wrong place, from another device, or zeros with zeroed metadata fail their CRC |
 | Entry | The 8 CRCs of a chunk, 64 bytes | The metadata of one chunk |
 | Metadata block | 4 KiB of one copy of a metadata area: the entries of 64 neighbouring slots of a region, 8 sectors of 512 bytes | The unit in which metadata is read and written, so that a lower device with logical blocks of 4 KiB takes it |
-| Metadata area | The 16 metadata blocks of one region, in one copy | Read whole into RAM the first time the region is used |
+| Metadata area | The metadata blocks of one region, in one copy: 16 at most, the last one padded | Read whole into RAM the first time the region is used |
 | Leading copy | The copy of the metadata of a region right before its slots | Gets the CRC of new data before the data is written |
 | Trailing copy | The copy of the metadata of a region in the next region of the group | Keeps the CRC of the durable data until a flush makes the new data durable |
 | Bitmap of written chunks | One bit per slot, set once the chunk is written back and durable | Tells a chunk never written, read as zeros, from one that holds data |
@@ -137,8 +137,9 @@ a flush after it completes.
 Version 1, not final: nothing has been released, so a change of format needs no migration yet, and the version is
 raised only at the release, 1.0.0 (D30). The layout is computed by `src/dcorr-format.h`, which the driver and
 `dcorrsetup` share; the tests keep a copy of their own in `tests/harness.py`. The correction stage changes it step by
-step, as D31 to D35 settle: c and m per device, the columns of a group fitted to whole regions, metadata in blocks of
-4 KiB, the log of dirty stripes and the metadata of parity slots. This section describes the code of now.
+step, as D31 to D35 settle: c and m per device, the log of dirty stripes and the metadata of parity slots. This
+section describes the code of now: the columns of a group are whole regions (D31) and the metadata is in blocks of
+4 KiB (D34), with c = 32 and m = 2 for every device.
 
 ```text
 lower device
@@ -147,26 +148,31 @@ lower device
 +---------+---------+-----+-------------+
 
 group of 1 GiB
-+--------+-----------+-----------+-----+-------------+
-| header | region 0  | region 1  | ... | region 247  |    other sizes leave the end of the group unused
-| 1 MiB  | 4.125 MiB | 4.125 MiB |     | 4.125 MiB   |
-+--------+-----------+-----------+-----+-------------+
- slots of the group in 32 columns: 30 of data, in order, then 2 kept for parity
++--------+----------+----------+-----+------------+
+| header | region 0 | region 1 | ... | region 255 |    other sizes may leave the end of the group unused
+| 1 MiB  | 4 MiB    | 4 MiB    |     | 4 MiB      |
++--------+----------+----------+-----+------------+
+ 32 columns of 8 regions: regions 0 to 239 hold data, in order, regions 240 to 255 are kept for parity
 
-region i of a group
+region i of a group of 1 GiB
 +------------+------------+-------------+
 | trailing   | leading    | slots       |
-| region i-1 | region i   | 1024 chunks |    region 0 holds the trailing copy of the last region of the group
-| 128 sect.  | 128 sect.  | 8192 sect.  |
+| region i-1 | region i   | 991 chunks  |    region 0 holds the trailing copy of the last region of the group
+| 128 sect.  | 128 sect.  | 7928 sect.  |
 +------------+------------+-------------+
 ```
 
 ### Groups
 
 The lower device is a sequence of groups of one size, a power of two from 16 MiB to 4 GiB, 1 GiB by default
-(`dcorrsetup format --group-size`). A group is `[header of 1 MiB | as many whole regions as fit | unused]`: 248
-regions at 1 GiB and nothing unused, 1 to 3.6 MiB unused at the other sizes. The last group may be short, with the
-same header and at least 2 regions; a smaller tail of the device is not used. At least 2 groups.
+(`dcorrsetup format --group-size`). A group is `[header of 1 MiB | c columns of L whole regions | unused]` (D31):
+L is the smallest number of regions to a column for which a region of the largest size that fits holds at most 1024
+slots, R, and R is that size. So the regions are as large as the metadata areas in RAM allow, and the trailing copy
+of the metadata of a region is as far from the leading one. Up to 128 MiB a column is one region, R = 116 at
+16 MiB; at 1 GiB 8 regions of 991 slots, nothing unused; at 4 GiB 31 regions of 1024, 3 MiB unused. The last group
+may be short: the same header and c columns of fewer regions of the same size, at least one each, which with one
+region to a column takes as much as a whole group, so only from groups of 256 MiB; a smaller tail of the device is
+not used. At least 2 groups.
 
 The header of group `g` holds a full copy of the superblock with the number of the group, the leading copy of the
 bitmap of written chunks of `g`, the trailing copy of the one of `g - 1` (of the last group for group 0), and two
@@ -182,11 +188,12 @@ writes a superblock.
 
 ### Regions and metadata
 
-The slots of a group are a sequence of regions, as in `dm-integrity`. A region holds 1024 slots of a chunk, 4 MiB,
-and is laid out as `[trailing copy of the metadata of the region before | leading copy of this region | slots]`:
-128, 128 and 8192 sectors, 8448 in all. The trailing copy of the last region of a group goes into the first region
-of the same group. The leading copy and the slots of a region are one contiguous range, and the data stays aligned
-to 128 KiB on the device.
+The slots of a group are a sequence of regions, as in `dm-integrity`. A region holds R slots of a chunk, and is
+laid out as `[trailing copy of the metadata of the region before | leading copy of this region | slots]`: 128, 128
+and 7928 sectors at R = 991, 8184 in all. A copy is whole metadata blocks, the last one padded if R is not a
+multiple of 64, so the slots and the regions stay aligned to 4 KiB. The trailing copy of the last region of a group
+goes into the first region of the same group. The leading copy and the slots of a region are one contiguous
+range.
 
 The metadata of a chunk is an entry of 64 bytes: 8 `__le64` values, one per data sector, in order, each
 `crc64_be` over the salt, the logical sector as `le64` and the 512 bytes of the sector (`src/data_crc.h`). A
@@ -199,11 +206,12 @@ leaves each entry old or new, as D10 expects of a failed leading write.
 
 ### Parity columns
 
-The slots of a group, numbered across its regions, are cut into 32 columns of equal length, 32 slots per region of
-the group. The first 30 hold the data, in order; the last 2 are kept for P+Q parity, a stripe being the same
-offset in every column, and are outside the capacity. A parity slot is an ordinary slot with its own metadata;
-it has no logical sector, so its CRC is defined in the correction stage. The capacity is 7680 sectors per region,
-930 MiB per group of 1 GiB: the header takes 0.1%, the metadata 3%, the parity 6.25%.
+The regions of a group are cut into 32 columns of L regions each. The first 30 hold the data, in order; the last 2
+are kept for P+Q parity, a stripe being the same offset in every column, and are outside the capacity. So a region
+holds data only or parity only, and a street, which stays inside a region, never holds two members of one stripe.
+A parity slot is an ordinary slot with its own metadata; it has no logical sector, so its CRC is defined in the
+correction stage. The capacity is 30 × L × R chunks a group, 929 MiB at 1 GiB: the header takes 0.1%, the metadata
+3%, the parity 6.25%.
 
 ### Bitmap of written chunks
 
@@ -309,8 +317,8 @@ hands the bitmap to the new table, and a removal loses the bits not written, see
 
 ### Metadata in RAM
 
-The driver keeps the metadata of the regions it used in RAM: 32 areas, each with both copies of 64 KiB, 4 MiB per
-device, covering 128 MiB of data (`src/metadata.c`; the trailing copy in `src/metadata_trail.c`). The first read or write back that needs a region reads both
+The driver keeps the metadata of the regions it used in RAM: 32 areas, each with room for both copies of a region of
+1024 slots, 64 KiB each, 4 MiB per device, covering up to 128 MiB of data (`src/metadata.c`; the trailing copy in `src/metadata_trail.c`). The first read or write back that needs a region reads both
 copies, one request each, on a workqueue of its own; whoever needs it meanwhile waits, `dcorr_map` included. Then
 reads and write backs of the region take the CRCs from RAM, and a write back changes the leading copy there in
 place before it writes the sector. The trailing copy in RAM changes only when it is written.

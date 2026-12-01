@@ -191,7 +191,7 @@ struct cache
     /// @brief CACHE_JOBS jobs
     struct cache_job *job_table;
 
-    /// @brief DCORR_REGION_CHUNKS places where the worker gathers the chunks of streets, see cache_gather
+    /// @brief DCORR_MAX_REGION_CHUNKS places where the worker gathers the chunks of streets, see cache_gather
     struct cache_entry **gather;
 
     /// @brief The masks of the gathered chunks, taken when they are gathered, see cache_next_street

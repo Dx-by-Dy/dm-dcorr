@@ -15,7 +15,18 @@ from dataclasses import dataclass
 
 import pytest
 
-from harness import KERNEL_REPORT, POOLS, BlockDevice, capacity, declare_hang, format_device, layout, lockdep_on, run
+from harness import (
+    GROUP_SECTORS,
+    KERNEL_REPORT,
+    POOLS,
+    BlockDevice,
+    capacity,
+    declare_hang,
+    format_device,
+    layout,
+    lockdep_on,
+    run,
+)
 
 TEST_DISK = "/dev/vdb"
 REINIT_DEVICE = "dcorr"
@@ -339,11 +350,11 @@ class Stack:
         self.upper = BlockDevice(self.upper_path)
 
 
-def create_dcorr(path, lower_sectors, format=True):
+def create_dcorr(path, lower_sectors, format=True, group_sectors=GROUP_SECTORS):
     """Puts the driver on a device as UPPER_NAME, formatting the device first unless told otherwise."""
     if format:
-        format_device(path)
-    run("dmsetup", "create", UPPER_NAME, stdin=f"0 {capacity(lower_sectors)} dcorr {path}\n")
+        format_device(path, group_sectors=group_sectors)
+    run("dmsetup", "create", UPPER_NAME, stdin=f"0 {capacity(lower_sectors, group_sectors)} dcorr {path}\n")
 
 
 def make_lower(sectors, name=LOWER_NAME, offset_mib=0):

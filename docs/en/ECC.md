@@ -169,31 +169,33 @@ members written together may fail together, and on an HDD the errors of a burst 
 On 2026-12-01, the choices of the user
 ([D29](DECISIONS.md#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device)):
 
-- C: **a stripe of k + m, with r and c chosen per device at the format** and kept in the superblock; m follows
-  from r and c. B is set aside: on an SSD only more members lost per stripe help, and B keeps 2 at any level.
+- C: **a stripe of k + m, with r and c chosen per device at the format** and kept in the superblock;
+  `dcorrsetup format` takes r and c, and derives m and k from them. B is set aside: on an SSD only more members lost
+  per stripe help, and B keeps 2 at any level.
+- **30+2 by default**, as the format reserves today; the default is chosen again later.
+- **The code is our own**: Reed-Solomon over GF(2⁸) with a Cauchy matrix whose first row is all ones, for every m.
+- **The CRC of a parity slot takes its physical place**, the group, the stripe and the index of the parity, instead
+  of a logical sector.
+- **The format stays version 1** and changes without compatibility until the first version with every functional
+  requirement ([D30](DECISIONS.md#d30-the-format-stays-version-1-until-every-functional-requirement)).
 - The layout of stripes is defined over the group, not over the region.
 - The other requirements above.
 
-## Proposed, to agree
+## Leaning, to settle with the format
 
-- **The code**: Reed-Solomon of our own over a Cauchy matrix with a first row of ones, for every m, rather than
-  `raid6_pq` for m ≤ 2 and another code above.
-- **The format, version 2**: the superblock holds c and m; the slots of a group are cut into c columns of equal
-  length, and the slots left over, fewer than c, are not used; the capacity of a group is computed from it, no more
-  per region.
-- **The CRC of a parity slot**: its seed takes the salt and the physical place, the group, the stripe and the index
-  of the parity, instead of a logical sector.
-- **The write hole**: a stripe is marked dirty in the header of its group, in the two blocks reserved for it, by a
-  FUA write before its data is written; the first resume after a crash recomputes the parity of the dirty stripes.
-- **The order of writes**: the members of one stripe are written apart in time, as streets of one column after
-  another, so that an SSD is less likely to put them in one page.
+- **The write hole**: a log of dirty stripes will likely be needed, a stripe marked in it before its data is
+  written and its parity recomputed after a crash. Where it lives and how fine it is go with a review of the format
+  of the whole group, at this stage of planning.
+- **The members of a stripe apart in place and in time**: a street no longer than a column, or several columns by
+  the redundancy, so that one street never holds two members of a stripe; and a scheduler that keeps apart not only
+  writes that overlap on the device but the members of one stripe in time, so that an SSD is less likely to put them
+  in one page or superpage.
+- **An idea for the most critical places**: to make sure two writes land in different superpages, write a large
+  amount of filler between them and wait. Costly; for a few places only, if at all.
 
 ## Open questions
 
-- **The defaults and ranges** of r and c: the format reserves 30+2 today; c = 32 keeps the width, but a write back
-  at 50% costs ×17 until the stripe cache.
-- **The interface of `dcorrsetup format`**: a redundancy in percent and a width, rounded to the nearest m and
-  printed, or k + m given directly.
+- **The ranges** of r and c that the format accepts, and the default chosen again later.
 - **The distance between the members**: whether a constant G / c may meet the bumps of the distances between
   errors of some HDD, and whether to vary it from group to group.
 - **SSDs**: how far apart in time and in bytes the members must be written not to share a page or a superpage; no

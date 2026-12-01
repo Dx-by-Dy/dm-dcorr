@@ -36,6 +36,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
 | [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force |
 | [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | Chosen, not in the code yet |
+| [D30](#d30-the-format-stays-version-1-until-every-functional-requirement) | 2026-12-01 | The format stays version 1 until every functional requirement | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -637,8 +638,10 @@ Reed-Solomon interleaved over bytes as in `dm-verity`, local segments of contigu
 **Chosen**, on 2026-12-01, the choices of the user: a stripe of k + m, with the redundancy r = m / (k + m), for the
 ECC alone, and the width k + m both chosen per device at the format, and the size of a group staying a parameter of
 the format; the layout of stripes defined over the group, not over the region; a write costs 1 + m reads and writes
-until the stripe cache of the optimization stage. The other requirements of the stage are in
-[ECC.md](ECC.md#requirements).
+until the stripe cache of the optimization stage. `dcorrsetup format` takes r and c and derives k and m; 30+2 is
+the default, to be chosen again later. The code is our own Reed-Solomon over a Cauchy matrix whose first row is all
+ones, and the CRC of a parity slot takes its physical place instead of a logical sector. The other requirements of
+the stage are in [ECC.md](ECC.md#requirements).
 
 **Why.**
 
@@ -647,3 +650,15 @@ until the stripe cache of the optimization stage. The other requirements of the 
 - Against a burst in LBA every split of the same redundancy survives the same length, about r times the size of a
   group, so the width is free to trade the cost of a write against scattered damage, and the user keeps it open.
 - At a fixed share of the space a wider MDS stripe protects better (Schroeder FAST'10, 4.1.2).
+
+## D30. The format stays version 1 until every functional requirement
+
+**Why a choice was needed.** Correction changes the format: the width of a stripe and the number of parities in the
+superblock, the columns cut over the group, the CRC of a parity slot, the log of dirty stripes. A new version would
+ask for a migration or a refusal of the old one.
+
+**Chosen**, on 2026-12-01, the choice of the user: the format stays version 1 and changes without compatibility
+until the first version of the driver with every functional requirement; the version is raised only after it.
+
+**Why.** Nothing has been released, so no device of a user holds version 1; compatibility would cost code and tests
+for formats that only the tests ever wrote.

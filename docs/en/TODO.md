@@ -109,9 +109,9 @@ in a run, **From reading** means it was only found in the code.
 
 The goal of the project; only detection exists today.
 
-- **The design is being settled** in [ECC.md](ECC.md): an erasure code between chunks, k + m per stripe, the
-  redundancy and the width chosen per device at the format (D29); the code, the format of version 2, the CRC of a
-  parity slot and the write hole are still to agree.
+- **The design is being settled** in [ECC.md](ECC.md): an erasure code between chunks, our own Reed-Solomon, k + m
+  per stripe, the redundancy and the width chosen per device at the format (D29), the format still version 1 (D30);
+  the write hole and the format of the group are still to agree.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.

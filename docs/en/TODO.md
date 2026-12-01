@@ -122,11 +122,20 @@ Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 
 ## Stages
 
-Every functional requirement comes before the numbers (D28).
+Every functional requirement comes before the numbers (D28); the format stays version 1 until the release (D30).
 
-1. **Correction.** Settle the open questions of `ARCHITECTURE.md`, design the code and the format,
-   implement recovery.
-2. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
+1. **Correction.** The erasure code of [ECC.md](ECC.md), in steps, each its own commit: the format on paper; tools
+   against deadlocks (Clang context analysis, lockdep annotations on the waits lockdep cannot see, a debug build with
+   the smallest pools under stress); the metadata in blocks of 4 KiB and lower devices with 4 KiB logical blocks; the
+   layout of stripes; the cache keyed by the physical slot; a TLA+ model of the protocol of parity and of the log of
+   dirty stripes; parity at write back; the log and the resync after a crash; the rebuild at a read; discard with
+   parity; the scrub; the members of a stripe written apart in time.
+2. **The other functional requirements and the stripe cache.** Among the items above, those chosen at the start of
+   the stage (the repair of a superblock, `dcorrsetup status`, a new UUID for a copy, growth, IMA, a daemon for
+   SMART); and the policies of the stripe cache, which must come before the baseline.
+3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
    through the driver against the lower device: on the debug kernel KASAN and kmemleak hold freed bios back, 100
    to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a clone per 4 KiB.
-3. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline.
+4. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline; the format
+   may still change.
+5. **Release 1.0.0.**

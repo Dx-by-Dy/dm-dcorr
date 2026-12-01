@@ -135,9 +135,8 @@ a flush after it completes.
 ## On-disk format
 
 Version 1, not final: nothing has been released, so a change of format needs no migration yet, and the version is
-raised only after the first version with every functional requirement (D30). The layout is computed by
-`src/dcorr-format.h`, which the driver and `dcorrsetup` share; the tests keep a copy of their own in
-`tests/harness.py`.
+raised only at the release, 1.0.0 (D30). The layout is computed by `src/dcorr-format.h`, which the driver and
+`dcorrsetup` share; the tests keep a copy of their own in `tests/harness.py`.
 
 ```text
 lower device

@@ -176,8 +176,8 @@ On 2026-12-01, the choices of the user
 - **The code is our own**: Reed-Solomon over GF(2⁸) with a Cauchy matrix whose first row is all ones, for every m.
 - **The CRC of a parity slot takes its physical place**, the group, the stripe and the index of the parity, instead
   of a logical sector.
-- **The format stays version 1** and changes without compatibility until the first version with every functional
-  requirement ([D30](DECISIONS.md#d30-the-format-stays-version-1-until-every-functional-requirement)).
+- **The format stays version 1** and changes without compatibility until the release, 1.0.0
+  ([D30](DECISIONS.md#d30-the-format-stays-version-1-until-the-release)).
 - The layout of stripes is defined over the group, not over the region.
 - The other requirements above.
 

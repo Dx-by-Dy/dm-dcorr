@@ -36,7 +36,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
 | [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force |
 | [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | Chosen, not in the code yet |
-| [D30](#d30-the-format-stays-version-1-until-every-functional-requirement) | 2026-12-01 | The format stays version 1 until every functional requirement | In force |
+| [D30](#d30-the-format-stays-version-1-until-the-release) | 2026-12-01 | The format stays version 1 until the release, 1.0.0 | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -651,14 +651,15 @@ the stage are in [ECC.md](ECC.md#requirements).
   group, so the width is free to trade the cost of a write against scattered damage, and the user keeps it open.
 - At a fixed share of the space a wider MDS stripe protects better (Schroeder FAST'10, 4.1.2).
 
-## D30. The format stays version 1 until every functional requirement
+## D30. The format stays version 1 until the release
 
 **Why a choice was needed.** Correction changes the format: the width of a stripe and the number of parities in the
-superblock, the columns cut over the group, the CRC of a parity slot, the log of dirty stripes. A new version would
-ask for a migration or a refusal of the old one.
+superblock, the columns cut over the group, the size of a region, the CRC of a parity slot, the log of dirty stripes,
+the metadata in blocks of 4 KiB; and the optimization stage may change it again. A new version would ask for a
+migration or a refusal of the old one.
 
-**Chosen**, on 2026-12-01, the choice of the user: the format stays version 1 and changes without compatibility
-until the first version of the driver with every functional requirement; the version is raised only after it.
+**Chosen**, on 2026-12-01, the choice of the user: the format stays version 1 and changes without compatibility while
+the driver is in development, through the optimization stage; the first release is 1.0.0.
 
 **Why.** Nothing has been released, so no device of a user holds version 1; compatibility would cost code and tests
-for formats that only the tests ever wrote.
+for formats that only the tests ever wrote, and would freeze knobs of the format before the numbers of the baseline.

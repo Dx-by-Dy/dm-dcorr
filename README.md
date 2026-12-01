@@ -106,9 +106,11 @@ sudo dmsetup remove dcorr
 | Integrity and format | Groups and superblocks, two copies of the CRCs, the bitmap of written chunks, discard | Done |
 | Device mapper integration | Counters, the event, the table, queue limits, write zeroes; this documentation | Done |
 | Streets | Neighbouring chunks written back as one request | Done |
-| Correction | An erasure code across chunks, rebuilding damaged data | Next |
+| Correction | An erasure code across chunks, rebuilding damaged data; the redundancy chosen per device | In progress |
+| Functional requirements | The rest of them, and the stripe cache | Planned |
 | Baseline | Benchmarks on a non-debug kernel | Planned |
 | Optimization | What was left simple for correctness first | Planned |
+| Release | 1.0.0 | Planned |
 
 Performance has not been measured on this version yet; the numbers of the first version, which had no cache, are
 in [its documentation](docs/ru/archive/full_docs.pdf), in Russian. The details of every stage are in

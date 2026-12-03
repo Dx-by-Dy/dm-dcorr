@@ -78,6 +78,17 @@ in a run, **From reading** means it was only found in the code.
 
 ## Device Mapper integration
 
+- **The functions of the driver cannot be turned off where the stack already has them.** By decision of the user on
+  2026-12-03: under btrfs, ZFS or bcachefs with their own checksums and redundancy, or over a device that has them,
+  as md RAID over dm-integrity, the driver repeats their work: a second CRC, a second parity, more writes on every
+  write. Its place is a filesystem without CRCs of data (ext4, XFS, exFAT), images of VMs or raw devices, on one
+  drive, a hard disk first; on an SSD the LBA tells nothing of where the data lies (D29), so a parity may share the
+  fate of its data. Fix: choose at the format what is on, a parity of m = 0 at least, which `dcorr_columns_valid`
+  refuses today, leaving detection only; and say in `README.md` for whom the driver is and for whom it is not. Open:
+  a parity without CRCs, for a filesystem that detects damage itself: without them the driver does not know which
+  member is damaged, so it would have to correct errors at unknown places, two parity members for each, instead of
+  erasures.
+
 - **A copy of a device cannot be used beside its original.** By decision on 2026-11-30: the constructor refuses a
   device whose superblock has the UUID of another device of the driver (D25), as two devices on one format would
   overwrite each other's bitmap; a copy of the lower device, made with `dd`, holds the same UUID, so it is refused
@@ -119,21 +130,47 @@ in a run, **From reading** means it was only found in the code.
 
 ## Correction
 
-The goal of the project; only detection exists today.
+The goal of the project; today the driver detects damage and writes the parity of each stripe, but rebuilds
+nothing from it yet.
 
-- **The design is settled on paper** in [ECC.md](ECC.md), not in the code yet: an erasure code between chunks, our
-  own Reed-Solomon, k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
+- **The design is settled on paper** in [ECC.md](ECC.md), and partly in the code: an erasure code between chunks, our
+  own Reed-Solomon (D38), k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
   still version 1 (D30); the layout, the write hole, the metadata of parity, the cache and the stripe cache, and the
   tools against deadlocks in D31 to D36, the protocol of parity and of the log in D37, checked by a TLA+ model; of
   them the metadata in blocks of 4 KiB (D34), the columns of whole regions with c and m chosen per device at the
-  format (D31), the bitmap of dirty stripes sized but zeroed, and the cache keyed by the slot number (D35), are in
-  the code.
+  format (D31), the bitmap of dirty stripes sized but zeroed, the cache keyed by the slot number (D35), and the
+  parity computed by a stripe operation at each write back of data, with parity entries of a whole parity, their
+  reserve and the CRC of a parity slot (D33, D37, D38), are in the code. Next: deltas and read-modify-write, and
+  the resync of a stripe after a failure, then the log.
 - **The code of parity against its model:** the debug build is to emit the events of the protocol of D37, and TLC to
-  check that the trace of each run is a behaviour of `model/Parity.tla` (trace validation), with the first code of
-  parity, so that the code cannot drift from the model unseen.
+  check that the trace of each run is a behaviour of `model/Parity.tla` (trace validation), once the code holds
+  the whole protocol, the log and the stripe cache with it, so that the code cannot drift from the model unseen.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.
+
+## Kinds of drives
+
+By decision of the user on 2026-12-03, from a discussion of HDDs and SSDs; each item is to be weighed again at the
+start of stage 2. Device mapper refuses a zoned lower device already, see `dcorr_io_hints`. What is only about speed is
+in [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#kinds-of-drives).
+
+- **The driver does not know what kind of drive is below.** The limits of the lower device tell it: rotational or
+  not, discard, the optimal size of a request, atomic writes, an integrity profile. Nothing reads them. Fix: read
+  them in the constructor and give them in the status, and let `dcorrsetup format` choose its defaults by them, the
+  size of a group above all: on an HDD a smaller group keeps the seeks between the data, its metadata and its parity
+  short.
+- **A failing HDD answers a bad sector after seconds of retries of its own.** For the goal of keeping data readable
+  long enough to move it, that is slow where parity could rebuild the chunk at once. Fix: read with
+  `REQ_FAILFAST_DEV` and rebuild from parity on a failure, as the option `failfast` of md raid1 and raid10 does, once
+  the rebuild at a read exists.
+- **Drive-managed SMR disks are not named.** They pass for ordinary HDDs, and the metadata blocks and the parity
+  regions rewritten in many places are what they do worst: writes may stall for seconds. Fix: a warning in
+  `README.md`; they cannot be told apart from the limits.
+- **CRCs cannot go into the metadata of the sector itself.** NVMe and SAS drives formatted with 8 bytes of metadata
+  per logical block, or with T10 PI, could hold the CRC of each sector beside it: no separate metadata writes, and
+  no order between the leading copy and the data. Home drives seldom have such a format. Fix, if it matters: a
+  second format that keeps the CRCs there, through the integrity profile of the lower device.
 
 ## Optimization
 
@@ -150,7 +187,8 @@ Every functional requirement comes before the numbers (D28); the format stays ve
    cache and of the log of dirty stripes; parity at write back; the log and the resync after a crash; the stripe
    cache (D35); the rebuild at a read; discard with parity; the scrub; the members of a stripe written apart in time.
 2. **The other functional requirements.** Among the items above, those chosen at the start of the stage (the repair
-   of a superblock, `dcorrsetup status`, a new UUID for a copy, growth, IMA, a daemon for SMART).
+   of a superblock, `dcorrsetup status`, a new UUID for a copy, growth, IMA, a daemon for SMART, the functions
+   turned off where the stack has them, the kinds of drives).
 3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
    through the driver against the lower device: on the debug kernel KASAN and kmemleak hold freed bios back, 100
    to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a clone per 4 KiB.

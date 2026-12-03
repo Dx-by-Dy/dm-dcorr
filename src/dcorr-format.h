@@ -63,7 +63,10 @@
 /// Each CRC is crc64_be, as an le64, over the salt of the superblock, the
 /// logical sector as le64, then the 512 bytes of the sector, so that it depends
 /// on the place of the sector and on the device. A slot of a parity column has
-/// no logical sector; the correction stage defines its CRC.
+/// no logical sector: its CRC takes the sector of the lower device instead.
+/// It holds the parity of its stripe, Reed-Solomon over GF(2^8) with a Cauchy
+/// matrix, see src/gf.h; a slot whose bit in the bitmap of written chunks is
+/// clear counts as zeros.
 #define DCORR_METADATA_ENTRY_BYTES 64
 
 /// @brief Sectors of a metadata block, the unit in which the metadata is read and written: 4 KiB

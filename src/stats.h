@@ -89,8 +89,16 @@ struct dcorr_stats
     /// @brief Flushes of the lower device that failed
     atomic64_t flush_errors;
 
-    /// @brief Streets written back: write back jobs sent, each over a run of dirty sectors of neighbouring chunks
+    /// @brief Streets of data written back: write back jobs sent, each over a run of dirty sectors of neighbouring
+    /// chunks; those of parity are not counted
     atomic64_t streets;
+
+    /// @brief Stripes whose parity a stripe operation computed and put into parity entries
+    atomic64_t stripe_ops;
+
+    /// @brief Stripes whose parity was left not matching their data: a member failed its CRC or its read,
+    /// or a write back of data or of parity failed; the next write back of the stripe computes it again
+    atomic64_t stale_stripes;
 };
 
 #endif

@@ -63,6 +63,9 @@ def written_then_dropped(stack, starts):
     stack.drop_metadata()
 
 
+# On the smallest pools a write back pins the metadata areas of the parity regions of its stripe too, more than
+# the two there hold, so the driver flushes by itself before the flush this test expects to be the first.
+@pytest.mark.normal_pools
 def test_the_trailing_copy_is_written_after_a_flush(stack):
     """Written back by age, the chunk has its leading copy; the trailing one waits for a flush."""
     lead, trail = metadata_sectors(FIRST, stack.lower_sectors)
@@ -75,10 +78,15 @@ def test_the_trailing_copy_is_written_after_a_flush(stack):
     assert stack.status()["crowded_flushes"] == 0
 
 
+# On the smallest pools a write back pins the metadata areas of the parity regions of its stripe too, more than
+# the two there hold, so the driver flushes by itself before the flush this test expects to be the first.
+@pytest.mark.normal_pools
 def test_a_write_back_reads_nothing_when_the_metadata_is_in_ram(stack):
     """A partial write of a chunk and a write of its neighbour need the other CRCs of their sector.
 
-    With the region in RAM after the first write, neither reads the lower device.
+    With the region in RAM after the first write, neither reads metadata from the lower device. The partial write
+    reads its chunk once, for the old sectors that go into the parity of its stripe; the other members of the
+    stripes were never written, so nothing else is read.
     """
     original = pattern("original", 2 * DATA_SECTORS)
     written_and_flushed(stack, FIRST, original)
@@ -87,7 +95,7 @@ def test_a_write_back_reads_nothing_when_the_metadata_is_in_ram(stack):
     written_and_flushed(stack, FIRST + 1, one)
     neighbour = pattern("neighbour", DATA_SECTORS)
     written_and_flushed(stack, FIRST + 2 * DATA_SECTORS, neighbour)
-    assert lower_reads(stack) == before
+    assert lower_reads(stack) == before + 1
     expected = bytearray(original)
     expected[512:1024] = one
     for index in range(2 * DATA_SECTORS):  # each on its own, so each CRC is checked
@@ -95,6 +103,9 @@ def test_a_write_back_reads_nothing_when_the_metadata_is_in_ram(stack):
     assert stack.upper.read(FIRST + 2 * DATA_SECTORS, DATA_SECTORS) == neighbour
 
 
+# On the smallest pools a write back pins the metadata areas of the parity regions of its stripe too, more than
+# the two there hold, so the driver flushes by itself before the flush this test expects to be the first.
+@pytest.mark.normal_pools
 def test_a_read_takes_one_lower_read_when_the_metadata_is_in_ram(stack):
     data = pattern("data", DATA_SECTORS)
     written_and_flushed(stack, FIRST, data)
@@ -194,7 +205,8 @@ def test_the_driver_flushes_by_itself_when_half_the_areas_are_pinned(make_stack)
     stack = make_stack(lower_mib_for_regions(regions + 2))
 
     def start(region):
-        return data_region_sector(region, stack.lower_sectors) + CHUNK * DATA_SECTORS
+        # Each in a stripe of its own: a parity slot written back twice between flushes would take a barrier
+        return data_region_sector(region, stack.lower_sectors) + (CHUNK + region) * DATA_SECTORS
 
     for region in range(1, METADATA_CROWDED - 2):
         stack.upper.write(start(region), pattern(region, DATA_SECTORS))

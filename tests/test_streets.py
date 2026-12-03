@@ -111,6 +111,9 @@ def street_sizes(logged, old, new):
     return sizes, entries
 
 
+# On the smallest pools the free entries hold the parity of two stripes only, so a stripe operation, and its
+# street, is cut after two chunks.
+@pytest.mark.normal_pools
 def test_a_clean_sector_breaks_a_street(logged):
     """Over chunks already written, a clean sector between two runs makes two streets, whose leading
     metadata block is the same one, written once for each."""

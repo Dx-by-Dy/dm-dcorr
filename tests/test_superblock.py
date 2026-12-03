@@ -37,6 +37,7 @@ from harness import (
     pattern,
     physical_sector,
     run,
+    stripe_parity,
     superblock_crc,
     table_line,
 )
@@ -581,7 +582,9 @@ def test_dcorrsetup_formats_with_groups_of_1_gib_by_default(lowers):
         (None, None, (32, 2)),
         (10, None, (10, 1)),  # 10/16 rounds to 1
         (64, None, (64, 4)),
-        (None, "25%", (32, 8)),
+        # The smallest pools hold 8 entries of the cache, as many as these parity columns, so the table is refused
+        # there, see test_a_table_with_more_parity_columns_than_entries_of_the_cache_is_refused.
+        pytest.param(None, "25%", (32, 8), marks=pytest.mark.normal_pools),
         (10, "0.25", (10, 3)),  # 2.5 rounds up
         (20, "0.1", (20, 2)),
         (3, "0.5", (3, 2)),  # 1.5 rounds up, one column of data left
@@ -676,12 +679,20 @@ def test_every_region_lies_where_the_layout_says(lowers, columns, redundancy, co
 
 @pytest.mark.parametrize(
     "columns, redundancy",
-    [(None, None), (3, "0.5"), (10, "0.25"), (64, "0.1")],
+    [
+        (None, None),
+        (3, "0.5"),
+        (10, "0.25"),
+        # On the smallest pools each stripe operation checks 57 members against the metadata of as many regions, two
+        # at a time in RAM, which takes longer than a test may.
+        pytest.param(64, "0.1", marks=pytest.mark.normal_pools),
+    ],
     ids=["32 columns, 2 of parity", "3 columns, 2 of parity", "10 columns, 3 of parity", "64 columns, 6 of parity"],
 )
 def test_data_never_lands_in_the_parity_columns_nor_outside_the_regions(lowers, columns, redundancy):
-    """The whole device written: the slots of the parity columns and the unused end of every group stay
-    zero, and the headers keep the superblocks."""
+    """The whole device written: the slots of the parity columns hold the parity of the data of their stripes
+    (D38), read from where the layout puts it, the unused end of every group stays zero, and the headers keep
+    the superblocks."""
     sectors = 39 * 2048  # two groups and an unused end of 7 MiB, too short for a group of any of these columns
     lower = lowers(sectors, columns=columns, redundancy=redundancy)
     device = lower.layout
@@ -695,7 +706,6 @@ def test_data_never_lands_in_the_parity_columns_nor_outside_the_regions(lowers, 
     finally:
         upper.close()
 
-    zero_slot = bytes(DATA_SECTORS * 512)
     below = BlockDevice(lower.path)
     try:
         for group in range(device.groups):
@@ -703,8 +713,15 @@ def test_data_never_lands_in_the_parity_columns_nor_outside_the_regions(lowers, 
             data = device.data_slots(group)
             slots = device.regions_of_group(group) * device.region_chunks
             assert slots - data == device.parity_columns * slots // device.columns
-            for slot in range(first + data, first + slots):
-                assert below.read(device.slot_sector(slot), DATA_SECTORS) == zero_slot, f"slot {slot}"
+            data_columns = device.columns - device.parity_columns
+            for stripe in sorted({device.member_slot(slot, 0) for slot in range(first + data, first + slots)}):
+                members = device.stripe_members(stripe)
+                expected = stripe_parity(
+                    [bytes(below.read(device.slot_sector(slot), DATA_SECTORS)) for slot in members[:data_columns]],
+                    device.parity_columns,
+                )
+                for i, slot in enumerate(members[data_columns:]):
+                    assert below.read(device.slot_sector(slot), DATA_SECTORS) == expected[i], f"slot {slot}"
             end = (
                 device.region_start(group * device.group_regions + device.regions_of_group(group) - 1)
                 + device.region_sectors

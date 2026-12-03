@@ -35,15 +35,16 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
 | [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
 | [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force |
-| [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | In force for the choice at the format; parity not written yet; its stripe cache moved to correction by D35 |
+| [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | In force for the choice at the format and the parity written with each write back; its stripe cache moved to correction by D35 |
 | [D30](#d30-the-format-stays-version-1-until-the-release) | 2026-12-01 | The format stays version 1 until the release, 1.0.0 | In force |
 | [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | In force for the layout, c and m per device; the bands as units of the stripe cache and of the scrub to come |
 | [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | Chosen, not in the code yet |
-| [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | Chosen, not in the code yet |
+| [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | In force but the discard of a parity slot |
 | [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force |
-| [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | In force for the key of the cache; parity entries and the stripe cache to come |
+| [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | In force for the key of the cache and parity entries of a whole parity; deltas and the stripe cache to come |
 | [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | In force; the TLA+ model is that of D37 |
-| [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Chosen and checked by TLC, not in the code yet |
+| [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code: the stripe operation at each write back, the reserve, a stale stripe; the rest to come |
+| [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -941,3 +942,43 @@ and that one stays until its write completes, so a stripe may hold one entry of 
 entries of a stripe only all at once, and a write back of data waited for good. Point 2 takes only those the stripe
 lacks. TLC also showed that a read may complete
 after its stripe operation was given up, which point 5 now covers.
+
+## D38. The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix
+
+**Why a choice was needed.** D29 chose a code of our own, Reed-Solomon over GF(2⁸) with a Cauchy matrix whose first
+row is all ones, but not the field, the points of the matrix or how a parity runs over a chunk. These are the format:
+another choice gives other parity for the same data, so the driver, the tests and any tool that rebuilds a chunk must
+agree on them exactly.
+
+**Options.** The field: the polynomial 0x11d, the one of `raid6_pq` and of most Reed-Solomon codes, or another
+primitive one. The matrix: a Cauchy matrix of any distinct points, scaled to make its first row ones, or a
+Vandermonde matrix, which in systematic form is not MDS for every k and m without an inversion. The symbols: down a
+whole chunk, a byte of each member at the same offset; across a codeword as `lib/reed_solomon` does (see
+[ECC.md](ECC.md#the-code)); or the Cauchy matrix as a matrix of bits, each coefficient a matrix of 8 × 8 bits over
+GF(2) and each member cut into 8 packets, so that a parity takes only XORs of packets (Cauchy Reed-Solomon of Blömer
+and others, as in Jerasure of Plank).
+
+**Chosen**, on 2026-12-03, the user's choice:
+
+- **The field** GF(2⁸) with the polynomial x⁸ + x⁴ + x³ + x² + 1 (0x11d); addition is XOR.
+- **The points.** Parity member i, from 0 to m − 1, has the point xᵢ = i, data member j, from 0 to k − 1, the point
+  yⱼ = m + j, as bytes; k + m ≤ 64, so they are distinct and no xᵢ + yⱼ is zero.
+- **The coefficients** aᵢⱼ = (x₀ + yⱼ) / (xᵢ + yⱼ) = yⱼ / (i ⊕ yⱼ): the Cauchy matrix 1 / (xᵢ + yⱼ) with each column
+  multiplied by x₀ + yⱼ, so that the first row is all ones. Multiplying a column by a non-zero element keeps every
+  square submatrix regular, so any m members lost of a stripe can be rebuilt.
+- **A parity** is computed byte by byte down the chunk: byte b of parity i is the sum over j of aᵢⱼ times byte b of
+  data member j. Parity 0 is the XOR of the data. A data member whose bit in the bitmap of written chunks is clear
+  counts as zeros.
+- **An update by a delta**: parity i changes by aᵢⱼ times the XOR of the old and the new data of member j.
+- **In the driver** the product is a table of 256 × 256 bytes built from tables of logarithms when the module loads,
+  and the loops go byte by byte; SIMD is left to the optimization. The tests compute the same parity in Python
+  from this definition, not from the code of the driver.
+
+**Why.** 0x11d is the field of `raid6_pq` and of the literature, so its results can be checked against them. The
+points are the simplest distinct ones and need no table of their own; the scaling makes the commonest case, one lost
+member, a plain XOR, as D29 asked. Symbols down the chunk keep each byte of a parity a function of the bytes at the
+same offset, so a sector of a parity depends only on the same sector of its data, and a delta of a few sectors
+changes only those sectors of the parity. The matrix of bits needs no multiplication, but a byte of its parity
+gathers bits from 8 packets spread over the chunk, so a delta of one sector changes 8 places of each parity; its
+gain is speed without SIMD, while a product by a constant down bytes takes SIMD well, as two tables of 16 bytes
+and `PSHUFB`, which the optimization can add without a change of the format.

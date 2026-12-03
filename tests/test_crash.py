@@ -29,6 +29,7 @@ from harness import (
     format_device,
     metadata_sector,
     metadata_sectors,
+    parity_copies_differ,
     pattern,
     physical_sector,
     run,
@@ -367,19 +368,22 @@ def test_a_second_crash_after_one_between_the_copies(logged, cut):
     survived = old if cut == "leading copy" else new
     if cut == "data, not read":
         logged.replay(first, upper=False)
-        lower = BlockDevice(logged.lower_path)
-        try:
-            assert lower.read(physical_sector(start, logged.lower_sectors), DATA_SECTORS) == survived
-        finally:
-            lower.close()
     else:
         assert read_after(logged, first, start) == survived
+    lower = BlockDevice(logged.lower_path)
+    try:
+        if cut == "data, not read":
+            assert lower.read(physical_sector(start, logged.lower_sectors), DATA_SECTORS) == survived
+        # The parity of the stripe may have been cut after its leading copy too: its write back settles it.
+        parity = parity_copies_differ(lower, start, logged.lower_sectors)
+    finally:
+        lower.close()
 
     base = logged.log_again()
     newer = pattern("newer", DATA_SECTORS)
     write_and_flush(logged.upper_path, [(start, newer)])
     status = device_status()
-    settles = 0 if cut == "data" else 1
+    settles = (0 if cut == "data" else 1) + parity
     assert (status["settle_reads"], status["settle_mismatches"], status["barriers"]) == (settles, 0, 0), status
     second = logged.finish()
     for point in range(len(second)):
@@ -578,6 +582,8 @@ def test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new(logged):
         assert lower.read(physical_sector(start, logged.lower_sectors), DATA_SECTORS) == new
         lead, trail = metadata_sectors(start, logged.lower_sectors)
         assert lower.read(lead) != lower.read(trail), "the copies of the metadata are equal after the first crash"
+        # The parity of the stripe may have been cut after its leading copy too: its write back settles it.
+        parity = parity_copies_differ(lower, start, logged.lower_sectors)
     finally:
         lower.close()
 
@@ -589,7 +595,7 @@ def test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new(logged):
         device.write(start + 2, update)
         wait_for_write_back()
         status = device_status()
-        assert (status["barriers"], status["settle_reads"]) == (1, 0), status
+        assert (status["barriers"], status["settle_reads"]) == (1, parity), status
         device.flush()
     finally:
         device.close()

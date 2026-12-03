@@ -123,3 +123,19 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **The seed adds a CRC over 8 bytes per sector** (D19); to be measured in the baseline stage.
 - **The CRC function itself is to be chosen again**, against its cost measured in the baseline and the detection
   the threat model asks for (D13); the format may still change until the release (D30).
+
+## Kinds of drives
+
+By decision of the user on 2026-12-03, from a discussion of HDDs and SSDs; to be weighed with the numbers of the
+baseline on both kinds. How the driver learns the kind of a drive is in [TODO.md](TODO.md#kinds-of-drives).
+
+- **The write back ignores the kind of drive.** On an HDD a write back costs seeks to the data, its metadata block,
+  the parity regions and theirs, and each street a FUA write, costly without protection against a power loss; on
+  an SSD reads are cheap and parallel, and every small write of metadata adds to the wear of the flash. Fixes: on an
+  HDD, write back in the order of the LBA, gather longer before it, and group the FUA writes; on an SSD, a deeper
+  queue (`CACHE_JOBS`, `MAX_IN_FLIGHT`) and larger writes of metadata.
+- **A stripe operation always takes the same path.** A delta costs 1 + m reads, a read of the whole stripe k − 1:
+  the delta is the better one on an HDD nearly always, a read of the stripe may be on an SSD when many members of
+  it are dirty. Fix: choose by a count, as md raid5 does between rmw and rcw, with the kind of drive in it.
+- **Discards go down whatever the drive.** They help the FTL of an SSD and cost a request on an HDD for nothing,
+  unless it is a thin device. Fix: send them down only where the lower device gains from them.

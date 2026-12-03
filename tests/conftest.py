@@ -16,7 +16,9 @@ from dataclasses import dataclass
 import pytest
 
 from harness import (
+    COLUMNS,
     GROUP_SECTORS,
+    PARITY_COLUMNS,
     KERNEL_REPORT,
     POOLS,
     BlockDevice,
@@ -108,6 +110,8 @@ STATUS_FIELDS = (
     "metadata_read_errors",
     "flush_errors",
     "streets",
+    "stripe_ops",
+    "stale_stripes",
 )
 
 
@@ -139,7 +143,10 @@ def device_status(name=UPPER_NAME):
     write_errors: write backs that failed, at the leading metadata block or at the data;
     metadata_read_errors: metadata blocks of a copy of the metadata that failed to read, at each read of it;
     flush_errors: flushes of the lower device that failed;
-    streets: streets written back, each a write back job over a run of dirty sectors of neighbouring chunks.
+    streets: streets of data written back, each a write back job over a run of dirty sectors of neighbouring chunks;
+    stripe_ops: stripes whose parity a stripe operation computed;
+    stale_stripes: stripes whose parity was left not matching their data, as a member failed its CRC or its read, or
+    a write back of data or of parity failed.
     """
     fields = run("dmsetup", "status", name).stdout.split()
     assert fields[2] == "dcorr", fields
@@ -314,14 +321,17 @@ class Stack:
     table: str
     lower: BlockDevice | None = None
     upper: BlockDevice | None = None
+    columns: int = COLUMNS
+    parity_columns: int = PARITY_COLUMNS
+    group_sectors: int = GROUP_SECTORS
 
     @property
     def sectors(self):
-        return capacity(self.lower_sectors)
+        return self.lower_layout.capacity
 
     @property
     def lower_layout(self):
-        return layout(self.lower_sectors)
+        return layout(self.lower_sectors, self.group_sectors, self.columns, self.parity_columns)
 
     def status(self):
         return device_status()
@@ -371,13 +381,17 @@ def make_stack():
     """Creates a device of the requested size; for the usual size use `stack`."""
     stacks = []
 
-    def create(lower_mib=DEFAULT_LOWER_MIB):
+    def create(lower_mib=DEFAULT_LOWER_MIB, columns=COLUMNS, parity_columns=PARITY_COLUMNS, group_sectors=GROUP_SECTORS):
         sectors = lower_mib * 2048
         lower_path = make_lower(sectors)
-        format_device(lower_path)
-        table = f"0 {capacity(sectors)} dcorr {lower_path}\n"
+        # m / c, which dcorrsetup rounds back to m
+        format_device(lower_path, group_sectors=group_sectors, columns=columns,
+                      redundancy=repr(parity_columns / columns))
+        size = layout(sectors, group_sectors, columns, parity_columns).capacity
+        table = f"0 {size} dcorr {lower_path}\n"
         run("dmsetup", "create", UPPER_NAME, stdin=table)
-        stack = Stack(sectors, lower_path, f"/dev/mapper/{UPPER_NAME}", table)
+        stack = Stack(sectors, lower_path, f"/dev/mapper/{UPPER_NAME}", table, columns=columns,
+                      parity_columns=parity_columns, group_sectors=group_sectors)
         stack.open()
         stacks.append(stack)
         return stack

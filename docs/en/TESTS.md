@@ -9,9 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 463 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 422 tests
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 20 of them skipped
+deploy/vm.sh test                                     # all 474 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 433 tests, 2 skipped
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 33 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -83,7 +83,10 @@ before formatting them, as a device that is only formatted would be, and builds 
 from copies of its constants. `deploy/vm.sh test -s` builds the driver with the smallest pools of `src/pools.h`, so
 that every wait for a pool is reached; a test that needs the ordinary sizes, a cache of 64 MiB, streets of 128
 chunks, a write back twice before a flush, carries the marker `normal_pools` and is skipped there, with the reason
-in a comment above the marker. The run on the smallest pools goes with every step that changes waits or pools, and
+in a comment above the marker. A write back of data pins the metadata areas of the parity regions of its stripe as
+well, more than the two of the smallest pools, so the driver flushes by itself there after every write back, and
+the tests that count flushes, reads of the lower device or the order of writes before a flush of their own are among
+them. The run on the smallest pools goes with every step that changes waits or pools, and
 with every full run.
 
 **Kernel log.** Each test reads the kernel log it caused. An unknown `BUG`, `WARNING`, `Oops`, KASAN,
@@ -119,7 +122,7 @@ cannot be `xfail`, as it would end the run, so it gets `known_hang`. Of the elev
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
 | `test_capacity_excludes_metadata_and_parity` | 1 | The device size on 32 MiB: two groups of 32 regions of 116 chunks, 30 of them of data |
-| `test_layout_of_the_chunks_at_the_borders` | 1 | Positions written out by hand: the superblocks at 0 and 32768; the first chunks of regions 0 and 1, the last chunk of data of group 0 in region 29 and the first of group 1 at their places, 32 sectors into their regions; the first slot of parity, in region 30, zero; the entry of each in its leading metadata sector, the rest of the sector zero, and the trailing copy equal to it in the next region; the trailing area of region 63, of parity, at the start of group 1, zero |
+| `test_layout_of_the_chunks_at_the_borders` | 1 | Positions written out by hand: the superblocks at 0 and 32768; the first chunks of regions 0 and 1, the last chunk of data of group 0 in region 29 and the first of group 1 at their places, 32 sectors into their regions; the first slot of parity, in region 30, the parity of stripe 0, which holds the first chunks of regions 0 and 1; the entry of each in its leading metadata sector, the rest of the sector zero, and the trailing copy equal to it in the next region; the first slots of regions 62 and 63 the parity of stripe 0 of group 1, and the trailing copy of region 63, at the start of group 1, equal to its leading one, with that one entry |
 | `test_fresh_device_reads_zeros` | 1 | A formatted device reads as zeros, without CRC errors |
 | `test_roundtrip` | 50 | Write and read back, 10 sizes from 1 to 2048 sectors at 5 start positions |
 | `test_data_lands_at_the_layout_position` | 3 | Every sector of 4 chunks is at its expected place on the lower device, at the start of a region, across the boundary of two and across the boundary of two groups |
@@ -231,11 +234,11 @@ is started again from the state of a replay, and the entries of both run in a ro
 | `test_a_write_cut_between_data_and_metadata_reads_old_or_new` | 2 | A whole chunk and one sector: a crash at every entry between the two flushes leaves the chunk with its old or its new data |
 | `test_chunks_of_a_region_cut_between_flushes_read_old_or_new_each` | 1 | Three chunks of region 0, two of them in one metadata sector, one written anew in one sector only: a crash at every entry between the two flushes leaves each sector old or new, some points leave one chunk new and another old, and after the last flush both copies of the metadata are equal |
 | `test_a_chunk_written_back_twice_between_flushes_reads_one_of_its_versions` | 1 | A chunk written back by age twice without a flush from above: one barrier, and a crash at every entry leaves one of its three versions |
-| `test_a_second_crash_after_one_between_the_copies` | 3 | A crash after the leading copy (old data left) or after the data (new data left), then a write of the chunk, logged anew from the state the first crash and its read left: one settle with no mismatch, by the write back, or by the read after the crash when the new data matches only the leading copy; with that chunk in a region udev does not read and no read, by the write back again; a second crash at every entry leaves what the first crash left or the newest data |
+| `test_a_second_crash_after_one_between_the_copies` | 3 | A crash after the leading copy (old data left) or after the data (new data left), then a write of the chunk, logged anew from the state the first crash and its read left: one settle with no mismatch, by the write back, or by the read after the crash when the new data matches only the leading copy, and one more for each parity slot of its stripe whose copies the crash left different; with that chunk in a region udev does not read and no read, by the write back again; a second crash at every entry leaves what the first crash left or the newest data |
 | `test_ext4_survives_a_crash_after_each_fsync` | 2 | `slow`: 8 files on ext4 with 1 KiB and 4 KiB blocks, each with an `fsync` and a mark. At every mark: ext4 mounts, `e2fsck -fn` finds nothing, and each file marked so far is intact |
 | `test_first_writes_cut_anywhere_read_zeros_or_new` | 1 | On a lower device of random data, a whole chunk and one sector of another written for the first time and flushed: a crash at every entry leaves each of them zeros or the new data with zeros around it, never an error, and both states are seen |
 | `test_a_discard_cut_anywhere_reads_old_or_zeros` | 1 | Four chunks written and flushed, the two in the middle discarded and flushed: a crash at every entry leaves each of those old or zeros, both seen, zeros after the flush, the neighbours unchanged |
-| `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` | 1 | The trap of a discard: a first crash after the data leaves copies of the metadata that differ, checked on the lower device, as a read would settle them, for a chunk in a region udev does not read; then the chunk is discarded and one sector written back by age: one barrier, no read to settle, and a second crash at every entry leaves what the first left, zeros, or the sector with zeros around it. Without the sync before that write back, the first entry already leaves a chunk that does not read |
+| `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` | 1 | The trap of a discard: a first crash after the data leaves copies of the metadata that differ, checked on the lower device, as a read would settle them, for a chunk in a region udev does not read; then the chunk is discarded and one sector written back by age: one barrier, no read to settle but for the parity slots of its stripe whose copies the first crash left different, and a second crash at every entry leaves what the first left, zeros, or the sector with zeros around it. Without the sync before that write back, the first entry already leaves a chunk that does not read |
 | `test_ext4_survives_a_crash_at_any_flush` | 1 | `slow`: the same at every flush after `mkfs`, and at every fourth FUA write: each write back writes its leading metadata sector with FUA, about 270 points besides 60 flushes, too many to check all in 10 minutes. Before the cache it failed at once, as ext4 writes its superblock, a piece of a chunk, with FUA |
 
 ### `test_streets.py`: streets (14 tests)
@@ -258,6 +261,26 @@ a failed sector failed one chunk.
 | `test_a_street_takes_a_barrier_for_any_of_its_chunks` | 1 | Chunk 5 written back by age, then chunks 0 to 7 written and flushed: one barrier, though the first chunk of the street needs none |
 | `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable` | 1 | On the test disk, the data of a street is queued only after the FUA write of its leading metadata block has completed, its flush included; the log of `dm-log-writes` cannot show it, as it logs FUA writes at once and others at the next flush |
 | `test_streets_sharing_a_metadata_block_go_one_at_a_time` | 2 | On the test disk, chunks 0 and 16 of region 0 and of region 1, which starts at slot 116, two streets with their entries in different sectors of one metadata block: the second FUA write of the block is queued only after the data of the first street has completed |
+
+### `test_parity.py`: the parity of the stripes (11 tests)
+
+Each write back of data computes the parity of its stripes and writes it to the parity slots (D37, D38). Once a
+flush has made everything durable, the tests read from the lower device the data members of each stripe written to,
+a chunk counting as zeros where the newer valid copy of its block of the bitmap has its bit clear, compute the
+parity in Python from the definition of D38, not from the driver, and compare it with the parity slots and their
+leading CRCs, seeded by their lower sector (D33). A parity slot whose bit is clear must have zeros for its parity.
+No test discards: a discard leaves the parity of its stripes stale for now.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_write_back_puts_the_parity_of_its_stripe_on_the_lower_device` | 1 | One chunk: its stripe holds its parity, `stripe_ops` grows and `stale_stripes` stays 0 |
+| `test_the_parity_follows_every_member_of_a_stripe` | 1 | Members in every third data column of one stripe, partly, each written back by age, then one sector of one rewritten: the rest of that chunk comes from the lower device |
+| `test_long_writes_cross_columns` | 1 | 300 chunks over three columns of one region each, then 40 random sectors among them: the stripe operations of the later columns wait for the jobs of the earlier ones on the same stripes |
+| `test_a_street_longer_than_a_stripe_operation_goes_in_batches` | 1 | With groups of 64 MiB, a street of 300 chunks in one region: 300 stripes, computed in batches of 128, or of what the free entries hold with the smallest pools |
+| `test_the_parity_of_other_columns_and_redundancy` | 4 | c + m of 3 + 1, a plain XOR, 5 + 2, 10 + 3 and 64 + 4: a run in group 0, a member of stripe 0 in each other data column and a run in the last group |
+| `test_a_member_that_fails_its_crc_leaves_the_parity_of_its_stripe_stale` | 1 | A sector of a member changed on the lower device, then another member written: `stale_stripes` and `crc_mismatches` grow, the data is written back and reads back, and the stripe does not match its parity (D37, point 7) |
+| `test_a_table_with_more_parity_columns_than_entries_of_the_cache_is_refused` | 1 | With the smallest pools only, skipped otherwise: 64 columns, 8 of them for parity, as many as the entries of the cache: `dmsetup create` fails |
+| `test_writes_beside_a_large_reserve_find_the_worker_under_pressure` | 1 | With the smallest pools only, skipped otherwise: 64 columns, 6 of them for parity, so 6 of the 8 entries kept for parity: 40 writes of a chunk wait for free entries, and take less than a third of the time that a write back by age, one second for each two of them, would |
 
 ### `test_bitmap.py`: the bitmap of written chunks (30 tests)
 
@@ -366,14 +389,14 @@ with both copies; and when the trailing copy is written.
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
-| `test_a_write_back_reads_nothing_when_the_metadata_is_in_ram` | 1 | After a first write of the region, a one-sector write and a write of the neighbouring chunk, with their flushes, read nothing from the lower device; every sector reads with its CRC |
+| `test_a_write_back_reads_nothing_when_the_metadata_is_in_ram` | 1 | After a first write of the region, a one-sector write and a write of the neighbouring chunk, with their flushes, read no metadata from the lower device, only the chunk of the one-sector write, for the parity of its stripe; every sector reads with its CRC |
 | `test_a_read_takes_one_lower_read_when_the_metadata_is_in_ram` | 1 | A read of a chunk written before reads the lower device once, for its data |
 | `test_a_region_is_read_once` | 1 | In regions udev does not read: reads of 7 chunks of a region, written before, read its metadata once, a read in the next region once more |
 | `test_a_suspend_drops_the_metadata` | 1 | A second read of a region reads no metadata, a read after a suspend and resume does |
 | `test_the_least_recently_used_region_is_dropped` | 1 | 32 regions udev does not read fill the areas, the first is used again, then a new region takes the place of the second, not the first |
 | `test_data_is_right_after_its_region_was_dropped` | 1 | A chunk and then one sector of it written in each of 34 regions, so areas are dropped and read again in between: after the metadata is dropped, every sector reads with its CRC |
 | `test_the_trailing_copy_is_written_after_a_flush` | 1 | A chunk written back by age has its leading copy on the lower device and not yet the trailing one; after a flush the two are equal, and the driver flushed nothing by itself |
-| `test_the_driver_flushes_by_itself_when_half_the_areas_are_pinned` | 1 | Chunks written back by age in 13 regions leave the trailing copies unwritten; in 36 regions, more than there are areas, the driver flushes and writes them by itself (`crowded_flushes`) instead of waiting for an area for ever; every chunk reads back after the metadata is read again |
+| `test_the_driver_flushes_by_itself_when_half_the_areas_are_pinned` | 1 | Chunks written back by age in 13 regions, each in a stripe of its own, leave the trailing copies unwritten; in 36 regions, more than there are areas, the driver flushes and writes them by itself (`crowded_flushes`) instead of waiting for an area for ever; every chunk reads back after the metadata is read again |
 
 The fio tests, on more than 500 MiB, drop and read areas again all the time.
 
@@ -446,7 +469,7 @@ the kernel log. The device is two groups of 16 MiB unless said otherwise.
 | `test_dcorrsetup_refuses_a_redundancy_out_of_range` | 8 | `0`, `1`, `0%`, `100%`, `-0.1`, `x`, `10%%`, `0.1x` |
 | `test_dcorrsetup_refuses_a_redundancy_that_leaves_no_data` | 2 | 0.9 of 3 and 90% of 4 round to every column and are refused; one parity column less is taken |
 | `test_every_region_lies_where_the_layout_says` | 3 | On three groups of 256 MiB, the last short, with 32 columns, with 3, and with 10 of which 3 of parity: the first and the last chunk of data of every region land where `harness.py` puts them |
-| `test_data_never_lands_in_the_parity_columns_nor_outside_the_regions` | 4 | With 32 columns and 2 of parity, 3 and 2, 10 and 3, 64 and 6, the whole device written: every slot of the parity columns and the unused end of every group stay zero, and every header keeps its superblock |
+| `test_data_never_lands_in_the_parity_columns_nor_outside_the_regions` | 4 | With 32 columns and 2 of parity, 3 and 2, 10 and 3, 64 and 6, the whole device written: every slot of the parity columns holds the parity of the data of its stripe, the unused end of every group stays zero, and every header keeps its superblock |
 | `test_a_large_device` | 2 | A sparse file of 40 GiB on a loop device, groups of 1 and 4 GiB: `dump` agrees with `harness.py`, and the first and the last chunk of groups 0, 1 and the last land where it says |
 | `test_format_keeps_a_valid_superblock_without_force` | 1 | `format` again fails and keeps the UUID; with `--force` the UUID changes |
 | `test_format_keeps_a_superblock_found_only_in_group_1` | 1 | With group 0 zeroed, `format` without `--force` still finds group 1 and refuses |
@@ -518,6 +541,11 @@ blocks of entries, the second padded, and the second chunk gets the failures. On
 
 Nothing of what stage 1 of `TODO.md` asked for. That a write to an entry under write back waits is not tested
 on its own: the fio tests that compete for chunks go through it, but nothing checks the counter.
+
+Of parity: a failed write back of a parity entry, which drops the entry and leaves its stripe stale; a member whose
+read fails in a stripe operation; the wait of a stripe operation for free entries, which only the smallest pools
+reach, and only under `test_parity.py`; and the parity after the load of `test_fio.py` and `test_stress.py`, which
+the tests there do not check.
 
 A lower read lives in the per-bio data of its bio, so `bio_endio` frees it, and it must be the last thing
 `lower_read_complete` does. KASAN does not report a read of it right after `bio_endio`, for a reason not found
@@ -886,3 +914,13 @@ c and m per device (D31), on 2026-12-01; the variants of other columns were writ
 | No parity column taken as in range | Failed, 2 | `test_a_wrong_field_in_both_copies_is_refused[parity_columns=0-...]`, `test_a_wrong_field_in_group_1_is_seen[parity_columns=0-...]` |
 | The dirty stripes one block whatever the layout | Failed | `test_the_header_of_every_group_holds_its_superblock_and_bitmaps[1024 MiB, 3 columns]` |
 | `dcorrsetup` truncates r × c instead of rounding it | Failed, 4 | `test_dcorrsetup_derives_the_parity_columns_from_the_redundancy` for 0.25 of 10 and 0.5 of 3, `test_dcorrsetup_refuses_a_redundancy_that_leaves_no_data` |
+
+Parity, with `test_parity.py` (2026-12-03):
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| The coefficient of parity i is the point of its data member, not y / (i ⊕ y) | 8 of 9 | All but c + m = 3 + 1, whose one parity is a plain XOR |
+| The other data columns of a stripe not added to its parity | 5 of 9 | The tests with members in more than one column |
+| The seed of the CRC of a parity slot one sector off | 9 of 9 | Every test |
+| The pressure on the worker counted over all the entries, not over those writes may take beside the reserve, as the code was first written | Failed: 40 writes took 20.6 s, written back by age. The run on the smallest pools found it as a hang of `test_data_never_lands_in_the_parity_columns_nor_outside_the_regions[64 columns, 6 of parity]`, which takes too long there since | `test_writes_beside_a_large_reserve_find_the_worker_under_pressure`, written for it |
+| A batch of stripes cut short not cut back at the border of a metadata block, as the code was first written | Failed, 2: streets of 1024 and 1024 sectors | Both cases of `test_the_limit_cuts_a_street_at_the_border_of_a_metadata_block` |

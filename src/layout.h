@@ -26,7 +26,11 @@
  * running across its regions, its parity slots included. The data columns of
  * a group take its first slots, so the chunks of a group have slot numbers in
  * the order of their logical sectors. A slot of data goes back to its logical
- * sector only for the CRC of its data and for the log, see layout_slot_logical.
+ * sector only for the CRC of its data and for the log, see layout_crc_sector;
+ * a slot of parity has none, and its CRC takes its sector of the lower device.
+ *
+ * A stripe is the slots of one index in the regions of one index of every
+ * column of a group, see layout_member_slot: k of data, then m of parity.
  */
 
 static_assert(DCORR_SECTOR_SIZE == SECTOR_SIZE, "the format counts in sectors of 512 bytes");
@@ -80,21 +84,59 @@ static inline bool layout_slot_logical(const struct dcorr_layout *layout, u64 sl
     return true;
 }
 
-/// @brief The logical sector where the chunk in a slot of data starts, for the CRC of its data and for the log
-/// @details Only slots of data come here until parity is written.
-static inline sector_t layout_data_logical(const struct dcorr_layout *layout, u64 slot)
-{
-    sector_t sector = 0;
-
-    WARN_ON_ONCE(!layout_slot_logical(layout, slot, &sector));
-    return sector;
-}
-
 /// @brief The first physical sector of a slot on the lower device
 static inline sector_t layout_slot_start(const struct dcorr_layout *layout, u64 slot)
 {
     return dcorr_region_start(layout, slot / layout->region_chunks) + 2 * layout->region_metadata_sectors +
            slot % layout->region_chunks * DCORR_CHUNK_SECTORS;
+}
+
+/// @brief Slots of a group that is not short
+static inline u64 layout_group_slots(const struct dcorr_layout *layout)
+{
+    return layout->group_regions * layout->region_chunks;
+}
+
+/// @brief Regions of a column of the group of a slot: L, or fewer in a short last group
+static inline u64 layout_slot_column_regions(const struct dcorr_layout *layout, u64 slot)
+{
+    return dcorr_regions_of_group(layout, slot / layout_group_slots(layout)) / layout->columns;
+}
+
+/// @brief The column of a slot in its group; the last m are of parity
+static inline unsigned int layout_slot_column(const struct dcorr_layout *layout, u64 slot)
+{
+    return (unsigned int)(slot % layout_group_slots(layout) / layout->region_chunks /
+                          layout_slot_column_regions(layout, slot));
+}
+
+/// @brief Whether a slot holds parity
+static inline bool layout_slot_parity(const struct dcorr_layout *layout, u64 slot)
+{
+    return layout_slot_column(layout, slot) >= layout->columns - layout->parity_columns;
+}
+
+/// @brief The slot of the member in a column of the stripe of a slot
+/// @details A stripe is the same index of the same region of every column of a group, see dcorr-format.h.
+static inline u64 layout_member_slot(const struct dcorr_layout *layout, u64 slot, unsigned int column)
+{
+    u64 group_slots = layout_group_slots(layout);
+    u64 in_group = slot % group_slots;
+    u64 column_slots = layout_slot_column_regions(layout, slot) * layout->region_chunks;
+
+    return slot - in_group + column * column_slots + in_group % column_slots;
+}
+
+/// @brief The sector that seeds the CRC of the first sector of a slot
+/// @details
+/// The logical sector of a slot of data; the sector of the lower device of a
+/// slot of parity, which has no logical sector (D33). Sector i of the chunk
+/// takes this plus i.
+static inline sector_t layout_crc_sector(const struct dcorr_layout *layout, u64 slot)
+{
+    sector_t sector;
+
+    return layout_slot_logical(layout, slot, &sector) ? sector : layout_slot_start(layout, slot);
 }
 
 /// @brief The physical sector that holds the data of a logical sector

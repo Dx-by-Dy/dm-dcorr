@@ -175,6 +175,25 @@ class Layout:
         region, index = divmod(slot, self.region_chunks)
         return self.region_start(region) + self.region_data_offset + index * DATA_SECTORS
 
+    def group_slots(self):
+        return self.group_regions * self.region_chunks
+
+    def slot_column(self, slot):
+        """The column of a slot in its group; the last parity_columns hold parity."""
+        group, in_group = divmod(slot, self.group_slots())
+        return in_group // self.region_chunks // (self.regions_of_group(group) // self.columns)
+
+    def member_slot(self, slot, column):
+        """The slot of the member in a column of the stripe of a slot: the same index of the same region of
+        each column of the group."""
+        group, in_group = divmod(slot, self.group_slots())
+        column_slots = self.regions_of_group(group) // self.columns * self.region_chunks
+        return group * self.group_slots() + column * column_slots + in_group % column_slots
+
+    def stripe_members(self, slot):
+        """The slots of the stripe of a slot, its data members first, then its parity members."""
+        return [self.member_slot(slot, column) for column in range(self.columns)]
+
     def lead_area_start(self, region):
         """First sector of the leading copy of the metadata of a region."""
         return self.region_start(region) + self.region_metadata_sectors
@@ -310,6 +329,22 @@ def metadata_sectors(logical, lower_sectors, group_sectors=GROUP_SECTORS):
     return metadata_sector(logical, lower_sectors, group_sectors), trail_sector(logical, lower_sectors, group_sectors)
 
 
+def parity_copies_differ(lower, logical, lower_sectors, group_sectors=GROUP_SECTORS):
+    """How many parity slots of the stripe of a logical sector have their two copies of the metadata different on
+    a lower device, as a crash after the leading copy leaves them: the next write back of each settles it."""
+    device = layout(lower_sectors, group_sectors)
+    members = device.stripe_members(device.slot(logical))
+    differ = 0
+    for slot in members[device.columns - device.parity_columns :]:
+        region, index = divmod(slot, device.region_chunks)
+        sector = index // CHUNKS_PER_METADATA_SECTOR
+        offset = index % CHUNKS_PER_METADATA_SECTOR * METADATA_ENTRY_SIZE
+        lead = lower.read(device.lead_area_start(region) + sector)[offset : offset + METADATA_ENTRY_SIZE]
+        trail = lower.read(device.trail_area_start(region) + sector)[offset : offset + METADATA_ENTRY_SIZE]
+        differ += lead != trail
+    return differ
+
+
 def metadata_blocks(logical, lower_sectors, group_sectors=GROUP_SECTORS):
     """The first sectors on the lower device of both copies of the metadata block of a logical data sector: the
     leading one, then the trailing one."""
@@ -374,6 +409,65 @@ SUPERBLOCK_CRC_OFFSET = 160
 def data_crc(salt, logical, data):
     """The CRC of a data sector: over the salt of the device, the logical sector as le64, then the data."""
     return crc64_be(crc64_be(0, salt), struct.pack("<Q", logical) + bytes(data))
+
+
+def parity_crc(salt, lower, data):
+    """The CRC of a sector of a parity slot: as of data, with the sector of the lower device for the logical one
+    (D33)."""
+    return data_crc(salt, lower, data)
+
+
+# The code of the parity, D38 in docs/en/DECISIONS.md, computed here from its definition and not from the driver:
+# Reed-Solomon over GF(2^8) with the polynomial 0x11d, parity member i at the point i, data member j at m + j, and
+# the coefficient a_ij = y_j / (i ^ y_j) of the Cauchy matrix scaled so that its first row is all ones.
+GF_POLYNOMIAL = 0x11D
+
+
+def _gf_tables():
+    exp, log = [0] * 255, [0] * 256
+    x = 1
+    for i in range(255):
+        exp[i] = x
+        log[x] = i
+        x <<= 1
+        if x & 0x100:
+            x ^= GF_POLYNOMIAL
+    assert x == 1, "2 must generate the field"
+    return exp, log
+
+
+GF_EXP, GF_LOG = _gf_tables()
+
+
+def gf_mul(a, b):
+    return 0 if a == 0 or b == 0 else GF_EXP[(GF_LOG[a] + GF_LOG[b]) % 255]
+
+
+def gf_inv(a):
+    assert a, "zero has no inverse"
+    return GF_EXP[(255 - GF_LOG[a]) % 255]
+
+
+def parity_coef(parity_columns, parity, data):
+    """The coefficient of data member j in parity i, D38."""
+    y = parity_columns + data
+    return gf_mul(y, gf_inv(parity ^ y))
+
+
+# The product by each element, as a table for bytes.translate.
+GF_PRODUCTS = [bytes(gf_mul(c, x) for x in range(256)) for c in range(256)]
+
+
+def stripe_parity(data, parity_columns):
+    """The parity chunks of a stripe from its data chunks, in order, D38."""
+    size = len(data[0])
+    parity = []
+    for i in range(parity_columns):
+        total = 0
+        for j, chunk in enumerate(data):
+            total ^= int.from_bytes(chunk.translate(GF_PRODUCTS[parity_coef(parity_columns, i, j)]), "big")
+        parity.append(total.to_bytes(size, "big"))
+    return parity
 
 
 def superblock_crc(superblock):

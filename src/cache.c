@@ -37,7 +37,7 @@ struct cache_entry *cache_find(struct cache *cache, u64 slot) __must_hold(&cache
 }
 
 /// @brief Puts an entry into the tree; the lock must be held and the slot must not be there
-static void cache_insert(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
+void cache_insert(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
 {
     rb_add(&entry->node, &cache->tree, cache_entry_less);
 }
@@ -129,8 +129,8 @@ void cache_retry_failed(struct cache *cache) __must_hold(&cache->lock)
 /// @brief Takes the entry of the chunk of a logical sector for a write, the lock held on return
 /// @details
 /// Waits while the entry of the chunk is under write back, or while no entry
-/// is free. With no free entry and nothing that could free one, as all
-/// entries failed to write back, gives up.
+/// is free but those kept for parity. With no such entry and nothing that
+/// could free one, as all entries failed to write back, gives up.
 ///
 /// Expected execution context - dcorr_map, may sleep.
 /// @return The entry, with the lock held; or NULL, with the lock released
@@ -155,7 +155,8 @@ static struct cache_entry *cache_take_entry(struct cache *cache, sector_t sector
             continue;
         }
 
-        if (!list_empty(&cache->free))
+        // The last entries are kept for parity, see cache_write_back_stripes
+        if (cache->nr_free > cache->reserve)
         {
             entry = list_first_entry(&cache->free, struct cache_entry, list);
             list_del_init(&entry->list);
@@ -179,7 +180,7 @@ static struct cache_entry *cache_take_entry(struct cache *cache, sector_t sector
         cache_kick(cache);
         dcorr_might_wait_worker();
         spin_lock(&cache->lock);
-        if (list_empty(&cache->free) && (cache->nr_dirty || cache->nr_writing))
+        if (cache->nr_free <= cache->reserve && (cache->nr_dirty || cache->nr_writing))
             cache_wait(cache);
     }
 }
@@ -231,7 +232,7 @@ void cache_write(struct cache *cache, struct bio *bio)
     copy_to_entry(entry, bio, first);
     cache_mark_dirty(cache, entry, first, bio_sectors(bio));
 
-    kick = fua || cache->nr_free < CACHE_START_FREE;
+    kick = fua || cache->nr_free < cache_start_free(cache->reserve);
     if (fua)
         bio_list_add(&cache->flushes, bio);
     spin_unlock(&cache->lock);
@@ -259,7 +260,7 @@ static int cache_zero(struct cache *cache, sector_t sector, unsigned int sectors
 
     memzero_page(entry->page, first << SECTOR_SHIFT, sectors << SECTOR_SHIFT);
     cache_mark_dirty(cache, entry, first, sectors);
-    kick = cache->nr_free < CACHE_START_FREE;
+    kick = cache->nr_free < cache_start_free(cache->reserve);
     spin_unlock(&cache->lock);
 
     if (kick)
@@ -724,6 +725,20 @@ static void cache_free(struct cache *cache)
         }
     }
 
+    if (cache->stripe_pages)
+    {
+        for (unsigned int i = 0; i < CACHE_STRIPE_BATCH; i++)
+        {
+            if (cache->stripe_pages[i])
+                __free_page(cache->stripe_pages[i]);
+        }
+    }
+
+    kvfree(cache->stripe_pages);
+    kvfree(cache->stripe_bvecs);
+    kvfree(cache->parity);
+    kvfree(cache->parity_masks);
+    kvfree(cache->stale);
     kvfree(cache->job_table);
     kvfree(cache->gather);
     kvfree(cache->gather_masks);
@@ -765,9 +780,24 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     cache->entries = kvcalloc(CACHE_ENTRIES, sizeof(*cache->entries), GFP_KERNEL);
     cache->gather = kvcalloc(DCORR_MAX_REGION_CHUNKS, sizeof(*cache->gather), GFP_KERNEL);
     cache->gather_masks = kvcalloc(DCORR_MAX_REGION_CHUNKS, sizeof(*cache->gather_masks), GFP_KERNEL);
+    cache->reserve = dc->sb.layout.parity_columns;
+    cache->stripe_pages = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stripe_pages), GFP_KERNEL);
+    cache->stripe_bvecs = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stripe_bvecs), GFP_KERNEL);
+    cache->parity = kvcalloc((size_t)cache->reserve * CACHE_STRIPE_BATCH, sizeof(*cache->parity), GFP_KERNEL);
+    cache->parity_masks = kvmalloc(CACHE_STRIPE_BATCH, GFP_KERNEL);
+    cache->stale = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stale), GFP_KERNEL);
     cache->wq = alloc_ordered_workqueue("dcorr_write_back", WQ_MEM_RECLAIM);
-    if (!cache->entries || !cache->gather || !cache->gather_masks || !cache->wq || cache_alloc_jobs(cache))
+    if (!cache->entries || !cache->gather || !cache->gather_masks || !cache->stripe_pages || !cache->stripe_bvecs ||
+        !cache->parity || !cache->parity_masks || !cache->stale || !cache->wq || cache_alloc_jobs(cache))
         goto error;
+
+    memset(cache->parity_masks, 0xff, CACHE_STRIPE_BATCH);
+    for (unsigned int i = 0; i < CACHE_STRIPE_BATCH; i++)
+    {
+        cache->stripe_pages[i] = alloc_page(GFP_KERNEL);
+        if (!cache->stripe_pages[i])
+            goto error;
+    }
 
     for (unsigned long i = 0; i < CACHE_ENTRIES; i++)
     {
@@ -807,11 +837,11 @@ void cache_destroy(struct cache *cache) __context_unsafe(/* suspended: nothing e
             !RB_EMPTY_ROOT(&cache->reads) || !RB_EMPTY_ROOT(&cache->blocks));
     list_for_each_entry(entry, &cache->dirty, list)
         DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_LOST_UNWRITTEN, "the chunk at sector %llu (lower sector %llu) is lost: it was never written back\n",
-                            (unsigned long long)layout_data_logical(layout, entry->slot),
+                            (unsigned long long)layout_crc_sector(layout, entry->slot),
                             (unsigned long long)layout_slot_start(layout, entry->slot));
     list_for_each_entry(entry, &cache->failed, list)
         DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_LOST_FAILED, "the chunk at sector %llu (lower sector %llu) is lost: its write back failed\n",
-                            (unsigned long long)layout_data_logical(layout, entry->slot),
+                            (unsigned long long)layout_crc_sector(layout, entry->slot),
                             (unsigned long long)layout_slot_start(layout, entry->slot));
     if (cache->nr_dirty || cache->nr_failed)
         DCORR_DEV_ERR(cache->dc->ti, "%lu chunks are lost\n",

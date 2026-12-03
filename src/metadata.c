@@ -360,7 +360,7 @@ blk_status_t metadata_copy_entries(struct metadata_cache *mc, u64 slot, struct m
 
     if (single)
         DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_READ_ONE_COPY, "the chunk at sector %llu (lower sector %llu) is read with one copy of its metadata\n",
-                             (unsigned long long)layout_data_logical(&mc->sb->layout, slot),
+                             (unsigned long long)layout_crc_sector(&mc->sb->layout, slot),
                              (unsigned long long)layout_slot_start(&mc->sb->layout, slot));
 
     return status;

@@ -164,6 +164,10 @@ members written together may fail together, and on an HDD the errors of a burst 
   most common case, one erasure, needs no multiplication. An update by a delta multiplies the delta by one
   coefficient per parity. A rebuild inverts at most an m × m matrix in the field. Tables of 64 KiB for the product,
   or of logarithms, built at load; byte loops first, SIMD in the optimization stage.
+- **The same Cauchy matrix as a matrix of bits** (Cauchy Reed-Solomon, as in Jerasure): each coefficient a matrix of
+  8 × 8 bits over GF(2), each member cut into 8 packets, a parity only XORs of packets, fast without SIMD; but a byte
+  of a parity gathers bits from all 8 packets of a chunk, so a delta of one sector changes 8 places of each parity
+  (D38).
 
 ## Chosen
 

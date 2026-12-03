@@ -542,7 +542,15 @@ def reload_upper(faulty):
     run("dmsetup", "resume", UPPER_NAME)
 
 
-@pytest.mark.parametrize("change", ["written", "discarded"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        # On the smallest pools a write back pins the metadata areas of the parity regions of its stripe too, more
+        # than the two there hold, so the driver flushes by itself before the flush this test expects to be the first.
+        pytest.param("written", marks=pytest.mark.normal_pools),
+        "discarded",
+    ],
+)
 def test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table(faulty, change):
     """The suspend of the old table writes its bitmap; when its sync fails, the bits it changed since the last
     good sync are only in its RAM, and the new table takes them instead of reading the device.
@@ -586,6 +594,9 @@ def test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table(fault
     assert faulty.upper.read(start, DATA_SECTORS) == expected
 
 
+# On the smallest pools a write back pins the metadata areas of the parity regions of its stripe too, more than
+# the two there hold, so the driver flushes by itself before the flush this test expects to be the first.
+@pytest.mark.normal_pools
 def test_a_removal_after_a_failed_suspend_says_the_bits_are_lost(faulty):
     """With no table to take it, the bitmap the last sync failed to write is lost with the table: the
     destructor says so, and a chunk first written since the last good flush reads as zeros afterwards."""

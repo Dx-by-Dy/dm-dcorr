@@ -18,6 +18,7 @@ from harness import (
     pattern,
     physical_sector,
     run,
+    stripe_parity,
 )
 
 ZERO_SECTOR = bytes(SECTOR_SIZE)
@@ -38,7 +39,7 @@ def test_layout_of_the_chunks_at_the_borders(stack):
     two metadata blocks for 116 chunks, the second padded. Group 1 is the same from 32768.
 
     Regions 0 to 29 of a group hold the data, the logical chunks 0 to 3479, 27840 sectors, and regions 30 and
-    31 the parity: slot 3480, the first of region 30 at 30848, is the first one of parity. Logical sector
+    31 the parity: slot 3480, the first of region 30 at 30848, is the first one of parity, of stripe 0. Logical sector
     27840 is the first of group 1. The trailing copy of a region is in the next one, and that of the last
     region of a group in the first region of the same group."""
     writes = {0: 2048 + 32, 928: 3008 + 32, 27832: 29888 + 32 + 115 * 8, 27840: 34816 + 32}
@@ -48,7 +49,9 @@ def test_layout_of_the_chunks_at_the_borders(stack):
     assert stack.lower.read(0)[:8] == stack.lower.read(32768)[:8] == b"dm-dcorr", "the superblocks"
     for logical, physical in writes.items():
         assert stack.lower.read(physical, DATA_SECTORS) == pattern(logical, DATA_SECTORS), f"logical {logical}"
-    assert stack.lower.read(30848 + 32, DATA_SECTORS) == bytes(CHUNK_SIZE), "the first slot of parity"
+    # Stripe 0 holds the chunks of logical sectors 0 and 928, the first ones of regions 0 and 1, and zeros
+    data = [pattern(0, DATA_SECTORS), pattern(928, DATA_SECTORS)] + [bytes(CHUNK_SIZE)] * 28
+    assert stack.lower.read(30848 + 32, DATA_SECTORS) == stripe_parity(data, 2)[0], "the first slot of parity"
 
     # The leading sector and the offset of the entry of each chunk written, and where its trailing copy is.
     leading = {0: (2048 + 16, 0), 928: (3008 + 16, 0), 27832: (29888 + 16 + 14, 3), 27840: (34816 + 16, 0)}
@@ -60,7 +63,16 @@ def test_layout_of_the_chunks_at_the_borders(stack):
         rest = sector[:offset] + sector[offset + METADATA_ENTRY_SIZE :]
         assert rest == bytes(SECTOR_SIZE - METADATA_ENTRY_SIZE), f"sector {metadata}"
         assert stack.lower.read(trailing[logical]) == sector, f"trailing copy of logical {logical}"
-    assert stack.lower.read(34816, 16) == bytes(16 * SECTOR_SIZE), "trailing copy of region 63, of parity, not written"
+
+    # Stripe 0 of group 1 holds logical sector 27840 alone: its parity is in the first slots of regions 62 and 63,
+    # at 63616 and 64576, and the trailing copy of region 63 is at the start of region 32, with the one entry.
+    parity = stripe_parity([pattern(27840, DATA_SECTORS)] + [bytes(CHUNK_SIZE)] * 29, 2)
+    assert stack.lower.read(63616 + 32, DATA_SECTORS) == parity[0], "the first slot of region 62"
+    assert stack.lower.read(64576 + 32, DATA_SECTORS) == parity[1], "the first slot of region 63"
+    sector = stack.lower.read(64576 + 16)
+    assert sector[:METADATA_ENTRY_SIZE] != bytes(METADATA_ENTRY_SIZE), "the leading entry of region 63"
+    assert sector[METADATA_ENTRY_SIZE:] == bytes(SECTOR_SIZE - METADATA_ENTRY_SIZE), "the leading entry of region 63"
+    assert stack.lower.read(34816) == sector, "trailing copy of region 63, of parity"
 
 
 def test_fresh_device_reads_zeros(stack):

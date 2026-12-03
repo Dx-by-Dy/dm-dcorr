@@ -198,6 +198,9 @@ def test_a_first_write_reads_back_with_zeros_around_it(device):
         device.recreate()
 
 
+# On the smallest pools a write back pins the metadata areas of the parity regions of its stripe too, more than
+# the two there hold, so the driver flushes by itself before the flush this test expects to be the first.
+@pytest.mark.normal_pools
 def test_a_bit_reaches_the_device_only_with_a_flush(device):
     """Written back by age, the data is on the device but not its bit; a flush writes both copies of the
     block, with the next generation, the leading one first."""
@@ -467,6 +470,9 @@ def fail_writes(sector):
         run("dmsetup", "message", FAULTY_NAME, "0", *map(str, words))
 
 
+# On the smallest pools a write back pins the metadata areas of the parity regions of its stripe too, more than
+# the two there hold, so the driver flushes by itself before the flush this test expects to be the first.
+@pytest.mark.normal_pools
 def test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write(dusty):
     """A flush promises the data is there, and without its bit it would read as zeros after a crash. The
     block stays dirty, so the next flush writes it."""
@@ -485,6 +491,9 @@ def test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write(dusty):
     assert dusty.upper.read(start, DATA_SECTORS) == data
 
 
+# On the smallest pools a write back pins the metadata areas of the parity regions of its stripe too, more than
+# the two there hold, so the driver flushes by itself before the flush this test expects to be the first.
+@pytest.mark.normal_pools
 def test_a_second_copy_that_fails_to_write_is_counted(dusty):
     """The first copy is on the device then, so the flush succeeds."""
     start = 3 * DATA_SECTORS

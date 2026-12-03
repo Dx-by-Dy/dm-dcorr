@@ -190,8 +190,8 @@ static int metadata_read_chunk(struct metadata_cache *mc, u64 slot);
 /// read and compared with the copy that reads, and the block may be written
 /// only if all match. Left out are the sectors of the chunk that the write
 /// covers (skip_chunk, skip_mask), those a write back has written since the
-/// last flush, whose entries RAM holds, chunks never written, whose bit is
-/// clear, and slots of parity. A chunk that does not read cannot be checked,
+/// last flush, whose entries RAM holds, and chunks never written, whose bit
+/// is clear. A chunk that does not read cannot be checked,
 /// and counts as not matching.
 ///
 /// No write of the block may be in flight, as it is written from the same
@@ -241,9 +241,9 @@ static bool metadata_may_write(struct metadata_cache *mc, struct metadata_area *
         entry = *metadata_entry_at(area, other, chunk);
         spin_unlock(&mc->lock);
 
-        if (skip == 0xff || chunk >= layout->region_chunks || !layout_slot_logical(layout, slot, &sector) ||
-            !written_test(mc->written, slot))
+        if (skip == 0xff || chunk >= layout->region_chunks || !written_test(mc->written, slot))
             continue;
+        sector = layout_crc_sector(layout, slot);
 
         if (!metadata_read_chunk(mc, slot))
         {
@@ -516,7 +516,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 
     const struct dcorr_layout *layout = &mc->sb->layout;
     unsigned int index = metadata_area_block(area, slot);
     unsigned int chunk = metadata_area_chunk(area, slot);
-    sector_t sector = layout_data_logical(layout, slot);
+    sector_t sector = layout_crc_sector(layout, slot);
     struct metadata_entry md[METADATA_COPIES];
     u8 differ = 0;
     u8 to_trail = 0;

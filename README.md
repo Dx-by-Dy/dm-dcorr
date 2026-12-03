@@ -4,8 +4,8 @@
 
 **A Linux device mapper target that keeps the data of a failing drive readable long enough to move it.** It
 checks every sector it reads against a CRC64 of its own, turns damaged data into a read error instead of wrong
-data, and raises an alarm at the first sign of trouble. Correction of damaged data with an error correcting code is
-the next big step: room for its parity is already in the on-disk format.
+data, and raises an alarm at the first sign of trouble. It already writes the parity of an error correcting code
+for every stripe; rebuilding damaged data from it is the next big step.
 
 > **Status: in development.** Detection works and is tested in depth; correction and performance work are ahead,
 > see [the stages](#status). Do not trust it with data you have no other copy of yet.
@@ -49,7 +49,7 @@ flowchart TD
   and the sector. [Interface](docs/en/ARCHITECTURE.md#interface)
 - **An ordinary block device.** Filesystems run on it unchanged: flushes and FUA writes are honoured, discard
   and write zeroes work in chunks of 4 KiB, and about 91% of the drive holds data, with groups of 1 GiB; the rest
-  is metadata, about 3%, and room reserved for parity, 6.25%. [On-disk format](docs/en/ARCHITECTURE.md#on-disk-format)
+  is metadata, about 3%, and parity, 6.25%. [On-disk format](docs/en/ARCHITECTURE.md#on-disk-format)
 
 What happens on a read:
 
@@ -87,14 +87,14 @@ sudo mkfs.ext4 /dev/mapper/dcorr
 
 `dcorrsetup format` refuses a device in use or one that already holds a valid superblock, unless given
 `--force`; `--group-size` chooses the size of a group, `1G` by default; `--columns` and `--redundancy` the width of a
-stripe and the share of it kept for parity, `32` and `6.25%` by default (parity is not written yet). The device need
+stripe and the share of it kept for parity, `32` and `6.25%` by default. The device need
 not be zeroed: chunks never written read as zeros. The lower device must have logical blocks of 512 bytes or 4 KiB; the device on top
 has those of the lower device.
 
 Watch it:
 
 ```bash
-sudo dmsetup status dcorr              # 27 counters, see Interface
+sudo dmsetup status dcorr              # 29 counters, see Interface
 sudo dmsetup wait dcorr                # returns once an event is raised, as at the first error
 sudo dmsetup remove dcorr
 ```

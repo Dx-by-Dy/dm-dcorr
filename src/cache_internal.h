@@ -17,7 +17,7 @@
 #include "pools.h"
 #include "stats.h"
 
-/// @brief Write back starts when this share of the entries is in use
+/// @brief Write back starts when this share of the entries writes may take is in use
 #define CACHE_START_PERCENT 50
 
 /// @brief Write back goes on until no more than this share would stay in use
@@ -29,6 +29,9 @@
 /// @brief Most chunks a street may touch, so the segments of the data bio of a job
 #define CACHE_STREET_CHUNKS 128
 
+/// @brief Most stripes one stripe operation computes, so the chunks it reads of a column at once
+#define CACHE_STRIPE_BATCH CACHE_STREET_CHUNKS
+
 /// @brief Most pages the leading metadata blocks of a street lie on, so the segments of its metadata bio
 #define CACHE_STREET_META_PAGES                                                                     \
     (DIV_ROUND_UP((CACHE_STREET_CHUNKS / DCORR_CHUNKS_PER_METADATA_BLOCK + 1) * DCORR_METADATA_BLOCK_SECTORS * \
@@ -36,11 +39,20 @@
                   PAGE_SIZE) +                                                                      \
      1)
 
-/// @brief Free entries below which the worker writes back under pressure
-#define CACHE_START_FREE (CACHE_ENTRIES * (100 - CACHE_START_PERCENT) / 100)
+/// @brief Free entries below which the worker writes back under pressure: the
+/// reserve and the share of the other entries, at least one of them, so that a
+/// write waiting at the reserve always finds the worker under pressure
+static inline unsigned int cache_start_free(unsigned int reserve)
+{
+    return reserve + max_t(unsigned int, 1, (CACHE_ENTRIES - reserve) * (100 - CACHE_START_PERCENT) / 100);
+}
 
-/// @brief Free entries, counting those under write back, that end the pressure
-#define CACHE_STOP_FREE (CACHE_ENTRIES * (100 - CACHE_STOP_PERCENT) / 100)
+/// @brief Free entries, counting those under write back, that end the pressure,
+/// counted as cache_start_free
+static inline unsigned int cache_stop_free(unsigned int reserve)
+{
+    return reserve + max_t(unsigned int, 1, (CACHE_ENTRIES - reserve) * (100 - CACHE_STOP_PERCENT) / 100);
+}
 
 struct dcorr_ctx;
 struct cache_job;
@@ -200,6 +212,26 @@ struct cache
     /// @brief Most sectors of a street: max_sectors of the lower device, at most CACHE_STREET_CHUNKS chunks
     unsigned int street_sectors;
 
+    /// @brief Entries kept for parity, m: writes from above leave this many free, see cache_take_entry
+    /// @details So the worker always finds the parity entries of one stripe, see cache_write_back_stripes.
+    unsigned int reserve;
+
+    /// @brief CACHE_STRIPE_BATCH pages, where a stripe operation reads the chunks of one column
+    struct page **stripe_pages;
+
+    /// @brief The segments of the bio that reads them
+    struct bio_vec *stripe_bvecs;
+
+    /// @brief The parity entries of the stripes of a stripe operation, parity i of stripe s at
+    /// [i * CACHE_STRIPE_BATCH + s]
+    struct cache_entry **parity;
+
+    /// @brief The masks of the parity entries for their streets, all sectors
+    u8 *parity_masks;
+
+    /// @brief The stripes of a stripe operation whose parity cannot be computed, see cache_stripe_compute
+    bool *stale;
+
     /// @brief Ordered workqueue of the worker, separate from the completions
     struct workqueue_struct *wq;
 
@@ -299,6 +331,7 @@ static inline void cache_schedule(struct cache *cache)
 
 // cache.c
 struct cache_entry *cache_find(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+void cache_insert(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
 bool cache_reads_on(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 void cache_retry_failed(struct cache *cache);
 void cache_discard_bios(struct cache *cache, struct bio_list *discards);

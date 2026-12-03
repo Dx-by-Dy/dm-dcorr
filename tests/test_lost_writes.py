@@ -135,6 +135,9 @@ def assert_read_fails(device, sector, count=DATA_SECTORS):
     assert error.value.errno == errno.EIO
 
 
+# On the smallest pools a write back pins the metadata areas of the parity regions of its stripe too, more than
+# the two there hold, so the driver flushes by itself before the flush this test expects to be the first.
+@pytest.mark.normal_pools
 @pytest.mark.parametrize("sectors", [DATA_SECTORS, 1], ids=["whole chunk", "one sector"])
 def test_lost_data_of_a_rewrite_reads_old_until_the_flush_then_fails(lossy, sectors):
     """Before the flush the trailing copy holds the CRC of the old data, so the old data passes; the flush

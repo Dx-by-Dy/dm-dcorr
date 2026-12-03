@@ -95,7 +95,7 @@ sudo mkfs.ext4 /dev/mapper/dcorr
 Наблюдение:
 
 ```bash
-sudo dmsetup status dcorr              # 32 counters, see Interface
+sudo dmsetup status dcorr              # 33 counters, see Interface
 sudo dmsetup wait dcorr                # returns once an event is raised, as at the first error
 sudo dmsetup remove dcorr
 ```

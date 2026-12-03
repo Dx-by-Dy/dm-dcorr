@@ -238,8 +238,21 @@ struct cache
     /// failed its CRC or its read, or a discard cleared a member, or a stripe
     /// operation left it stale. Read-modify-write of it stops; the next write back
     /// of one of its members recomputes it by a stripe operation, which clears the
-    /// bit. The bits change and are read under the lock; the pointer never changes.
+    /// bit; so does a flush or a suspend, see cache_resync_marked. The bits change
+    /// and are read under the lock; the pointer never changes.
     unsigned long *resync;
+
+    /// @brief The marked stripes that cannot be recomputed, a bit each, as cache->resync
+    /// @details
+    /// A stripe operation found a member not in the cache that fails its read or
+    /// its CRC (D37, point 7). The data of the stripe is written back without
+    /// parity, and no stripe operation tries it again until a write back of one
+    /// of its members succeeds, or a discard clears one, which clears the bit.
+    unsigned long *stuck;
+
+    /// @brief The stripes marked in cache->resync, stuck ones included
+    unsigned long nr_resync __guarded_by(&lock);
+
 
     /// @brief CACHE_JOBS jobs
     struct cache_job *job_table;
@@ -398,6 +411,10 @@ struct cache_entry *cache_find(struct cache *cache, u64 slot) __must_hold(&cache
 void cache_insert(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
 u64 cache_stripe_index(struct cache *cache, u64 slot);
 void cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+void cache_clear_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+bool cache_stripe_stuck(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+u64 cache_stripes(struct cache *cache);
+void cache_clear_region(struct cache *cache, u64 slot, u64 nr, bool mark, int *sync);
 bool cache_stripe_marked(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 bool cache_parity_settle(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
 bool cache_reads_on(struct cache *cache, u64 slot) __must_hold(&cache->lock);

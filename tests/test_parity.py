@@ -4,8 +4,10 @@ A write back of data goes by read-modify-write: the old data of its chunks is re
 never written counting as zeros, and the delta, times the coefficient of each parity, goes to the parity entries of
 its stripe once the write has succeeded; a parity entry is written back by read-modify-write of the old parity, with
 the CRC of its sector of the lower device (D33, D37, D38). A stripe marked for its resync, after a failure, a CRC
-mismatch or a discard, goes by a stripe operation instead, which reads every data member. So once a flush has made
-everything durable, every stripe written to holds on the lower device the parity of its data. The tests compute
+mismatch or a discard, goes by a stripe operation instead, which reads every data member, at the next write back of
+a member or at the next flush. So once a flush has made everything durable, every stripe written to holds on the
+lower device the parity of its data, but a stripe stuck, whose member not in the cache fails its CRC or its read.
+Some tests put dm-flakey between the driver and the lower device, to make its writes fail. The tests compute
 that parity in Python from the definition of the code in D38, not from the driver, and read the members, the bitmap
 of written chunks and the metadata from the lower device themselves.
 """
@@ -16,7 +18,17 @@ import struct
 
 import pytest
 
-from conftest import device_status, wait_for_write_back
+from conftest import (
+    DEFAULT_LOWER_MIB,
+    FAULTY_NAME,
+    LOWER_NAME,
+    UPPER_NAME,
+    Stack,
+    device_status,
+    dmsetup_remove,
+    make_lower,
+    wait_for_write_back,
+)
 from harness import (
     BITMAP_BLOCK_BITS,
     BITMAP_BLOCK_SECTORS,
@@ -30,10 +42,14 @@ from harness import (
     SALT_OFFSET,
     SALT_SIZE,
     SECTOR_SIZE,
+    GROUP_SECTORS,
     BitmapBlock,
     bitmap_block_sector,
+    format_device,
+    layout,
     parity_crc,
     pattern,
+    run,
     stripe_parity,
 )
 
@@ -235,8 +251,9 @@ def test_the_parity_of_other_columns_and_redundancy(make_stack, columns, parity_
     assert device_status()["stale_stripes"] == 0
 
 
-def test_a_member_that_fails_its_crc_leaves_the_parity_of_its_stripe_stale(stack):
-    """D37, point 7: a member whose CRC fails cannot go into the parity; the data is still written back.
+def test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written(stack):
+    """D37, point 7: a member whose CRC fails cannot go into the parity; the data is still written back, and the
+    stripe is not tried again until one of its members is written.
 
     Only a stripe operation reads the other members: a discard of one marks the stripe for its resync first."""
     device = stack.lower_layout
@@ -257,12 +274,31 @@ def test_a_member_that_fails_its_crc_leaves_the_parity_of_its_stripe_stale(stack
     write(stack, logical_of(device, device.member_slot(stripe, 2)), data)
     flushed(stack)
 
+    # Stale at the write back; the member written lets the resync of the flush try once more, stale again.
     status = device_status()
-    assert status["stale_stripes"] == before["stale_stripes"] + 1, status
+    assert grew(before, status, "stale_stripes") == (2,), status
+    assert status["resync_pending"] == 1, status
     assert status["crc_mismatches"] > before["crc_mismatches"], status
     assert stack.upper.read(logical_of(device, device.member_slot(stripe, 2)), DATA_SECTORS) == data
     with pytest.raises(AssertionError, match="does not match its data"):
         LowerView(stack).check_stripe(stripe)
+
+    # Stuck: a flush with nothing written does not try again.
+    before = device_status()
+    flushed(stack)
+    assert grew(before, device_status(), "stale_stripes", "stripe_ops") == (0, 0)
+
+    # Another member written: its data goes without parity, and the resync of the flush tries once more.
+    before = device_status()
+    write(stack, logical_of(device, device.member_slot(stripe, 4)), pattern("plain", DATA_SECTORS))
+    flushed(stack)
+    assert grew(before, device_status(), "stale_stripes", "stripe_ops", "rmw_chunks") == (1, 0, 0)
+
+    # The damaged member rewritten whole: the resync of the flush recomputes the stripe.
+    write(stack, logical_of(device, damaged), pattern("healed", DATA_SECTORS))
+    flushed(stack)
+    assert device_status()["resync_pending"] == 0
+    LowerView(stack).check({damaged})
 
 
 # On the smallest pools the two metadata areas do not hold the regions of the data and of the parity, so their
@@ -356,3 +392,164 @@ def test_a_pool_of_one_stripe_serves_the_write_backs_of_many(stack):
     flushed(stack)
     assert LowerView(stack).check(slots) == 6
     assert device_status()["parity_waits"] > 0
+
+
+def faulty_table(lower_path, sectors, slots, device):
+    """`linear` everywhere, dm-flakey failing the writes to the slots given."""
+    lines = []
+    position = 0
+    for start in sorted(device.slot_sector(slot) for slot in slots):
+        if start > position:
+            lines.append(f"{position} {start - position} linear {lower_path} {position}")
+        lines.append(f"{start} {DATA_SECTORS} flakey {lower_path} {start} 0 1 1 error_writes")
+        position = start + DATA_SECTORS
+    if position < sectors:
+        lines.append(f"{position} {sectors - position} linear {lower_path} {position}")
+    return "\n".join(lines) + "\n"
+
+
+def fail_writes(stack, *slots):
+    """From now on, the writes to the slots fail, and so do the flushes of the lower device, as dm-flakey sends them
+    to every part of its table; with no slots, every write goes through again."""
+    run("dmsetup", "suspend", FAULTY_NAME)
+    run("dmsetup", "reload", FAULTY_NAME,
+        stdin=faulty_table(stack.lower_path, stack.lower_sectors, slots, stack.lower_layout))
+    run("dmsetup", "resume", FAULTY_NAME)
+
+
+@pytest.fixture
+def faulty_stack():
+    """A device of 10 + 2 columns on a faulty device over its lower device, `linear` until a test fails writes.
+
+    The lower device is read directly, under the faulty one."""
+    sectors = DEFAULT_LOWER_MIB * 2048
+    lower_path = make_lower(sectors)
+    format_device(lower_path, columns=10, redundancy=repr(2 / 10))
+    device = layout(sectors, GROUP_SECTORS, 10, 2)
+    run("dmsetup", "create", FAULTY_NAME, stdin=faulty_table(lower_path, sectors, [], device))
+    table = f"0 {device.capacity} dcorr /dev/mapper/{FAULTY_NAME}\n"
+    run("dmsetup", "create", UPPER_NAME, stdin=table)
+    stack = Stack(sectors, lower_path, f"/dev/mapper/{UPPER_NAME}", table, columns=10, parity_columns=2)
+    stack.open()
+    yield stack
+    stack.close()
+    for name in (UPPER_NAME, FAULTY_NAME, LOWER_NAME):
+        dmsetup_remove(name)
+
+
+# On the smallest pools the metadata areas are crowded, so the worker syncs before it reads the old data, and that
+# sync fails through dm-flakey before any parity is written.
+@pytest.mark.normal_pools
+def test_a_failed_write_of_parity_has_its_stripe_recomputed_at_a_flush(faulty_stack):
+    """D37, point 6: a write back of parity that fails marks its stripe, as the parity on the device is no longer
+    known; the resync of each flush recomputes it, and once the writes go through again the stripe matches."""
+    stack = faulty_stack
+    device = stack.lower_layout
+    stripe = device.slot(3 * DATA_SECTORS)
+    slots = write_whole_stripe(stack, stripe)
+
+    fail_writes(stack, device.member_slot(stripe, device.columns - 1))
+    try:
+        before = device_status()
+        write(stack, logical_of(device, stripe) + 1, pattern("delta", 1))
+        # dm-flakey fails the flushes of the lower device too
+        with pytest.raises(OSError):
+            flushed(stack)
+        failed = device_status()
+    finally:
+        fail_writes(stack)
+    assert failed["write_errors"] > before["write_errors"], failed
+    assert failed["resync_pending"] == 1, failed
+
+    flushed(stack)
+    status = device_status()
+    assert status["resync_pending"] == 0, status
+    assert status["stripe_ops"] > failed["stripe_ops"], status
+    LowerView(stack).check(slots)
+
+
+def test_a_failed_write_of_data_drops_its_delta(faulty_stack):
+    """D37, points 3 and 6: the delta of a write of data that fails is never added, as the device may hold the old
+    data or the new; the stripe is recomputed, and once the writes go through again the next flush writes the data
+    back by read-modify-write, its delta counted once."""
+    stack = faulty_stack
+    device = stack.lower_layout
+    stripe = device.slot(5 * DATA_SECTORS)
+    slots = write_whole_stripe(stack, stripe)
+    target = logical_of(device, device.member_slot(stripe, 2)) + 4
+    data = pattern("written twice", 1)
+
+    fail_writes(stack, device.member_slot(stripe, 2))
+    try:
+        write(stack, target, data)
+        with pytest.raises(OSError):
+            flushed(stack)
+        failed = device_status()
+    finally:
+        fail_writes(stack)
+    assert failed["failed"] == 1, failed
+
+    flushed(stack)
+    status = device_status()
+    assert (status["failed"], status["resync_pending"]) == (0, 0), status
+    assert stack.upper.read(target) == data
+    LowerView(stack).check(slots)
+
+
+def test_old_parity_that_fails_its_crc_has_its_stripe_recomputed(make_stack):
+    """D37, point 6: the old parity of a delta fails its CRC, so no delta can be added to it; the stripe is marked,
+    and the resync of the flush recomputes both parities."""
+    stack = make_stack(columns=10, parity_columns=2)
+    device = stack.lower_layout
+    stripe = device.slot(15 * DATA_SECTORS)
+    slots = write_whole_stripe(stack, stripe)
+
+    sector = device.slot_sector(device.member_slot(stripe, device.columns - 2)) + 6
+    stack.lower.write(sector, bytes(byte ^ 0xFF for byte in stack.lower.read(sector)))
+    before = device_status()
+    write(stack, logical_of(device, stripe) + 6, pattern("over damaged parity", 1))
+    flushed(stack)
+    status = device_status()
+    assert grew(before, status, "stripe_ops", "stale_stripes") == (1, 1), status
+    assert status["crc_mismatches"] > before["crc_mismatches"], status
+    assert status["resync_pending"] == 0, status
+    LowerView(stack).check(slots)
+
+
+def test_a_discard_alone_has_its_stripe_recomputed_at_the_next_flush(make_stack):
+    """A discard of a member with no write after it: the resync of the flush recomputes its stripe."""
+    stack = make_stack(columns=10, parity_columns=2)
+    device = stack.lower_layout
+    stripe = device.slot(17 * DATA_SECTORS)
+    slots = write_whole_stripe(stack, stripe)
+
+    stack.upper.discard(logical_of(device, device.member_slot(stripe, 1)), DATA_SECTORS)
+    before = device_status()
+    flushed(stack)
+    status = device_status()
+    assert grew(before, status, "stripe_ops") == (1,), status
+    assert status["resync_pending"] == 0, status
+    LowerView(stack).check(slots)
+
+
+def test_a_stripe_discarded_whole_has_its_parity_cleared_not_written(make_stack):
+    """Every data member of a stripe discarded: its parity is zeros, which a clear bit of each parity slot says, so
+    the resync clears the bits and writes no parity; the old parity stays on the device, unread."""
+    stack = make_stack(columns=10, parity_columns=2)
+    device = stack.lower_layout
+    stripe = device.slot(19 * DATA_SECTORS)
+    slots = write_whole_stripe(stack, stripe)
+    parity = device.stripe_members(stripe)[device.columns - device.parity_columns :]
+    old = [bytes(stack.lower.read(device.slot_sector(slot), DATA_SECTORS)) for slot in parity]
+
+    for column in range(device.columns - device.parity_columns):
+        stack.upper.discard(logical_of(device, device.member_slot(stripe, column)), DATA_SECTORS)
+    before = device_status()
+    flushed(stack)
+    status = device_status()
+    assert grew(before, status, "stripe_ops") == (0,), status
+    assert status["resync_pending"] == 0, status
+    view = LowerView(stack)
+    assert [view.written(slot) for slot in parity] == [False, False]
+    assert [bytes(stack.lower.read(device.slot_sector(slot), DATA_SECTORS)) for slot in parity] == old
+    view.check(slots)

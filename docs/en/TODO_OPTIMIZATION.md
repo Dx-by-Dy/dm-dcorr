@@ -134,6 +134,12 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   or add them outside the lock.
 - **A stripe operation reads every data member.** The resync of a marked stripe reads k − 1 chunks besides its own,
   even when its members are dirty in the cache. Fix: the stripe cache takes them from there (D35).
+- **A flush recomputes every marked stripe.** After a discard of free space, as `fstrim` does, the next flush reads
+  k − 1 members of each stripe with data left, all in the flush. The user's idea of 2026-12-03, after the baseline: a
+  worker of its own that resyncs in the background when the device is idle, the flush taking only what is left.
+- **Stuck stripes are skipped one by one.** The resync of a flush scans the bitmap of marked stripes and passes over
+  each stuck one; with many, as on a failing drive, each flush pays for them. Fix, if it shows: a list or a cursor of
+  the stripes that may be tried, or a third bitmap; the user's note of 2026-12-03 that this may be optimized later.
 
 ## Kinds of drives
 

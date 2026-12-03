@@ -119,7 +119,8 @@ def test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk(stack
 def test_a_discard_of_chunks_never_written_reads_no_metadata(stack):
     """Only a chunk whose bit was set has its entries zeroed, so a discard over chunks never written, as a
     fstrim of free space, costs no read of their metadata area. The positive control is a discard of a
-    written chunk of the same region, which udev does not read: its area is read then."""
+    written chunk of the same region, which udev does not read: its area is read then, and the areas of the
+    parity slots of its stripe, whose bits the resync of the flush clears, as no data member is left."""
     written = QUIET_SECTOR + 3 * DATA_SECTORS
     data = pattern("written", DATA_SECTORS)
     stack.upper.write(written, data)
@@ -134,7 +135,7 @@ def test_a_discard_of_chunks_never_written_reads_no_metadata(stack):
 
     stack.upper.discard(written, DATA_SECTORS)
     stack.upper.flush_settled()
-    assert stack.status()["metadata_loads"] == before["metadata_loads"] + 1
+    assert stack.status()["metadata_loads"] == before["metadata_loads"] + 1 + stack.parity_columns
     assert stack.upper.read(written, DATA_SECTORS) == ZEROS
 
 

@@ -126,6 +126,30 @@ u64 cache_stripe_index(struct cache *cache, u64 slot)
     return key / group_slots * layout->column_regions * layout->region_chunks + key % group_slots;
 }
 
+/// @brief The bits of the bitmaps of stripes, see cache_stripe_index
+u64 cache_stripes(struct cache *cache)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+
+    return layout->groups * layout->column_regions * layout->region_chunks;
+}
+
+/// @brief Whether the stripe of a slot cannot be recomputed now, see cache->stuck; the lock must be held
+bool cache_stripe_stuck(struct cache *cache, u64 slot) __must_hold(&cache->lock)
+{
+    return test_bit(cache_stripe_index(cache, slot), cache->stuck);
+}
+
+/// @brief Ends the resync of the stripe of a slot: its parity matches its data again; the lock must be held
+void cache_clear_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock)
+{
+    u64 index = cache_stripe_index(cache, slot);
+
+    if (__test_and_clear_bit(index, cache->resync))
+        cache->nr_resync--;
+    __clear_bit(index, cache->stuck);
+}
+
 /// @brief Whether the stripe of a slot is marked for its resync; the lock must be held
 bool cache_stripe_marked(struct cache *cache, u64 slot) __must_hold(&cache->lock)
 {
@@ -196,7 +220,8 @@ bool cache_parity_settle(struct cache *cache, struct cache_entry *entry) __must_
 /// cache_parity_settle.
 void cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock)
 {
-    __set_bit(cache_stripe_index(cache, slot), cache->resync);
+    if (!__test_and_set_bit(cache_stripe_index(cache, slot), cache->resync))
+        cache->nr_resync++;
 
     for (unsigned int i = 0; i < cache->parity_columns; i++)
     {
@@ -629,10 +654,18 @@ static void cache_drop_range(struct cache *cache, u64 first, u64 end) __must_hol
 /// of their chunk. If too many areas are busy, the worker syncs first, see
 /// cache_crowded_flush; if that fails, the chunks are not marked, and a read
 /// of them in a range read only later may return their old data.
+///
+/// A discard marks the stripes of the chunks it cleared for their resync, and
+/// lets those stuck be tried again; the resync of a stripe whose data members
+/// are all clear clears its parity slots without marking, see
+/// cache_resync_marked.
+///
+/// Expected execution context - the worker, with no write back in flight.
 /// @param slot  The slot number of the first chunk
 /// @param nr    Number of chunks, all of one region
+/// @param mark  Whether the stripes of the chunks cleared are marked for their resync
 /// @param sync  Set to the error of a sync of crowded areas, after which no more chunks are marked
-static void cache_clear_region(struct cache *cache, u64 slot, u64 nr, int *sync)
+void cache_clear_region(struct cache *cache, u64 slot, u64 nr, bool mark, int *sync)
 {
     struct metadata_cache *metadata = cache->dc->metadata;
     struct written_map *written = cache->dc->written;
@@ -660,9 +693,12 @@ static void cache_clear_region(struct cache *cache, u64 slot, u64 nr, int *sync)
 
     // A delta built on zeros would not match the parity of the old data: the stripes are recomputed instead
     spin_lock(&cache->lock);
-    for (unsigned int bit = find_next_bit(cleared, DCORR_MAX_REGION_CHUNKS, index); bit < index + nr;
+    for (unsigned int bit = find_next_bit(cleared, DCORR_MAX_REGION_CHUNKS, index); mark && bit < index + nr;
          bit = find_next_bit(cleared, DCORR_MAX_REGION_CHUNKS, bit + 1))
+    {
         cache_mark_resync(cache, slot - index + bit);
+        __clear_bit(cache_stripe_index(cache, slot - index + bit), cache->stuck);
+    }
     spin_unlock(&cache->lock);
     if (*sync)
         return;
@@ -728,7 +764,7 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
             if (wake)
                 dcorr_events_wake(&cache->events);
 
-            cache_clear_region(cache, slot, nr, &sync);
+            cache_clear_region(cache, slot, nr, true, &sync);
             chunk += nr;
             cond_resched();
         }
@@ -751,6 +787,9 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
 /// Called from postsuspend, when device mapper has no bio of the device in
 /// flight. Tries the failed entries once more; those that fail again keep their
 /// data in RAM, which is lost if the target is destroyed, as a suspend cannot fail.
+/// Waits for a whole pass of the worker with nothing left to write back, and
+/// for its jobs, as its resync of the marked stripes sends jobs of parity after
+/// the entries are written back, see cache_resync_marked.
 /// Then flushes the lower device and writes the trailing copies of the
 /// metadata, see cache_sync, so that no metadata area is pinned. If that sync
 /// fails, the trailing copies of the chunks written back since the last flush
@@ -771,6 +810,8 @@ void cache_suspend(struct cache *cache)
     cache_kick(cache);
     dcorr_might_wait_worker();
     cache_wait_until(cache, !cache_peek_dirty(cache) && !cache_peek_writing(cache));
+    flush_delayed_work(&cache->worker);
+    cache_wait_until(cache, !cache_peek_writing(cache));
     cancel_delayed_work_sync(&cache->worker);
 
     if (cache_sync(cache, NULL, false))
@@ -812,13 +853,14 @@ void cache_clears_unsynced(struct cache *cache)
     cache->clears = cache->synced_clears + 1;
 }
 
-/// @brief Numbers of dirty and failed entries, for dmsetup status
+/// @brief Numbers of dirty and failed entries, and of stripes marked for their resync, for dmsetup status
 /// @details Dirty are the entries not yet on the lower device, of data and of parity, those under write back among them.
-void cache_counters(struct cache *cache, unsigned long *dirty, unsigned long *failed)
+void cache_counters(struct cache *cache, unsigned long *dirty, unsigned long *failed, unsigned long *resync)
 {
     spin_lock(&cache->lock);
     *dirty = cache->nr_dirty + cache->nr_writing + cache->nr_parity_dirty + cache->nr_parity_writing;
     *failed = cache->nr_failed;
+    *resync = cache->nr_resync;
     spin_unlock(&cache->lock);
 }
 
@@ -869,6 +911,7 @@ static void cache_free(struct cache *cache)
     kvfree(cache->parity_gather_masks);
     kvfree(cache->parity_entries);
     kvfree(cache->resync);
+    kvfree(cache->stuck);
     kvfree(cache->entries);
     kfree(cache);
 }
@@ -914,16 +957,16 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     cache->parity_columns = dc->sb.layout.parity_columns;
     cache->nr_parity_entries = max_t(unsigned long, PARITY_ENTRIES, cache->parity_columns);
     cache->parity_entries = kvcalloc(cache->nr_parity_entries, sizeof(*cache->parity_entries), GFP_KERNEL);
-    cache->resync = kvcalloc(BITS_TO_LONGS(dc->sb.layout.groups * dc->sb.layout.column_regions *
-                                           dc->sb.layout.region_chunks),
-                             sizeof(unsigned long), GFP_KERNEL);
+    cache->resync = kvcalloc(BITS_TO_LONGS(cache_stripes(cache)), sizeof(unsigned long), GFP_KERNEL);
+    cache->stuck = kvcalloc(BITS_TO_LONGS(cache_stripes(cache)), sizeof(unsigned long), GFP_KERNEL);
     cache->stripe_pages = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stripe_pages), GFP_KERNEL);
     cache->stripe_bvecs = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stripe_bvecs), GFP_KERNEL);
     cache->parity = kvcalloc((size_t)cache->parity_columns * CACHE_STRIPE_BATCH, sizeof(*cache->parity), GFP_KERNEL);
     cache->parity_masks = kvmalloc(CACHE_STRIPE_BATCH, GFP_KERNEL);
     cache->stale = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stale), GFP_KERNEL);
     cache->wq = alloc_ordered_workqueue("dcorr_write_back", WQ_MEM_RECLAIM);
-    if (!cache->entries || !cache->parity_entries || !cache->resync || !cache->gather || !cache->gather_masks ||
+    if (!cache->entries || !cache->parity_entries || !cache->resync || !cache->stuck || !cache->gather ||
+        !cache->gather_masks ||
         !cache->parity_gather || !cache->parity_gather_masks ||
         !cache->stripe_pages || !cache->stripe_bvecs || !cache->parity || !cache->parity_masks || !cache->stale ||
         !cache->wq || cache_alloc_jobs(cache))

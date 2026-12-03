@@ -141,8 +141,8 @@ nothing from it yet.
   format (D31), the bitmap of dirty stripes sized but zeroed, the cache keyed by the slot number (D35), and the
   parity kept by read-modify-write with deltas, parity entries in a pool of their own, the CRC of a parity slot, and
   a stripe marked after a failure or a discard recomputed by a stripe operation at the next write back of a member
-  (D33, D37, D38), are in the code. Next: the resync by the worker on its own and its tests with failing drives,
-  then the log.
+  (D33, D37, D38), and at each flush or suspend, a stripe that cannot be recomputed left stuck until a member is
+  written, are in the code. Next: the log.
 - **The code of parity against its model:** the debug build is to emit the events of the protocol of D37, and TLC to
   check that the trace of each run is a behaviour of `model/Parity.tla` (trace validation), once the code holds
   the whole protocol, the log and the stripe cache with it, so that the code cannot drift from the model unseen.

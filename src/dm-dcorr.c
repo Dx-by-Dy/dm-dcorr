@@ -540,14 +540,14 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
 {
     struct dcorr_ctx *dc = ti->private;
     struct dcorr_stats *stats = &dc->stats;
-    unsigned long dirty, failed;
+    unsigned long dirty, failed, resync;
     unsigned int sz = 0;
 
     switch (type)
     {
     case STATUSTYPE_INFO:
-        cache_counters(dc->cache, &dirty, &failed);
-        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+        cache_counters(dc->cache, &dirty, &failed, &resync);
+        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu",
                (unsigned long long)atomic64_read(&stats->map_waits),
                (unsigned long long)atomic64_read(&stats->free_waits),
                (unsigned long long)atomic64_read(&stats->busy_waits),
@@ -578,7 +578,8 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
                (unsigned long long)atomic64_read(&stats->stale_stripes),
                (unsigned long long)atomic64_read(&stats->rmw_chunks),
                (unsigned long long)atomic64_read(&stats->rmw_parity),
-               (unsigned long long)atomic64_read(&stats->parity_waits));
+               (unsigned long long)atomic64_read(&stats->parity_waits),
+               resync);
         break;
     case STATUSTYPE_TABLE:
         DMEMIT("%s", dc->lower->name);

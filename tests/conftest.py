@@ -49,8 +49,8 @@ DEFAULT_LOWER_MIB = 32  # two groups of 16 MiB, the size harness.py formats with
 
 HUNG_TASK_SECONDS = 30
 TEST_SECONDS = 180
-# CACHE_AGE_MS in src/cache.h, with a margin.
-WRITE_BACK_SECONDS = 3
+# Twice CACHE_AGE_MS in src/cache_internal.h, with a margin: the data, then the parity entries that took its deltas.
+WRITE_BACK_SECONDS = 5
 SLOW_TEST_SECONDS = 600
 
 # Bugs already recorded in TODO.md. They are listed after the run and do not fail a test;
@@ -115,6 +115,7 @@ STATUS_FIELDS = (
     "rmw_chunks",
     "rmw_parity",
     "parity_waits",
+    "resync_pending",
 )
 
 
@@ -153,7 +154,8 @@ def device_status(name=UPPER_NAME):
     stripe operation, or a write back of parity failed;
     rmw_chunks: chunks of data written back by read-modify-write;
     rmw_parity: parity entries written back by read-modify-write;
-    parity_waits: times the worker waited for the pool of parity entries.
+    parity_waits: times the worker waited for the pool of parity entries;
+    resync_pending: stripes marked for their resync now, those that cannot be recomputed included.
     """
     fields = run("dmsetup", "status", name).stdout.split()
     assert fields[2] == "dcorr", fields

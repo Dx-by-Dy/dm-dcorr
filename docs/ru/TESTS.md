@@ -9,9 +9,9 @@
 ## Запуск
 
 ```bash
-deploy/vm.sh test                                     # all 477 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 436 tests, 1 skipped
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 35 of them skipped
+deploy/vm.sh test                                     # all 482 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 441 tests, 1 skipped
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 36 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -257,7 +257,7 @@ Street записывается обратно одной записью FUA е�
 | `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable` | 1 | На тестовом диске данные street ставятся в очередь только после того, как запись FUA его ведущего блока метаданных завершилась, вместе со своим flush; журнал `dm-log-writes` этого не показывает, так как пишет записи FUA сразу, а остальные — при следующем flush |
 | `test_streets_sharing_a_metadata_block_go_one_at_a_time` | 2 | На тестовом диске чанки 0 и 16 региона 0 и региона 1, который начинается со слота 116, два street с записями в разных секторах одного блока метаданных: вторая запись FUA блока ставится в очередь только после того, как завершились данные первого street |
 
-### `test_parity.py`: чётность полос (14 тестов)
+### `test_parity.py`: чётность полос (19 тестов)
 
 Обратная запись данных идёт через read-modify-write, а полоса, помеченная к пересчёту, — операцией над полосой (D37,
 D38). Когда flush сделал всё надёжным, тесты читают с нижнего устройства члены данных каждой полосы, куда шла запись,
@@ -273,7 +273,12 @@ D38). Когда flush сделал всё надёжным, тесты чита
 | `test_long_writes_cross_columns` | 1 | 300 чанков через три колонки по одному региону, затем 40 случайных секторов среди них, записанных обратно вместе |
 | `test_a_street_longer_than_a_batch_goes_in_batches` | 1 | С группами по 64 MiB street из 300 чанков в одном регионе: 300 полос пачками по 128 или по стольку, сколько вмещает пул чётности с минимальными пулами |
 | `test_the_parity_of_other_columns_and_redundancy` | 4 | c + m из 3 + 1, простой XOR, 5 + 2, 10 + 3 и 64 + 4: прогон в группе 0, член полосы 0 в каждой другой колонке данных и прогон в последней группе |
-| `test_a_member_that_fails_its_crc_leaves_the_parity_of_its_stripe_stale` | 1 | Сектор члена изменён на нижнем устройстве, другой член получает discard, что помечает полосу, затем записан третий: операция над полосой находит плохой член, `stale_stripes` и `crc_mismatches` растут, данные записываются обратно и читаются, а полоса не совпадает со своей чётностью (D37, пункт 7) |
+| `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written` | 1 | Сектор члена изменён на нижнем устройстве, другой член получает discard, что помечает полосу, затем записан третий: операция над полосой находит плохой член, данные записываются обратно и читаются, а полоса не совпадает со своей чётностью; записанный член позволяет пересчёту при flush попробовать ещё раз, так что `stale_stripes` растёт на 2, `crc_mismatches` растёт, `resync_pending` равен 1. Затем flush без записей ничего не пробует; записанный другой член идёт без чётности и даёт ещё одну попытку; плохой член, перезаписанный целиком, позволяет flush пересчитать полосу (D37, пункт 7) |
+| `test_a_failed_write_of_parity_has_its_stripe_recomputed_at_a_flush` | 1 | `normal_pools`: dm-flakey отказывает в записи в слот чётности, а с ней и в flush нижнего устройства: перезапись одного сектора, её flush отказывает, `write_errors` растёт, `resync_pending` равен 1; когда записи снова проходят, следующий flush пересчитывает полосу, и она совпадает (D37, пункт 6) |
+| `test_a_failed_write_of_data_drops_its_delta` | 1 | dm-flakey отказывает в записи в член данных: перезапись одного сектора не записывается обратно, `failed` равен 1; когда записи снова проходят, следующий flush записывает её обратно, `failed` и `resync_pending` равны 0, сектор читается, и полоса совпадает, дельта учтена один раз (D37, пункты 3 и 6) |
+| `test_old_parity_that_fails_its_crc_has_its_stripe_recomputed` | 1 | Сектор слота чётности изменён на нижнем устройстве, затем перезаписан сектор данных: старая чётность не проходит CRC, `stale_stripes` и `stripe_ops` растут на 1, `crc_mismatches` растёт, `resync_pending` равен 0, и полоса совпадает (D37, пункт 6) |
+| `test_a_discard_alone_has_its_stripe_recomputed_at_the_next_flush` | 1 | Член целой полосы получает discard, затем flush без записей: `stripe_ops` растёт на 1, `resync_pending` равен 0, и полоса совпадает, с этим членом как нулями |
+| `test_a_stripe_discarded_whole_has_its_parity_cleared_not_written` | 1 | Каждый член данных целой полосы получает discard, затем flush: биты обоих слотов чётности сброшены, их старое содержимое по-прежнему на нижнем устройстве, не записанное, и `stripe_ops` не растёт |
 | `test_a_rewrite_reads_its_old_data_and_the_old_parity_only` | 1 | `normal_pools`: записаны все члены данных полосы 8 + 2, затем один сектор одного: 3 чтения нижнего устройства, его чанк и два слота чётности, где операция над полосой читает 8; `rmw_chunks` растёт на 1, `rmw_parity` на 2, `stripe_ops` на 0 |
 | `test_the_deltas_of_many_writes_go_into_one_write_of_each_parity` | 1 | `normal_pools`: по сектору перезаписано в каждом из 8 членов данных полосы, затем один flush: `rmw_chunks` растёт на 8, `rmw_parity` на 2, каждая чётность пишется один раз |
 | `test_a_rewrite_over_old_data_that_fails_its_crc_recomputes_the_stripe` | 1 | Сектор изменён на нижнем устройстве, затем перезаписан сверху: его старые данные не проходят CRC, полоса помечается и пересчитывается, `stripe_ops` растёт на 1, `stale_stripes` на 0, и чётность совпадает, сектор берётся из кэша (D37, пункт 6) |
@@ -313,7 +318,7 @@ D38). Когда flush сделал всё надёжным, тесты чита
 | `test_a_discard_inside_one_chunk_changes_nothing` | 1 | Секторы с 1 по 6 чанка: учтён, ни один чанк не получил discard, данные не изменились |
 | `test_a_discard_writes_no_data_below` | 1 | При discard на нижнее устройство не доходит ни одной записи; после flush его слот всё ещё хранит старые данные, а чанк читается нулями |
 | `test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk` | 1 | После discard обе копии сектора метаданных чанка не изменились; после flush запись чанка в обеих — нули, а записи его соседей прежние |
-| `test_a_discard_of_chunks_never_written_reads_no_metadata` | 1 | В регионе, который udev не читает, после пересоздания устройства: discard 16 никогда не записанных чанков и flush не читают ни одной области метаданных; discard записанного чанка региона и flush читают одну, и чанк читается нулями |
+| `test_a_discard_of_chunks_never_written_reads_no_metadata` | 1 | В регионе, который udev не читает, после пересоздания устройства: discard 16 никогда не записанных чанков и flush не читают ни одной области метаданных; discard записанного чанка региона и flush читают его область и области слотов чётности его полосы, чьи биты сбрасывает пересчёт, и чанк читается нулями |
 | `test_data_in_the_cache_is_dropped_by_a_discard` | 1 | Чанк, ещё грязный в кэше, сбрасывается: грязного элемента не остаётся, нули, а после flush его слот внизу всё ещё нулевой |
 | `test_a_discard_survives_recreating_the_device` | 2 | После flush или только синхронизации при suspend пересозданный target читает чанк как нули, а следующий — как записанный |
 | `test_a_write_after_a_discard_is_written_whole_after_a_barrier` | 1 | Один сектор, записанный после discard: один барьер, без чтения для согласования, а после пересоздания target — сектор с нулями вокруг |
@@ -540,8 +545,9 @@ KiB, которые удерживают KASAN и kmemleak, а не память
 Ничего из того, что просил этап 1 в `TODO.md`. То, что запись в элемент под обратной записью ждёт, отдельно не
 тестируется: через это проходят тесты fio, соревнующиеся за чанки, но счётчик никто не проверяет.
 
-Из чётности: неудачная обратная запись данных или чётности и неудачное чтение члена, старых данных или старой
-чётности, каждое из которых помечает полосу к пересчёту, придут вместе с пересчётом, который воркер делает сам; и чётность после нагрузки `test_fio.py` и `test_stress.py`, которую тесты там не проверяют.
+Из чётности: неудачное чтение члена, старых данных или старой чётности, так как несовпадения CRC, которые тесты
+покрывают, идут тем же путём; пересчёт при suspend; пачки пересчёта, обрезанные пулом; и чётность после нагрузки `test_fio.py` и `test_stress.py`, которую тесты там не
+проверяют.
 
 Нижнее чтение живёт в per-bio data своего bio, так что `bio_endio` его освобождает, и это должно быть последним, что
 делает `lower_read_complete`. KASAN не сообщает об обращении к нему сразу после `bio_endio`, по пока не найденной
@@ -927,9 +933,21 @@ Read-modify-write и пул чётности, с `test_parity.py` (2026-12-03):
 | --------- | ----- | --- |
 | Дельта умножается на коэффициент следующей колонки | 12 из 13 | Все, кроме `test_the_parity_of_other_columns_and_redundancy[3-1]`, где у единственной чётности коэффициент 1 для каждой колонки |
 | Старые данные не проверяются по CRC | 1 из 13 | `test_a_rewrite_over_old_data_that_fails_its_crc_recomputes_the_stripe` |
-| Discard не помечает полосу | 2 из 13 | `test_a_discard_has_its_stripe_recomputed_at_the_next_write_back`, `test_a_member_that_fails_its_crc_leaves_the_parity_of_its_stripe_stale` |
+| Discard не помечает полосу | 2 из 13 | `test_a_discard_has_its_stripe_recomputed_at_the_next_write_back`, `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written`, then named *test_a_member_that_fails_its_crc_leaves_the_parity_of_its_stripe_stale* |
 | Каждая пачка — операцией над полосой, ни одной через read-modify-write | 5 из 13 | Тесты, которые считают чтения или пути полос |
 | Воркер ждёт пула чётности, не записывая обратно грязные элементы чётности | Код выхода 3, зависание | `test_a_pool_of_one_stripe_serves_the_write_backs_of_many`, на минимальных пулах |
 | Новые элементы чётности без полной маски, как код был написан сначала | Упали, 13 из 13: слоты чётности держат нули, так как `cache_gather` обнуляет секторы вне маски никогда не записанного чанка | Каждый тест |
 | Пачка обрезается назад до границы блока метаданных, только когда её режет пул, а не предел пачки, как код был написан сначала | Упали, 2: streets по 1024 и 1024 сектора | Оба случая `test_the_limit_cuts_a_street_at_the_border_of_a_metadata_block` |
 | `dirty` в статусе без элементов чётности, как код был написан сначала | Упал: `wait_for_write_back` вернулся раньше, чем чётность записалась обратно по возрасту, и две её записи ушли через нижнее устройство, отказывающее в записи | `test_a_chunk_whose_barrier_fails_is_not_written_back` |
+
+Пересчёт при flush и застрявшие полосы, с `test_parity.py` (2026-12-03):
+
+| Изменение | Упало | Где |
+| --------- | ----- | --- |
+| Нет пересчёта при flush | 5 из 18 | Тесты неудачной записи чётности, старой чётности, discard без записей, discard всей полосы и застрявшей полосы |
+| Неудачная обратная запись чётности ничего не помечает | 2 из 18 | `test_a_failed_write_of_parity_has_its_stripe_recomputed_at_a_flush`, `test_old_parity_that_fails_its_crc_has_its_stripe_recomputed` |
+| Неудачная обратная запись данных ничего не помечает, так что её дельта добавляется | 1 из 18: чётность 0 не совпадает с данными | `test_a_failed_write_of_data_drops_its_delta` |
+| Устаревшая полоса никогда не застревает | 1 из 18 | `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written` |
+| Полоса без записанных членов данных пересчитывается операцией над полосой | 1 из 18 | `test_a_stripe_discarded_whole_has_its_parity_cleared_not_written` |
+| Старая чётность не проверяется по CRC | 1 из 18 | `test_old_parity_that_fails_its_crc_has_its_stripe_recomputed` |
+| Сектор чётности повреждается разворотом, как в тестах данных, как тест был написан сначала | Упал на драйвере как он есть: ничего не выросло, так как этот сектор чётности при развороте читается так же и ничего не повредилось; с тех пор он инвертируется | `test_old_parity_that_fails_its_crc_has_its_stripe_recomputed` |

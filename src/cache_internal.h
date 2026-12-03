@@ -409,14 +409,7 @@ static inline void cache_schedule(struct cache *cache)
 // cache.c
 struct cache_entry *cache_find(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 void cache_insert(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
-u64 cache_stripe_index(struct cache *cache, u64 slot);
-void cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
-void cache_clear_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
-bool cache_stripe_stuck(struct cache *cache, u64 slot) __must_hold(&cache->lock);
-u64 cache_stripes(struct cache *cache);
 void cache_clear_region(struct cache *cache, u64 slot, u64 nr, bool mark, int *sync);
-bool cache_stripe_marked(struct cache *cache, u64 slot) __must_hold(&cache->lock);
-bool cache_parity_settle(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
 bool cache_reads_on(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 void cache_retry_failed(struct cache *cache);
 void cache_discard_bios(struct cache *cache, struct bio_list *discards);
@@ -424,6 +417,28 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards);
 // writeback.c
 int cache_alloc_jobs(struct cache *cache);
 void cache_worker(struct work_struct *work);
+void cache_finish_entry(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
+void cache_take_for_street(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
+unsigned int cache_gather(struct cache *cache, struct cache_entry *entry, struct cache_entry **gather,
+                          u8 *masks);
+void cache_abandon_entry(struct cache *cache, struct cache_entry *entry);
+int cache_write_back_chunks(struct cache *cache, struct cache_entry *const *chunks, const u8 *chunk_masks,
+                            unsigned int nr, unsigned int *abandoned);
+bool cache_stripes_busy(struct cache *cache, u64 first, u64 last, bool ops_only) __must_hold(&cache->lock);
+
+// parity.c
+u64 cache_stripe_index(struct cache *cache, u64 slot);
+u64 cache_stripes(struct cache *cache);
+bool cache_stripe_stuck(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+void cache_clear_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+bool cache_stripe_marked(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+bool cache_parity_settle(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
+void cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+void cache_finish_parity(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
+void cache_pick_parity(struct cache *cache, struct list_head *picked, bool all) __must_hold(&cache->lock);
+int cache_write_back_picked_parity(struct cache *cache, struct list_head *picked);
+int cache_write_back_stripes(struct cache *cache, unsigned int nr, unsigned int *abandoned);
+int cache_resync_marked(struct cache *cache);
 
 // sync.c
 int cache_flush_before_settle(struct cache *cache);

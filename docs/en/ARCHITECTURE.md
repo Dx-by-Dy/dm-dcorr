@@ -328,7 +328,8 @@ per chunk, with a page, a mask of the sectors written into it, a place in a tree
 in a list ordered by age (`src/cache.c`). The chunks of a group have slot numbers in the order of their logical
 sectors, as the data columns take the first slots of the group, so neighbours stay neighbours; a parity slot, which
 has no logical sector, gets a parity entry from the parity pool, in the same tree (D35). Only dirty data is kept; clean data is not cached. The worker and the write
-back are in `src/writeback.c`, the syncs in `src/sync.c`, the code of the parity in `src/gf.c`.
+back are in `src/writeback.c`; the parity of the stripes, its pool, read-modify-write, stripe operations and the
+resync, in `src/parity.c`; the syncs in `src/sync.c`; the arithmetic of the parity in `src/gf.c`.
 
 The worker writes back the entries older than 1 second, as many as keep at least 55% of the entries free once more
 than half are in use, and all of them for a flush, a FUA write or a suspend. An entry whose write back failed keeps

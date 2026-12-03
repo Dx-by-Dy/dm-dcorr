@@ -124,9 +124,13 @@ The goal of the project; only detection exists today.
 - **The design is settled on paper** in [ECC.md](ECC.md), not in the code yet: an erasure code between chunks, our
   own Reed-Solomon, k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
   still version 1 (D30); the layout, the write hole, the metadata of parity, the cache and the stripe cache, and the
-  tools against deadlocks in D31 to D36; of them the metadata in blocks of 4 KiB (D34), the columns of whole regions
-  with c and m chosen per device at the format (D31), the bitmap of dirty stripes sized but zeroed, and the cache
-  keyed by the slot number (D35), are in the code.
+  tools against deadlocks in D31 to D36, the protocol of parity and of the log in D37, checked by a TLA+ model; of
+  them the metadata in blocks of 4 KiB (D34), the columns of whole regions with c and m chosen per device at the
+  format (D31), the bitmap of dirty stripes sized but zeroed, and the cache keyed by the slot number (D35), are in
+  the code.
+- **The code of parity against its model:** the debug build is to emit the events of the protocol of D37, and TLC to
+  check that the trace of each run is a behaviour of `model/Parity.tla` (trace validation), with the first code of
+  parity, so that the code cannot drift from the model unseen.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.

@@ -141,3 +141,39 @@ tools/check-docs.py --no-mermaid # without the mermaid CLI, which npx fetches on
 
 It needs Python 3 and, for the diagrams, Node.js with `npx`. That the documents say the same as the code and as
 each other is checked by hand.
+
+## Checking the model
+
+The protocol of parity and of the log has a model in TLA+, `model/Parity.tla`, which TLC checks before the code of
+the protocol is written ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log)). TLC runs on the host: it is
+a model checker in Java, not the driver. `tools/tlc.py` fetches it once, at a pinned version checked by its SHA-256,
+into `~/.cache/dcorr-tla`, and runs each check in a temporary directory there, as its states take gigabytes and
+`/tmp` may be in RAM. It needs Java 11 or later.
+
+```bash
+tools/tlc.py                              # every configuration in model/
+tools/tlc.py M1.cfg                       # one of them
+tools/tlc.py --mutations                  # TLC must fail on each mutation of model/MUTATIONS
+tools/tlc.py --mutations two-log-writes   # one of them
+```
+
+`Sim.cfg` is simulated rather than checked whole: TLC follows random behaviours from the start and checks each,
+200,000 of up to 300 steps by default (`--traces`, `--depth`). A simulation finds no proof, only no error in what it
+followed; it reaches sizes the whole check cannot, and it found a hole the others did not (D37).
+
+The results of 2026-12-03, on 12 cores:
+
+| Configuration | What | Distinct states | Time |
+| ------------- | ---- | --------------- | ---- |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 4,190,048 | 15 s |
+| `M2.cfg` | one stripe of 2 + 2 | 85,098,182 | 5 min |
+| `S2.cfg` | two stripes of 2 + 1, fewer entries than data slots | 53,637,185 | 4 min |
+| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 32,930,656 | 2 min |
+| `Live.cfg` | the liveness of `M1.cfg` | 8,379,411 | 8 min |
+| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, simulated | 200,004 behaviours | 12 min |
+
+Each of the 11 mutations of `model/MUTATIONS` gives the violation it expects, in a few seconds each but
+`recompute-again`, which takes the liveness check, 1.5 min.
+
+A change of the protocol changes the model first, then D37, then the code; a new rule gets a mutation in
+`model/MUTATIONS` that breaks it, and TLC must find it.

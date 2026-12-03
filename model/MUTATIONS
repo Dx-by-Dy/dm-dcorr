@@ -1,0 +1,130 @@
+Mutations of Parity.tla, each a break of one rule of the protocol (D37), and what TLC must find on it:
+the positive control of the model. `tools/tlc.py --mutations` checks them all.
+
+## clear-before-parity M1.cfg LogCovers
+The sync clears the bit of a stripe whose parity entries are not written back yet.
+<<<
+Clearable(st) == /\ logRam[st] /\ ~resync[st] /\ op[st] = None /\ NoPar(st)
+===
+Clearable(st) == /\ logRam[st] /\ ~resync[st] /\ op[st] = None
+>>>
+
+## clear-before-bits M1.cfg LogCovers
+The sync clears the bits of the log before the bitmap of written chunks reaches the device.
+<<<
+          /\ syncPhase' = "bits"
+===
+          /\ syncPhase' = "clear"
+>>>
+<<<
+    /\ bitDur' = bitRam
+    /\ syncPhase' = "clear"
+===
+    /\ bitDur' = bitRam
+    /\ syncPhase' = "idle"
+>>>
+<<<
+       THEN /\ syncPhase' = "idle"
+            /\ UNCHANGED logv
+===
+       THEN /\ syncPhase' = "bits"
+            /\ UNCHANGED logv
+>>>
+<<<
+    /\ Up /\ syncPhase = "log" /\ logIO = <<>>
+    /\ syncPhase' = "idle"
+===
+    /\ Up /\ syncPhase = "log" /\ logIO = <<>>
+    /\ syncPhase' = "bits"
+>>>
+
+## writeback-before-log M1.cfg LogCovers
+A data member is written back once its bit is set in RAM, before the write of the log completes.
+<<<
+    /\ logKnown[st] /\ ~resync[st] /\ op[st] = None
+    /\ PlaceFree /\ CanGetPar(st)
+===
+    /\ logRam[st] /\ ~resync[st] /\ op[st] = None
+    /\ PlaceFree /\ CanGetPar(st)
+>>>
+
+## two-log-writes M1.cfg LogKnownDurable
+Writes of the log overlap: the sync does not wait for its write, and a set does not wait for it either.
+<<<
+    /\ Worker /\ ~logKnown[st] /\ logIO = <<>>
+===
+    /\ Worker /\ ~logKnown[st]
+>>>
+<<<
+            /\ syncPhase' = "log"
+===
+            /\ syncPhase' = "idle"
+>>>
+
+## unverified-old-data M1.cfg NoGarbage
+Read-modify-write takes old data that failed its CRC for its delta.
+<<<
+    /\ IF r = Bad
+       THEN /\ job' = [job EXCEPT ![d] = None]
+            /\ dent' = [dent EXCEPT ![d].wb = FALSE]
+===
+    /\ IF FALSE
+       THEN /\ job' = [job EXCEPT ![d] = None]
+            /\ dent' = [dent EXCEPT ![d].wb = FALSE]
+>>>
+
+## unverified-member M1.cfg NoBadInParity
+A stripe operation computes the parity from a member that failed its CRC.
+<<<
+       ELSE IF r = Bad
+===
+       ELSE IF FALSE
+>>>
+
+## failure-without-resync M1.cfg NoGarbage
+A failed write back of data keeps the parity entries as if the device held the old data, and the next delta is built on them.
+<<<
+          /\ dent' = [dent EXCEPT ![d].wb = FALSE]
+          /\ resync' = [resync EXCEPT ![st] = TRUE]
+          /\ pent' = DropPar(st, job')
+          /\ failures' = failures + 1
+          /\ UNCHANGED <<bitRam, stuck, rmwOnly>>
+===
+          /\ dent' = [dent EXCEPT ![d].wb = FALSE]
+          /\ failures' = failures + 1
+          /\ UNCHANGED <<bitRam, stuck, rmwOnly, resync, pent>>
+>>>
+
+## rmw-during-recompute M1.cfg AtRestConsistent
+A read-modify-write runs while a stripe operation recomputes the parity of its stripe.
+<<<
+    /\ logKnown[st] /\ ~resync[st] /\ op[st] = None
+    /\ PlaceFree /\ CanGetPar(st)
+===
+    /\ logKnown[st] /\ ~resync[st]
+    /\ PlaceFree /\ CanGetPar(st)
+>>>
+
+## data-takes-reserve S2.cfg deadlock
+Writes from above take the entries kept for parity, and write backs wait for a parity entry.
+<<<
+    /\ IF dent[d] = None THEN Free > Reserve ELSE ~dent[d].wb
+===
+    /\ IF dent[d] = None THEN Free > 0 ELSE ~dent[d].wb
+>>>
+
+## stuck-blocks-data M1.cfg deadlock
+A stripe that cannot be recomputed never writes its data back.
+<<<
+    \/ \E d \in DataSlots : StartRMW(d) \/ RmwRead(d) \/ DataDone(d) \/ StartPlain(d)
+===
+    \/ \E d \in DataSlots : StartRMW(d) \/ RmwRead(d) \/ DataDone(d)
+>>>
+
+## recompute-again Live.cfg temporal
+A reconstruct-write that met a damaged member is chosen again and again, and the data is never written back.
+<<<
+               ELSE /\ rmwOnly' = [rmwOnly EXCEPT ![st] = TRUE]
+===
+               ELSE /\ UNCHANGED rmwOnly
+>>>

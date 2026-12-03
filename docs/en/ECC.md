@@ -198,6 +198,9 @@ On 2026-12-01, the choices of the user, in decisions of their own:
   ([D35](DECISIONS.md#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage)).
 - **Tools against deadlocks** ([D36](DECISIONS.md#d36-tools-against-deadlocks)).
 
+On 2026-12-03, the order of a write back, a sync and a crash with parity, the log and the stripe cache, written down
+with a TLA+ model checked by TLC ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log)).
+
 ## Leaning
 
 - **The members of a stripe apart in time**: a scheduler that keeps apart not only writes that overlap on the

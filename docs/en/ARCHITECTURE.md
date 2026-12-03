@@ -38,6 +38,9 @@ The terms of the project, in the order they build on each other. The source file
 | Redundancy | The share r of the columns kept for parity, given to `dcorrsetup format`: m is r × c rounded, at least 1, 6.25% by default, so 2 of 32 | Chooses the space given to parity per device |
 | Band | The c regions of one index in their columns, one in each | Holds whole stripes: the unit of the stripe cache, of the locks of a stripe and of the scrub to come |
 | Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap, in the header | The log of the stripes whose parity may not match their data, zeroed until the correction stage writes it |
+| Stripe cache | The policies of D35 over the cache: a stripe whose data members are all dirty is written with parity computed in RAM, a partial one by read-modify-write or reconstruct-write, whichever reads less, written back by bands | Brings down the cost of a write to a wide stripe; to come (D35, D37) |
+| Stripe operation | Computing the whole parity of a stripe from its data members, those dirty in the cache from there and the others read and checked by their CRCs, with nothing else of the stripe in flight | The resync, the reconstruct-write and the full stripe of the stripe cache; to come (D37) |
+| Resync | Recomputing the parity of a stripe by a stripe operation: after a crash for the stripes whose bit is set in the log, and after a failure no delta can follow | Brings the parity back to its data; to come (D32, D37) |
 
 **Metadata**
 
@@ -62,6 +65,7 @@ The terms of the project, in the order they build on each other. The source file
 | --- | --- | --- |
 | Cache | 64 MiB of RAM per device, an entry per chunk, a tree by slot number and a list by age | Every write is copied there and completes at once; aggregation, and pages that cannot change under their CRC |
 | Entry of the cache | A chunk in the cache: a page, a mask of the sectors written, a state (dirty, writing, failed) | Holds the data until it is written back |
+| Parity entry | An entry of the cache for a parity slot: the delta of its parity or a whole parity, taken before a write back of data from a reserve that writes from above do not take | Gathers the updates of a parity into one read-modify-write; to come (D35, D37) |
 | Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits |
 | Write back | Writing an entry to the lower device: the leading metadata block with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new |
 | Street | A run of dirty sectors of neighbouring chunks of one region, at most 128 chunks and `max_sectors` of the lower device, cut by that limit at the border of a metadata block, written below as one FUA write of its leading metadata blocks, then one data bio | Aggregation: neighbouring dirty sectors cost one pair of lower writes |
@@ -551,7 +555,8 @@ A zoned lower device is refused by device mapper, as the target is not zoned.
   unit of the cache and of ECC. To be measured against the baseline.
 - **ECC.** The code, how much space it takes, and how it combines with the CRC; being settled in [ECC.md](ECC.md),
   where the redundancy and the width of a stripe are chosen per device at the format (D29); the layout, the write
-  hole, the metadata of parity and the cache are settled in D31 to D35, and the tools against deadlocks in D36. What
+  hole, the metadata of parity and the cache are settled in D31 to D35, the tools against deadlocks in D36, and the
+  protocol of parity and of the log in D37. What
   the reading on drive failures settled: it corrects erasures between chunks, as a drive returns an error and not damaged bits; a stripe
   is not made of neighbours, as damage comes in consecutive blocks; on an HDD its redundancy lies far from the data;
   parity is updated only from data that passed its CRC, or one error spreads over the stripe.

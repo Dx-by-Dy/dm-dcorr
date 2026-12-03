@@ -542,6 +542,7 @@ class Pools:
     cache_jobs: int
     cache_settles: int
     metadata_areas: int
+    parity_entries: int
     max_in_flight: int
 
     @property

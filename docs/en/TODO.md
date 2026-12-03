@@ -139,9 +139,10 @@ nothing from it yet.
   tools against deadlocks in D31 to D36, the protocol of parity and of the log in D37, checked by a TLA+ model; of
   them the metadata in blocks of 4 KiB (D34), the columns of whole regions with c and m chosen per device at the
   format (D31), the bitmap of dirty stripes sized but zeroed, the cache keyed by the slot number (D35), and the
-  parity computed by a stripe operation at each write back of data, with parity entries of a whole parity, their
-  reserve and the CRC of a parity slot (D33, D37, D38), are in the code. Next: deltas and read-modify-write, and
-  the resync of a stripe after a failure, then the log.
+  parity kept by read-modify-write with deltas, parity entries in a pool of their own, the CRC of a parity slot, and
+  a stripe marked after a failure or a discard recomputed by a stripe operation at the next write back of a member
+  (D33, D37, D38), are in the code. Next: the resync by the worker on its own and its tests with failing drives,
+  then the log.
 - **The code of parity against its model:** the debug build is to emit the events of the protocol of D37, and TLC to
   check that the trace of each run is a behaviour of `model/Parity.tla` (trace validation), once the code holds
   the whole protocol, the log and the stripe cache with it, so that the code cannot drift from the model unseen.
@@ -172,6 +173,29 @@ in [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#kinds-of-drives).
   no order between the leading copy and the data. Home drives seldom have such a format. Fix, if it matters: a
   second format that keeps the CRCs there, through the integrity profile of the lower device.
 
+## Documentation
+
+By decision of the user on 2026-12-03, for stage 2.
+
+- **Numbers repeated in the documents are checked by hand.** The counters (in `README.md`, `ARCHITECTURE.md` and
+  `conftest.py`), the tests of each section of `TESTS.md` and of a run, the skips on the smallest pools: a step that
+  changes them must find every place, and misses some. Fix: `tools/check-docs.py` compares them with the code: the
+  table of counters with `dcorr_status` and `STATUS_FIELDS`, in order and number; the count of counters in the
+  READMEs; the count of tests of each section with `pytest --collect-only`, which needs no driver; the parameters of
+  the module with `src/pools.h`.
+- **The two languages may drift inside a table or a paragraph.** `tools/check-docs.py` checks that each document has
+  its pair and that the anchors match, not what the pair says. Fix: it compares the identifiers in backquotes of
+  matching rows of tables, and of matching paragraphs, and names those found in one language only.
+- **`TESTS.md` grows with the history of the breakages**, about 930 lines. Fix, if it reads better: the tables of
+  "Do the tests catch bugs?" in a document of their own, `TESTS.md` keeping the tests as they are.
+- **No site of the documentation.** Fix: MkDocs with the theme Material, or Zensical, its successor, whichever is
+  alive then, or another generator from Markdown, published on GitHub Pages by an action: `mkdocs-static-i18n` for
+  the pairs of `docs/en` and `docs/ru`, `pymdownx.superfences` for the mermaid diagrams, `mkdocs build --strict` with
+  the other checks. Two traps: the anchors are written for the slugs of GitHub, with Cyrillic, `⁸` and double
+  hyphens, which MkDocs builds otherwise by default, so the site needs a slugify of the same scheme and
+  `tools/check-docs.py` a check that both agree; and the links out of `docs/`, to `README.md` and to the tests, need
+  to become links to the repository on the site.
+
 ## Optimization
 
 Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
@@ -188,7 +212,7 @@ Every functional requirement comes before the numbers (D28); the format stays ve
    cache (D35); the rebuild at a read; discard with parity; the scrub; the members of a stripe written apart in time.
 2. **The other functional requirements.** Among the items above, those chosen at the start of the stage (the repair
    of a superblock, `dcorrsetup status`, a new UUID for a copy, growth, IMA, a daemon for SMART, the functions
-   turned off where the stack has them, the kinds of drives).
+   turned off where the stack has them, the kinds of drives, the checks of the documentation and its site).
 3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
    through the driver against the lower device: on the debug kernel KASAN and kmemleak hold freed bios back, 100
    to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a clone per 4 KiB.

@@ -85,8 +85,8 @@ def test_a_write_back_reads_nothing_when_the_metadata_is_in_ram(stack):
     """A partial write of a chunk and a write of its neighbour need the other CRCs of their sector.
 
     With the region in RAM after the first write, neither reads metadata from the lower device. The partial write
-    reads its chunk once, for the old sectors that go into the parity of its stripe; the other members of the
-    stripes were never written, so nothing else is read.
+    reads its chunk once for its old data, and the two parity slots of its stripe for their old parity, for the
+    read-modify-write of each; the chunk of the neighbour and its parity were never written, so they are not read.
     """
     original = pattern("original", 2 * DATA_SECTORS)
     written_and_flushed(stack, FIRST, original)
@@ -95,7 +95,7 @@ def test_a_write_back_reads_nothing_when_the_metadata_is_in_ram(stack):
     written_and_flushed(stack, FIRST + 1, one)
     neighbour = pattern("neighbour", DATA_SECTORS)
     written_and_flushed(stack, FIRST + 2 * DATA_SECTORS, neighbour)
-    assert lower_reads(stack) == before + 1
+    assert lower_reads(stack) == before + 3
     expected = bytearray(original)
     expected[512:1024] = one
     for index in range(2 * DATA_SECTORS):  # each on its own, so each CRC is checked

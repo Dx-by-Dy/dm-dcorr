@@ -165,11 +165,11 @@ The results of 2026-12-03, on 12 cores:
 
 | Configuration | What | Distinct states | Time |
 | ------------- | ---- | --------------- | ---- |
-| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 4,190,048 | 15 s |
-| `M2.cfg` | one stripe of 2 + 2 | 85,098,182 | 5 min |
-| `S2.cfg` | two stripes of 2 + 1, fewer entries than data slots | 53,637,185 | 4 min |
-| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 32,930,656 | 2 min |
-| `Live.cfg` | the liveness of `M1.cfg` | 8,379,411 | 8 min |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 4,334,106 | 15 s |
+| `M2.cfg` | one stripe of 2 + 2 | 106,171,172 | 6.5 min |
+| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 25,192,564 | 2 min |
+| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 33,760,706 | 2 min |
+| `Live.cfg` | the liveness of `M1.cfg` | 8,667,527 | 8 min |
 | `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, simulated | 200,004 behaviours | 12 min |
 
 Each of the 11 mutations of `model/MUTATIONS` gives the violation it expects, in a few seconds each but

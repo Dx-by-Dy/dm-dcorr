@@ -125,6 +125,8 @@ def test_a_clean_sector_breaks_a_street(logged):
     assert len(metadata_writes(logged, entries, 0, sectors)) == 2
 
 
+# On the smallest pools the parity pool holds the entries of one stripe, so each batch, and each street, is one chunk.
+@pytest.mark.normal_pools
 def test_the_border_of_a_region_breaks_a_street(logged):
     """Four chunks across the border of regions 0 and 1 are two streets, one in each region."""
     border = layout(logged.lower_sectors).region_logical(1)

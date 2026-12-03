@@ -17,7 +17,7 @@
 #include "pools.h"
 #include "stats.h"
 
-/// @brief Write back starts when this share of the entries writes may take is in use
+/// @brief Write back starts when this share of the entries is in use
 #define CACHE_START_PERCENT 50
 
 /// @brief Write back goes on until no more than this share would stay in use
@@ -39,20 +39,11 @@
                   PAGE_SIZE) +                                                                      \
      1)
 
-/// @brief Free entries below which the worker writes back under pressure: the
-/// reserve and the share of the other entries, at least one of them, so that a
-/// write waiting at the reserve always finds the worker under pressure
-static inline unsigned int cache_start_free(unsigned int reserve)
-{
-    return reserve + max_t(unsigned int, 1, (CACHE_ENTRIES - reserve) * (100 - CACHE_START_PERCENT) / 100);
-}
+/// @brief Free entries below which the worker writes back under pressure
+#define CACHE_START_FREE (CACHE_ENTRIES * (100 - CACHE_START_PERCENT) / 100)
 
-/// @brief Free entries, counting those under write back, that end the pressure,
-/// counted as cache_start_free
-static inline unsigned int cache_stop_free(unsigned int reserve)
-{
-    return reserve + max_t(unsigned int, 1, (CACHE_ENTRIES - reserve) * (100 - CACHE_STOP_PERCENT) / 100);
-}
+/// @brief Free entries, counting those under write back, that end the pressure
+#define CACHE_STOP_FREE (CACHE_ENTRIES * (100 - CACHE_STOP_PERCENT) / 100)
 
 struct dcorr_ctx;
 struct cache_job;
@@ -72,6 +63,10 @@ enum cache_state
 
     /// @brief Its write back failed; the data stays, and a flush retries it
     CACHE_FAILED,
+
+    /// @brief A parity entry in the tree with nothing to write back, kept for the deltas of the writes of data in
+    /// flight on its stripe, see cache_parity_settle
+    CACHE_CLEAN,
 };
 
 /// @brief One chunk of data in the cache
@@ -114,6 +109,23 @@ struct cache_entry
 
     /// @brief First error of the jobs of the current write back
     blk_status_t status;
+
+    /// @brief Data: its delta is in the pending pages of the parity entries of its stripe, see
+    /// cache_write_back_rmw
+    bool rmw;
+
+    /// @brief Parity: the page holds a whole parity, from a stripe operation, not a delta
+    bool whole;
+
+    /// @brief Parity: pending holds deltas not yet added to the page
+    bool deltas;
+
+    /// @brief Parity: the writes of data in flight whose delta is in pending; the delta is added once the last one
+    /// has succeeded, see cache_parity_settle
+    unsigned int writers;
+
+    /// @brief Parity: the deltas of the writes of data in flight, by their coefficients; zero otherwise
+    struct page *pending;
 };
 
 /// @brief Write back cache of a device
@@ -146,6 +158,12 @@ struct cache
     /// @brief Dirty entries, the oldest first
     struct list_head dirty __guarded_by(&lock);
 
+    /// @brief Free parity entries, their pages zero
+    struct list_head parity_free __guarded_by(&lock);
+
+    /// @brief Dirty parity entries, the oldest first
+    struct list_head parity_dirty __guarded_by(&lock);
+
     /// @brief Entries whose write back failed
     struct list_head failed __guarded_by(&lock);
 
@@ -156,6 +174,9 @@ struct cache
     unsigned long nr_dirty __guarded_by(&lock);
     unsigned long nr_writing __guarded_by(&lock);
     unsigned long nr_failed __guarded_by(&lock);
+    unsigned long nr_parity_free __guarded_by(&lock);
+    unsigned long nr_parity_dirty __guarded_by(&lock);
+    unsigned long nr_parity_writing __guarded_by(&lock);
 
     /// @brief Write back jobs in flight, the queued ones among them
     unsigned int nr_jobs __guarded_by(&lock);
@@ -200,6 +221,26 @@ struct cache
     /// @brief CACHE_ENTRIES entries
     struct cache_entry *entries;
 
+    /// @brief nr_parity_entries parity entries, apart from the entries of data
+    /// @details A parity entry lives from the write back of data that gives it a
+    /// delta, or the stripe operation that gives it a whole parity, to the end of
+    /// its own write back; writes from above never take one, so the worker always
+    /// gets those of one stripe once it writes the dirty ones back.
+    struct cache_entry *parity_entries;
+
+    /// @brief PARITY_ENTRIES, and never fewer than m, so that one stripe always fits
+    unsigned long nr_parity_entries;
+
+    /// @brief The stripes marked for their resync, a bit each, see cache_stripe_index
+    /// @details
+    /// A stripe whose parity on the device no delta may follow (D37, point 6): a
+    /// write back of one of its members failed, or its old data or old parity
+    /// failed its CRC or its read, or a discard cleared a member, or a stripe
+    /// operation left it stale. Read-modify-write of it stops; the next write back
+    /// of one of its members recomputes it by a stripe operation, which clears the
+    /// bit. The bits change and are read under the lock; the pointer never changes.
+    unsigned long *resync;
+
     /// @brief CACHE_JOBS jobs
     struct cache_job *job_table;
 
@@ -209,12 +250,22 @@ struct cache
     /// @brief The masks of the gathered chunks, taken when they are gathered, see cache_next_street
     u8 *gather_masks;
 
+    /// @brief DCORR_MAX_REGION_CHUNKS places where the worker gathers parity entries, and their masks
+    struct cache_entry **parity_gather;
+    u8 *parity_gather_masks;
+
+    /// @brief A parity entry became dirty in a completion, which then schedules the worker, see cache_job_end
+    bool parity_dirtied __guarded_by(&lock);
+
+    /// @brief The worker is in a stripe operation: the jobs it sends are marked, see cache_stripes_busy
+    /// @details Changed and read only by the worker.
+    bool in_op;
+
     /// @brief Most sectors of a street: max_sectors of the lower device, at most CACHE_STREET_CHUNKS chunks
     unsigned int street_sectors;
 
-    /// @brief Entries kept for parity, m: writes from above leave this many free, see cache_take_entry
-    /// @details So the worker always finds the parity entries of one stripe, see cache_write_back_stripes.
-    unsigned int reserve;
+    /// @brief The parity columns, m: the parity entries of a stripe
+    unsigned int parity_columns;
 
     /// @brief CACHE_STRIPE_BATCH pages, where a stripe operation reads the chunks of one column
     struct page **stripe_pages;
@@ -244,6 +295,14 @@ struct cache
     /// @brief The counters of the device, owned by its context
     struct dcorr_stats *stats;
 };
+
+/// @brief The slot of parity member i of the stripe of a slot
+static inline u64 cache_parity_slot(struct cache *cache, u64 slot, unsigned int i)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+
+    return layout_member_slot(layout, slot, layout->columns - layout->parity_columns + i);
+}
 
 /// @brief Mask of a run of sectors of a chunk
 static inline u8 sector_mask(unsigned int first, unsigned int sectors)
@@ -288,10 +347,15 @@ static inline void cache_wait(struct cache *cache) __must_hold(&cache->lock)
 /// @details The analysis of locks is off in them: a wait checks its condition again after each wake up.
 static inline unsigned long cache_peek_dirty(struct cache *cache) __context_unsafe(/* the condition of a wait */)
 {
-    return READ_ONCE(cache->nr_dirty);
+    return READ_ONCE(cache->nr_dirty) + READ_ONCE(cache->nr_parity_dirty);
 }
 
 static inline unsigned long cache_peek_writing(struct cache *cache) __context_unsafe(/* the condition of a wait */)
+{
+    return READ_ONCE(cache->nr_writing) + READ_ONCE(cache->nr_parity_writing);
+}
+
+static inline unsigned long cache_peek_data_writing(struct cache *cache) __context_unsafe(/* the condition of a wait */)
 {
     return READ_ONCE(cache->nr_writing);
 }
@@ -332,6 +396,10 @@ static inline void cache_schedule(struct cache *cache)
 // cache.c
 struct cache_entry *cache_find(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 void cache_insert(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
+u64 cache_stripe_index(struct cache *cache, u64 slot);
+void cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+bool cache_stripe_marked(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+bool cache_parity_settle(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
 bool cache_reads_on(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 void cache_retry_failed(struct cache *cache);
 void cache_discard_bios(struct cache *cache, struct bio_list *discards);

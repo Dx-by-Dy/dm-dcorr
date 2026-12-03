@@ -27,14 +27,14 @@ CONSTANTS
     M,              \* parity members of a stripe
     Stripes,        \* the stripes of the model, all in one block of the log
     Values,         \* the values a write from above may write: model values
-    Entries,        \* the entries of the cache
-    Reserve,        \* the entries data may not take, kept for parity
+    DataEntries,    \* the entries of the cache for data
+    ParEntries,     \* the pool of parity entries, apart from them
     Places,         \* lower requests in flight
     MaxWrites, MaxCrashes, MaxFailures, MaxDamage,
     None, Bad, Garbage  \* model values
 
 ASSUME /\ K >= 1 /\ M >= 1
-       /\ Reserve >= M /\ Entries > Reserve /\ Places >= 1
+       /\ ParEntries >= M /\ DataEntries >= 1 /\ Places >= 1
        /\ 0 \notin Values
 
 Zero == 0
@@ -106,9 +106,10 @@ vars == <<diskv, logv, cachev, ctlv, cntv>>
 View(s) == IF vol[s] # None THEN vol[s] ELSE dur[s]
 ReadOf(s) == IF bad[s] /\ vol[s] = None THEN Bad ELSE View(s)
 
-Used == Cardinality({d \in DataSlots : dent[d] # None})
-        + Cardinality({p \in ParSlots : pent[p] # None})
-Free == Entries - Used
+DataUsed == Cardinality({d \in DataSlots : dent[d] # None})
+ParUsed == Cardinality({p \in ParSlots : pent[p] # None})
+DataFree == DataEntries - DataUsed
+ParFree == ParEntries - ParUsed
 PlaceFree == Cardinality({s \in Slots : job[s] # None}) < Places
 InFlight(st) == \E s \in MembersOf(st) : job[s] # None
 RmwInFlight(st) == \E d \in DataOf(st) : job[d] # None /\ job[d].kind = "rmw"
@@ -117,10 +118,11 @@ Worker == Up /\ syncPhase = "idle"
 CanFail == failures < MaxFailures
 
 NoPar(st) == \A p \in ParOf(st) : pent[p] = None
-(* The worker takes the parity entries a stripe lacks: after a recompute was *)
-(* marked, a stripe may have kept some of them.                             *)
+(* The worker takes the parity entries a stripe lacks from their own pool,  *)
+(* which writes from above never touch: after a recompute was marked, a     *)
+(* stripe may have kept some of them.                                       *)
 Lacking(st) == {p \in ParOf(st) : pent[p] = None}
-CanGetPar(st) == Free >= Cardinality(Lacking(st))
+CanGetPar(st) == ParFree >= Cardinality(Lacking(st))
 GetPar(st) == [p \in ParSlots |-> IF p \in Lacking(st) THEN EmptyD ELSE pent[p]]
 (* The parity entries of a stripe to be recomputed drop what they hold; one *)
 (* under write back stays until its write completes.                        *)
@@ -159,11 +161,11 @@ Init ==
 -----------------------------------------------------------------------------
 (* The environment: writes from above, damage and crashes. *)
 
-(* A write from above takes an entry, but none of the reserve, and waits  *)
-(* while its entry is under write back.                                   *)
+(* A write from above takes an entry of data, never a parity entry, and   *)
+(* waits while its entry is under write back.                             *)
 Write(d, v) ==
     /\ Up /\ writes < MaxWrites
-    /\ IF dent[d] = None THEN Free > Reserve ELSE ~dent[d].wb
+    /\ IF dent[d] = None THEN DataFree > 0 ELSE ~dent[d].wb
     /\ dent' = [dent EXCEPT ![d] = [v |-> v, wb |-> FALSE]]
     /\ writes' = writes + 1
     /\ UNCHANGED <<diskv, logv, pent, job, op, resync, stuck, rmwOnly, ctlv,

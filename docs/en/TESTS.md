@@ -9,9 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 474 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 433 tests, 2 skipped
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 33 of them skipped
+deploy/vm.sh test                                     # all 477 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 436 tests, 1 skipped
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 35 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -153,7 +153,7 @@ metadata, happen every time.
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
 | `test_a_write_reaches_the_lower_device_on_a_flush` | 1 | A write is not on the lower device and counts as dirty, and is there after a flush |
-| `test_dirty_data_is_written_back_by_age` | 1 | Without a flush, the data reaches the lower device within 10 seconds |
+| `test_dirty_data_is_written_back_by_age` | 1 | Without a flush, the data reaches the lower device within 10 seconds, and the parity entries that took its delta follow: `dirty` back to 0 |
 | `test_a_dsync_write_reaches_the_lower_device` | 1 | A write with `RWF_DSYNC` is on the lower device when it returns, and nothing is dirty. On a block device `RWF_DSYNC` gives a FUA write and then an fsync, so this cannot tell whether the FUA write itself waited; `test_fsync_on_ext4_leaves_nothing_in_the_cache` does |
 | `test_a_suspend_writes_back` | 1 | `dmsetup suspend` writes back what is dirty; after `resume` it reads back |
 | `test_a_partial_chunk_writes_only_its_sectors` | 1 | Sectors 1 and 5 of a chunk written: the lower device changes only there, and each sector reads with its CRC |
@@ -262,25 +262,28 @@ a failed sector failed one chunk.
 | `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable` | 1 | On the test disk, the data of a street is queued only after the FUA write of its leading metadata block has completed, its flush included; the log of `dm-log-writes` cannot show it, as it logs FUA writes at once and others at the next flush |
 | `test_streets_sharing_a_metadata_block_go_one_at_a_time` | 2 | On the test disk, chunks 0 and 16 of region 0 and of region 1, which starts at slot 116, two streets with their entries in different sectors of one metadata block: the second FUA write of the block is queued only after the data of the first street has completed |
 
-### `test_parity.py`: the parity of the stripes (11 tests)
+### `test_parity.py`: the parity of the stripes (14 tests)
 
-Each write back of data computes the parity of its stripes and writes it to the parity slots (D37, D38). Once a
-flush has made everything durable, the tests read from the lower device the data members of each stripe written to,
-a chunk counting as zeros where the newer valid copy of its block of the bitmap has its bit clear, compute the
-parity in Python from the definition of D38, not from the driver, and compare it with the parity slots and their
-leading CRCs, seeded by their lower sector (D33). A parity slot whose bit is clear must have zeros for its parity.
-No test discards: a discard leaves the parity of its stripes stale for now.
+A write back of data goes by read-modify-write, and a stripe marked for its resync by a stripe operation (D37, D38).
+Once a flush has made everything durable, the tests read from the lower device the data members of each stripe
+written to, a chunk counting as zeros where the newer valid copy of its block of the bitmap has its bit clear,
+compute the parity in Python from the definition of D38, not from the driver, and compare it with the parity slots
+and their leading CRCs, seeded by their lower sector (D33). A parity slot whose bit is clear must have zeros for its
+parity. The counters tell which way each stripe went.
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
-| `test_a_write_back_puts_the_parity_of_its_stripe_on_the_lower_device` | 1 | One chunk: its stripe holds its parity, `stripe_ops` grows and `stale_stripes` stays 0 |
+| `test_a_write_back_puts_the_parity_of_its_stripe_on_the_lower_device` | 1 | One chunk: its stripe holds its parity, `rmw_chunks` grows and `stale_stripes` stays 0 |
 | `test_the_parity_follows_every_member_of_a_stripe` | 1 | Members in every third data column of one stripe, partly, each written back by age, then one sector of one rewritten: the rest of that chunk comes from the lower device |
-| `test_long_writes_cross_columns` | 1 | 300 chunks over three columns of one region each, then 40 random sectors among them: the stripe operations of the later columns wait for the jobs of the earlier ones on the same stripes |
-| `test_a_street_longer_than_a_stripe_operation_goes_in_batches` | 1 | With groups of 64 MiB, a street of 300 chunks in one region: 300 stripes, computed in batches of 128, or of what the free entries hold with the smallest pools |
+| `test_long_writes_cross_columns` | 1 | 300 chunks over three columns of one region each, then 40 random sectors among them, written back together |
+| `test_a_street_longer_than_a_batch_goes_in_batches` | 1 | With groups of 64 MiB, a street of 300 chunks in one region: 300 stripes, in batches of 128, or of what the parity pool holds with the smallest pools |
 | `test_the_parity_of_other_columns_and_redundancy` | 4 | c + m of 3 + 1, a plain XOR, 5 + 2, 10 + 3 and 64 + 4: a run in group 0, a member of stripe 0 in each other data column and a run in the last group |
-| `test_a_member_that_fails_its_crc_leaves_the_parity_of_its_stripe_stale` | 1 | A sector of a member changed on the lower device, then another member written: `stale_stripes` and `crc_mismatches` grow, the data is written back and reads back, and the stripe does not match its parity (D37, point 7) |
-| `test_a_table_with_more_parity_columns_than_entries_of_the_cache_is_refused` | 1 | With the smallest pools only, skipped otherwise: 64 columns, 8 of them for parity, as many as the entries of the cache: `dmsetup create` fails |
-| `test_writes_beside_a_large_reserve_find_the_worker_under_pressure` | 1 | With the smallest pools only, skipped otherwise: 64 columns, 6 of them for parity, so 6 of the 8 entries kept for parity: 40 writes of a chunk wait for free entries, and take less than a third of the time that a write back by age, one second for each two of them, would |
+| `test_a_member_that_fails_its_crc_leaves_the_parity_of_its_stripe_stale` | 1 | A sector of a member changed on the lower device, another member discarded, which marks the stripe, then a third written: the stripe operation finds the bad member, `stale_stripes` and `crc_mismatches` grow, the data is written back and reads back, and the stripe does not match its parity (D37, point 7) |
+| `test_a_rewrite_reads_its_old_data_and_the_old_parity_only` | 1 | `normal_pools`: every data member of a stripe of 8 + 2 written, then one sector of one: 3 reads of the lower device, its chunk and the two parity slots, where a stripe operation reads 8; `rmw_chunks` grows by 1, `rmw_parity` by 2, `stripe_ops` by 0 |
+| `test_the_deltas_of_many_writes_go_into_one_write_of_each_parity` | 1 | `normal_pools`: a sector rewritten in each of the 8 data members of a stripe, then one flush: `rmw_chunks` grows by 8 and `rmw_parity` by 2, each parity written once |
+| `test_a_rewrite_over_old_data_that_fails_its_crc_recomputes_the_stripe` | 1 | A sector changed on the lower device, then rewritten from above: its old data fails its CRC, the stripe is marked and recomputed, `stripe_ops` grows by 1, `stale_stripes` by 0, and the parity matches, the sector taken from the cache (D37, point 6) |
+| `test_a_discard_has_its_stripe_recomputed_at_the_next_write_back` | 1 | A member discarded, then another written: one stripe operation, and the parity matches with the discarded member as zeros; the next write goes by read-modify-write again |
+| `test_a_pool_of_one_stripe_serves_the_write_backs_of_many` | 1 | With the smallest pools only, skipped otherwise, whose pool holds the parity entries of one stripe: 6 chunks in 6 stripes, `parity_waits` grows, and all 6 stripes match |
 
 ### `test_bitmap.py`: the bitmap of written chunks (30 tests)
 
@@ -389,7 +392,7 @@ with both copies; and when the trailing copy is written.
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
-| `test_a_write_back_reads_nothing_when_the_metadata_is_in_ram` | 1 | After a first write of the region, a one-sector write and a write of the neighbouring chunk, with their flushes, read no metadata from the lower device, only the chunk of the one-sector write, for the parity of its stripe; every sector reads with its CRC |
+| `test_a_write_back_reads_nothing_when_the_metadata_is_in_ram` | 1 | After a first write of the region, a one-sector write and a write of the neighbouring chunk, with their flushes, read no metadata from the lower device, only the chunk of the one-sector write for its old data, and the two parity slots of its stripe for their old parity; every sector reads with its CRC |
 | `test_a_read_takes_one_lower_read_when_the_metadata_is_in_ram` | 1 | A read of a chunk written before reads the lower device once, for its data |
 | `test_a_region_is_read_once` | 1 | In regions udev does not read: reads of 7 chunks of a region, written before, read its metadata once, a read in the next region once more |
 | `test_a_suspend_drops_the_metadata` | 1 | A second read of a region reads no metadata, a read after a suspend and resume does |
@@ -542,10 +545,9 @@ blocks of entries, the second padded, and the second chunk gets the failures. On
 Nothing of what stage 1 of `TODO.md` asked for. That a write to an entry under write back waits is not tested
 on its own: the fio tests that compete for chunks go through it, but nothing checks the counter.
 
-Of parity: a failed write back of a parity entry, which drops the entry and leaves its stripe stale; a member whose
-read fails in a stripe operation; the wait of a stripe operation for free entries, which only the smallest pools
-reach, and only under `test_parity.py`; and the parity after the load of `test_fio.py` and `test_stress.py`, which
-the tests there do not check.
+Of parity: a failed write back of data or of parity, and a failed read of a member, of old data or of old parity,
+each of which marks its stripe for its resync, come with the resync done by the worker on its own; and the
+parity after the load of `test_fio.py` and `test_stress.py`, which the tests there do not check.
 
 A lower read lives in the per-bio data of its bio, so `bio_endio` frees it, and it must be the last thing
 `lower_read_complete` does. KASAN does not report a read of it right after `bio_endio`, for a reason not found
@@ -922,5 +924,18 @@ Parity, with `test_parity.py` (2026-12-03):
 | The coefficient of parity i is the point of its data member, not y / (i ⊕ y) | 8 of 9 | All but c + m = 3 + 1, whose one parity is a plain XOR |
 | The other data columns of a stripe not added to its parity | 5 of 9 | The tests with members in more than one column |
 | The seed of the CRC of a parity slot one sector off | 9 of 9 | Every test |
-| The pressure on the worker counted over all the entries, not over those writes may take beside the reserve, as the code was first written | Failed: 40 writes took 20.6 s, written back by age. The run on the smallest pools found it as a hang of `test_data_never_lands_in_the_parity_columns_nor_outside_the_regions[64 columns, 6 of parity]`, which takes too long there since | `test_writes_beside_a_large_reserve_find_the_worker_under_pressure`, written for it |
+| The pressure on the worker counted over all the entries, not over those writes may take beside the reserve, as the code was first written | Failed: 40 writes took 20.6 s, written back by age. The run on the smallest pools found it as a hang of `test_data_never_lands_in_the_parity_columns_nor_outside_the_regions[64 columns, 6 of parity]`, which takes too long there since | *test_writes_beside_a_large_reserve_find_the_worker_under_pressure*, written for it, removed with the reserve by the parity pool |
 | A batch of stripes cut short not cut back at the border of a metadata block, as the code was first written | Failed, 2: streets of 1024 and 1024 sectors | Both cases of `test_the_limit_cuts_a_street_at_the_border_of_a_metadata_block` |
+
+Read-modify-write and the parity pool, with `test_parity.py` (2026-12-03):
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| The delta multiplied by the coefficient of the next column | 12 of 13 | All but `test_the_parity_of_other_columns_and_redundancy[3-1]`, whose one parity has the coefficient 1 for every column |
+| The old data not checked by its CRC | 1 of 13 | `test_a_rewrite_over_old_data_that_fails_its_crc_recomputes_the_stripe` |
+| A discard marks no stripe | 2 of 13 | `test_a_discard_has_its_stripe_recomputed_at_the_next_write_back`, `test_a_member_that_fails_its_crc_leaves_the_parity_of_its_stripe_stale` |
+| Every batch by a stripe operation, none by read-modify-write | 5 of 13 | The tests that count the reads or the ways of the stripes |
+| The worker waits for the parity pool without writing the dirty parity entries back | Exit code 3, a hang | `test_a_pool_of_one_stripe_serves_the_write_backs_of_many`, on the smallest pools |
+| New parity entries without a whole mask, as the code was first written | Failed, 13 of 13: the parity slots hold zeros, as `cache_gather` zeroes the sectors out of the mask of a chunk never written | Every test |
+| A batch cut back at the border of a metadata block only when the pool cuts it, not when the batch limit does, as the code was first written | Failed, 2: streets of 1024 and 1024 sectors | Both cases of `test_the_limit_cuts_a_street_at_the_border_of_a_metadata_block` |
+| `dirty` in the status without the parity entries, as the code was first written | Failed: `wait_for_write_back` returned before the parity was written back by age, and its two writes went through a lower device that fails writes | `test_a_chunk_whose_barrier_fails_is_not_written_back` |

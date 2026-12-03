@@ -30,6 +30,9 @@
 /// @brief Metadata areas kept in RAM, both copies of a region each: 4 MiB
 #define METADATA_AREAS 32
 
+/// @brief Parity entries, apart from the entries of the cache, two pages each: 8 MiB; never fewer than m
+#define PARITY_ENTRIES 1024
+
 /// @brief Lower reads and write back jobs that may be in flight at once
 /// @details
 /// A bio-based device has no request queue with tags, so without a limit the
@@ -45,6 +48,7 @@
 #define CACHE_JOBS 1
 #define CACHE_SETTLES 1
 #define METADATA_AREAS 2
+#define PARITY_ENTRIES 1
 #define MAX_IN_FLIGHT 2
 
 #endif

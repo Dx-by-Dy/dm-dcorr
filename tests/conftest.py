@@ -112,6 +112,9 @@ STATUS_FIELDS = (
     "streets",
     "stripe_ops",
     "stale_stripes",
+    "rmw_chunks",
+    "rmw_parity",
+    "parity_waits",
 )
 
 
@@ -122,7 +125,7 @@ def device_status(name=UPPER_NAME):
     free_waits: writes that waited for a free entry of the cache;
     busy_waits: writes that waited for an entry under write back;
     read_waits: reads of the lower device that waited for the write back of their chunk;
-    dirty: entries with data not yet on the lower device; failed: entries whose write back failed;
+    dirty: entries with data or parity not yet on the lower device; failed: entries whose write back failed;
     metadata_loads: metadata areas of regions read from the lower device;
     metadata_waits: waits for a metadata area to be let go, as all were in use;
     trail_errors: metadata blocks of the trailing copy that failed to write;
@@ -144,9 +147,13 @@ def device_status(name=UPPER_NAME):
     metadata_read_errors: metadata blocks of a copy of the metadata that failed to read, at each read of it;
     flush_errors: flushes of the lower device that failed;
     streets: streets of data written back, each a write back job over a run of dirty sectors of neighbouring chunks;
-    stripe_ops: stripes whose parity a stripe operation computed;
-    stale_stripes: stripes whose parity was left not matching their data, as a member failed its CRC or its read, or
-    a write back of data or of parity failed.
+    stripe_ops: stripes whose parity a stripe operation computed, the resync of stripes marked after a failure or a
+    discard;
+    stale_stripes: stripes whose parity was left not matching their data, as a member failed its CRC or its read in a
+    stripe operation, or a write back of parity failed;
+    rmw_chunks: chunks of data written back by read-modify-write;
+    rmw_parity: parity entries written back by read-modify-write;
+    parity_waits: times the worker waited for the pool of parity entries.
     """
     fields = run("dmsetup", "status", name).stdout.split()
     assert fields[2] == "dcorr", fields

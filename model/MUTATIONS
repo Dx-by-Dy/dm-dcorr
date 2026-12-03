@@ -95,8 +95,9 @@ A failed write back of data keeps the parity entries as if the device held the o
           /\ UNCHANGED <<bitRam, stuck, rmwOnly, resync, pent>>
 >>>
 
-## rmw-during-recompute M1.cfg AtRestConsistent
-A read-modify-write runs while a stripe operation recomputes the parity of its stripe.
+## rmw-during-recompute M1.cfg NoGarbage
+A read-modify-write runs while a stripe operation recomputes the parity of its stripe, and its delta lands on the
+whole parity, which does not hold the old data it was built on.
 <<<
     /\ logKnown[st] /\ ~resync[st] /\ op[st] = None
     /\ PlaceFree /\ CanGetPar(st)
@@ -105,12 +106,15 @@ A read-modify-write runs while a stripe operation recomputes the parity of its s
     /\ PlaceFree /\ CanGetPar(st)
 >>>
 
-## data-takes-reserve S2.cfg deadlock
-Writes from above take the entries kept for parity, and write backs wait for a parity entry.
+## parity-from-data-entries S2.cfg deadlock
+Parity entries are taken from the entries of data, as from a reserve writes from above may also take: write backs
+wait for a parity entry that only a write back could free.
 <<<
-    /\ IF dent[d] = None THEN Free > Reserve ELSE ~dent[d].wb
+DataFree == DataEntries - DataUsed
+ParFree == ParEntries - ParUsed
 ===
-    /\ IF dent[d] = None THEN Free > 0 ELSE ~dent[d].wb
+DataFree == DataEntries - DataUsed - ParUsed
+ParFree == DataFree
 >>>
 
 ## stuck-blocks-data M1.cfg deadlock

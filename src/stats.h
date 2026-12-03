@@ -93,12 +93,23 @@ struct dcorr_stats
     /// chunks; those of parity are not counted
     atomic64_t streets;
 
-    /// @brief Stripes whose parity a stripe operation computed and put into parity entries
+    /// @brief Stripes whose parity a stripe operation computed and put into parity entries: the resync of stripes
+    /// marked after a failure or a discard
     atomic64_t stripe_ops;
 
-    /// @brief Stripes whose parity was left not matching their data: a member failed its CRC or its read,
-    /// or a write back of data or of parity failed; the next write back of the stripe computes it again
+    /// @brief Stripes whose parity was left not matching their data: a member failed its CRC or its read in a
+    /// stripe operation, or a write back of parity failed; the stripe stays marked for its resync
     atomic64_t stale_stripes;
+
+    /// @brief Chunks of data written back by read-modify-write: their old data read, and their delta given to the
+    /// parity entries of their stripe
+    atomic64_t rmw_chunks;
+
+    /// @brief Parity entries written back by read-modify-write: the old parity read, and their delta added to it
+    atomic64_t rmw_parity;
+
+    /// @brief Times the worker waited for the pool of parity entries
+    atomic64_t parity_waits;
 };
 
 #endif

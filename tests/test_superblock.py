@@ -582,9 +582,7 @@ def test_dcorrsetup_formats_with_groups_of_1_gib_by_default(lowers):
         (None, None, (32, 2)),
         (10, None, (10, 1)),  # 10/16 rounds to 1
         (64, None, (64, 4)),
-        # The smallest pools hold 8 entries of the cache, as many as these parity columns, so the table is refused
-        # there, see test_a_table_with_more_parity_columns_than_entries_of_the_cache_is_refused.
-        pytest.param(None, "25%", (32, 8), marks=pytest.mark.normal_pools),
+        (None, "25%", (32, 8)),
         (10, "0.25", (10, 3)),  # 2.5 rounds up
         (20, "0.1", (20, 2)),
         (3, "0.5", (3, 2)),  # 1.5 rounds up, one column of data left

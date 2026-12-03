@@ -98,13 +98,13 @@ def test_a_write_reaches_the_lower_device_on_a_flush(stack):
 
 
 def test_dirty_data_is_written_back_by_age(stack):
+    """The data, then the parity entries that took its delta, each written back once old enough."""
     data = pattern("age", DATA_SECTORS)
     stack.upper.write(FIRST, data)
     deadline = time.monotonic() + WAIT_SECONDS
-    while on_lower(stack) != data:
+    while on_lower(stack) != data or stack.status()["dirty"]:
         assert time.monotonic() < deadline, f"not written back in {WAIT_SECONDS}s without a flush"
         time.sleep(AGE_SECONDS / 4)
-    assert stack.status()["dirty"] == 0
 
 
 def test_a_dsync_write_reaches_the_lower_device(stack):

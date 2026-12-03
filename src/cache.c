@@ -5,6 +5,7 @@
 
 #include "dm-dcorr.h"
 #include "cache_internal.h"
+#include "gf.h"
 #include "metadata.h"
 #include "written.h"
 #include "events.h"
@@ -114,6 +115,107 @@ static void copy_from_entry(struct cache_entry *entry, struct bio *bio,
     kunmap_local(base);
 }
 
+/// @brief The number of the stripe of a slot, for the bitmap of stripes to resync
+/// @details Stripes go by the index of their member in column 0, group by group; a short last group has fewer.
+u64 cache_stripe_index(struct cache *cache, u64 slot)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    u64 key = layout_member_slot(layout, slot, 0);
+    u64 group_slots = layout_group_slots(layout);
+
+    return key / group_slots * layout->column_regions * layout->region_chunks + key % group_slots;
+}
+
+/// @brief Whether the stripe of a slot is marked for its resync; the lock must be held
+bool cache_stripe_marked(struct cache *cache, u64 slot) __must_hold(&cache->lock)
+{
+    return test_bit(cache_stripe_index(cache, slot), cache->resync);
+}
+
+/// @brief Gives a parity entry with nothing in it back to the pool; the lock must be held
+static void cache_free_parity(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
+{
+    rb_erase(&entry->node, &cache->tree);
+    entry->whole = false;
+    entry->state = CACHE_FREE;
+    list_add(&entry->list, &cache->parity_free);
+    cache->nr_parity_free++;
+}
+
+/// @brief Lets a parity entry take the deltas of the writes of data that ended, once none is in flight; the lock must be held
+/// @details
+/// The worker puts the delta of each write of data into pending before it
+/// sends it, and the write counts itself among the writers; it is added to the
+/// page only once the last writer has ended, and only if every one succeeded:
+/// a failed one marks the stripe for its resync, and then the deltas are
+/// dropped (D37, point 3). An entry under write back takes them once its
+/// write back ends. An entry left with nothing to write back goes back to the
+/// pool. The sum of the deltas is a XOR, done here under the lock.
+/// @return Whether the entry became dirty
+bool cache_parity_settle(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
+{
+    bool dirtied = false;
+
+    if (entry->state == CACHE_WRITING || entry->writers)
+        return false;
+
+    if (entry->deltas && !cache_stripe_marked(cache, entry->slot))
+    {
+        u8 *page = kmap_local_page(entry->page);
+        u8 *pending = kmap_local_page(entry->pending);
+
+        gf_mul_add(page, pending, 1, DCORR_CHUNK_SECTORS << SECTOR_SHIFT);
+        kunmap_local(pending);
+        kunmap_local(page);
+        if (entry->state == CACHE_CLEAN)
+        {
+            entry->state = CACHE_DIRTY;
+            entry->dirtied = jiffies;
+            list_add_tail(&entry->list, &cache->parity_dirty);
+            cache->nr_parity_dirty++;
+            dirtied = true;
+        }
+    }
+    if (entry->deltas)
+    {
+        memzero_page(entry->pending, 0, DCORR_CHUNK_SECTORS << SECTOR_SHIFT);
+        entry->deltas = false;
+    }
+
+    if (entry->state == CACHE_CLEAN)
+        cache_free_parity(cache, entry);
+
+    return dirtied;
+}
+
+/// @brief Marks the stripe of a slot for its resync; the lock must be held
+/// @details
+/// See cache->resync. Its parity entries drop what they hold: a dirty one
+/// becomes clean, the deltas of writes in flight are dropped as they settle,
+/// and one under write back is zeroed once its write ends, see
+/// cache_parity_settle.
+void cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock)
+{
+    __set_bit(cache_stripe_index(cache, slot), cache->resync);
+
+    for (unsigned int i = 0; i < cache->parity_columns; i++)
+    {
+        struct cache_entry *entry = cache_find(cache, cache_parity_slot(cache, slot, i));
+
+        if (!entry || entry->state == CACHE_WRITING)
+            continue;
+        if (entry->state == CACHE_DIRTY)
+        {
+            list_del_init(&entry->list);
+            cache->nr_parity_dirty--;
+            memzero_page(entry->page, 0, DCORR_CHUNK_SECTORS << SECTOR_SHIFT);
+            entry->whole = false;
+            entry->state = CACHE_CLEAN;
+        }
+        cache_parity_settle(cache, entry);
+    }
+}
+
 /// @brief Moves the failed entries back to the dirty ones, so the worker tries them again
 void cache_retry_failed(struct cache *cache) __must_hold(&cache->lock)
 {
@@ -129,8 +231,9 @@ void cache_retry_failed(struct cache *cache) __must_hold(&cache->lock)
 /// @brief Takes the entry of the chunk of a logical sector for a write, the lock held on return
 /// @details
 /// Waits while the entry of the chunk is under write back, or while no entry
-/// is free but those kept for parity. With no such entry and nothing that
-/// could free one, as all entries failed to write back, gives up.
+/// is free. With no entry and nothing that could free one, as all entries
+/// failed to write back, gives up. Parity entries are a pool of their own,
+/// which writes never take.
 ///
 /// Expected execution context - dcorr_map, may sleep.
 /// @return The entry, with the lock held; or NULL, with the lock released
@@ -155,8 +258,7 @@ static struct cache_entry *cache_take_entry(struct cache *cache, sector_t sector
             continue;
         }
 
-        // The last entries are kept for parity, see cache_write_back_stripes
-        if (cache->nr_free > cache->reserve)
+        if (cache->nr_free)
         {
             entry = list_first_entry(&cache->free, struct cache_entry, list);
             list_del_init(&entry->list);
@@ -180,7 +282,7 @@ static struct cache_entry *cache_take_entry(struct cache *cache, sector_t sector
         cache_kick(cache);
         dcorr_might_wait_worker();
         spin_lock(&cache->lock);
-        if (cache->nr_free <= cache->reserve && (cache->nr_dirty || cache->nr_writing))
+        if (!cache->nr_free && (cache->nr_dirty || cache->nr_writing))
             cache_wait(cache);
     }
 }
@@ -232,7 +334,7 @@ void cache_write(struct cache *cache, struct bio *bio)
     copy_to_entry(entry, bio, first);
     cache_mark_dirty(cache, entry, first, bio_sectors(bio));
 
-    kick = fua || cache->nr_free < cache_start_free(cache->reserve);
+    kick = fua || cache->nr_free < CACHE_START_FREE;
     if (fua)
         bio_list_add(&cache->flushes, bio);
     spin_unlock(&cache->lock);
@@ -260,7 +362,7 @@ static int cache_zero(struct cache *cache, sector_t sector, unsigned int sectors
 
     memzero_page(entry->page, first << SECTOR_SHIFT, sectors << SECTOR_SHIFT);
     cache_mark_dirty(cache, entry, first, sectors);
-    kick = cache->nr_free < cache_start_free(cache->reserve);
+    kick = cache->nr_free < CACHE_START_FREE;
     spin_unlock(&cache->lock);
 
     if (kick)
@@ -553,7 +655,16 @@ static void cache_clear_region(struct cache *cache, u64 slot, u64 nr, int *sync)
         spin_unlock(&cache->lock);
         i += done;
     }
-    if (!any || *sync)
+    if (!any)
+        return;
+
+    // A delta built on zeros would not match the parity of the old data: the stripes are recomputed instead
+    spin_lock(&cache->lock);
+    for (unsigned int bit = find_next_bit(cleared, DCORR_MAX_REGION_CHUNKS, index); bit < index + nr;
+         bit = find_next_bit(cleared, DCORR_MAX_REGION_CHUNKS, bit + 1))
+        cache_mark_resync(cache, slot - index + bit);
+    spin_unlock(&cache->lock);
+    if (*sync)
         return;
 
     spin_lock(&cache->lock);
@@ -702,10 +813,11 @@ void cache_clears_unsynced(struct cache *cache)
 }
 
 /// @brief Numbers of dirty and failed entries, for dmsetup status
+/// @details Dirty are the entries not yet on the lower device, of data and of parity, those under write back among them.
 void cache_counters(struct cache *cache, unsigned long *dirty, unsigned long *failed)
 {
     spin_lock(&cache->lock);
-    *dirty = cache->nr_dirty + cache->nr_writing;
+    *dirty = cache->nr_dirty + cache->nr_writing + cache->nr_parity_dirty + cache->nr_parity_writing;
     *failed = cache->nr_failed;
     spin_unlock(&cache->lock);
 }
@@ -722,6 +834,17 @@ static void cache_free(struct cache *cache)
         {
             if (cache->entries[i].page)
                 __free_page(cache->entries[i].page);
+        }
+    }
+
+    if (cache->parity_entries)
+    {
+        for (unsigned long i = 0; i < cache->nr_parity_entries; i++)
+        {
+            if (cache->parity_entries[i].page)
+                __free_page(cache->parity_entries[i].page);
+            if (cache->parity_entries[i].pending)
+                __free_page(cache->parity_entries[i].pending);
         }
     }
 
@@ -742,11 +865,15 @@ static void cache_free(struct cache *cache)
     kvfree(cache->job_table);
     kvfree(cache->gather);
     kvfree(cache->gather_masks);
+    kvfree(cache->parity_gather);
+    kvfree(cache->parity_gather_masks);
+    kvfree(cache->parity_entries);
+    kvfree(cache->resync);
     kvfree(cache->entries);
     kfree(cache);
 }
 
-/// @brief Allocates the cache whole: entries, their pages, jobs and the worker
+/// @brief Allocates the cache whole: entries, parity entries, their pages, jobs and the worker
 /// @details
 /// Expected execution context - dcorr_ctr, may sleep.
 /// @param dc The context of the target, with the lower device already open
@@ -766,6 +893,8 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     INIT_LIST_HEAD(&cache->free);
     INIT_LIST_HEAD(&cache->dirty);
     INIT_LIST_HEAD(&cache->failed);
+    INIT_LIST_HEAD(&cache->parity_free);
+    INIT_LIST_HEAD(&cache->parity_dirty);
     INIT_LIST_HEAD(&cache->free_jobs);
     bio_list_init(&cache->flushes);
     bio_list_init(&cache->discards);
@@ -780,15 +909,24 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     cache->entries = kvcalloc(CACHE_ENTRIES, sizeof(*cache->entries), GFP_KERNEL);
     cache->gather = kvcalloc(DCORR_MAX_REGION_CHUNKS, sizeof(*cache->gather), GFP_KERNEL);
     cache->gather_masks = kvcalloc(DCORR_MAX_REGION_CHUNKS, sizeof(*cache->gather_masks), GFP_KERNEL);
-    cache->reserve = dc->sb.layout.parity_columns;
+    cache->parity_gather = kvcalloc(DCORR_MAX_REGION_CHUNKS, sizeof(*cache->parity_gather), GFP_KERNEL);
+    cache->parity_gather_masks = kvcalloc(DCORR_MAX_REGION_CHUNKS, sizeof(*cache->parity_gather_masks), GFP_KERNEL);
+    cache->parity_columns = dc->sb.layout.parity_columns;
+    cache->nr_parity_entries = max_t(unsigned long, PARITY_ENTRIES, cache->parity_columns);
+    cache->parity_entries = kvcalloc(cache->nr_parity_entries, sizeof(*cache->parity_entries), GFP_KERNEL);
+    cache->resync = kvcalloc(BITS_TO_LONGS(dc->sb.layout.groups * dc->sb.layout.column_regions *
+                                           dc->sb.layout.region_chunks),
+                             sizeof(unsigned long), GFP_KERNEL);
     cache->stripe_pages = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stripe_pages), GFP_KERNEL);
     cache->stripe_bvecs = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stripe_bvecs), GFP_KERNEL);
-    cache->parity = kvcalloc((size_t)cache->reserve * CACHE_STRIPE_BATCH, sizeof(*cache->parity), GFP_KERNEL);
+    cache->parity = kvcalloc((size_t)cache->parity_columns * CACHE_STRIPE_BATCH, sizeof(*cache->parity), GFP_KERNEL);
     cache->parity_masks = kvmalloc(CACHE_STRIPE_BATCH, GFP_KERNEL);
     cache->stale = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stale), GFP_KERNEL);
     cache->wq = alloc_ordered_workqueue("dcorr_write_back", WQ_MEM_RECLAIM);
-    if (!cache->entries || !cache->gather || !cache->gather_masks || !cache->stripe_pages || !cache->stripe_bvecs ||
-        !cache->parity || !cache->parity_masks || !cache->stale || !cache->wq || cache_alloc_jobs(cache))
+    if (!cache->entries || !cache->parity_entries || !cache->resync || !cache->gather || !cache->gather_masks ||
+        !cache->parity_gather || !cache->parity_gather_masks ||
+        !cache->stripe_pages || !cache->stripe_bvecs || !cache->parity || !cache->parity_masks || !cache->stale ||
+        !cache->wq || cache_alloc_jobs(cache))
         goto error;
 
     memset(cache->parity_masks, 0xff, CACHE_STRIPE_BATCH);
@@ -812,6 +950,20 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     }
     cache->nr_free = CACHE_ENTRIES;
 
+    for (unsigned long i = 0; i < cache->nr_parity_entries; i++)
+    {
+        struct cache_entry *entry = &cache->parity_entries[i];
+
+        entry->page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+        entry->pending = alloc_page(GFP_KERNEL | __GFP_ZERO);
+        if (!entry->page || !entry->pending)
+            goto error;
+        RB_CLEAR_NODE(&entry->node);
+        entry->state = CACHE_FREE;
+        list_add_tail(&entry->list, &cache->parity_free);
+    }
+    cache->nr_parity_free = cache->nr_parity_entries;
+
     return cache;
 
 error:
@@ -833,7 +985,7 @@ void cache_destroy(struct cache *cache) __context_unsafe(/* suspended: nothing e
 
     cancel_delayed_work_sync(&cache->worker);
 
-    WARN_ON(cache->nr_writing || !bio_list_empty(&cache->flushes) || !bio_list_empty(&cache->discards) ||
+    WARN_ON(cache->nr_writing || cache->nr_parity_writing || !bio_list_empty(&cache->flushes) || !bio_list_empty(&cache->discards) ||
             !RB_EMPTY_ROOT(&cache->reads) || !RB_EMPTY_ROOT(&cache->blocks));
     list_for_each_entry(entry, &cache->dirty, list)
         DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_LOST_UNWRITTEN, "the chunk at sector %llu (lower sector %llu) is lost: it was never written back\n",

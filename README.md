@@ -94,7 +94,7 @@ has those of the lower device.
 Watch it:
 
 ```bash
-sudo dmsetup status dcorr              # 29 counters, see Interface
+sudo dmsetup status dcorr              # 32 counters, see Interface
 sudo dmsetup wait dcorr                # returns once an event is raised, as at the first error
 sudo dmsetup remove dcorr
 ```

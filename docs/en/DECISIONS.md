@@ -41,9 +41,9 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | Chosen, not in the code yet |
 | [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | In force but the discard of a parity slot |
 | [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force |
-| [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | In force for the key of the cache and parity entries of a whole parity; deltas and the stripe cache to come |
+| [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | In force for the key of the cache and parity entries of a delta or of a whole parity, in a pool of their own; the stripe cache to come |
 | [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | In force; the TLA+ model is that of D37 |
-| [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code: the stripe operation at each write back, the reserve, a stale stripe; the rest to come |
+| [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code: points 2 to 5, and point 6 with the resync at the next write back of a member; the rest to come |
 | [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
@@ -863,8 +863,8 @@ whether a write back can wait for something only it would free. D36 asks for a m
 before its code.
 
 **Options.** For each point below the model was checked with the alternatives that come to mind first: the delta
-added when the old data is read, or once the data is written; parity entries from the free entries, or from a
-reserve; a failed write back retried with its delta, or its stripe recomputed; the clear of a bit written lazily,
+added when the old data is read, or once the data is written; parity entries from the free entries, from a
+reserve, or from a pool of their own; a failed write back retried with its delta, or its stripe recomputed; the clear of a bit written lazily,
 or in order with the sets.
 
 **Chosen**, on 2026-12-03, the user's choice to write the order down as a decision; K6 to K8 implement it:
@@ -875,10 +875,11 @@ or in order with the sets.
    copy with FUA, which the write back waits for, then the trailing copy, and the next change of the block waits for
    both, so a crash leaves the old log or the new one. A block whose write failed is written again by the next sync.
 2. **Parity entries.** A parity entry holds the delta of its parity, the changes of its data members multiplied by
-   their coefficients, or a whole parity. The cache keeps a reserve of entries, at least m, which writes from above
-   do not take. Before a write back of data the worker takes the parity entries its stripe lacks, from the reserve if
-   needed, so the completion never waits for one; the write back of a parity entry needs no entry, so the reserve
-   comes back.
+   their coefficients, or a whole parity. Parity entries are a pool of their own, at least m, apart from the entries
+   of data, and writes from above never take one. Before a write back of data the worker takes the parity entries
+   its stripe lacks from the pool, so the completion never waits for one; with none free, it writes back the dirty
+   parity entries, which needs no entry, and the pool comes back. At first a reserve of m entries of the cache; the
+   user chose the pool on 2026-12-03, with the deltas, so that writes and parity never share entries.
 3. **Read-modify-write of data.** The old data is read and checked by its CRC, zeros without a read if its bit is
    clear; the data is written; and only once the write succeeded is its delta added to the parity entries, in its
    completion.
@@ -922,8 +923,8 @@ above come between them; writes from above, crashes, failures and damage are bou
 
 The configurations, run by `tools/tlc.py` (see
 [Checking the model](DEPLOY.md#checking-the-model)): one stripe of 2 + 1 with two lower requests in flight
-(`M1.cfg`), one of 2 + 2 (`M2.cfg`), two stripes of 2 + 1 in one block of the log with fewer entries than data
-slots (`S2.cfg`), the first with two crashes and two failures (`Faults.cfg`), and the liveness of the first
+(`M1.cfg`), one of 2 + 2 (`M2.cfg`), two stripes of 2 + 1 in one block of the log sharing a pool of one parity
+entry, with fewer entries of data than data slots (`S2.cfg`), the first with two crashes and two failures (`Faults.cfg`), and the liveness of the first
 (`Live.cfg`). Three stripes of 3 + 2 with three lower requests in flight and more writes, crashes, failures and
 damage (`Sim.cfg`) are too many states to check whole: TLC simulates them, following 200,000 random behaviours of up
 to 300 steps and checking each. Each mutation of `model/MUTATIONS` breaks one point
@@ -931,7 +932,7 @@ above, and TLC finds it.
 
 **Why.** Each point is what the model needed. Adding the delta only after the data is written, and recomputing the
 stripe after any failure, keeps a delta from being counted twice or built on data the device may not hold. The
-reserve and the entries taken before the write keep the completion from waiting and the worker from waiting for an
+pool and the entries taken before the write keep the completion from waiting and the worker from waiting for an
 entry only it could free. One write of a block of the log at a time keeps an older copy of the log from landing
 after a newer one. TLC found three holes in the first draft. A failed write of a clear left the bit on the device for
 good, so the stripe was recomputed after every crash; point 1 closes it. And a sync cleared the bit of a stripe whose

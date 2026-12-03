@@ -41,6 +41,7 @@ static unsigned long cache_entries = CACHE_ENTRIES;
 static unsigned long cache_jobs = CACHE_JOBS;
 static unsigned long cache_settles = CACHE_SETTLES;
 static unsigned long metadata_areas = METADATA_AREAS;
+static unsigned long parity_entries = PARITY_ENTRIES;
 static unsigned long max_in_flight = MAX_IN_FLIGHT;
 module_param_cb(small_pools, &dcorr_flag_ops, &small_pools, 0444);
 MODULE_PARM_DESC(small_pools, "Built with the smallest pools, for the tests (read only)");
@@ -52,6 +53,8 @@ module_param_cb(cache_settles, &dcorr_size_ops, &cache_settles, 0444);
 MODULE_PARM_DESC(cache_settles, "Chunks reads may hand to the worker to settle (read only)");
 module_param_cb(metadata_areas, &dcorr_size_ops, &metadata_areas, 0444);
 MODULE_PARM_DESC(metadata_areas, "Metadata areas of a device in RAM (read only)");
+module_param_cb(parity_entries, &dcorr_size_ops, &parity_entries, 0444);
+MODULE_PARM_DESC(parity_entries, "Parity entries of a device, never fewer than its parity columns (read only)");
 module_param_cb(max_in_flight, &dcorr_size_ops, &max_in_flight, 0444);
 MODULE_PARM_DESC(max_in_flight, "Lower reads and write back jobs of a device in flight at once (read only)");
 
@@ -391,16 +394,6 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         goto err_put_device;
     }
 
-    // The cache keeps m entries for parity that writes from above do not take, and they need one more
-    if (dc->sb.layout.parity_columns >= CACHE_ENTRIES)
-    {
-        ti->error = "The cache has too few entries for the parity columns";
-        DCORR_DEV_ERR(ti, "%u parity columns, %lu entries of the cache\n", dc->sb.layout.parity_columns,
-                      (unsigned long)CACHE_ENTRIES);
-        r = -EINVAL;
-        goto err_put_device;
-    }
-
     r = dcorr_claim(dc);
     if (r)
         goto err_put_device;
@@ -554,7 +547,7 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
     {
     case STATUSTYPE_INFO:
         cache_counters(dc->cache, &dirty, &failed);
-        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
                (unsigned long long)atomic64_read(&stats->map_waits),
                (unsigned long long)atomic64_read(&stats->free_waits),
                (unsigned long long)atomic64_read(&stats->busy_waits),
@@ -582,7 +575,10 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
                (unsigned long long)atomic64_read(&stats->flush_errors),
                (unsigned long long)atomic64_read(&stats->streets),
                (unsigned long long)atomic64_read(&stats->stripe_ops),
-               (unsigned long long)atomic64_read(&stats->stale_stripes));
+               (unsigned long long)atomic64_read(&stats->stale_stripes),
+               (unsigned long long)atomic64_read(&stats->rmw_chunks),
+               (unsigned long long)atomic64_read(&stats->rmw_parity),
+               (unsigned long long)atomic64_read(&stats->parity_waits));
         break;
     case STATUSTYPE_TABLE:
         DMEMIT("%s", dc->lower->name);

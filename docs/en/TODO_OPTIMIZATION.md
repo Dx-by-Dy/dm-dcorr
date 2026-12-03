@@ -11,7 +11,7 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   hand, and needs `pandas` and `matplotlib`. Numbers need a non-debug kernel. Done in the baseline stage, before
   anything here is changed.
 - **Defaults are constants.** 64 MiB of cache per device, write back from 50% used down to 45%, an age of 1 s, 32
-  metadata areas (4 MiB), 4096 lower reads and jobs in flight, 256 write back jobs (D7, D11). The metadata areas are a count, so
+  metadata areas (4 MiB), 1024 parity entries (8 MiB), 4096 lower reads and jobs in flight, 256 write back jobs (D7, D11). The metadata areas are a count, so
   the data they cover follows R: 124 MiB in groups of 1 GiB, 14.5 MiB in groups of 16 MiB. Fix: tune them on the
   baseline, and make the ones that depend on the device parameters of the table.
 - **Proportions of the metadata.** 32 KiB of data per sector of metadata. A larger unit means less overhead and
@@ -123,6 +123,17 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **The seed adds a CRC over 8 bytes per sector** (D19); to be measured in the baseline stage.
 - **The CRC function itself is to be chosen again**, against its cost measured in the baseline and the detection
   the threat model asks for (D13); the format may still change until the release (D30).
+
+## Parity
+
+- **Every flush writes the parity entries back.** By decision of the user on 2026-12-03, for now: the protocol of
+  D37 needs it only for the log, and the deltas of many flushes could gather in one read-modify-write of each parity.
+  Fix: leave the parity entries to age and to the pressure on their pool, once the log covers them.
+- **The deltas of a parity entry are added under the lock of the cache.** A XOR of 4 KiB for each parity member, in
+  the completion of the last write of data of its stripe; not measured. Fix: swap the pages of the entry instead,
+  or add them outside the lock.
+- **A stripe operation reads every data member.** The resync of a marked stripe reads k − 1 chunks besides its own,
+  even when its members are dirty in the cache. Fix: the stripe cache takes them from there (D35).
 
 ## Kinds of drives
 

@@ -86,7 +86,9 @@ chunks, a write back twice before a flush, carries the marker `normal_pools` and
 in a comment above the marker. A write back of data pins the metadata areas of the parity regions of its stripe as
 well, more than the two of the smallest pools, so the driver flushes by itself there after every write back, and
 the tests that count flushes, reads of the lower device or the order of writes before a flush of their own are among
-them. The run on the smallest pools goes with every step that changes waits or pools, and
+them. With the parity pool holding one stripe there too, the write back goes at about 600 KiB/s, three flushes a
+chunk: the tests that write much, the filesystem, fio, lifecycle and memory ones, write 16 times less there, see `pool_mib`
+in `harness.py`. The run on the smallest pools goes with every step that changes waits or pools, and
 with every full run.
 
 **Kernel log.** Each test reads the kernel log it caused. An unknown `BUG`, `WARNING`, `Oops`, KASAN,
@@ -239,7 +241,7 @@ is started again from the state of a replay, and the entries of both run in a ro
 | `test_first_writes_cut_anywhere_read_zeros_or_new` | 1 | On a lower device of random data, a whole chunk and one sector of another written for the first time and flushed: a crash at every entry leaves each of them zeros or the new data with zeros around it, never an error, and both states are seen |
 | `test_a_discard_cut_anywhere_reads_old_or_zeros` | 1 | Four chunks written and flushed, the two in the middle discarded and flushed: a crash at every entry leaves each of those old or zeros, both seen, zeros after the flush, the neighbours unchanged |
 | `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` | 1 | The trap of a discard: a first crash after the data leaves copies of the metadata that differ, checked on the lower device, as a read would settle them, for a chunk in a region udev does not read; then the chunk is discarded and one sector written back by age: one barrier, no read to settle but for the parity slots of its stripe whose copies the first crash left different, and a second crash at every entry leaves what the first left, zeros, or the sector with zeros around it. Without the sync before that write back, the first entry already leaves a chunk that does not read |
-| `test_ext4_survives_a_crash_at_any_flush` | 1 | `slow`: the same at every flush after `mkfs`, and at every fourth FUA write: each write back writes its leading metadata sector with FUA, about 270 points besides 60 flushes, too many to check all in 10 minutes. Before the cache it failed at once, as ext4 writes its superblock, a piece of a chunk, with FUA |
+| `test_ext4_survives_a_crash_at_any_flush` | 1 | `slow`: the same at every flush after `mkfs`, and at every fourth FUA write: each write back writes its leading metadata sector with FUA, about 100 points besides 60 flushes, too many to check all. On the smallest pools the driver flushes by itself at almost every street, as a write back of a stripe takes more metadata areas than there are: about 1800 flushes in a log of 20000 entries; of more than 100 points only 45 spread evenly over the log are checked then. Before the cache it failed at once, as ext4 writes its superblock, a piece of a chunk, with FUA |
 
 ### `test_streets.py`: streets (14 tests)
 
@@ -488,7 +490,7 @@ the kernel log. The device is two groups of 16 MiB unless said otherwise.
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
-| `test_file_survives_a_remount` | 2 | ext4 and xfs: a 128 MiB random file keeps its SHA-256 after dropping caches and after a remount |
+| `test_file_survives_a_remount` | 2 | ext4 and xfs: a 128 MiB random file, 8 MiB on the smallest pools, keeps its SHA-256 after dropping caches and after a remount |
 
 ### `test_fio.py`: load (29 tests, `slow`)
 
@@ -512,7 +514,7 @@ pool of metadata pages were removed with the pool: the I/O path takes no page an
 | `test_a_constructor_that_fails_after_the_claim_gives_it_back` | 1 | The first allocation of `cache_create`, the last step of the constructor, fails: the table is refused, and a table over the same lower device is taken next, so the claim of the superblock was given back |
 | `test_write_goes_on_with_only_the_bio_reserve` | 1 | `slow`: all new bios of the thread fail, and a write of 1 MiB must finish in 15 seconds |
 | `test_ordinary_load_does_not_wait` | 1 | `fio` `randrw` with `bs=128k`, `iodepth=16`, at most 512 reads and jobs: `dmsetup status` shows no wait for a place among the reads and jobs in flight |
-| `test_reads_and_jobs_in_flight_stay_under_the_limit` | 1 | `slow`: over `dm-delay` holding every lower read back 100 ms, in groups of 64 MiB, so that the 17 regions read fit in the metadata areas, with the chunks written and the metadata of the regions read first, `fio` asks for 32 reads of 1 MiB at a time, 8192 reads of 4 KiB: the reads in flight, by `/sys/block/<device>/inflight` of the driver, come above half the limit of 4096 and not above it (with 64 for reads completing), and reads waited in `dcorr_map`. 4096 at most in a run. The statistics of `dm-delay` count a bio only once it is sent on after the delay, so they cannot be used |
+| `test_reads_and_jobs_in_flight_stay_under_the_limit` | 1 | `slow`: over `dm-delay` holding every lower read back 100 ms, in groups of 64 MiB, so that the 17 regions read fit in the metadata areas, with the chunks written before the delay is set and the metadata of the regions read first, `fio` asks for 32 reads of 1 MiB at a time, 8192 reads of 4 KiB: the reads in flight, by `/sys/block/<device>/inflight` of the driver, come above half the limit of 4096 and not above it (with 64 for reads completing), and reads waited in `dcorr_map`. 4096 at most in a run. The statistics of `dm-delay` count a bio only once it is sent on after the delay, so they cannot be used |
 
 The memory a load takes through the driver against the lower device was measured here until 2026-11-14, and
 dropped: on the debug kernel the difference, 100 to 535 MiB, is freed DM clones, one per 4 KiB, that KASAN and

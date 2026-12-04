@@ -41,8 +41,11 @@ LOG_MIB = 128
 LOG_OFFSET_MIB = 256
 MOUNTPOINT = "/mnt/dcorr_crash"
 FILES = 8
-# test_ext4_survives_a_crash_at_any_flush checks every flush and every FUA_STRIDE-th FUA write.
+# test_ext4_survives_a_crash_at_any_flush checks every flush and every FUA_STRIDE-th FUA write; of more than
+# CRASH_POINTS_LIMIT such points, as on the smallest pools, only CRASH_POINTS_SAMPLE spread evenly over the log.
 FUA_STRIDE = 4
+CRASH_POINTS_LIMIT = 100
+CRASH_POINTS_SAMPLE = 45
 
 
 class LoggedStack:
@@ -471,8 +474,12 @@ def test_ext4_survives_a_crash_at_any_flush(logged):
     such a flush, followed by another. A crash between the data and the metadata of one write is covered
     by the two copies: test_a_write_cut_between_data_and_metadata_reads_old_or_new.
 
-    Every write back writes its leading metadata block with FUA, which makes about 270 more points
-    than the 60 flushes; every FUA_STRIDE-th of them is checked, so that the test takes about 6 minutes.
+    Every write back writes its leading metadata block with FUA, which makes about 100 more points
+    than the 60 flushes; every FUA_STRIDE-th of them is checked, about 90 points in 2 minutes. On the
+    smallest pools a write back of a stripe takes more metadata areas than there are, so the driver flushes
+    by itself at almost every street: about 1800 flushes in a log of 20000 entries, each point taking about
+    10 seconds to replay and check. Of more than CRASH_POINTS_LIMIT points only CRASH_POINTS_SAMPLE spread
+    evenly over the log are checked then, about 7 minutes.
     """
     entries, written, marks = ext4_workload(logged)
     start = mark_index(entries, "mkfs")
@@ -480,7 +487,11 @@ def test_ext4_survives_a_crash_at_any_flush(logged):
     assert points, "no flush in the log after mkfs"
     flushes = [point for point in points if entries[point].flags & FLUSH]
     fua_only = [point for point in points if not entries[point].flags & FLUSH]
-    for point in sorted(flushes + fua_only[::FUA_STRIDE]):
+    chosen = sorted(flushes + fua_only[::FUA_STRIDE])
+    if len(chosen) > CRASH_POINTS_LIMIT:
+        last = len(chosen) - 1
+        chosen = [chosen[i * last // (CRASH_POINTS_SAMPLE - 1)] for i in range(CRASH_POINTS_SAMPLE)]
+    for point in chosen:
         check_ext4_after_a_crash(logged, entries, point, written, marks)
 
 

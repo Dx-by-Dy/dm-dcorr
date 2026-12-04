@@ -5,9 +5,9 @@ import os
 
 import pytest
 
-from harness import run
+from harness import pool_mib, run
 
-FILE_MIB = 128
+FILE_MIB = pool_mib(128)
 LOWER_MIB = 512
 MOUNTPOINT = "/mnt/dcorr_test"
 

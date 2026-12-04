@@ -566,6 +566,15 @@ def read_pools(parameters="/sys/module/dm_dcorr/parameters"):
 # Read once: the module the tests run against is loaded before them, and a reload keeps its sizes.
 POOLS = read_pools()
 
+# On the smallest pools a write back of a stripe takes more metadata areas than there are, and the parity pool holds
+# one stripe, so the driver writes back about 600 KiB/s; the tests that write much write this many times less there.
+SMALL_POOLS_DATA_DIVISOR = 16
+
+
+def pool_mib(mib):
+    """The MiB a test writes: mib on the ordinary pools, SMALL_POOLS_DATA_DIVISOR times less, at least 1, on the smallest."""
+    return max(1, mib // SMALL_POOLS_DATA_DIVISOR) if POOLS.small_pools else mib
+
 
 def lockdep_on():
     """Whether lockdep still checks: it turns itself off at its first report, for the rest of the boot.

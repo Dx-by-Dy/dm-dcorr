@@ -9,13 +9,13 @@ from pathlib import Path
 import pytest
 
 from conftest import LOWER_NAME, UPPER_NAME, dmsetup_remove
-from harness import fio, lower_mib_for_capacity, run
+from harness import fio, lower_mib_for_capacity, pool_mib, run
 
 MODULE = "dm_dcorr"  # as lsmod shows it; the file has a dash
 MODULE_FILE = Path(__file__).resolve().parents[1] / "dm-dcorr.ko"
 KMEMLEAK = "/sys/kernel/debug/kmemleak"
-LOAD_MIB = 64
-SUSPEND_LOAD_MIB = 480
+LOAD_MIB = pool_mib(64)
+SUSPEND_LOAD_MIB = pool_mib(480)
 CYCLES_PAUSE = 0.2
 KMEMLEAK_MIN_AGE_SECONDS = 6
 # kmemleak reported a leak only some scans after it, a few seconds apart.
@@ -77,6 +77,7 @@ def test_suspend_and_resume_under_load(make_stack):
     4 jobs of 128 requests of 1 MiB keep 512 MiB in flight, far more than the cache holds, and
     each job has an area of 120 MiB, so that it keeps that many in flight. Whether writes wait for
     a free entry depends on how fast the write back is, so it is checked in test_cache.py, over dm-delay.
+    On the smallest pools the areas are 16 times smaller, see pool_mib, still far more than the cache.
     """
 
     def suspend_and_resume():

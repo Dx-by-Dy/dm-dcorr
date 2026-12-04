@@ -22,7 +22,19 @@ from conftest import (
     make_lower,
     wait_until_closed,
 )
-from harness import DATA_SECTORS, POOLS, BlockDevice, capacity, declare_hang, fio, format_device, layout, pattern, run
+from harness import (
+    DATA_SECTORS,
+    POOLS,
+    BlockDevice,
+    capacity,
+    declare_hang,
+    fio,
+    format_device,
+    layout,
+    pattern,
+    pool_mib,
+    run,
+)
 
 FAULTS = "/sys/kernel/debug"
 IO_SECONDS = 15
@@ -36,7 +48,7 @@ MAX_IN_FLIGHT = POOLS.max_in_flight
 # regions are of 116 slots, 32 MiB of reads take 71 of them, and the reads would wait for their metadata.
 LIMIT_GROUP_MIB = 64
 LIMIT_LOWER_MIB = 2 * LIMIT_GROUP_MIB
-LIMIT_READ_MIB = 32
+LIMIT_READ_MIB = pool_mib(32)
 LIMIT_SECONDS = 3
 READ_DELAY_MS = 100
 # A read gives its place back just before its bio completes, so the device may count a few more for a moment.
@@ -224,16 +236,21 @@ def test_ordinary_load_does_not_wait(stack):
 def slow_reads():
     """The driver on dm-delay, which holds every read of the lower device back READ_DELAY_MS.
 
-    The chunks read are written first, as a chunk never written reads as zeros without the lower device.
-    The metadata of the regions read is in RAM first: a read waits in dcorr_map for the metadata of its
-    region, so with it read late the load would come to the limit only after it.
+    The chunks read are written first, as a chunk never written reads as zeros without the lower device,
+    and before the reads are held back: on the smallest pools a write back reads metadata again after each
+    of its flushes, so through the delay a chunk would take about a second. The metadata of the regions
+    read is in RAM first: a read waits in dcorr_map for the metadata of its region, so with it read late
+    the load would come to the limit only after it.
     """
     sectors = LIMIT_LOWER_MIB * 2048
     lower = make_lower(sectors)
-    run("dmsetup", "create", FAULTY_NAME, stdin=f"0 {sectors} delay {lower} 0 {READ_DELAY_MS} {lower} 0 0\n")
+    run("dmsetup", "create", FAULTY_NAME, stdin=f"0 {sectors} delay {lower} 0 0 {lower} 0 0\n")
     create_dcorr(f"/dev/mapper/{FAULTY_NAME}", sectors, group_sectors=LIMIT_GROUP_MIB * 2048)
     upper = BlockDevice(f"/dev/mapper/{UPPER_NAME}")
     run("dd", "if=/dev/zero", f"of=/dev/mapper/{UPPER_NAME}", "bs=1M", f"count={LIMIT_READ_MIB}", "oflag=direct", "conv=fsync")
+    run("dmsetup", "suspend", FAULTY_NAME)
+    run("dmsetup", "reload", FAULTY_NAME, stdin=f"0 {sectors} delay {lower} 0 {READ_DELAY_MS} {lower} 0 0\n")
+    run("dmsetup", "resume", FAULTY_NAME)
     device = layout(sectors, LIMIT_GROUP_MIB * 2048)
     for region in range(device.regions):
         start = device.region_logical(region)
@@ -262,7 +279,8 @@ def in_flight():
 def test_reads_and_jobs_in_flight_stay_under_the_limit(slow_reads):
     """fio asks for 32 reads of 1 MiB at a time, 8192 reads of 4 KiB, from a lower device that answers late.
 
-    The reads in flight come up to the limit and never pass it, and dcorr_map waits for places. How much
+    On the smallest pools 2 MiB, see pool_mib, far more than their limit of 2. The reads in flight come up to
+    the limit and never pass it, and dcorr_map waits for places. How much
     memory the driver takes under load is measured with the baseline, on a kernel without KASAN and
     kmemleak, which hold freed bios back.
     """

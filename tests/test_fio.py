@@ -2,7 +2,7 @@
 
 import pytest
 
-from harness import SECTOR_SIZE, fio, lower_mib_for_capacity
+from harness import SECTOR_SIZE, fio, lower_mib_for_capacity, pool_mib
 
 # 8 jobs on separate areas 48 MiB apart need 368 MiB.
 LOWER_MIB = lower_mib_for_capacity(384)
@@ -21,7 +21,7 @@ def fio_verify(path, **options):
 @pytest.mark.parametrize("bs", BLOCK_SIZES)
 def test_single_job(make_stack, bs):
     stack = make_stack(LOWER_MIB)
-    size = "8m" if bs == "512" else "128m"
+    size = f"{pool_mib(8)}m" if bs == "512" else f"{pool_mib(128)}m"
     fio_verify(stack.upper_path, bs=bs, size=size, iodepth=16)
 
 
@@ -32,7 +32,7 @@ def test_parallel_jobs_on_separate_areas(make_stack, bs):
     fio_verify(
         stack.upper_path,
         bs=bs,
-        size="2m" if bs == "512" else "32m",
+        size=f"{pool_mib(2)}m" if bs == "512" else f"{pool_mib(32)}m",
         offset_increment="48m",
         numjobs=8,
         iodepth=32,

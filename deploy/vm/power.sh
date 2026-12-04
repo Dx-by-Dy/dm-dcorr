@@ -26,7 +26,7 @@ cmd_start() {
             -drive "file=$TEST_DISK,if=virtio,format=raw,cache=none,aio=$(test_disk_aio)" \
             -drive file=seed.iso,if=virtio,format=raw,readonly=on \
             -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" -device virtio-net-pci,netdev=n0 \
-            -display none -serial file:serial.log -monitor unix:monitor.sock,server,nowait \
+            -display none -vga none -serial file:serial.log -monitor unix:monitor.sock,server,nowait \
             -pidfile vm.pid -daemonize)
     fi
     wait_ssh

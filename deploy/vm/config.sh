@@ -13,7 +13,8 @@ TEST_TIMEOUT=${CORRDM_TEST_TIMEOUT:-3600}
 REINIT_TIMEOUT=300
 
 TEST_DISK=$TEST_DISK_DIR/vdb.img
-GUEST_USER=$(id -un)
+# The user of the guest, made when the VM was created: the user of the host that created it.
+GUEST_USER=${CORRDM_GUEST_USER:-$(id -un)}
 SSH_CONFIG=$VM_DIR/ssh_config
 PID_FILE=$VM_DIR/vm.pid
 RELEASES_URL=https://fedoraproject.org/releases.json

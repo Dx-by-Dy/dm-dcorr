@@ -40,6 +40,13 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   copies of a batch of streets, then a flush, then their data.
 - **Streets are to be tuned**: the longest street, whether neighbours not yet due by age join, and the scheme
   without the queue of jobs whose metadata blocks overlap (D12).
+- **Jobs of one metadata block go one at a time, so small regions write back slowly.** By decision (D12), each writes
+  the leading blocks from the same memory. The write back then runs in at most as many chains as there are metadata
+  blocks in the regions under write back: 16 to a region in groups of 1 GiB, 2 in groups of 16 MiB, where R is 116,
+  and the metadata areas cover only 14.5 MiB there. On a slow lower device that bounds it: over `dm-delay` holding
+  each write 1 s, 96 MiB past the cache took 38 s with regions of 1024 slots and 319 s with those of 116 slots
+  (K3a, measured on 2026-12-05). Fix: measure on the baseline with real disks and small groups; write the leading
+  blocks of the queued jobs of one block as one write, or let one job carry several streets of its block.
 - **Two flushes of the lower device per flush from above.** By decision, for simplicity: the second makes the
   trailing copies durable before a chunk can be written back again. The flush from above completes after the
   first. Fix: leave the trailing copies to the next flush, with a state for chunks whose trailing copy is written

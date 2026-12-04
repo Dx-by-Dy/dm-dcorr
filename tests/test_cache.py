@@ -42,10 +42,10 @@ WAIT_SECONDS = 10
 READ_DELAY_MS = 1000
 # Time for an I/O started in a thread to reach the lower device, well below the delay.
 SETTLE_SECONDS = 0.3
-# Every write to the lower device waits this long on the stack with slow writes. A write back of up to 128
-# chunks is two writes, and the jobs of the whole cache can be in flight at once, so the lower device takes
-# about the cache in two delays: 1 s makes it far slower than the writes.
-WRITE_DELAY_MS = 1000
+# Every write to the lower device waits this long on the stack with slow writes, far longer than a write to the
+# cache. A job is two writes, and the jobs of one metadata block go one at a time: in the groups of 16 MiB of the
+# tests a region has 2 of them, so the 96 MiB past the cache take about 30 s to write back (5 minutes at 1 s).
+WRITE_DELAY_MS = 100
 # The size of the lower device of DelayedStack: two groups.
 DELAYED_LOWER_MIB = 32
 # The tests past the cache write half as much again as it holds, in writes of 1 MiB, or of a quarter of the

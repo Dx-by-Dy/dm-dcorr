@@ -64,6 +64,13 @@ cmd_test() {
     exit "$rc"
 }
 
+# run [ARGS]: ARGS go to pytest, on the driver as loaded and the copy of the tree in the VM, with no sync nor
+# reinit; deploy/farm.py runs each test so. Exit code 3 means a hang, as for test.
+cmd_run() {
+    require_running
+    guest_run "$TEST_TIMEOUT" test "$@"
+}
+
 cmd_check() {
     cmd_sync
     gssh 'cd corrdm && sudo make check'

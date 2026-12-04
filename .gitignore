@@ -68,3 +68,6 @@ benchmarks/results/
 # Python
 __pycache__/
 /tools/dcorrsetup
+
+# The hosts of the farm of test VMs, deploy/farm.py: addresses and keys of this machine's owner
+/farm.hosts

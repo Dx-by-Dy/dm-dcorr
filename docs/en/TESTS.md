@@ -1,6 +1,6 @@
 # Driver tests
 
-463 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+482 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -18,6 +18,8 @@ deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 
 `deploy/vm.sh test` copies the working tree to the VM, rebuilds and reloads the driver, then runs
 pytest through `deploy/vm/guest.sh`. Logs go to `~/vms/corrdm/logs/`: the test output and the kernel log of the run.
+`deploy/farm.py run` runs them on a farm of VMs instead, a test at a time on each, on both pools at once, see
+[DEPLOY.md](DEPLOY.md#the-farm).
 
 | Exit code | Meaning |
 | --------- | ------- |
@@ -162,7 +164,7 @@ metadata, happen every time.
 | `test_a_read_of_a_partly_dirty_chunk` | 1 | One dirty sector comes from the cache, the other seven from the lower device |
 | `test_a_dirty_sector_reads_while_a_clean_one_is_damaged` | 1 | A damaged clean sector fails, the dirty one and the sectors before it read |
 | `test_writes_larger_than_the_cache_go_through` | 1 | `slow`: half as much again as the cache holds, without a flush in between, all read back: 96 MiB through 64 MiB in writes of 1 MiB, on the smallest pools 48 KiB through 32 KiB in writes of 8 KiB. Whether writes wait for free entries depends on the speed of the lower device here |
-| `test_writes_larger_than_the_cache_wait_for_free_entries` | 1 | `slow`: the same over `dm-delay` holding every lower write back 1 s, as a street of up to 128 chunks is two writes: no write has waited a quarter of the cache in, writes have waited for free entries at the end, and all reads back |
+| `test_writes_larger_than_the_cache_wait_for_free_entries` | 1 | `slow`: the same over `dm-delay` holding every lower write back 100 ms, as a job is two writes and the jobs of one metadata block go one at a time: no write has waited a quarter of the cache in, writes have waited for free entries at the end, and all reads back |
 | `test_a_write_back_waits_for_a_read_in_flight` | 1 | Data delayed: a read of the chunk waits for its data while the chunk is written and flushed: the read gets the old data without an error, then the new data reads |
 | `test_the_write_backs_of_a_chunk_wait_for_its_metadata` | 1 | Metadata delayed: sectors 1 and 5 written back by two lower writes, which wait for the metadata area: after the flush the whole chunk reads |
 | `test_the_write_backs_of_chunks_sharing_a_metadata_block_wait_for_its_metadata` | 1 | Metadata delayed: a sector of the chunk and the whole next chunk, whose entries share the metadata block: after the flush both read |
@@ -241,7 +243,7 @@ is started again from the state of a replay, and the entries of both run in a ro
 | `test_first_writes_cut_anywhere_read_zeros_or_new` | 1 | On a lower device of random data, a whole chunk and one sector of another written for the first time and flushed: a crash at every entry leaves each of them zeros or the new data with zeros around it, never an error, and both states are seen |
 | `test_a_discard_cut_anywhere_reads_old_or_zeros` | 1 | Four chunks written and flushed, the two in the middle discarded and flushed: a crash at every entry leaves each of those old or zeros, both seen, zeros after the flush, the neighbours unchanged |
 | `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` | 1 | The trap of a discard: a first crash after the data leaves copies of the metadata that differ, checked on the lower device, as a read would settle them, for a chunk in a region udev does not read; then the chunk is discarded and one sector written back by age: one barrier, no read to settle but for the parity slots of its stripe whose copies the first crash left different, and a second crash at every entry leaves what the first left, zeros, or the sector with zeros around it. Without the sync before that write back, the first entry already leaves a chunk that does not read |
-| `test_ext4_survives_a_crash_at_any_flush` | 1 | `slow`: the same at every flush after `mkfs`, and at every fourth FUA write: each write back writes its leading metadata sector with FUA, about 100 points besides 60 flushes, too many to check all. On the smallest pools the driver flushes by itself at almost every street, as a write back of a stripe takes more metadata areas than there are: about 1800 flushes in a log of 20000 entries; of more than 100 points only 45 spread evenly over the log are checked then. Before the cache it failed at once, as ext4 writes its superblock, a piece of a chunk, with FUA |
+| `test_ext4_survives_a_crash_at_any_flush` | 1 | `slow`: the same at every flush after `mkfs`, and at every fourth FUA write: each write back writes its leading metadata sector with FUA, about 100 points besides 60 flushes, too many to check all. On the smallest pools the driver flushes by itself at almost every street, as a write back of a stripe takes more metadata areas than there are: about 1800 flushes in a log of 20000 entries; of more than 100 points only 30 spread evenly over the log are checked then. Before the cache it failed at once, as ext4 writes its superblock, a piece of a chunk, with FUA |
 
 ### `test_streets.py`: streets (14 tests)
 

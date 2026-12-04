@@ -10,6 +10,7 @@ deploy/vm.sh start        # start the VM and wait for SSH
 deploy/vm.sh reinit       # sync the working tree, rebuild the driver and dcorrsetup, reload, recreate the device
 deploy/vm.sh test [ARGS]  # reinit, run the tests, ARGS go to pytest: -m "not slow", -k corruption
 deploy/vm.sh test -s      # the same on the smallest pools (src/pools.h); reinit -s builds them too
+deploy/vm.sh run [ARGS]   # pytest ARGS on the driver as loaded, with no sync nor reinit
 deploy/vm.sh check        # compiler warnings at W=1, sparse, context analysis of Clang, checkpatch; dcorrsetup with -Werror
 deploy/vm.sh ssh [CMD]    # shell in the VM or run CMD there
 deploy/vm.sh status       # the VM, the test disk and the driver
@@ -20,6 +21,9 @@ deploy/vm.sh stop
 Драйвер разрабатывается, собирается и проверяется только в VM. На хосте `make check` останавливается с ошибкой, так
 как он оставил бы объектные файлы в дереве и проверял бы без sparse из VM; обычный `make` оставлен для
 пользователей.
+
+Хосту нужны KVM (`/dev/kvm`, доступный его пользователю на запись), QEMU (`qemu-system-x86_64`, `qemu-img`),
+`xorriso`, `curl`, `rsync`, `ssh-keygen` и Python 3; `create` сначала проверяет их.
 
 `deploy/vm.sh help` перечисляет все команды и настройки, которые задаются переменными окружения.
 
@@ -116,7 +120,60 @@ deploy/vm.sh ssh 'sudo dnf -y -q install clang'
 - Перед прогоном, который должен показать, что lockdep был включён всё время, начните с чистой загрузки через
   `deploy/vm.sh reset`: после прогона `sudo grep debug_locks /proc/lockdep_stats` должен дать 1. Lockdep
   выключается сам после первого отчёта.
+- У VM нет видеокарты (`-vga none`): гонка в драйвере DRM видеокарты по умолчанию однажды дала отчёт KASAN при
+  загрузке, а он выключает lockdep. Консоль — последовательный порт, `serial.log`.
 - Не снимайте цифры бенчмарков на отладочном ядре: его проверки определяют время.
+
+## Ферма
+
+`deploy/farm.py` запускает тесты на ферме: копиях VM для разработки на этом хосте и на других по SSH, каждой из
+которых управляет `deploy/vm.sh` со своим каталогом, портом и тестовым диском. Он отдаёт по одному тесту следующей
+свободной VM, так что прогон на обоих пулах занимает примерно время всех его тестов, делённое на число VM. Ферма лежит
+в `~/vms/corrdm-farm` на каждом хосте (`CORRDM_FARM_DIR` на этом).
+
+```bash
+deploy/farm.py setup                    # copy the image of the development VM to every host, again after a provision
+deploy/farm.py run                      # every test on both pools
+deploy/farm.py run -m "not slow"        # the fast ones on both pools
+deploy/farm.py run -p smallest test_parity.py
+deploy/farm.py run --failed             # again what did not pass in the last run
+deploy/farm.py stop                     # shut every VM of the farm down
+```
+
+- Хосты перечислены в `farm.hosts` в корне репозитория (`CORRDM_FARM_HOSTS`), который git игнорирует, так как в нём
+  адреса и ключи этой машины, по строке на каждый: `local` или адрес SSH,
+  число VM, их CPU и память, затем опции SSH:
+
+  ```text
+  local 3 4 6G
+  user@host 3 4 6G -i ~/.ssh/key
+  ```
+
+  VM берёт свою память и тестовый диск в 2 GiB, в `/dev/shm`, из RAM своего хоста, и её CPU лучше не превышать
+  числом CPU хоста. Каждому хосту нужны KVM, QEMU и `rsync`; к удалённому подключаются по SSH с ключом и без запросов
+  (ферма запускает SSH в пакетном режиме), и больше там ничего не ставится. `setup` сводит в один файл
+  `~/vms/corrdm/root.qcow2` (сначала остановите ту VM), копирует его на каждый хост и делает поверх него оверлей для
+  каждой VM. Пользователь гостя остаётся пользователем этого хоста (`CORRDM_GUEST_USER`). Запускайте `setup` снова
+  после каждого изменения той VM, как `deploy/vm.sh provision` или установка в неё инструмента: ферма запускает то,
+  что лежит в её образе.
+- Прогон сначала копирует рабочее дерево в `tree/` фермы на каждом хосте, так что изменения на хосте за это время в
+  него не попадают. Каждая VM загружается заново, получает дерево и собирает драйвер для обычных или минимальных
+  пулов; VM, для пулов которой тестов не осталось, пересобирает его для других.
+- Тест, который шёл 30 секунд или дольше, запускается в отдельной сессии pytest через `deploy/vm.sh run`; более
+  короткие тесты одного файла делят сессию, до 30 секунд в сумме, что экономит секунду и больше на каждом. Первыми идут
+  самые долгие сессии, по времени тестов в `durations.json` фермы; тест, который ещё не запускался, идёт один и рано.
+  Опция `--farm-report` в `tests/conftest.py` очищает журнал ядра в начале сессии, отмечает в нём начало каждого теста
+  и пишет отчёт о каждой фазе каждого теста, так что у каждого теста свой исход, время, вывод и журнал ядра. После
+  зависания тесты сессии, которые так и не начались, возвращаются в очередь.
+- Зависание, тест дольше 15 минут или VM, до которой больше не достучаться, перезагружают эту VM, как и падение, после
+  которого lockdep выключен; прогон идёт дальше. Сессия, от которой отказывается `tests/conftest.py`, как при
+  lockdep, выключенном отчётом раньше в этой загрузке, возвращается в очередь после перезагрузки; VM, которая
+  отказывает дважды подряд, выходит из прогона.
+- Журналы лежат в `runs/DATE-TIME/` фермы, последний прогон в `runs/latest`: `results.jsonl` со строкой на тест
+  (пулы, VM, исход, секунды, журнал), `logs/POOLS/` с выводом pytest и журналом ядра каждого теста и концом
+  `serial.log` после зависания, `vms/` с тем, что делала каждая VM, и `summary.txt` со счётчиками, тем, что не
+  прошло, самыми медленными тестами и состоянием lockdep в конце на каждой VM.
+- В конце VM выключаются (`--keep` оставляет их работать). Код выхода 0, когда каждый тест прошёл или пропущен.
 
 ## Намеренная поломка драйвера
 

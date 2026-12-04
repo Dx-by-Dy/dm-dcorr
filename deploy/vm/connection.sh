@@ -22,6 +22,8 @@ guest_run() {
     timeout "$seconds" ssh -F "$SSH_CONFIG" corrdm "sudo bash -s -- ~/corrdm$arguments" < "$LIB_DIR/guest.sh"
 }
 
+# One SSH connection to the guest serves the commands that follow it for 2 minutes: each new one takes about a
+# second under the debug kernel.
 write_ssh_config() {
     cat > "$SSH_CONFIG" <<CONFIG
 Host corrdm
@@ -35,6 +37,9 @@ Host corrdm
   LogLevel ERROR
   ServerAliveInterval 15
   ServerAliveCountMax 4
+  ControlMaster auto
+  ControlPath $VM_DIR/ssh-%C
+  ControlPersist 120
 CONFIG
 }
 

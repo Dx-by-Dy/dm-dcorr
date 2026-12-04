@@ -42,6 +42,7 @@ Usage: deploy/vm.sh COMMAND
   test [--no-sync] [-s] [ARGS]
                 Reinit and run the tests, with optional pytest ARGS; logs go to VM_DIR/logs
                 (-s: on the smallest pools)
+  run [ARGS]    Run pytest ARGS on the driver as loaded, with no sync nor reinit (exit code 3: a hang)
   check         Sync and run the static checks of the driver
   destroy --yes Stop the VM and delete VM_DIR and the test disk
 
@@ -50,6 +51,7 @@ Environment (defaults in brackets):
   CORRDM_MEMORY [8G]  CORRDM_ROOT_SIZE [40G]  CORRDM_TEST_TIMEOUT [3600]
   CORRDM_TEST_DISK_DIR [/dev/shm/corrdm]: in RAM; a directory on a real disk to test on it
   CORRDM_TEST_DISK_SIZE [2G]: used when the test disk is created
+  CORRDM_GUEST_USER [the user of the host]: the user of the guest, as when the image was made elsewhere
 USAGE
 }
 
@@ -66,6 +68,7 @@ case $command in
     sync) cmd_sync ;;
     reinit) cmd_reinit "$@" ;;
     test) cmd_test "$@" ;;
+    run) cmd_run "$@" ;;
     check) cmd_check ;;
     destroy) cmd_destroy "$@" ;;
     help|-h|--help) usage ;;

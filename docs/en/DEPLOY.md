@@ -10,6 +10,7 @@ deploy/vm.sh start        # start the VM and wait for SSH
 deploy/vm.sh reinit       # sync the working tree, rebuild the driver and dcorrsetup, reload, recreate the device
 deploy/vm.sh test [ARGS]  # reinit, run the tests, ARGS go to pytest: -m "not slow", -k corruption
 deploy/vm.sh test -s      # the same on the smallest pools (src/pools.h); reinit -s builds them too
+deploy/vm.sh run [ARGS]   # pytest ARGS on the driver as loaded, with no sync nor reinit
 deploy/vm.sh check        # compiler warnings at W=1, sparse, context analysis of Clang, checkpatch; dcorrsetup with -Werror
 deploy/vm.sh ssh [CMD]    # shell in the VM or run CMD there
 deploy/vm.sh status       # the VM, the test disk and the driver
@@ -19,6 +20,9 @@ deploy/vm.sh stop
 
 The driver is developed, built and checked only in the VM. On the host `make check` stops with an error, as it
 would leave objects in the tree and check without the sparse of the VM; plain `make` is left for users.
+
+The host needs KVM (`/dev/kvm` writable by its user), QEMU (`qemu-system-x86_64`, `qemu-img`), `xorriso`, `curl`,
+`rsync`, `ssh-keygen` and Python 3; `create` checks them first.
 
 `deploy/vm.sh help` lists all commands and the settings, which are environment variables.
 
@@ -115,7 +119,59 @@ with every full run.
 - Before a run that should show lockdep was on all along, start from a fresh boot with
   `deploy/vm.sh reset`: after the run `sudo grep debug_locks /proc/lockdep_stats` must give 1. Lockdep
   turns itself off after its first report.
+- The VM has no graphics card (`-vga none`): a race in the DRM driver of the default one once gave a KASAN report at
+  boot, which turns lockdep off. The console is the serial port, `serial.log`.
 - Do not take benchmark numbers on the debug kernel: its checks dominate the timings.
+
+## The farm
+
+`deploy/farm.py` runs the tests on a farm: copies of the development VM on this host and on others over SSH, each
+run by `deploy/vm.sh` with its own directory, port and test disk. It gives one test at a time to the next free VM, so a
+run on both pools takes about the time of all its tests over the number of VMs. The farm lives in `~/vms/corrdm-farm`
+on every host (`CORRDM_FARM_DIR` on this one).
+
+```bash
+deploy/farm.py setup                    # copy the image of the development VM to every host, again after a provision
+deploy/farm.py run                      # every test on both pools
+deploy/farm.py run -m "not slow"        # the fast ones on both pools
+deploy/farm.py run -p smallest test_parity.py
+deploy/farm.py run --failed             # again what did not pass in the last run
+deploy/farm.py stop                     # shut every VM of the farm down
+```
+
+- The hosts are listed in `farm.hosts` at the top of the repository (`CORRDM_FARM_HOSTS`), which git ignores as it
+  holds the addresses and keys of this machine, a line each: `local` or a destination of
+  SSH, the number of VMs, their CPUs and memory, then options of SSH:
+
+  ```text
+  local 3 4 6G
+  user@host 3 4 6G -i ~/.ssh/key
+  ```
+
+  A VM takes its memory and its test disk of 2 GiB, in `/dev/shm`, from the RAM of its host, and its CPUs had
+  better not outnumber those of the host. Every host needs KVM, QEMU and `rsync`; a remote one is reached by SSH with
+  a key and no prompt (the farm runs SSH in batch mode), and nothing else is installed there. `setup` flattens
+  `~/vms/corrdm/root.qcow2` (stop that VM first), copies it to every host and makes an overlay of it for each VM. The
+  user of the guest stays the user of this host (`CORRDM_GUEST_USER`). Run `setup` again after each change of that
+  VM, as `deploy/vm.sh provision` or a tool installed in it: the farm runs what its image holds.
+- A run first copies the working tree to `tree/` of the farm on every host, so changes made on the host meanwhile do
+  not reach it. Every VM boots afresh, gets the tree and builds the driver for the ordinary or the smallest pools; a
+  VM with no test left for its pools rebuilds it for the other ones.
+- A test that took 30 seconds or more runs in a pytest session of its own, through `deploy/vm.sh run`; shorter ones of
+  a file share a session up to 30 seconds in all, which spares a second or more of each. The longest sessions go
+  first, by the times of the tests in `durations.json` of the farm; a test never run goes alone and early. The option
+  `--farm-report` of `tests/conftest.py` clears the kernel log at the start of a session, marks the start of each test
+  in it and writes the report of each phase of each test, so that every test keeps its own outcome, time, output and
+  kernel log. After a hang the tests of the session that never started go back to the queue.
+- A hang, a test over 15 minutes or a VM no longer reached resets that VM, and so does a failure after which lockdep
+  is off; the run goes on. A session that `tests/conftest.py` refuses, as with lockdep off after a report earlier in
+  the boot, goes back to the queue after a reset; a VM that refuses twice in a row leaves the run.
+- The logs are in `runs/DATE-TIME/` of the farm, the last run in `runs/latest`: `results.jsonl` with a line per test
+  (pools, VM, outcome, seconds, log), `logs/POOLS/` with the output of pytest and the kernel log of each test and the
+  end of `serial.log` after a hang, `vms/` with what each VM did, and `summary.txt` with the counts, what did not
+  pass, the slowest tests and the state of lockdep at the end on each VM.
+- At the end the VMs shut down (`--keep` leaves them running). The exit code is 0 when every test passed or was
+  skipped.
 
 ## Breaking the driver on purpose
 

@@ -5,6 +5,7 @@ dm-linear region of the test disk, so zeroing it for every test stays fast.
 """
 
 import errno
+import json
 import os
 import re
 import subprocess
@@ -195,6 +196,40 @@ def drop_metadata(name=UPPER_NAME):
     run("dmsetup", "suspend", name)
     run("dmsetup", "resume", name)
     run("udevadm", "settle")
+
+
+# The report of a run for deploy/farm.py, which runs several tests in one session and keeps each apart.
+farm_report = None
+FARM_MARK = "dcorr-farm: start "
+
+
+def pytest_addoption(parser):
+    parser.addoption("--farm-report", metavar="FILE",
+                     help="clear the kernel log, then write a JSON line per phase of each test to FILE and mark the "
+                     "start of each test in the kernel log, for deploy/farm.py")
+
+
+def pytest_configure(config):
+    global farm_report
+    path = config.getoption("--farm-report")
+    if path:
+        farm_report = open(path, "w", buffering=1)
+        subprocess.run(["dmesg", "-C"], check=True)
+
+
+def pytest_runtest_logstart(nodeid, location):
+    if farm_report:
+        with open("/dev/kmsg", "w") as kmsg:
+            kmsg.write(FARM_MARK + nodeid + "\n")
+        farm_report.write(json.dumps({"test": nodeid, "when": "start"}) + "\n")
+
+
+def pytest_runtest_logreport(report):
+    if farm_report:
+        record = {"test": report.nodeid, "when": report.when, "outcome": report.outcome,
+                  "seconds": report.duration, "text": report.longreprtext,
+                  "sections": [[name, content] for name, content in report.sections]}
+        farm_report.write(json.dumps(record) + "\n")
 
 
 def pytest_runtest_setup(item):

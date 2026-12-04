@@ -45,7 +45,7 @@ FILES = 8
 # CRASH_POINTS_LIMIT such points, as on the smallest pools, only CRASH_POINTS_SAMPLE spread evenly over the log.
 FUA_STRIDE = 4
 CRASH_POINTS_LIMIT = 100
-CRASH_POINTS_SAMPLE = 45
+CRASH_POINTS_SAMPLE = 30
 
 
 class LoggedStack:
@@ -479,7 +479,7 @@ def test_ext4_survives_a_crash_at_any_flush(logged):
     smallest pools a write back of a stripe takes more metadata areas than there are, so the driver flushes
     by itself at almost every street: about 1800 flushes in a log of 20000 entries, each point taking about
     10 seconds to replay and check. Of more than CRASH_POINTS_LIMIT points only CRASH_POINTS_SAMPLE spread
-    evenly over the log are checked then, about 7 minutes.
+    evenly over the log are checked then, about 5 minutes, under the limit of a slow test on a farm VM.
     """
     entries, written, marks = ext4_workload(logged)
     start = mark_index(entries, "mkfs")

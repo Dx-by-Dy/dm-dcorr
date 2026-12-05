@@ -19,6 +19,12 @@
 (*                                                                         *)
 (* The worker of the cache runs one action at a time; the completions of   *)
 (* lower requests and the writes from above run between them.             *)
+(*                                                                         *)
+(* Deferred parity (K8): up to D data members of a stripe are written      *)
+(* without updating its parity, its bit kept set in the log, and the       *)
+(* parity of their new data kept in RAM, in a pool of its own, until a     *)
+(* stripe operation catches the parity up. D changes at run time and is 0  *)
+(* after the first error until the next resume.                            *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
@@ -30,11 +36,14 @@ CONSTANTS
     DataEntries,    \* the entries of the cache for data
     ParEntries,     \* the pool of parity entries, apart from them
     Places,         \* lower requests in flight
-    MaxWrites, MaxCrashes, MaxFailures, MaxDamage,
+    DeferMax,       \* the largest D: data members of a stripe written with its parity deferred
+    NewEntries,     \* the pool of the parity of new data, M entries for each deferred stripe
+    MaxWrites, MaxCrashes, MaxFailures, MaxDamage, MaxDChanges,
     None, Bad, Garbage  \* model values
 
 ASSUME /\ K >= 1 /\ M >= 1
        /\ ParEntries >= M /\ DataEntries >= 1 /\ Places >= 1
+       /\ DeferMax \in 0..M /\ NewEntries >= 0
        /\ 0 \notin Values
 
 Zero == 0
@@ -90,17 +99,24 @@ VARIABLES
     resync,     \* the parity of the stripe is to be recomputed
     stuck,      \* the stripe cannot be recomputed: a clean member is Bad
     rmwOnly,    \* a recompute by choice met a Bad member
+    nent,       \* the parity of the new data of a deferred stripe: the value
+                \* written to each deferred member, None for the others; or None
+    dcap,       \* the D in force at the last deferral to the stripe, to check the bound
     syncPhase,  \* "idle", "bits", "clear", "log"
     mode,       \* "up", "crashing", "down"
     crashLeft,  \* the slots whose fate in a crash is not chosen yet
-    writes, crashes, failures, damages
+    dlim,       \* D as the user set it
+    guard,      \* an error was seen since the last resume: D is 0
+    writes, crashes, failures, damages, dchanges
 
 diskv == <<dur, vol, bad, bitRam, bitDur>>
 logv == <<logRam, logDur, logKnown, logIO, logStale>>
 cachev == <<dent, pent, job, op, resync, stuck, rmwOnly>>
+defv == <<nent, dcap>>
 ctlv == <<syncPhase, mode, crashLeft>>
-cntv == <<writes, crashes, failures, damages>>
-vars == <<diskv, logv, cachev, ctlv, cntv>>
+dctl == <<dlim, guard>>
+cntv == <<writes, crashes, failures, damages, dchanges>>
+vars == <<diskv, logv, cachev, defv, ctlv, dctl, cntv>>
 
 -----------------------------------------------------------------------------
 View(s) == IF vol[s] # None THEN vol[s] ELSE dur[s]
@@ -131,8 +147,17 @@ DropPar(st, jb) ==
                         THEN IF jb[p] # None THEN EmptyD ELSE None
                         ELSE pent[p]]
 
+(* No lower request in flight on a stripe but of the kind given. *)
+NoJobBut(st, kind) == \A s \in MembersOf(st) : IF job[s] = None THEN TRUE ELSE job[s].kind = kind
+
+(* The D in force, and the data members deferred in a stripe. *)
+DNow == IF guard THEN 0 ELSE dlim
+Deferred(st) == IF nent[st] = None THEN {} ELSE {i \in DataIdx : nent[st][i] # None}
+NewFree == NewEntries - M * Cardinality({st \in Stripes : nent[st] # None})
+
 Clearable(st) == /\ logRam[st] /\ ~resync[st] /\ op[st] = None /\ NoPar(st)
                   /\ \A d \in DataOf(st) : dent[d] = None
+                  /\ nent[st] = None
 
 -----------------------------------------------------------------------------
 Init ==
@@ -153,10 +178,14 @@ Init ==
     /\ resync = [st \in Stripes |-> FALSE]
     /\ stuck = [st \in Stripes |-> FALSE]
     /\ rmwOnly = [st \in Stripes |-> FALSE]
+    /\ nent = [st \in Stripes |-> None]
+    /\ dcap = [st \in Stripes |-> DeferMax]
     /\ syncPhase = "idle"
     /\ mode = "up"
     /\ crashLeft = {}
-    /\ writes = 0 /\ crashes = 0 /\ failures = 0 /\ damages = 0
+    /\ dlim \in 0..DeferMax
+    /\ guard = FALSE
+    /\ writes = 0 /\ crashes = 0 /\ failures = 0 /\ damages = 0 /\ dchanges = 0
 
 -----------------------------------------------------------------------------
 (* The environment: writes from above, damage and crashes. *)
@@ -168,15 +197,22 @@ Write(d, v) ==
     /\ IF dent[d] = None THEN DataFree > 0 ELSE ~dent[d].wb
     /\ dent' = [dent EXCEPT ![d] = [v |-> v, wb |-> FALSE]]
     /\ writes' = writes + 1
-    /\ UNCHANGED <<diskv, logv, pent, job, op, resync, stuck, rmwOnly, ctlv,
-                   crashes, failures, damages>>
+    /\ UNCHANGED <<diskv, logv, pent, job, op, resync, stuck, rmwOnly, defv, ctlv, dctl,
+                   crashes, failures, damages, dchanges>>
 
 Damage(s) ==
     /\ Up /\ damages < MaxDamage /\ bitRam[s] /\ ~bad[s]
     /\ bad' = [bad EXCEPT ![s] = TRUE]
     /\ damages' = damages + 1
-    /\ UNCHANGED <<dur, vol, bitRam, bitDur, logv, cachev, ctlv,
-                   writes, crashes, failures>>
+    /\ UNCHANGED <<dur, vol, bitRam, bitDur, logv, cachev, defv, ctlv, dctl,
+                   writes, crashes, failures, dchanges>>
+
+(* The user sets D at run time. *)
+SetD(n) ==
+    /\ Up /\ dchanges < MaxDChanges /\ n # dlim
+    /\ dlim' = n
+    /\ dchanges' = dchanges + 1
+    /\ UNCHANGED <<diskv, logv, cachev, defv, ctlv, guard, writes, crashes, failures, damages>>
 
 (* A crash: a write of the log in flight lands or not, then the fate of *)
 (* each slot is chosen, one at a time.                                   *)
@@ -186,8 +222,8 @@ Crash ==
     /\ mode' = "crashing"
     /\ crashLeft' = Slots
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<diskv, logRam, logKnown, logIO, logStale, cachev, syncPhase,
-                   writes, failures, damages>>
+    /\ UNCHANGED <<diskv, logRam, logKnown, logIO, logStale, cachev, defv, syncPhase, dctl,
+                   writes, failures, damages, dchanges>>
 
 Outcomes(s) ==
     {dur[s]} \cup (IF vol[s] # None THEN {vol[s]} ELSE {})
@@ -201,7 +237,7 @@ CrashSlot ==
             /\ bad' = [bad EXCEPT ![s] = IF v # dur[s] THEN FALSE ELSE bad[s]]
        /\ crashLeft' = crashLeft \ {s}
        /\ mode' = IF crashLeft' = {} THEN "down" ELSE "crashing"
-    /\ UNCHANGED <<vol, bitRam, bitDur, logv, cachev, syncPhase, cntv>>
+    /\ UNCHANGED <<vol, bitRam, bitDur, logv, cachev, defv, syncPhase, dctl, cntv>>
 
 (* The next resume: RAM starts again from the device, and the stripes *)
 (* whose bit is set in the log are recomputed.                         *)
@@ -221,8 +257,11 @@ Recover ==
     /\ resync' = logDur
     /\ stuck' = [st \in Stripes |-> FALSE]
     /\ rmwOnly' = [st \in Stripes |-> FALSE]
+    /\ nent' = [st \in Stripes |-> None]
+    /\ dcap' = [st \in Stripes |-> DeferMax]
     /\ syncPhase' = "idle"
-    /\ UNCHANGED <<dur, bad, bitDur, logDur, crashLeft, cntv>>
+    /\ guard' = FALSE
+    /\ UNCHANGED <<dur, bad, bitDur, logDur, crashLeft, dlim, cntv>>
 
 -----------------------------------------------------------------------------
 (* The log of dirty stripes. *)
@@ -234,7 +273,7 @@ SetLog(st) ==
     /\ \E d \in DataOf(st) : dent[d] # None
     /\ logRam' = [logRam EXCEPT ![st] = TRUE]
     /\ logIO' = Append(logIO, logRam')
-    /\ UNCHANGED <<diskv, logDur, logKnown, logStale, cachev, ctlv, cntv>>
+    /\ UNCHANGED <<diskv, logDur, logKnown, logStale, cachev, defv, ctlv, dctl, cntv>>
 
 (* The device completes the writes of the log in any order. *)
 LogDone(i) ==
@@ -242,13 +281,14 @@ LogDone(i) ==
     /\ logIO' = SubSeq(logIO, 1, i - 1) \o SubSeq(logIO, i + 1, Len(logIO))
     /\ \/ /\ logDur' = logIO[i]
           /\ logKnown' = [st \in Stripes |-> logKnown[st] \/ (logIO[i][st] /\ logRam[st])]
-          /\ UNCHANGED <<logStale, failures>>
+          /\ UNCHANGED <<logStale, failures, guard>>
        \/ /\ CanFail
           /\ logDur' \in {logDur, logIO[i]}
           /\ logStale' = TRUE
           /\ failures' = failures + 1
+          /\ guard' = TRUE
           /\ UNCHANGED logKnown
-    /\ UNCHANGED <<diskv, logRam, cachev, ctlv, writes, crashes, damages>>
+    /\ UNCHANGED <<diskv, logRam, cachev, defv, ctlv, dlim, writes, crashes, damages, dchanges>>
 
 -----------------------------------------------------------------------------
 (* The write back of a data member by read-modify-write: the old data is   *)
@@ -259,14 +299,14 @@ LogDone(i) ==
 StartRMW(d) ==
     LET st == d[1] IN
     /\ Worker /\ dent[d] # None /\ ~dent[d].wb /\ job[d] = None
-    /\ logKnown[st] /\ ~resync[st] /\ op[st] = None
+    /\ logKnown[st] /\ ~resync[st] /\ op[st] = None /\ nent[st] = None
     /\ PlaceFree /\ CanGetPar(st)
     /\ dent' = [dent EXCEPT ![d].wb = TRUE]
     /\ pent' = GetPar(st)
     /\ job' = [job EXCEPT ![d] = [kind |-> "rmw",
                                   phase |-> IF bitRam[d] THEN "read" ELSE "write",
                                   old |-> Zero, val |-> dent[d].v]]
-    /\ UNCHANGED <<diskv, logv, op, resync, stuck, rmwOnly, ctlv, cntv>>
+    /\ UNCHANGED <<diskv, logv, op, resync, stuck, rmwOnly, defv, ctlv, dctl, cntv>>
 
 (* Parity only from verified data: old data that fails its CRC gives no *)
 (* delta, and the stripe is recomputed instead.                          *)
@@ -279,16 +319,17 @@ RmwRead(d) ==
             /\ dent' = [dent EXCEPT ![d].wb = FALSE]
             /\ resync' = [resync EXCEPT ![st] = TRUE]
             /\ pent' = DropPar(st, job')
+            /\ guard' = TRUE
        ELSE /\ job' = [job EXCEPT ![d].phase = "write", ![d].old = r]
-            /\ UNCHANGED <<dent, resync, pent>>
-    /\ UNCHANGED <<diskv, logv, op, stuck, rmwOnly, ctlv, cntv>>
+            /\ UNCHANGED <<dent, resync, pent, guard>>
+    /\ UNCHANGED <<diskv, logv, op, stuck, rmwOnly, defv, ctlv, dlim, cntv>>
 
 (* A data member under write back is written; a failed write leaves the *)
 (* data on the device unknown, so the stripe is recomputed.               *)
 DataDone(d) ==
     LET st == d[1]
         j == job[d] IN
-    /\ Up /\ j # None /\ j.kind \in {"rmw", "rcw", "plain"} /\ j.phase = "write"
+    /\ Up /\ j # None /\ j.kind \in {"rmw", "rcw", "plain", "defer"} /\ j.phase = "write"
     /\ \/ /\ vol' = [vol EXCEPT ![d] = j.val]
           /\ bad' = [bad EXCEPT ![d] = FALSE]
           /\ bitRam' = [bitRam EXCEPT ![d] = TRUE]
@@ -301,7 +342,7 @@ DataDone(d) ==
                      ELSE pent
           /\ stuck' = [stuck EXCEPT ![st] = FALSE]
           /\ rmwOnly' = [rmwOnly EXCEPT ![st] = FALSE]
-          /\ UNCHANGED <<resync, failures>>
+          /\ UNCHANGED <<resync, failures, nent, guard>>
        \/ /\ CanFail
           /\ \E landed \in BOOLEAN :
                /\ vol' = [vol EXCEPT ![d] = IF landed THEN j.val ELSE vol[d]]
@@ -310,9 +351,11 @@ DataDone(d) ==
           /\ dent' = [dent EXCEPT ![d].wb = FALSE]
           /\ resync' = [resync EXCEPT ![st] = TRUE]
           /\ pent' = DropPar(st, job')
+          /\ nent' = [nent EXCEPT ![st] = None]
           /\ failures' = failures + 1
+          /\ guard' = TRUE
           /\ UNCHANGED <<bitRam, stuck, rmwOnly>>
-    /\ UNCHANGED <<dur, bitDur, logv, op, ctlv, writes, crashes, damages>>
+    /\ UNCHANGED <<dur, bitDur, logv, op, dcap, ctlv, dlim, writes, crashes, damages, dchanges>>
 
 (* A stripe that cannot be recomputed writes its data back without parity: *)
 (* its parity is of no use until a member is rewritten, and its bit stays.  *)
@@ -323,7 +366,56 @@ StartPlain(d) ==
     /\ dent' = [dent EXCEPT ![d].wb = TRUE]
     /\ job' = [job EXCEPT ![d] = [kind |-> "plain", phase |-> "write",
                                   old |-> Zero, val |-> dent[d].v]]
-    /\ UNCHANGED <<diskv, logv, pent, op, resync, stuck, rmwOnly, ctlv, cntv>>
+    /\ UNCHANGED <<diskv, logv, pent, op, resync, stuck, rmwOnly, defv, ctlv, dctl, cntv>>
+
+-----------------------------------------------------------------------------
+(* Deferred parity: a data member written without a delta, its parity left *)
+(* to a later stripe operation, while the stripe holds at most D such       *)
+(* members and the parity of their new data is kept in RAM. Old data is not *)
+(* read. A member deferred already is read first, to take its previous      *)
+(* value out of the parity of the new data.                                 *)
+
+StartDefer(d) ==
+    LET st == d[1]
+        i == d[2] IN
+    /\ Worker /\ dent[d] # None /\ ~dent[d].wb /\ job[d] = None
+    /\ logKnown[st] /\ ~resync[st] /\ ~stuck[st] /\ op[st] = None /\ PlaceFree
+    /\ NoPar(st)
+    /\ NoJobBut(st, "defer")
+    /\ Cardinality(Deferred(st) \cup {i}) <= DNow
+    /\ IF nent[st] = None THEN NewFree >= M ELSE TRUE
+    /\ dent' = [dent EXCEPT ![d].wb = TRUE]
+    /\ IF i \in Deferred(st)
+       THEN /\ job' = [job EXCEPT ![d] = [kind |-> "defer", phase |-> "read",
+                                         old |-> Zero, val |-> dent[d].v]]
+            /\ UNCHANGED nent
+       ELSE /\ job' = [job EXCEPT ![d] = [kind |-> "defer", phase |-> "write",
+                                         old |-> Zero, val |-> dent[d].v]]
+            /\ nent' = [nent EXCEPT ![st] =
+                           [(IF nent[st] = None THEN NoDelta ELSE nent[st]) EXCEPT ![i] = dent[d].v]]
+    /\ dcap' = [dcap EXCEPT ![st] = IF guard THEN 0 ELSE dlim]
+    /\ UNCHANGED <<diskv, logv, pent, op, resync, stuck, rmwOnly, ctlv, dctl, cntv>>
+
+(* The previous value of a deferred member, verified, is replaced in the  *)
+(* parity of the new data; one that fails its CRC has the stripe          *)
+(* recomputed from the device instead. If the parity of the new data was  *)
+(* dropped meanwhile, by a failure of another member, the stripe is to be *)
+(* recomputed anyway and the write goes on.                               *)
+DeferRead(d) ==
+    LET st == d[1]
+        r == ReadOf(d) IN
+    /\ Up /\ job[d] # None /\ job[d].kind = "defer" /\ job[d].phase = "read"
+    /\ IF r = Bad
+       THEN /\ job' = [job EXCEPT ![d] = None]
+            /\ dent' = [dent EXCEPT ![d].wb = FALSE]
+            /\ resync' = [resync EXCEPT ![st] = TRUE]
+            /\ nent' = [nent EXCEPT ![st] = None]
+            /\ guard' = TRUE
+       ELSE /\ job' = [job EXCEPT ![d].phase = "write"]
+            /\ nent' = IF nent[st] = None THEN nent
+                       ELSE [nent EXCEPT ![st][d[2]] = IF r = nent[st][d[2]] THEN job[d].val ELSE Garbage]
+            /\ UNCHANGED <<dent, resync, guard>>
+    /\ UNCHANGED <<diskv, logv, pent, op, stuck, rmwOnly, dcap, ctlv, dlim, cntv>>
 
 -----------------------------------------------------------------------------
 (* The write back of a parity entry: a full parity is written as it is; a  *)
@@ -343,7 +435,7 @@ StartParity(p) ==
                  ELSE [kind |-> "par", phase |-> "write", snap |-> c,
                        val |-> Apply(ZeroVec, c)]]
     /\ pent' = [pent EXCEPT ![p] = EmptyD]
-    /\ UNCHANGED <<diskv, logv, dent, op, resync, stuck, rmwOnly, ctlv, cntv>>
+    /\ UNCHANGED <<diskv, logv, dent, op, resync, stuck, rmwOnly, defv, ctlv, dctl, cntv>>
 
 ParRead(p) ==
     LET st == p[1]
@@ -353,9 +445,10 @@ ParRead(p) ==
        THEN /\ job' = [job EXCEPT ![p] = None]
             /\ resync' = [resync EXCEPT ![st] = TRUE]
             /\ pent' = DropPar(st, job')
+            /\ guard' = TRUE
        ELSE /\ job' = [job EXCEPT ![p].phase = "write", ![p].val = Apply(r, job[p].snap)]
-            /\ UNCHANGED <<resync, pent>>
-    /\ UNCHANGED <<diskv, logv, dent, op, stuck, rmwOnly, ctlv, cntv>>
+            /\ UNCHANGED <<resync, pent, guard>>
+    /\ UNCHANGED <<diskv, logv, dent, op, stuck, rmwOnly, defv, ctlv, dlim, cntv>>
 
 ParDone(p) ==
     LET st == p[1]
@@ -367,7 +460,7 @@ ParDone(p) ==
           /\ job' = [job EXCEPT ![p] = None]
           /\ pent' = [pent EXCEPT ![p] = IF IsEmpty(pent[p]) /\ ~RmwInFlight(st)
                                          THEN None ELSE pent[p]]
-          /\ UNCHANGED <<resync, failures>>
+          /\ UNCHANGED <<resync, failures, guard>>
        \/ /\ CanFail
           /\ \E landed \in BOOLEAN :
                /\ vol' = [vol EXCEPT ![p] = IF landed THEN j.val ELSE vol[p]]
@@ -376,37 +469,42 @@ ParDone(p) ==
           /\ resync' = [resync EXCEPT ![st] = TRUE]
           /\ pent' = DropPar(st, job')
           /\ failures' = failures + 1
+          /\ guard' = TRUE
           /\ UNCHANGED bitRam
-    /\ UNCHANGED <<dur, bitDur, logv, dent, op, stuck, rmwOnly, ctlv,
-                   writes, crashes, damages>>
+    /\ UNCHANGED <<dur, bitDur, logv, dent, op, stuck, rmwOnly, defv, ctlv, dlim,
+                   writes, crashes, damages, dchanges>>
 
 -----------------------------------------------------------------------------
 (* A stripe operation computes the whole parity of a stripe: the data      *)
-(* members in D from the cache, the others read and verified. It is the    *)
-(* recompute of a stripe to resync, and, by choice of the stripe cache,    *)
+(* members in D from the cache, the deferred ones from the parity of their *)
+(* new data, the others read and verified. It is the recompute of a stripe *)
+(* to resync, the catch-up of deferred parity, and, by choice,             *)
 (* reconstruct-write (some of D) or a full stripe (all, no read). Nothing  *)
-(* else of the stripe is in flight meanwhile.                              *)
+(* else of the stripe is in flight meanwhile. A catch-up cannot fall back  *)
+(* to read-modify-write: it is forced, as a recompute is.                  *)
 
 StartOp(st, D) ==
     /\ Worker /\ op[st] = None /\ ~InFlight(st) /\ logKnown[st] /\ ~stuck[st]
     /\ D \subseteq {d \in DataOf(st) : dent[d] # None /\ ~dent[d].wb}
-    /\ resync[st] \/ (D # {} /\ ~rmwOnly[st])
+    /\ resync[st] \/ nent[st] # None \/ (D # {} /\ ~rmwOnly[st])
     /\ CanGetPar(st)
     /\ dent' = [d \in DataSlots |-> IF d \in D THEN [dent[d] EXCEPT !.wb = TRUE] ELSE dent[d]]
     /\ pent' = GetPar(st)
     /\ op' = [op EXCEPT ![st] =
-                [D |-> D, pending |-> D, phase |-> "read", forced |-> resync[st],
+                [D |-> D, pending |-> D, phase |-> "read",
+                 forced |-> resync[st] \/ nent[st] # None,
                  got |-> [i \in DataIdx |->
                             IF <<st, i>> \in D THEN dent[<<st, i>>].v
+                            ELSE IF i \in Deferred(st) THEN nent[st][i]
                             ELSE IF bitRam[<<st, i>>] THEN None ELSE Zero]]]
-    /\ UNCHANGED <<diskv, logv, job, resync, stuck, rmwOnly, ctlv, cntv>>
+    /\ UNCHANGED <<diskv, logv, job, resync, stuck, rmwOnly, defv, ctlv, dctl, cntv>>
 
 OpRead(d) ==
     LET st == d[1] IN
     /\ Worker /\ op[st] # None /\ op[st].phase = "read"
     /\ op[st].got[d[2]] = None /\ job[d] = None /\ PlaceFree
     /\ job' = [job EXCEPT ![d] = [kind |-> "sread", phase |-> "read"]]
-    /\ UNCHANGED <<diskv, logv, dent, pent, op, resync, stuck, rmwOnly, ctlv, cntv>>
+    /\ UNCHANGED <<diskv, logv, dent, pent, op, resync, stuck, rmwOnly, defv, ctlv, dctl, cntv>>
 
 (* A member that fails its CRC: a recompute to resync cannot be done, and *)
 (* the stripe is stuck; one by choice falls back to read-modify-write. A   *)
@@ -418,22 +516,25 @@ OpReadDone(d) ==
     /\ Up /\ job[d] # None /\ job[d].kind = "sread"
     /\ job' = [job EXCEPT ![d] = None]
     /\ IF o = None
-       THEN UNCHANGED <<dent, pent, op, stuck, rmwOnly>>
+       THEN UNCHANGED <<dent, pent, op, stuck, rmwOnly, nent, resync, guard>>
        ELSE IF r = Bad
        THEN /\ op' = [op EXCEPT ![st] = None]
             /\ dent' = [x \in DataSlots |-> IF x \in o.D THEN [dent[x] EXCEPT !.wb = FALSE]
                                             ELSE dent[x]]
+            /\ guard' = TRUE
             /\ IF o.forced
                THEN /\ stuck' = [stuck EXCEPT ![st] = TRUE]
+                    /\ resync' = [resync EXCEPT ![st] = TRUE]
                     /\ pent' = DropPar(st, job')
+                    /\ nent' = [nent EXCEPT ![st] = None]
                     /\ UNCHANGED rmwOnly
                ELSE /\ rmwOnly' = [rmwOnly EXCEPT ![st] = TRUE]
                     /\ pent' = [p \in ParSlots |-> IF p \in ParOf(st) /\ IsEmpty(pent[p])
                                                    THEN None ELSE pent[p]]
-                    /\ UNCHANGED stuck
+                    /\ UNCHANGED <<stuck, nent, resync>>
        ELSE /\ op' = [op EXCEPT ![st].got[d[2]] = r]
-            /\ UNCHANGED <<dent, pent, stuck, rmwOnly>>
-    /\ UNCHANGED <<diskv, logv, resync, ctlv, cntv>>
+            /\ UNCHANGED <<dent, pent, stuck, rmwOnly, nent, resync, guard>>
+    /\ UNCHANGED <<diskv, logv, dcap, ctlv, dlim, cntv>>
 
 (* All members known: the full parity goes into the parity entries, and *)
 (* the members of D are written back.                                     *)
@@ -445,7 +546,8 @@ OpCompute(st) ==
     /\ pent' = [p \in ParSlots |-> IF p \in ParOf(st) THEN Full(o.got) ELSE pent[p]]
     /\ resync' = [resync EXCEPT ![st] = FALSE]
     /\ op' = [op EXCEPT ![st].phase = "write"]
-    /\ UNCHANGED <<diskv, logv, dent, job, stuck, rmwOnly, ctlv, cntv>>
+    /\ nent' = [nent EXCEPT ![st] = None]
+    /\ UNCHANGED <<diskv, logv, dent, job, stuck, rmwOnly, dcap, ctlv, dctl, cntv>>
 
 OpWrite(d) ==
     LET st == d[1] IN
@@ -454,13 +556,13 @@ OpWrite(d) ==
     /\ job' = [job EXCEPT ![d] = [kind |-> "rcw", phase |-> "write",
                                   old |-> Zero, val |-> dent[d].v]]
     /\ op' = [op EXCEPT ![st].pending = @ \ {d}]
-    /\ UNCHANGED <<diskv, logv, dent, pent, resync, stuck, rmwOnly, ctlv, cntv>>
+    /\ UNCHANGED <<diskv, logv, dent, pent, resync, stuck, rmwOnly, defv, ctlv, dctl, cntv>>
 
 OpEnd(st) ==
     /\ Up /\ op[st] # None /\ op[st].phase = "write" /\ op[st].pending = {}
     /\ \A d \in DataOf(st) : job[d] = None
     /\ op' = [op EXCEPT ![st] = None]
-    /\ UNCHANGED <<diskv, logv, dent, pent, job, resync, stuck, rmwOnly, ctlv, cntv>>
+    /\ UNCHANGED <<diskv, logv, dent, pent, job, resync, stuck, rmwOnly, defv, ctlv, dctl, cntv>>
 
 -----------------------------------------------------------------------------
 (* The sync: it waits until nothing is in flight, flushes the lower device, *)
@@ -480,18 +582,19 @@ SyncStart ==
     /\ \/ /\ dur' = [s \in Slots |-> View(s)]
           /\ vol' = [s \in Slots |-> None]
           /\ syncPhase' = "bits"
-          /\ UNCHANGED failures
+          /\ UNCHANGED <<failures, guard>>
        \/ /\ CanFail
           /\ failures' = failures + 1
+          /\ guard' = TRUE
           /\ UNCHANGED <<dur, vol, syncPhase>>
-    /\ UNCHANGED <<bad, bitRam, bitDur, logv, cachev, mode, crashLeft,
-                   writes, crashes, damages>>
+    /\ UNCHANGED <<bad, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, dlim,
+                   writes, crashes, damages, dchanges>>
 
 SyncBits ==
     /\ Up /\ syncPhase = "bits"
     /\ bitDur' = bitRam
     /\ syncPhase' = "clear"
-    /\ UNCHANGED <<dur, vol, bad, bitRam, logv, cachev, mode, crashLeft, cntv>>
+    /\ UNCHANGED <<dur, vol, bad, bitRam, logv, cachev, defv, mode, crashLeft, dctl, cntv>>
 
 SyncClear ==
     LET C == {st \in Stripes : Clearable(st)} IN
@@ -505,21 +608,22 @@ SyncClear ==
             /\ logStale' = FALSE
             /\ syncPhase' = "log"
             /\ UNCHANGED logDur
-    /\ UNCHANGED <<diskv, cachev, mode, crashLeft, cntv>>
+    /\ UNCHANGED <<diskv, cachev, defv, mode, crashLeft, dctl, cntv>>
 
 SyncLog ==
     /\ Up /\ syncPhase = "log" /\ logIO = <<>>
     /\ syncPhase' = "idle"
-    /\ UNCHANGED <<diskv, logv, cachev, mode, crashLeft, cntv>>
+    /\ UNCHANGED <<diskv, logv, cachev, defv, mode, crashLeft, dctl, cntv>>
 
 -----------------------------------------------------------------------------
-(* Nothing left to do: every entry written back, every parity durable, *)
-(* every bit of the log clear but those of stuck stripes.              *)
+(* Nothing left to do: every entry written back, every parity durable and *)
+(* caught up, every bit of the log clear but those of stuck stripes.     *)
 Quiet ==
     /\ Up /\ syncPhase = "idle" /\ logIO = <<>> /\ ~logStale
     /\ \A s \in Slots : job[s] = None /\ vol[s] = None
     /\ \A d \in DataSlots : dent[d] = None
     /\ \A p \in ParSlots : pent[p] = None
+    /\ \A st \in Stripes : nent[st] = None
     /\ bitRam = bitDur
     /\ \A st \in Stripes :
          /\ op[st] = None
@@ -531,6 +635,7 @@ Done == Quiet /\ UNCHANGED vars
 Env ==
     \/ \E d \in DataSlots, v \in Values : Write(d, v)
     \/ \E s \in Slots : Damage(s)
+    \/ \E n \in 0..DeferMax : SetD(n)
     \/ Crash
 
 Sys ==
@@ -539,6 +644,7 @@ Sys ==
     \/ \E i \in 1..Len(logIO) : LogDone(i)
     \/ \E d \in DataSlots : StartRMW(d) \/ RmwRead(d) \/ DataDone(d) \/ StartPlain(d)
                            \/ OpRead(d) \/ OpReadDone(d) \/ OpWrite(d)
+                           \/ StartDefer(d) \/ DeferRead(d)
     \/ \E p \in ParSlots : StartParity(p) \/ ParRead(p) \/ ParDone(p)
     \/ \E st \in Stripes : (\E D \in SUBSET DataOf(st) : StartOp(st, D))
                            \/ OpCompute(st) \/ OpEnd(st)
@@ -556,7 +662,7 @@ Fairness ==
     /\ \A d \in DataSlots :
          /\ WF_vars(StartRMW(d)) /\ WF_vars(RmwRead(d)) /\ WF_vars(DataDone(d))
          /\ WF_vars(StartPlain(d)) /\ WF_vars(OpRead(d)) /\ WF_vars(OpReadDone(d))
-         /\ WF_vars(OpWrite(d))
+         /\ WF_vars(OpWrite(d)) /\ WF_vars(DeferRead(d))
     /\ \A p \in ParSlots :
          WF_vars(StartParity(p)) /\ WF_vars(ParRead(p)) /\ WF_vars(ParDone(p))
     /\ WF_vars(SyncStart) /\ WF_vars(SyncBits) /\ WF_vars(SyncClear) /\ WF_vars(SyncLog)
@@ -577,7 +683,7 @@ LogCovers ==
 
 (* A stripe with nothing pending has the parity of its data, so a member *)
 (* lost can be rebuilt from the others.                                   *)
-AtRest(st) == ~resync[st] /\ op[st] = None /\ ~InFlight(st) /\ NoPar(st)
+AtRest(st) == ~resync[st] /\ op[st] = None /\ ~InFlight(st) /\ NoPar(st) /\ nent[st] = None
 AtRestConsistent ==
     Up => \A st \in Stripes : AtRest(st) => Consistent(st, bitRam, [s \in Slots |-> View(s)])
 
@@ -595,6 +701,31 @@ NoBadInParity ==
         /\ ~HasBad(dur[p]) /\ ~HasBad(vol[p])
         /\ pent[p] \notin {None, Garbage} /\ pent[p].kind = "full" => ~HasBad(pent[p].v)
         /\ job[p] # None => ~HasBad(job[p].val)
+
+(* Deferred parity. No stripe holds more deferred members than the D in   *)
+(* force when the last of them was deferred: none at all after an error.  *)
+DeferWithinD == \A st \in Stripes : Cardinality(Deferred(st)) <= dcap[st]
+
+(* Strict protection of the old data: in a stripe with nothing but deferred *)
+(* writes pending, every data member that differs from what its parity     *)
+(* encodes is deferred, at most D of M, so the others keep M - D.          *)
+OnlyDeferred(st) ==
+    /\ ~resync[st] /\ op[st] = None /\ NoPar(st)
+    /\ NoJobBut(st, "defer")
+DeferTracked ==
+    Up => \A st \in Stripes : OnlyDeferred(st) =>
+        LET data == DataView(st, bitRam, [s \in Slots |-> View(s)]) IN
+        \A p \in ParOf(st) :
+            LET par == ParView(p, bitRam, [s \in Slots |-> View(s)]) IN
+            par # Garbage /\ {i \in DataIdx : par[i] # data[i]} \subseteq Deferred(st)
+
+(* Protection of the new data: the parity of the new data holds what was *)
+(* written to each deferred member, even if the device has lost it since. *)
+Written(d) == IF job[d] # None /\ job[d].kind = "defer" /\ job[d].phase = "write"
+              THEN job[d].val ELSE View(d)
+NewMatches ==
+    Up => \A st \in Stripes : nent[st] # None /\ ~resync[st] =>
+        \A i \in Deferred(st) : nent[st][i] = Written(<<st, i>>)
 
 (* The worker trusts a bit of the log only once it is on the device. *)
 LogKnownDurable == Up => \A st \in Stripes : logKnown[st] => logDur[st]

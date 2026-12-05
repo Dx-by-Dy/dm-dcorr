@@ -144,7 +144,12 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   the completion of the last write of data of its stripe; not measured. Fix: swap the pages of the entry instead,
   or add them outside the lock.
 - **A stripe operation reads every data member.** The resync of a marked stripe reads k − 1 chunks besides its own,
-  even when its members are dirty in the cache. Fix: the stripe cache takes them from there (D35).
+  even when its members are dirty in the cache. Fix: take them from there, as the stripe cache of D35 would have;
+  postponed with it (D39).
+- **A stripe operation goes through a metadata area for each member.** Its members lie in c regions, and the
+  metadata cache holds 32 areas, as many as the members at 30 + 2: a stripe operation evicts the areas of the write
+  backs, and with c = 64 the areas of one batch of stripes do not fit, so the next batch of neighbouring stripes
+  reads them again. Fix: size the metadata cache by c, measured at the baseline.
 - **A flush recomputes every marked stripe.** After a discard of free space, as `fstrim` does, the next flush reads
   k − 1 members of each stripe with data left, all in the flush. The user's idea of 2026-12-03, after the baseline: a
   worker of its own that resyncs in the background when the device is idle, the flush taking only what is left.

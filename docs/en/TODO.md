@@ -136,17 +136,19 @@ nothing from it yet.
 - **The design is settled on paper** in [ECC.md](ECC.md), and partly in the code: an erasure code between chunks, our
   own Reed-Solomon (D38), k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
   still version 1 (D30); the layout, the write hole, the metadata of parity, the cache and the stripe cache, and the
-  tools against deadlocks in D31 to D36, the protocol of parity and of the log in D37, checked by a TLA+ model; of
+  tools against deadlocks in D31 to D36, the protocol of parity and of the log in D37 and deferred parity in D39,
+  checked by a TLA+ model; of
   them the metadata in blocks of 4 KiB (D34), the columns of whole regions with c and m chosen per device at the
   format (D31), the cache keyed by the slot number (D35), the parity kept by read-modify-write with deltas, parity
   entries in a pool of their own, the CRC of a parity slot, a stripe marked after a failure or a discard recomputed
   by a stripe operation at the next write back of a member and at each flush or suspend, a stripe that cannot be
   recomputed left stuck until a member is written (D33, D37, D38), and the log of dirty stripes, set before a write
   back to a clean stripe, cleared by the sync and read at the first resume of a table, which recomputes the dirty
-  stripes at once (D32, D37), are in the code. Next: the stripe cache.
+  stripes at once (D32, D37), are in the code. Next: deferred parity (D39); the stripe cache is postponed until a
+  measurement asks for it.
 - **The code of parity against its model:** the debug build is to emit the events of the protocol of D37, and TLC to
   check that the trace of each run is a behaviour of `model/Parity.tla` (trace validation), once the code holds
-  the whole protocol, the log and the stripe cache with it, so that the code cannot drift from the model unseen.
+  the whole protocol, the log and deferred parity with it, so that the code cannot drift from the model unseen.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.
@@ -210,7 +212,7 @@ Every functional requirement comes before the numbers (D28); the format stays ve
    the smallest pools under stress); the metadata in blocks of 4 KiB and lower devices with 4 KiB logical blocks; the
    layout of stripes; the cache keyed by the physical slot; a TLA+ model of the protocol of parity, of the stripe
    cache and of the log of dirty stripes; parity at write back; the log and the resync after a crash; the stripe
-   cache (D35); the rebuild at a read; discard with parity; the scrub; the members of a stripe written apart in time.
+   cache (D35), replaced by deferred parity (D39); the rebuild at a read; discard with parity; the scrub; the members of a stripe written apart in time.
 2. **The other functional requirements.** Among the items above, those chosen at the start of the stage (the repair
    of a superblock, `dcorrsetup status`, a new UUID for a copy, growth, IMA, a daemon for SMART, the functions
    turned off where the stack has them, the kinds of drives, the checks of the documentation and its site).

@@ -41,10 +41,11 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | In force |
 | [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | In force but the discard of a parity slot |
 | [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force |
-| [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | In force for the key of the cache and parity entries of a delta or of a whole parity, in a pool of their own; the stripe cache to come |
+| [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | In force for the key of the cache and parity entries of a delta or of a whole parity, in a pool of their own; the stripe cache postponed by D39 |
 | [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | In force; the TLA+ model is that of D37 |
-| [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code but the reconstruct-write and the full stripe of the stripe cache in point 5, to come with it; point 9 reworded on 2026-12-05 |
+| [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code but the reconstruct-write and the full stripe of the stripe cache in point 5, postponed with it; point 9 reworded on 2026-12-05; extended by D39 |
 | [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
+| [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; the code to come (K8) |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -830,6 +831,10 @@ of data goes back to its logical sector only for the CRC of its data and for the
 names both its logical sector and its sector on the lower device, so that the place is found without the driver.
 Parity entries and the stripe cache are not written yet.
 
+**Postponed**, on 2026-12-05, the user's choice: the stripe cache is not built until a measurement asks for it, as
+the layout of D31 almost never gives it a full stripe; deferred parity brings down the cost of a write instead
+([D39](#d39-deferred-parity)).
+
 ## D36. Tools against deadlocks
 
 **Why a choice was needed.** Correction adds waits: for the old data at a write back, for parity entries, for the
@@ -910,6 +915,9 @@ or in order with the sets.
    recomputed too; so the marks of stuck stripes survive a reload. At first "the first resume after a crash"; the
    user's choice of 2026-12-05 for every first resume, and for the resync at once, as crashes are rare.
 
+Deferred parity extends this protocol: a write back that leaves the parity of its stripe to a later stripe
+operation, the parity of its new data kept in RAM meanwhile ([D39](#d39-deferred-parity)).
+
 **What the model checks.** `model/Parity.tla` holds a stripe of k + m members whose data are abstract values and
 whose parity is the vector of data it encodes, so that a delta applied to a parity it does not match gives a wrong
 parity, and a damaged member reads as a CRC failure. The lower device has a volatile cache, and a crash keeps for
@@ -988,3 +996,93 @@ changes only those sectors of the parity. The matrix of bits needs no multiplica
 gathers bits from 8 packets spread over the chunk, so a delta of one sector changes 8 places of each parity; its
 gain is speed without SIMD, while a product by a constant down bytes takes SIMD well, as two tables of 16 bytes
 and `PSHUFB`, which the optimization can add without a change of the format.
+
+## D39. Deferred parity
+
+**Why a choice was needed.** D35 put the stripe cache into the correction stage to bring down the cost of a write,
+1 + m reads and 1 + m writes (D29). But the data columns hold the logical sectors in order (D31), so the data
+members of a stripe lie a column apart on the device, 32 MiB in a group of 1 GiB with c = 32, and a sequential write
+dirties one member of each stripe (see [Cost](ECC.md#cost)). With w members of a stripe dirty, a full stripe needs
+w = k, and a reconstruct-write reads less than a read-modify-write only when k − w < w + m; at 30 + 2, in a cache of
+64 MiB, neither almost ever happens. The user asked instead whether a write could leave the parity alone until the
+members it changed would no longer let the stripe be rebuilt.
+
+**Options.** The stripe cache of D35; deferred parity, its bound D fixed at the format or set at run time; the new
+data deferred protected by nothing until the catch-up, or by a parity of their own kept in RAM, in the parity pool
+or in a pool of its own; the catch-up bound in time, or only ordered.
+
+**Chosen**, on 2026-12-05, the choices of the user; K8 implements it:
+
+1. **Deferred parity.** A write back of a data member may leave the parity of its stripe for later: the data is
+   written alone, its old data not read, and the bit of the stripe in the log stays set, set before the write as in
+   point 1 of D37. A stripe holds at most D deferred members. A stripe operation catches its parity up later: it
+   reads the k − w members not deferred, checked by their CRCs, and takes the w deferred ones from the parity of new
+   data, without reading them. A member deferred already is read first when written again, checked by its CRC, so
+   that its previous value can be taken out of the parity of new data.
+2. **The parity of new data** of a stripe is its m parities computed over its deferred members alone, the others
+   counted as zeros, kept in RAM: m pages per stripe with deferred members, in a pool of its own, apart from the
+   cache and the parity pool, its size configurable. With the pool full, a write back goes as with D = 0, by
+   read-modify-write, so that a short burst, one picture, gains, and a long sequential write does not blow the pool
+   up. The catch-up frees it once the whole parity is computed.
+3. **D** goes from 0 to m inclusive, per device, set at run time: a parameter of the table and a `dmsetup message`,
+   not the format. D = 0 is the protocol of D37. A stripe that holds more deferred members than a lowered D is
+   caught up first.
+4. **Two levels of protection**, new terms. Strict protection: m − D for the data a stripe held before its deferred
+   writes, as its parity on the device still encodes the old values of at most D members; the new data is protected
+   by the parity of new data while RAM lives, and after a crash only detected by its CRC. Eventual protection: m,
+   once the stripe is caught up.
+5. **At the first error of a group** (a failed write, a read that fails, a CRC mismatch met by the protocol) the
+   group goes to D = 0 until the next resume of the table: no new member is deferred, and the stripes deferred
+   already are caught up, so strict protection rises to m.
+6. **No bound in time.** The catch-up runs in the background, the oldest stripe first, and before any write that
+   would take a stripe over D. The sync does not clear the bit of a stripe with deferred members.
+7. **Failures** follow points 6 and 7 of D37: a failed deferred write, or a previous value that fails its CRC,
+   drops the parity of new data of the stripe and marks it to resync; a stripe that cannot be recomputed drops it
+   too.
+
+**Cost**, for a stripe of k + m with w members written, each once:
+
+| Stripe | Read-modify-write, at the write | Deferred, at the write | Catch-up, later |
+| --- | --- | --- | --- |
+| Any | from w + m reads and writes, the deltas gathered in the parity entries, to w (1 + m) each | w writes, and a read for each member written again | k − w reads, m writes |
+| 30 + 2, w = 1 | 3 reads, 3 writes | 1 write | 29 reads, 2 writes |
+| 4 + 2, w = 1 | 3 reads, 3 writes | 1 write | 3 reads, 2 writes |
+| 4 + 4, w = 1 | 5 reads, 5 writes | 1 write | 3 reads, 4 writes |
+
+The write itself always gains: one write instead of 1 + m reads and 1 + m writes, so flushes and `fsync` come
+sooner. Deferred parity reads less in all only on narrow stripes: when k − w < w (1 + m), w > k / (2 + m), if each
+member is written back apart, and w > (k − m) / 2 if the deltas gather; 4 + 2 from w = 2 and 4 + 4 from w = 1 either
+way. At 30 + 2 it moves the work to idle time but reads about ten times more, so D = 0 there.
+
+**Threats.** Deferral weakens the protection of the new data against the threats at the moment of a write: a lost
+or misdirected write, an SSD page that fails soon after it was written; the parity of new data covers them while RAM
+lives. It does not weaken the protection against decay at rest, which comes long after the catch-up. A write lost at
+a power fault takes RAM with it, so the new data is only detected there, as in point 4. The idea is that of AFRAID
+(Savage and Wilkes, 1996), which defers parity to idle time; the parity of new data keeps the new data protected
+meanwhile, as parity logging (Stodolsky, Gibson and Holland, 1993) keeps its updates apart.
+
+**What the model checks.** `model/Parity.tla` holds the deferred writes, the rewrite read of a member deferred
+already, the parity of new data in a pool of its own, D set at run time and the group at D = 0 after an error until
+the next resume; the catch-up is the stripe operation of D37, point 5. Besides the properties of D37, TLC checks:
+
+- **DeferWithinD**: no stripe holds more deferred members than the D in force when the last of them was deferred,
+  none after an error;
+- **DeferTracked**, strict protection: in a stripe with nothing but deferred writes pending, every data member that
+  differs from what a parity on the device encodes is deferred;
+- **NewMatches**, the protection of new data: the parity of new data holds what was written to each deferred member,
+  whatever the device holds since;
+- under fairness, every deferred stripe is caught up and its bit cleared.
+
+The configurations of D37 run with D = 0; five more run with deferral: `M1d.cfg`, `M2d.cfg`, `S2d.cfg`, whose pool
+of new data holds one stripe of two, `Faultsd.cfg` and `Lived.cfg`, and `Sim.cfg` simulates D up to 2 of 3 + 2.
+Seven more mutations of `model/MUTATIONS` each break one point above, and TLC finds them.
+Rebuilding a member from the parity of new data is left to the rebuild at a read, which must tell whether a member
+that differs holds new data or old.
+
+**Why.** The layout gives full stripes almost never, while deferral gains at any layout during the write, and in
+all on narrow stripes, which the user may choose at the format; a stripe cache without a measurement that asks for it
+is not built. D at run time lets the user trade the protection for the speed of a burst without a new format, and
+the switch to D = 0 at the first error spends no protection on a drive that has started to fail. The pool of its own
+keeps the parity of new data from taking the parity entries a write back needs (D37, point 2), and its size bounds
+the RAM. TLC found one hole in the first draft: a deferred member could be read for its rewrite after a failure of
+another member had dropped the parity of new data; point 7 has the write go on, the stripe being recomputed anyway.

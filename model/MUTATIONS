@@ -1,4 +1,5 @@
-Mutations of Parity.tla, each a break of one rule of the protocol (D37), and what TLC must find on it:
+Mutations of Parity.tla, each a break of one rule of the protocol (D37) or of deferred parity, and what TLC must
+find on it:
 the positive control of the model. `tools/tlc.py --mutations` checks them all.
 
 ## clear-before-parity M1.cfg LogCovers
@@ -41,10 +42,10 @@ The sync clears the bits of the log before the bitmap of written chunks reaches 
 ## writeback-before-log M1.cfg LogCovers
 A data member is written back once its bit is set in RAM, before the write of the log completes.
 <<<
-    /\ logKnown[st] /\ ~resync[st] /\ op[st] = None
+    /\ logKnown[st] /\ ~resync[st] /\ op[st] = None /\ nent[st] = None
     /\ PlaceFree /\ CanGetPar(st)
 ===
-    /\ logRam[st] /\ ~resync[st] /\ op[st] = None
+    /\ logRam[st] /\ ~resync[st] /\ op[st] = None /\ nent[st] = None
     /\ PlaceFree /\ CanGetPar(st)
 >>>
 
@@ -67,10 +68,14 @@ Read-modify-write takes old data that failed its CRC for its delta.
     /\ IF r = Bad
        THEN /\ job' = [job EXCEPT ![d] = None]
             /\ dent' = [dent EXCEPT ![d].wb = FALSE]
+            /\ resync' = [resync EXCEPT ![st] = TRUE]
+            /\ pent' = DropPar(st, job')
 ===
     /\ IF FALSE
        THEN /\ job' = [job EXCEPT ![d] = None]
             /\ dent' = [dent EXCEPT ![d].wb = FALSE]
+            /\ resync' = [resync EXCEPT ![st] = TRUE]
+            /\ pent' = DropPar(st, job')
 >>>
 
 ## unverified-member M1.cfg NoBadInParity
@@ -87,11 +92,15 @@ A failed write back of data keeps the parity entries as if the device held the o
           /\ dent' = [dent EXCEPT ![d].wb = FALSE]
           /\ resync' = [resync EXCEPT ![st] = TRUE]
           /\ pent' = DropPar(st, job')
+          /\ nent' = [nent EXCEPT ![st] = None]
           /\ failures' = failures + 1
+          /\ guard' = TRUE
           /\ UNCHANGED <<bitRam, stuck, rmwOnly>>
 ===
           /\ dent' = [dent EXCEPT ![d].wb = FALSE]
+          /\ nent' = [nent EXCEPT ![st] = None]
           /\ failures' = failures + 1
+          /\ guard' = TRUE
           /\ UNCHANGED <<bitRam, stuck, rmwOnly, resync, pent>>
 >>>
 
@@ -99,10 +108,10 @@ A failed write back of data keeps the parity entries as if the device held the o
 A read-modify-write runs while a stripe operation recomputes the parity of its stripe, and its delta lands on the
 whole parity, which does not hold the old data it was built on.
 <<<
-    /\ logKnown[st] /\ ~resync[st] /\ op[st] = None
+    /\ logKnown[st] /\ ~resync[st] /\ op[st] = None /\ nent[st] = None
     /\ PlaceFree /\ CanGetPar(st)
 ===
-    /\ logKnown[st] /\ ~resync[st]
+    /\ logKnown[st] /\ ~resync[st] /\ nent[st] = None
     /\ PlaceFree /\ CanGetPar(st)
 >>>
 
@@ -131,4 +140,61 @@ A reconstruct-write that met a damaged member is chosen again and again, and the
                ELSE /\ rmwOnly' = [rmwOnly EXCEPT ![st] = TRUE]
 ===
                ELSE /\ UNCHANGED rmwOnly
+>>>
+
+## defer-over-d M1d.cfg DeferWithinD
+A member is deferred though the stripe holds D deferred members already.
+<<<
+    /\ Cardinality(Deferred(st) \cup {i}) <= DNow
+===
+    /\ TRUE
+>>>
+
+## defer-under-guard Faultsd.cfg DeferWithinD
+Deferral goes on after an error, as if D were still the one the user set.
+<<<
+DNow == IF guard THEN 0 ELSE dlim
+===
+DNow == dlim
+>>>
+
+## defer-before-log M1d.cfg LogCovers
+A member is written without its parity before the bit of its stripe is on the device.
+<<<
+    /\ logKnown[st] /\ ~resync[st] /\ ~stuck[st] /\ op[st] = None /\ PlaceFree
+===
+    /\ ~resync[st] /\ ~stuck[st] /\ op[st] = None /\ PlaceFree
+>>>
+
+## clear-deferred M1d.cfg LogCovers
+The sync clears the bit of a stripe whose parity is deferred.
+<<<
+                  /\ nent[st] = None
+===
+                  /\ TRUE
+>>>
+
+## catch-up-without-new-data M1d.cfg AtRestConsistent
+The catch-up takes the deferred members as zeros instead of from the parity of their new data.
+<<<
+                            ELSE IF i \in Deferred(st) THEN nent[st][i]
+===
+                            ELSE IF i \in Deferred(st) THEN Zero
+>>>
+
+## rewrite-keeps-new-data M1d.cfg NewMatches
+A deferred member written again leaves its previous value in the parity of the new data.
+<<<
+            /\ nent' = IF nent[st] = None THEN nent
+                       ELSE [nent EXCEPT ![st][d[2]] = IF r = nent[st][d[2]] THEN job[d].val ELSE Garbage]
+===
+            /\ UNCHANGED nent
+>>>
+
+## never-catch-up Lived.cfg temporal
+A deferred stripe is never caught up unless it has data to write back.
+<<<
+    /\ resync[st] \/ nent[st] # None \/ (D # {} /\ ~rmwOnly[st])
+===
+    /\ resync[st] \/ (D # {} /\ ~rmwOnly[st])
 >>>

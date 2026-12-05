@@ -212,7 +212,8 @@ each other is checked by hand.
 ## Checking the model
 
 The protocol of parity and of the log has a model in TLA+, `model/Parity.tla`, which TLC checks before the code of
-the protocol is written ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log)). TLC runs on the host: it is
+the protocol is written ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log)), deferred parity with it
+([D39](DECISIONS.md#d39-deferred-parity)). TLC runs on the host: it is
 a model checker in Java, not the driver. `tools/tlc.py` fetches it once, at a pinned version checked by its SHA-256,
 into `~/.cache/dcorr-tla`, and runs each check in a temporary directory there, as its states take gigabytes and
 `/tmp` may be in RAM. It needs Java 11 or later.
@@ -228,19 +229,25 @@ tools/tlc.py --mutations two-log-writes   # one of them
 200,000 of up to 300 steps by default (`--traces`, `--depth`). A simulation finds no proof, only no error in what it
 followed; it reaches sizes the whole check cannot, and it found a hole the others did not (D37).
 
-The results of 2026-12-03, on 12 cores:
+The configurations without `d` keep D = 0, the protocol of D37; those with `d` defer parity. The results of
+2026-12-05, on 12 cores:
 
 | Configuration | What | Distinct states | Time |
 | ------------- | ---- | --------------- | ---- |
-| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 4,334,106 | 15 s |
-| `M2.cfg` | one stripe of 2 + 2 | 106,171,172 | 6.5 min |
-| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 25,192,564 | 2 min |
-| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 33,760,706 | 2 min |
-| `Live.cfg` | the liveness of `M1.cfg` | 8,667,527 | 8 min |
-| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, simulated | 200,004 behaviours | 12 min |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 4,593,318 | 18 s |
+| `M2.cfg` | one stripe of 2 + 2 | 112,229,741 | 7.5 min |
+| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 26,690,116 | 2.5 min |
+| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 36,999,516 | 2 min |
+| `Live.cfg` | the liveness of `M1.cfg` | 9,185,786 | 9 min |
+| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 19,184,202 | 1 min |
+| `M2d.cfg` | `M2.cfg` with D up to 2 = m | 1,031,613,754 | 87 min |
+| `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 62,472,161 | 5.5 min |
+| `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 75,518,216 | 4 min |
+| `Lived.cfg` | the liveness of `M1d.cfg` | 38,365,004 | 83 min |
+| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 17 min |
 
-Each of the 11 mutations of `model/MUTATIONS` gives the violation it expects, in a few seconds each but
+Each of the 18 mutations of `model/MUTATIONS` gives the violation it expects, in a few seconds each but
 `recompute-again`, which takes the liveness check, 1.5 min.
 
-A change of the protocol changes the model first, then D37, then the code; a new rule gets a mutation in
+A change of the protocol changes the model first, then D37 or D39, then the code; a new rule gets a mutation in
 `model/MUTATIONS` that breaks it, and TLC must find it.

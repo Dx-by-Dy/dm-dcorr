@@ -19,7 +19,8 @@ Chosen by the user on 2026-12-01:
   of parity among the slots: the metadata, about 3%, and the header of a group come on top.
 - **The width of a stripe is chosen at the format too**, for flexibility; the stripe cache, a step of this stage
   ([D35](DECISIONS.md#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage)), is to
-  bring down the cost of a wide stripe.
+  bring down the cost of a wide stripe. On 2026-12-05 the stripe cache was postponed, and deferred parity
+  ([D39](DECISIONS.md#d39-deferred-parity)) brings down the cost of a write instead.
 - **The size of a group is a parameter of the format**, as it already is (`dcorrsetup format --group-size`, a power
   of two from 16 MiB to 4 GiB, 1 GiB by default); its range and default are revisited in the optimization stage.
 - **The layout does not depend on the region**, whose size of 4 MiB is not justified by anything and may change in
@@ -30,7 +31,8 @@ Chosen by the user on 2026-12-01:
 - **A member damaged in a stripe left dirty by a crash is only detected**, not rebuilt, as in RAID: accepted for
   now.
 - **A scrub is part of the stage**: it reads the device, checks the CRCs and the parity, and rebuilds what it can.
-- **A write costs 1 + m reads and 1 + m writes** until the stripe cache: accepted.
+- **A write costs 1 + m reads and 1 + m writes** until the stripe cache: accepted. With deferred parity (D39) it
+  costs one write, and the parity is caught up later.
 
 ## Terms
 
@@ -204,6 +206,9 @@ On 2026-12-01, the choices of the user, in decisions of their own:
 
 On 2026-12-03, the order of a write back, a sync and a crash with parity, the log and the stripe cache, written down
 with a TLA+ model checked by TLC ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log)).
+
+On 2026-12-05, deferred parity instead of the stripe cache: up to D members of a stripe written without its parity,
+the parity of their new data kept in RAM until the catch-up ([D39](DECISIONS.md#d39-deferred-parity)).
 
 ## Leaning
 

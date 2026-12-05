@@ -611,7 +611,8 @@ that window would go unseen.
 ## Do the tests catch bugs?
 
 Checked by breaking the driver on purpose, in the copy inside the VM, and running the fast tests with
-`deploy/vm.sh test --no-sync`, see [DEPLOY.md](DEPLOY.md). The tables are a record of runs at their time: a test
+`deploy/vm.sh test --no-sync`, or since 2026-12-05 on the farm with `deploy/farm.py mutate`, a patch for each break,
+see [DEPLOY.md](DEPLOY.md). The tables are a record of runs at their time: a test
 named in italics has been removed or replaced since.
 
 | Change | Failed | Where |

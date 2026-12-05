@@ -136,6 +136,7 @@ deploy/farm.py run                      # every test on both pools
 deploy/farm.py run -m "not slow"        # the fast ones on both pools
 deploy/farm.py run -p smallest test_parity.py
 deploy/farm.py run --failed             # again what did not pass in the last run
+deploy/farm.py mutate DIR -t test_log.py  # test_log.py on a mutant of the tree for each patch in DIR
 deploy/farm.py stop                     # shut every VM of the farm down
 ```
 
@@ -172,10 +173,20 @@ deploy/farm.py stop                     # shut every VM of the farm down
   pass, the slowest tests and the state of lockdep at the end on each VM.
 - At the end the VMs shut down (`--keep` leaves them running). The exit code is 0 when every test passed or was
   skipped.
+- `mutate` runs the tests on mutants, the positive controls: for each patch a copy of the snapshot of the tree with
+  the patch applied by `patch -p1`, the mutant named as the patch without `.patch`; a directory gives its `*.patch`. A
+  patch that does not apply stops it before any VM boots. Every VM boots once and builds the snapshot, the tests are
+  listed there, then each VM takes the sessions of a mutant on some pools, copies the mutant into the VM and only
+  rebuilds the driver. A mutant that does not build or load, after a reset too, has its tests `unbuilt`. A mutant is
+  caught on some pools when a test failed, hung or timed out on it there. The logs are in `runs/DATE-TIME-mutate/`,
+  of each test in `logs/MUTANT/POOLS/`, the patches in `patches/`; `summary.txt` has a line per mutant and pools,
+  caught or `NOT CAUGHT`, with the tests that did not pass. Such a run keeps no durations and leaves `runs/latest` to
+  the last run of the tests. The exit code is 0 when every mutant is caught on some pools.
 
 ## Breaking the driver on purpose
 
-To check that the tests catch a bug, break the copy in the VM and test it without syncing:
+To check that the tests catch a bug, break the copy in the VM and test it without syncing, or give the farm a patch
+for each break, see `mutate` in [The farm](#the-farm):
 
 ```bash
 deploy/vm.sh sync

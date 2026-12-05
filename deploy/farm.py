@@ -5,10 +5,12 @@ The VMs are copies of the development VM of deploy/vm.sh, on this host and on ot
 deploy/vm.sh with its own directory, port and test disk. A run takes a snapshot of the working tree, boots every
 VM afresh, builds the driver in each for the ordinary or the smallest pools, and hands out the tests, the longest
 known first: a long test alone, short ones of a file together in one session. The time, outcome, output and kernel
-log of each test are kept apart, and a hang or a lost VM resets that VM and the run goes on. See docs/en/DEPLOY.md.
+log of each test are kept apart, and a hang or a lost VM resets that VM and the run goes on. mutate runs the tests
+on mutants of the snapshot, each with a patch applied, the positive controls of the tests. See docs/en/DEPLOY.md.
 
     deploy/farm.py setup                  # copy the image of the development VM to every host
     deploy/farm.py run [-p POOLS] [-m EXPR] [--failed] [TESTS...]
+    deploy/farm.py mutate [-p POOLS] [-m EXPR] PATCHES... [-t TESTS...]
     deploy/farm.py stop                   # shut every VM of the farm down
 """
 
@@ -58,6 +60,12 @@ BATCH_SECONDS = 30
 REPORT_END = "dcorr-farm-report-end"
 FARM_MARK = "dcorr-farm: start "
 OK_OUTCOMES = ("passed", "skipped")
+# How long a VM with nothing to take waits before it looks again.
+IDLE_SECONDS = 5
+# The outcome of the tests of a mutant that does not build or load.
+UNBUILT = "unbuilt"
+# No tree copied into the VM since it booted.
+UNSYNCED = object()
 
 
 def now():
@@ -139,7 +147,13 @@ def read_hosts():
 class Vm:
     host: Host
     index: int
+    # What the driver loaded was built from: the pools, and the mutant or None for the snapshot of the tree.
     pool: str = ""
+    mutation: str = None
+    # The tree copied into the VM, a mutant or None, or UNSYNCED.
+    synced: object = UNSYNCED
+    # The pools and the mutant the VM works on or builds, so that the free VMs spread over them.
+    target: tuple = None
     log: object = None
     alive: bool = True
     refusals: int = 0
@@ -147,6 +161,14 @@ class Vm:
     @property
     def name(self):
         return f"{self.host.label}/vm{self.index}"
+
+    @property
+    def key(self):
+        return self.pool, self.mutation
+
+    def tree(self, mutation=None):
+        """The snapshot of the tree on the host of the VM, or a mutant of it."""
+        return f"{self.host.farm}/tree" if mutation is None else f"{self.host.farm}/mutants/{mutation}"
 
     @property
     def directory(self):
@@ -158,41 +180,45 @@ class Vm:
                 f"CORRDM_MEMORY={self.host.memory}", f"CORRDM_GUEST_USER={getpass.getuser()}",
                 f"CORRDM_TEST_TIMEOUT={TEST_TIMEOUT}"]
 
-    def vm_sh(self, *arguments, timeout=COMMAND_TIMEOUT):
-        """Runs deploy/vm.sh of the snapshot of the tree for this VM; returns (exit code, output)."""
-        argv = ["env", *self.environment(), f"{self.host.farm}/tree/deploy/vm.sh", *arguments]
+    def vm_sh(self, *arguments, timeout=COMMAND_TIMEOUT, mutation=None):
+        """Runs deploy/vm.sh of the snapshot of the tree, or of a mutant, for this VM; returns (exit code, output)."""
+        argv = ["env", *self.environment(), f"{self.tree(mutation)}/deploy/vm.sh", *arguments]
         return self.host.run(argv, timeout)
 
     def note(self, text):
         self.log.write(f"== {now()} {text}\n")
         self.log.flush()
 
-    def step(self, *arguments, timeout=COMMAND_TIMEOUT):
+    def step(self, *arguments, timeout=COMMAND_TIMEOUT, mutation=None):
         """Runs a command of deploy/vm.sh, logging it; raises when it fails."""
-        self.note("vm.sh " + shlex.join(arguments))
-        code, output = self.vm_sh(*arguments, timeout=timeout)
+        self.note("vm.sh " + shlex.join(arguments) + (f", mutant {mutation}" if mutation else ""))
+        code, output = self.vm_sh(*arguments, timeout=timeout, mutation=mutation)
         self.log.write(output)
         self.log.flush()
         if code != 0:
             raise RuntimeError(f"{self.name}: vm.sh {shlex.join(arguments)} failed with {code}")
         return output
 
-    def build(self, pool):
-        """Builds and loads the driver for the pools, from the copy of the tree in the VM."""
+    def build(self, pool, mutation=None):
+        """Builds and loads the driver for the pools, from the snapshot of the tree or a mutant of it, copied into the
+        VM first unless it is there already."""
+        if self.synced != mutation:
+            self.step("sync", mutation=mutation)
+            self.synced = mutation
         self.step("reinit", "--no-sync", *(["-s"] if pool == "smallest" else []))
-        self.pool = pool
+        self.pool, self.mutation = pool, mutation
 
     def boot(self, pool):
         """Boots the VM afresh, copies the snapshot of the tree into it and builds the driver."""
         self.step("reset")
-        self.step("sync")
+        self.synced = UNSYNCED
         self.build(pool)
 
     def recover(self):
         """Boots the VM afresh after a hang or a report, for the next test; marks it dead if that fails."""
         try:
             self.step("reset")
-            self.build(self.pool)
+            self.build(self.pool, self.mutation)
         except RuntimeError as error:
             self.note(f"giving up on the VM: {error}")
             print(f"{now()} {self.name}: lost, see {self.log.name}", flush=True)
@@ -264,14 +290,18 @@ def split_kernel_log(text):
 
 
 class Run:
+    """A run of the tests on the snapshot of the tree, on each of the pools chosen.
+
+    Its queues of sessions go by key, the pools and the mutant, None here, see Mutate."""
+
     def __init__(self, hosts, arguments):
         self.hosts = hosts
         self.arguments = arguments
         self.stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        self.directory = FARM_DIR / "runs" / self.stamp
+        self.directory = FARM_DIR / "runs" / self.name()
         self.lock = threading.Lock()
         self.collected = threading.Event()
-        self.queues = {pool: [] for pool in arguments.pools}
+        self.queues = {key: [] for key in self.keys()}
         self.total = 0
         self.done = 0
         self.results = []
@@ -280,6 +310,12 @@ class Run:
         self.collecting = False
         self.batches = 0
         self.collect_error = None
+
+    def name(self):
+        return self.stamp
+
+    def keys(self):
+        return [(pool, None) for pool in self.arguments.pools]
 
     # The snapshot of the tree: every VM tests the tree as it was at the start, while it changes on the host.
     def snapshot(self):
@@ -297,6 +333,9 @@ class Run:
                                 text=True).stdout
         (self.directory / "tree.txt").write_text(state)
 
+    def prepare(self):
+        """What a run needs on every host beyond the snapshot of the tree: nothing here, see Mutate."""
+
     def estimate(self, pool, test):
         return self.durations.get(pool, {}).get(test, UNKNOWN_SECONDS)
 
@@ -311,14 +350,16 @@ class Run:
             found = [line for line in output.splitlines() if re.match(r"\S+\.py::", line)]
             if code != 0 or not found:
                 raise RuntimeError(f"no tests collected (exit {code}):\n{output}")
-            tests = {pool: found for pool in self.queues}
+            tests = {key: found for key in self.queues}
         with self.lock:
-            for pool in self.queues:
-                self.queues[pool] = self.jobs(pool, tests.get(pool, []))
-            self.total = sum(len(tests.get(pool, [])) for pool in self.queues)
-        print(f"{now()} {self.total} runs: " + ", ".join(
-            f"{sum(map(len, queue))} on the {pool} pools in {len(queue)} sessions"
-            for pool, queue in self.queues.items()), flush=True)
+            for key in self.queues:
+                self.queues[key] = self.jobs(key[0], tests.get(key, []))
+            self.total = sum(len(tests.get(key, [])) for key in self.queues)
+        print(f"{now()} {self.total} runs: {self.describe_queues()}", flush=True)
+
+    def describe_queues(self):
+        return ", ".join(f"{sum(map(len, queue))} on the {pool} pools in {len(queue)} sessions"
+                         for (pool, _), queue in self.queues.items())
 
     def jobs(self, pool, tests):
         """The sessions of pytest for the tests: a test that took BATCH_SECONDS or more alone, the others of a file
@@ -350,19 +391,33 @@ class Run:
         tests = {}
         for line in latest.read_text().splitlines():
             result = json.loads(line)
-            if result["outcome"] not in OK_OUTCOMES and result["pool"] in self.queues:
-                tests.setdefault(result["pool"], []).append(result["test"])
+            key = (result["pool"], None)
+            if result["outcome"] not in OK_OUTCOMES and key in self.queues:
+                tests.setdefault(key, []).append(result["test"])
         return tests
 
     def next_job(self, vm):
-        """The next session for the VM: of its pools when any is left, else of the other pools, after a rebuild."""
-        with self.lock:
-            if self.queues.get(vm.pool):
-                return vm.pool, self.queues[vm.pool].pop(0)
-            for pool, queue in self.queues.items():
-                if queue:
-                    return pool, None
-        return None, None
+        """The next session for the VM, with its key: of what the VM has built when any is left, else None, for a
+        rebuild for the key that the fewest VMs work on among those with more sessions left than VMs building for
+        them. With none such but sessions left, it waits, as a build may fail or a session come back; (None, None)
+        once no session is left."""
+        def working(key, building=False):
+            return sum(other is not vm and other.alive and other.target == key and (not building or other.key != key)
+                       for other in self.vms)
+
+        while True:
+            with self.lock:
+                if self.queues.get(vm.key):
+                    vm.target = vm.key
+                    return vm.key, self.queues[vm.key].pop(0)
+                waiting = [key for key, queue in self.queues.items() if queue]
+                if not waiting:
+                    return None, None
+                free = [key for key in waiting if len(self.queues[key]) > working(key, building=True)]
+                vm.target = min(free, key=working) if free else None
+                if free:
+                    return vm.target, None
+            time.sleep(IDLE_SECONDS)
 
     def worker(self, vm, pool):
         vm.log = open(self.directory / "vms" / f"{vm.name.replace('/', '-')}.log", "w")
@@ -387,19 +442,14 @@ class Run:
                 self.collected.set()
         self.collected.wait()
         while vm.alive and not self.collect_error:
-            pool, tests = self.next_job(vm)
-            if pool is None:
+            key, tests = self.next_job(vm)
+            if key is None:
                 break
             if tests is None:
-                try:
-                    vm.build(pool)
-                except RuntimeError as error:
-                    vm.note(f"{error}; giving up on the VM")
-                    print(f"{now()} {vm.name}: could not build for the {pool} pools, see {vm.log.name}", flush=True)
-                    vm.alive = False
+                self.build(vm, key)
                 continue
             try:
-                self.run_job(vm, pool, tests)
+                self.run_job(vm, key, tests)
             except Exception:
                 vm.note("the farm failed on a session:\n" + traceback.format_exc())
                 print(f"{now()} {vm.name}: the farm failed on a session of {len(tests)} tests, see {vm.log.name}",
@@ -407,8 +457,62 @@ class Run:
                 vm.alive = False
         vm.log.close()
 
-    def run_job(self, vm, pool, tests):
+    def build(self, vm, key):
+        """Builds the driver of the key in the VM; gives up on the VM if the snapshot of the tree does not build.
+
+        A mutant that does not build or load, after a reset too, as a stuck kernel may have been the cause, has its
+        tests recorded as unbuilt; the VM goes on."""
+        pool, mutation = key
+        try:
+            vm.build(pool, mutation)
+            return
+        except RuntimeError as error:
+            failure = str(error)
+        if mutation is not None:
+            vm.note(f"{failure}; reset, then again")
+            try:
+                vm.step("reset")
+            except RuntimeError as error:
+                failure = str(error)
+            else:
+                vm.synced = UNSYNCED
+                try:
+                    vm.build(pool, mutation)
+                    return
+                except RuntimeError as error:
+                    vm.note(str(error))
+                    self.unbuilt(vm, key)
+                    return
+        vm.note(f"{failure}; giving up on the VM")
+        print(f"{now()} {vm.name}: could not build for the {pool} pools, see {vm.log.name}", flush=True)
+        vm.alive = False
+
+    def unbuilt(self, vm, key):
+        pool, mutation = key
+        vm.note(f"the mutant {mutation} does not build or load for the {pool} pools")
+        with self.lock:
+            jobs, self.queues[key] = self.queues[key], []
+        for test in (test for job in jobs for test in job):
+            self.record({"test": test, "pool": pool, "mutation": mutation, "vm": vm.name, "outcome": UNBUILT,
+                         "seconds": 0.0, "exit": None, "session": None, "log": vm.log.name, "notes": []})
+
+    def record(self, result):
+        """Keeps the result of a test, in results.jsonl too, and prints it."""
+        where = result["pool"] if result.get("mutation") is None else f"{result['mutation']}/{result['pool']}"
+        with self.lock:
+            self.done += 1
+            self.results.append(result)
+            with open(self.directory / "results.jsonl", "a") as results:
+                results.write(json.dumps(result) + "\n")
+            line = (f"{now()} [{self.done}/{self.total}] {result['outcome']:7} {result['seconds']:6.1f}s {where:8} "
+                    f"{result['vm']:22} {result['test']}")
+            if result["outcome"] not in OK_OUTCOMES:
+                line += f"\n    {result['log']}" + "".join(f"\n    {note}" for note in result["notes"])
+            print(line, flush=True)
+
+    def run_job(self, vm, key, tests):
         """Runs a batch of tests in one pytest session; tests it never started go back to the queue."""
+        pool, mutation = key
         with self.lock:
             self.batches += 1
             session = self.batches
@@ -426,7 +530,7 @@ class Run:
             reason = re.findall(r"^! .* !$", output, re.MULTILINE)
             vm.note(f"session refused ({reason[-1] if reason else output[-500:]}); its tests queued again")
             with self.lock:
-                self.queues[pool].insert(0, tests)
+                self.queues[key].insert(0, tests)
             if vm.refusals >= REFUSALS_IN_A_ROW:
                 vm.note("refused twice in a row, giving up on the VM")
                 print(f"{now()} {vm.name}: refused twice in a row, see {vm.log.name}", flush=True)
@@ -446,7 +550,7 @@ class Run:
         if not phases and len(tests) > 1 and ended in ("hang", "timeout", "lost"):
             # No report says which test it was: run each again alone.
             with self.lock:
-                self.queues[pool][:0] = [[test] for test in tests]
+                self.queues[key][:0] = [[test] for test in tests]
             vm.note(f"batch of {len(tests)} ended by {ended} with no report; each queued again alone")
             vm.recover()
             return
@@ -477,14 +581,15 @@ class Run:
             left = []
         if left:
             with self.lock:
-                self.queues[pool].insert(0, left)
+                self.queues[key].insert(0, left)
         if not notes and any(outcome not in OK_OUTCOMES for _, outcome, _ in records) and not vm.lockdep_on():
             notes.append("lockdep turned itself off, reset")
         for test, outcome, test_seconds in records:
-            path = self.directory / "logs" / pool / f"{safe_name(test)}.log"
+            path = self.directory / "logs" / (mutation or "") / pool / f"{safe_name(test)}.log"
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "w") as log:
-                log.write(f"{test}\npools {pool}, {vm.name}, {outcome}, {test_seconds:.1f}s; "
+                mutant = f"mutant {mutation}, " if mutation else ""
+                log.write(f"{test}\n{mutant}pools {pool}, {vm.name}, {outcome}, {test_seconds:.1f}s; "
                           f"session of {len(tests)} tests, exit {code}, {seconds:.1f}s\n")
                 log.write("".join(f"{note}\n" for note in notes))
                 for phase in phases.get(test, []):
@@ -499,16 +604,9 @@ class Run:
             result = {"test": test, "pool": pool, "vm": vm.name, "outcome": outcome,
                       "seconds": round(test_seconds, 1), "exit": code, "session": session,
                       "log": str(path), "notes": notes}
-            with self.lock:
-                self.done += 1
-                self.results.append(result)
-                with open(self.directory / "results.jsonl", "a") as results:
-                    results.write(json.dumps(result) + "\n")
-                line = (f"{now()} [{self.done}/{self.total}] {outcome:7} {test_seconds:6.1f}s {pool:8} "
-                        f"{vm.name:22} {test}")
-                if outcome not in OK_OUTCOMES:
-                    line += f"\n    {path}" + "".join(f"\n    {note}" for note in notes)
-                print(line, flush=True)
+            if mutation is not None:
+                result["mutation"] = mutation
+            self.record(result)
         if notes:
             vm.note(f"session {session}: " + "; ".join(notes))
             vm.recover()
@@ -516,7 +614,7 @@ class Run:
     def summary(self, started):
         lines = [f"Run {self.stamp}: {self.done} of {self.total} runs in {time.monotonic() - started:.0f}s "
                  f"on {len(self.vms)} VMs"]
-        for pool in self.queues:
+        for pool in self.arguments.pools:
             results = [result for result in self.results if result["pool"] == pool]
             counts = {}
             for result in results:
@@ -530,7 +628,7 @@ class Run:
         left = sum(len(job) for queue in self.queues.values() for job in queue)
         if left:
             lines.append(f"\n{left} runs never started")
-        for pool in self.queues:
+        for pool in self.arguments.pools:
             results = sorted((result for result in self.results if result["pool"] == pool),
                              key=lambda result: -result["seconds"])
             lines.append(f"\nSlowest on the {pool} pools:")
@@ -551,14 +649,23 @@ class Run:
                 lines.append(f"  {vm.name}: lockdep {state}")
         return "\nAt the end, since the last boot of each VM:\n" + "\n".join(lines) + "\n"
 
+    def mark_latest(self):
+        latest = FARM_DIR / "runs" / "latest"
+        latest.unlink(missing_ok=True)
+        latest.symlink_to(self.name())
+
+    def failed(self):
+        """Whether the run failed, for its exit code."""
+        bad = any(result["outcome"] not in OK_OUTCOMES for result in self.results)
+        return bad or self.collect_error or self.done < self.total
+
     def start(self):
         started = time.monotonic()
         (self.directory / "vms").mkdir(parents=True)
-        latest = FARM_DIR / "runs" / "latest"
-        latest.unlink(missing_ok=True)
-        latest.symlink_to(self.stamp)
-        print(f"{now()} run {self.stamp}: {len(self.vms)} VMs, logs in {self.directory}", flush=True)
+        self.mark_latest()
+        print(f"{now()} run {self.name()}: {len(self.vms)} VMs, logs in {self.directory}", flush=True)
         self.snapshot()
+        self.prepare()
         threads = []
         for number, vm in enumerate(self.vms):
             pool = self.arguments.pools[number % len(self.arguments.pools)]
@@ -580,8 +687,110 @@ class Run:
         print("\n" + text, flush=True)
         if not self.arguments.keep:
             stop(self.hosts)
-        bad = any(result["outcome"] not in OK_OUTCOMES for result in self.results)
-        return 1 if bad or self.collect_error or self.done < self.total else 0
+        return 1 if self.failed() else 0
+
+
+class Mutate(Run):
+    """The tests run on mutants of the snapshot of the tree, a patch applied to each: the positive controls.
+
+    Every VM boots once and builds the snapshot, the tests are listed there, then each VM takes the sessions of a
+    mutant on some pools, copies that mutant into the VM and rebuilds the driver, and so on. A mutation is caught when
+    a test fails, hangs or times out on it. Such a run keeps no durations and leaves runs/latest alone, as its failures
+    are the point of it."""
+
+    def __init__(self, hosts, arguments):
+        self.patches = arguments.patches
+        super().__init__(hosts, arguments)
+
+    def name(self):
+        return f"{self.stamp}-mutate"
+
+    def keys(self):
+        return [(pool, mutation) for mutation in self.patches for pool in self.arguments.pools]
+
+    def describe_queues(self):
+        sessions = sum(len(queue) for queue in self.queues.values())
+        return f"{len(self.patches)} mutants on the {' and '.join(self.arguments.pools)} pools in {sessions} sessions"
+
+    def prepare(self):
+        """Makes a mutant of the snapshot for each patch, in mutants/ of the farm, and copies them to every host."""
+        tree = FARM_DIR / "tree"
+        mutants = FARM_DIR / "mutants"
+        shutil.rmtree(mutants, ignore_errors=True)
+        (self.directory / "patches").mkdir()
+        for mutation, patch in self.patches.items():
+            shutil.copytree(tree, mutants / mutation, symlinks=True)
+            shutil.copy2(patch, self.directory / "patches" / f"{mutation}.patch")
+            done = subprocess.run(["patch", "-p1", "--batch", "--forward", "--no-backup-if-mismatch", "-r", "-", "-d",
+                                   str(mutants / mutation), "-i", str(patch)], capture_output=True, text=True)
+            if done.returncode != 0:
+                raise RuntimeError(f"{patch} does not apply to the snapshot of the tree:\n{done.stdout}{done.stderr}")
+        for host in self.hosts:
+            if not host.local:
+                host.check(["mkdir", "-p", f"{host.farm}/mutants"])
+                host.rsync_to([f"{mutants}/"], f"{host.farm}/mutants/")
+
+    def mark_latest(self):
+        pass
+
+    def save_durations(self):
+        pass
+
+    def lockdep_at_end(self):
+        return ""
+
+    def outcomes(self):
+        """For each mutant and pools, its results that did not pass, and whether it did not build."""
+        table = {}
+        for key in self.queues:
+            results = [result for result in self.results if (result["pool"], result.get("mutation")) == key]
+            table[key] = (len(results), [result for result in results if result["outcome"] not in OK_OUTCOMES])
+        return table
+
+    def caught(self, mutation, table):
+        return any(bad and all(result["outcome"] != UNBUILT for result in bad)
+                   for (pool, name), (_, bad) in table.items() if name == mutation)
+
+    def summary(self, started):
+        table = self.outcomes()
+        caught = sum(self.caught(mutation, table) for mutation in self.patches)
+        lines = [f"Run {self.name()}: {self.done} of {self.total} runs in {time.monotonic() - started:.0f}s on "
+                 f"{len(self.vms)} VMs; {caught} of {len(self.patches)} mutants caught"]
+        for (pool, mutation), (count, bad) in table.items():
+            head = f"{mutation:24} {pool:8}"
+            if any(result["outcome"] == UNBUILT for result in bad):
+                lines.append(f"{head} did not build or load, see {bad[0]['log']}")
+            elif bad:
+                lines.append(f"{head} caught, {len(bad)} of {count} not passed")
+                lines += [f"    {result['outcome']:7} {result['test']}" for result in bad]
+            else:
+                lines.append(f"{head} NOT CAUGHT, {count} passed or skipped")
+        left = sum(len(job) for queue in self.queues.values() for job in queue)
+        if left:
+            lines.append(f"\n{left} runs never started")
+        lines.append(f"\nLogs in {self.directory}/logs/MUTANT/POOLS/")
+        return "\n".join(lines) + "\n"
+
+    def failed(self):
+        table = self.outcomes()
+        return (self.collect_error or self.done < self.total
+                or not all(self.caught(mutation, table) for mutation in self.patches))
+
+
+def read_patches(paths):
+    """The patches, by the name of their mutant, the name of the file without .patch; a directory gives its *.patch."""
+    patches = {}
+    for path in map(Path, paths):
+        for patch in sorted(path.glob("*.patch")) if path.is_dir() else [path]:
+            mutation = patch.name.removesuffix(".patch")
+            if not patch.is_file():
+                sys.exit(f"error: no patch {patch}")
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", mutation) or mutation in patches:
+                sys.exit(f"error: {patch}: the name of a mutant must be unique, of letters, digits, '_', '.' and '-'")
+            patches[mutation] = patch.resolve()
+    if not patches:
+        sys.exit("error: no patches")
+    return patches
 
 
 def setup(hosts, image):
@@ -629,6 +838,15 @@ def main():
     run_parser.add_argument("--failed", action="store_true", help="run again what did not pass in the last run")
     run_parser.add_argument("--keep", action="store_true", help="leave the VMs running at the end")
     run_parser.add_argument("tests", nargs="*", help="pytest node ids or files, as in tests/")
+    mutate_parser = commands.add_parser("mutate", help="run the tests on mutants of the tree, a patch applied to each")
+    mutate_parser.add_argument("-p", "--pools", default=",".join(POOLS),
+                               help="the pools to test on, a list of ordinary and smallest (default both)")
+    mutate_parser.add_argument("-m", default="", help="a pytest marker expression, as: not slow")
+    mutate_parser.add_argument("--keep", action="store_true", help="leave the VMs running at the end")
+    mutate_parser.add_argument("patches", nargs="+",
+                               help="patches for patch -p1 at the top of the tree, or directories of *.patch")
+    mutate_parser.add_argument("-t", "--tests", nargs="+", action="extend", default=[],
+                               help="pytest node ids or files, as in tests/ (default every test)")
     commands.add_parser("stop", help="shut every VM of the farm down")
     arguments = parser.parse_args()
 
@@ -641,7 +859,16 @@ def main():
         arguments.pools = arguments.pools.split(",")
         if any(pool not in POOLS for pool in arguments.pools):
             parser.error(f"pools must be among {', '.join(POOLS)}")
-        sys.exit(Run(hosts, arguments).start())
+        if arguments.command == "mutate":
+            arguments.patches = read_patches(arguments.patches)
+            arguments.failed = False
+            run = Mutate(hosts, arguments)
+        else:
+            run = Run(hosts, arguments)
+        try:
+            sys.exit(run.start())
+        except RuntimeError as error:
+            sys.exit(f"error: {error}")
 
 
 if __name__ == "__main__":

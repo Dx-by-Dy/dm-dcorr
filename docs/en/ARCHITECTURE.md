@@ -587,11 +587,19 @@ by default; `--redundancy` the share of them kept for parity, a fraction such as
 `6.25%` by default. `dump` prints the superblock and the layout as `key=value`, `table` the line for `dmsetup`.
 
 **The parameters of the module** in `/sys/module/dm_dcorr/parameters/` are read only and tell the sizes the build
-chose: `small_pools`, `cache_entries`, `cache_jobs`, `cache_settles`, `metadata_areas`, `max_in_flight`. A value given
-at load is refused.
+chose: `small_pools`, `cache_entries`, `cache_jobs`, `cache_settles`, `metadata_areas`, `parity_entries`,
+`max_in_flight`. A value given at load is refused.
 
-**The table line** is `0 <capacity> dcorr <lower device>`; the length must be the capacity in the superblock.
-`dmsetup table` gives the lower device as major:minor, as every target does, so the line it prints loads again.
+**The table line** is `0 <capacity> dcorr <lower device> [<#opt_args> <opt_args>...]`; the length must be the
+capacity in the superblock. The optional arguments go in the way of device mapper, their number, then pairs of a
+name and a value, in any order, the last of one given twice taken ([D39](DECISIONS.md#d39-deferred-parity)):
+`defer_parity <D>`, D of deferred parity, from 0 to m, 0 by default; `new_parity_mb <N>`, the size of the pool of
+the parity of new data in MiB, from 0 to 1024, 8 by default. Deferred parity is not in the code yet, so both are
+only kept. `dmsetup table` gives the lower device as major:minor, as every target does, then the optional arguments
+that differ from their defaults, D as it is now, so the line it prints loads again.
+
+**`dmsetup message <device> 0 defer_parity <D>`** sets D at run time, from 0 to m; anything else is refused with
+`EINVAL`.
 A table whose superblock another device of the driver uses, or with two targets on one, is refused with `EBUSY`
 ([D25](DECISIONS.md#d25-one-device-of-the-driver-per-format)); a reload of the same device is taken.
 

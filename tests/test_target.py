@@ -98,6 +98,86 @@ def test_the_table_loads_again_as_dmsetup_gives_it(lower):
         upper.close()
 
 
+def table_fields():
+    return run("dmsetup", "table", UPPER_NAME).stdout.split()
+
+
+def message(*words):
+    return run("dmsetup", "message", UPPER_NAME, "0", *words, check=False)
+
+
+@pytest.mark.parametrize(
+    "options, shown",
+    [
+        ("2 defer_parity 1", ["2", "defer_parity", "1"]),
+        ("4 new_parity_mb 16 defer_parity 2", ["4", "defer_parity", "2", "new_parity_mb", "16"]),
+        ("4 defer_parity 0 new_parity_mb 8", []),
+        ("4 defer_parity 2 defer_parity 1", ["2", "defer_parity", "1"]),
+        ("0", []),
+    ],
+    ids=["defer_parity", "both", "defaults given", "given twice", "none"],
+)
+def test_the_optional_arguments_are_taken_and_shown(lower, options, shown):
+    """D of deferred parity and the size of the pool of the parity of new data (D39), in the way of device
+    mapper: their number, then pairs; dmsetup table shows those that differ from their defaults."""
+    path, sectors = lower
+    assert create(f"0 {capacity(sectors)} dcorr {path} {options}").returncode == 0
+    assert table_fields() == ["0", str(capacity(sectors)), "dcorr", major_minor(path), *shown]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "1 defer_parity",
+        "2 defer_parity",
+        "2 defer_parity 3",
+        "2 defer_parity x",
+        "2 defer_parity -1",
+        "2 new_parity_mb 1025",
+        "2 no_such_argument 1",
+        "3 defer_parity 1 new_parity_mb",
+        "6 defer_parity 1 new_parity_mb 8 defer_parity 1",
+        "2 defer_parity 1 extra",
+    ],
+    ids=[
+        "no value",
+        "fewer than counted",
+        "D over m",
+        "D not a number",
+        "D negative",
+        "pool too large",
+        "unknown",
+        "odd count",
+        "too many",
+        "more than counted",
+    ],
+)
+def test_bad_optional_arguments_are_rejected(lower, options):
+    """The device has 2 parity columns, so D goes up to 2; the pool up to 1024 MiB."""
+    path, sectors = lower
+    assert create(f"0 {capacity(sectors)} dcorr {path} {options}").returncode != 0
+
+
+def test_the_message_sets_d_up_to_the_parity_columns(lower):
+    """dmsetup message sets D at run time, from 0 to m, here 2; anything else is refused and changes nothing.
+    The table saved then loads again with the D set."""
+    path, sectors = lower
+    assert create(f"0 {capacity(sectors)} dcorr {path}").returncode == 0
+    base = ["0", str(capacity(sectors)), "dcorr", major_minor(path)]
+    assert message("defer_parity", "2").returncode == 0
+    assert table_fields() == [*base, "2", "defer_parity", "2"]
+    for words in (["defer_parity", "3"], ["defer_parity", "x"], ["defer_parity"], ["no_such_message", "1"]):
+        assert message(*words).returncode != 0, words
+        assert table_fields() == [*base, "2", "defer_parity", "2"], words
+    assert message("defer_parity", "1").returncode == 0
+    saved = run("dmsetup", "table", UPPER_NAME).stdout.strip()
+    dmsetup_remove(UPPER_NAME)
+    assert create(saved).returncode == 0
+    assert table_fields() == [*base, "2", "defer_parity", "1"]
+    assert message("defer_parity", "0").returncode == 0
+    assert table_fields() == base
+
+
 def test_target_may_start_after_sector_0(lower):
     path, sectors = lower
     start = DATA_SECTORS * 8

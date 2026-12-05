@@ -94,13 +94,16 @@ in a run, **From reading** means it was only found in the code.
   overwrite each other's bitmap; a copy of the lower device, made with `dd`, holds the same UUID, so it is refused
   while the original is in use. Fix, if it matters: a command of `dcorrsetup` that gives a copy a UUID of its own,
   rewriting the superblock of every group; the bitmap and the CRCs of data take the salt, not the UUID.
+- **The pool of the parity of new data is sized only by the table.** By decision of the user on 2026-12-05:
+  `new_parity_mb` is an argument of the table, so a new size takes a reload (D39). Fix, later: a `dmsetup message`
+  for it too, the pool grown in the message and shrunk once the stripes over the new size are caught up.
 - **Nothing is measured by IMA.** By decision on 2026-11-16: `STATUSTYPE_IMA` gives nothing, so a table of the
   driver is measured without its fields. Fix, if IMA is used: the keys and values of the target, as other
   targets give them.
 - **Nothing tells the user in person of a failing drive.** By decision (D22): the driver counts the errors and
   raises a device mapper event at the first one, but something has to wait for it. An idea of the user, to think
   over: a daemon that reads SMART and the counters of the driver and warns.
-- **`dmsetup status` gives the counters as 27 bare numbers.** Their meaning is only their place in the line,
+- **`dmsetup status` gives the counters as 35 bare numbers.** Their meaning is only their place in the line,
   described in [the interface](ARCHITECTURE.md#interface). An idea of the user on 2026-11-17: a command of
   `dcorrsetup`, as `dcorrsetup status NAME`, that reads the status of the device and prints each counter with
   its name, grouped (waits, cache, metadata, bitmap, errors), the errors that are not zero first. Until then

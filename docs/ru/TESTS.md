@@ -1,6 +1,6 @@
 # Тесты драйвера
 
-492 теста на pytest. Они работают от root в VM для разработки и отказываются работать где-либо ещё, так как
+508 тестов на pytest. Они работают от root в VM для разработки и отказываются работать где-либо ещё, так как
 перезаписывают `/dev/vdb`. VM описана в [DEPLOY.md](DEPLOY.md), почему тесты устроены так — в
 [D1](DECISIONS.md#d1-тесты-работают-в-vm-крахи-воспроизводятся-из-журнала).
 
@@ -9,7 +9,7 @@
 ## Запуск
 
 ```bash
-deploy/vm.sh test                                     # all 492 tests
+deploy/vm.sh test                                     # all 508 tests
 deploy/vm.sh test -m "not slow"                       # the fast ones: 441 tests, 1 skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 36 of them skipped
 deploy/vm.sh test -k corruption                       # by name
@@ -442,7 +442,7 @@ RAM берутся из `alloc_page`, которую `kmemleak` не отсле�
 малы для `kmalloc`, так что `/proc/vmallocinfo` их не показывает; он показывал таблицу блокировок, которой больше
 нет.
 
-### `test_target.py`: аргументы, таблица и ограничения target (14 тестов)
+### `test_target.py`: аргументы, таблица и ограничения target (30 тестов)
 
 | Тест | Случаи | Что проверяет |
 | ---- | ------ | ------------- |
@@ -451,6 +451,9 @@ RAM берутся из `alloc_page`, которую `kmemleak` не отсле�
 | `test_a_length_other_than_the_capacity_is_rejected` | 2 | Длина на чанк больше или меньше ёмкости из суперблока отклоняется |
 | `test_table_shows_the_lower_device` | 1 | `dmsetup table` выдаёт нижнее устройство как major:minor, как каждый target. До этапа 5 был строгим `xfail` |
 | `test_the_table_loads_again_as_dmsetup_gives_it` | 1 | Сохранённая строка из `dmsetup table` снова создаёт устройство на тех же данных |
+| `test_the_optional_arguments_are_taken_and_shown` | 5 | `defer_parity` и `new_parity_mb` (D39) принимаются, и `dmsetup table` показывает те, что отличны от умолчаний: один из них, оба в любом порядке, оба со значениями по умолчанию, один, данный дважды, ни одного при числе 0 |
+| `test_bad_optional_arguments_are_rejected` | 10 | Имя без значения, число больше аргументов, D больше m, D не число или отрицательное, пул больше 1024 MiB, неизвестное имя, нечётное число, число больше 4, аргумент сверх числа |
+| `test_the_message_sets_d_up_to_the_parity_columns` | 1 | `dmsetup message` задаёт D до m, и `dmsetup table` его показывает; D больше m, не число, без значения и неизвестное сообщение отвергаются и ничего не меняют; сохранённая строка загружается снова с заданным D; D, возвращённое в 0, оставляет таблицу как без аргументов |
 | `test_target_may_start_after_sector_0` | 1 | С таблицей, которая ставит target после сектора 0, его первый сектор ложится на сектор 0 нижнего устройства |
 | `test_a_second_device_on_the_same_lower_device_is_refused` | 1 | Второе устройство над нижним устройством первого отвергается, журнал называет UUID занятого суперблока; после удаления первого оно принимается. До 2026-11-30 был строгим `xfail` |
 | `test_a_copy_of_a_lower_device_in_use_is_refused` | 1 | Копия нижнего устройства, сделанная `dd`, тот же UUID: устройство над ней отвергается, пока используется оригинал; копия, заново отформатированная, со своим UUID, принимается |
@@ -988,3 +991,13 @@ Read-modify-write и пул чётности, с `test_parity.py` (2026-12-03):
 | Биты никогда не очищаются | 8 из 10 | Все, кроме порядка записей и неудачной записи журнала |
 | Блок без годных копий становится только для чтения вместо новой записи | Сначала ничего: биты, очищенные после пересчёта, всё равно его пишут; 1, когда сообщение стало проверяться целиком | `test_a_block_of_the_log_with_a_copy_invalid[both]` |
 | Неудачная запись журнала игнорируется | 1 из 10 | `test_a_failed_write_of_the_log_keeps_the_write_back_in_ram` |
+
+Аргументы таблицы и сообщение отложенной чётности, с `test_target.py`, на ферме, на обычных пулах (2026-12-05):
+
+| Изменение | Упали | Где |
+| --------- | ----- | --- |
+| Конструктор не сверяет D с m | 1 из 30 | `test_bad_optional_arguments_are_rejected[D over m]` |
+| Сообщение принимает D, но не задаёт его | 1 из 30 | `test_the_message_sets_d_up_to_the_parity_columns` |
+| Сообщение не сверяет D с m | 1 из 30 | `test_the_message_sets_d_up_to_the_parity_columns` |
+| `dmsetup table` не показывает необязательных аргументов | 4 из 30 | Три случая `test_the_optional_arguments_are_taken_and_shown`, те, где аргумент показан, и тест сообщения |
+| Неизвестный необязательный аргумент пропускается вместо отказа | 1 из 30 | `test_bad_optional_arguments_are_rejected[unknown]` |

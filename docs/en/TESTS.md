@@ -1,6 +1,6 @@
 # Driver tests
 
-492 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+508 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,7 +9,7 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 492 tests
+deploy/vm.sh test                                     # all 508 tests
 deploy/vm.sh test -m "not slow"                       # the fast ones: 441 tests, 1 skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 36 of them skipped
 deploy/vm.sh test -k corruption                       # by name
@@ -449,7 +449,7 @@ are not checked. The
 tables of the device are small enough for `kmalloc`, so `/proc/vmallocinfo` does not show them; it showed the
 lock table, which is gone.
 
-### `test_target.py`: arguments, table and limits of the target (14 tests)
+### `test_target.py`: arguments, table and limits of the target (30 tests)
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
@@ -458,6 +458,9 @@ lock table, which is gone.
 | `test_a_length_other_than_the_capacity_is_rejected` | 2 | A chunk longer or shorter than the capacity in the superblock is refused |
 | `test_table_shows_the_lower_device` | 1 | `dmsetup table` gives the lower device as major:minor, as every target. It was a strict `xfail` until stage 5 |
 | `test_the_table_loads_again_as_dmsetup_gives_it` | 1 | The line of `dmsetup table`, saved, creates the device again on the same data |
+| `test_the_optional_arguments_are_taken_and_shown` | 5 | `defer_parity` and `new_parity_mb` (D39) are taken, and `dmsetup table` shows those that differ from their defaults: one of them, both in either order, both at their defaults, one given twice, none with a count of 0 |
+| `test_bad_optional_arguments_are_rejected` | 10 | A name without its value, a count over the arguments, D over m, D not a number or negative, a pool over 1024 MiB, an unknown name, an odd count, a count over 4, an argument past the count |
+| `test_the_message_sets_d_up_to_the_parity_columns` | 1 | `dmsetup message` sets D up to m and `dmsetup table` shows it; D over m, not a number, without a value and an unknown message are refused and change nothing; the line saved loads again with the D set; D set back to 0 leaves the table as without arguments |
 | `test_target_may_start_after_sector_0` | 1 | With a table that puts the target after sector 0, its first sector lands on sector 0 of the lower device |
 | `test_a_second_device_on_the_same_lower_device_is_refused` | 1 | A second device over the lower device of the first is refused, the log names the UUID of the superblock in use; once the first is removed, it is taken. It was a strict `xfail` until 2026-11-30 |
 | `test_a_copy_of_a_lower_device_in_use_is_refused` | 1 | A copy of the lower device made with `dd`, the same UUID: a device over it is refused while the original is in use; the copy formatted again, with a UUID of its own, is taken |
@@ -994,3 +997,14 @@ change on the ordinary pools, and where it passed there, on the smallest too:
 | No bit ever cleared | 8 of 10 | All but the order of the writes and a failed write of the log |
 | A block invalid in both copies made read only instead of written again | None at first: the bits cleared after the resync write it anyway; 1 once the message was checked whole | `test_a_block_of_the_log_with_a_copy_invalid[both]` |
 | A failed write of the log ignored | 1 of 10 | `test_a_failed_write_of_the_log_keeps_the_write_back_in_ram` |
+
+The arguments of the table and the message of deferred parity, with `test_target.py`, on the farm, on the ordinary
+pools (2026-12-05):
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| The constructor does not check D against m | 1 of 30 | `test_bad_optional_arguments_are_rejected[D over m]` |
+| The message takes D but does not set it | 1 of 30 | `test_the_message_sets_d_up_to_the_parity_columns` |
+| The message does not check D against m | 1 of 30 | `test_the_message_sets_d_up_to_the_parity_columns` |
+| `dmsetup table` shows no optional argument | 4 of 30 | Three cases of `test_the_optional_arguments_are_taken_and_shown`, those with an argument shown, and the test of the message |
+| An unknown optional argument skipped instead of refused | 1 of 30 | `test_bad_optional_arguments_are_rejected[unknown]` |

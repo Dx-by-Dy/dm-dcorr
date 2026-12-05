@@ -17,6 +17,12 @@ struct metadata_cache;
 struct written_map;
 struct stripe_log;
 
+/// @brief The size of the pool of the parity of new data by default, in MiB (D39)
+#define DCORR_NEW_PARITY_MB 8
+
+/// @brief The largest size of the pool of the parity of new data, in MiB
+#define DCORR_NEW_PARITY_MB_MAX 1024
+
 /// @brief The context of a target
 /// @details
 /// Created in dcorr_ctr and stored in ti->private. Holds everything the I/O
@@ -67,6 +73,13 @@ struct dcorr_ctx
 
     /// @brief The rate limits of the messages of the device, one per place in the code, see dcorr_ratelimit
     struct ratelimit_state limits[DCORR_LIMIT_COUNT];
+
+    /// @brief D of deferred parity (D39): the data members of a stripe that may be written without its parity
+    /// @details From 0 to the parity columns, set by the table and by dmsetup message; read with READ_ONCE.
+    unsigned int defer_parity;
+
+    /// @brief The size of the pool of the parity of new data, in MiB, set by the table (D39)
+    unsigned int new_parity_mb;
 };
 
 #endif

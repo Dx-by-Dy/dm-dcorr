@@ -297,11 +297,63 @@ static int dcorr_map(struct dm_target *ti, struct bio *bio)
     }
 }
 
+/// @brief Reads the optional arguments of the table, after the lower device
+/// @details
+/// In the way of device mapper: their number, then pairs of a name and a
+/// value, `defer_parity <D>` and `new_parity_mb <N>` (D39), in any order; one
+/// given twice takes its last value. D is checked against the parity columns
+/// once the superblock is read, see dcorr_ctr.
+/// @param ti DM target, whose error is set on failure
+/// @param dc The context, whose defaults are set before
+/// @param as The arguments after the lower device
+/// @return 0, or -EINVAL
+static int dcorr_read_options(struct dm_target *ti, struct dcorr_ctx *dc, struct dm_arg_set *as)
+{
+    static const struct dm_arg group = {0, 4, "Invalid number of optional arguments"};
+    static const struct dm_arg defer = {0, DCORR_MAX_COLUMNS, "Invalid defer_parity"};
+    static const struct dm_arg pool = {0, DCORR_NEW_PARITY_MB_MAX, "Invalid new_parity_mb"};
+    unsigned int n;
+    int r;
+
+    if (!as->argc)
+        return 0;
+
+    r = dm_read_arg_group(&group, as, &n, &ti->error);
+    if (r)
+        return r;
+
+    while (n)
+    {
+        const char *name = dm_shift_arg(as);
+
+        if (n < 2)
+        {
+            ti->error = "An optional argument without its value";
+            return -EINVAL;
+        }
+        n -= 2;
+        if (!strcasecmp(name, "defer_parity"))
+            r = dm_read_arg(&defer, as, &dc->defer_parity, &ti->error);
+        else if (!strcasecmp(name, "new_parity_mb"))
+            r = dm_read_arg(&pool, as, &dc->new_parity_mb, &ti->error);
+        else
+        {
+            ti->error = "Unknown optional argument";
+            r = -EINVAL;
+        }
+        if (r)
+            return r;
+    }
+
+    return 0;
+}
+
 /// @brief Creates the target
 /// @details
-/// Expects a single argument argv[0] — path to the lower device, formatted
-/// by dcorrsetup. The superblock gives the layout, and the length of the target
-/// must be the capacity it records, as dcorrsetup table prints it.
+/// Expects the path to the lower device, formatted by dcorrsetup, then the
+/// optional arguments of dcorr_read_options. The superblock gives the layout,
+/// and the length of the target must be the capacity it records, as dcorrsetup
+/// table prints it.
 ///
 /// Sequentially allocates and initializes all resources: work queue,
 /// lower device, the superblock and its claim, see dcorr_claim, the bitmap
@@ -312,17 +364,18 @@ static int dcorr_map(struct dm_target *ti, struct bio *bio)
 /// in reverse order of allocation.
 /// @param ti   DM target
 /// @param argc Argument count
-/// @param argv Arguments: argv[0] — path to lower device
+/// @param argv Arguments: argv[0] — path to lower device, then the optional ones
 /// @return 0 on success, negative error code on failure
 static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 {
+    struct dm_arg_set as = {.argc = argc, .argv = argv};
     struct dcorr_ctx *dc;
     int r;
 
-    if (argc != 1)
+    if (argc < 1)
     {
-        ti->error = "Invalid argument count: expected <device>";
-        DCORR_DEV_ERR(ti, "expected 1 argument, got %u\n", argc);
+        ti->error = "Invalid argument count: expected <device> [<#opt_args> <opt_args>...]";
+        DCORR_DEV_ERR(ti, "expected the lower device\n");
         return -EINVAL;
     }
 
@@ -334,6 +387,21 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         ti->error = "Cannot allocate the context of the target";
         DCORR_DEV_ERR(ti, "kzalloc of the context failed\n");
         return -ENOMEM;
+    }
+
+    dc->new_parity_mb = DCORR_NEW_PARITY_MB;
+    dm_consume_args(&as, 1);
+    r = dcorr_read_options(ti, dc, &as);
+    if (!r && as.argc)
+    {
+        ti->error = "Invalid argument count: expected <device> [<#opt_args> <opt_args>...]";
+        r = -EINVAL;
+    }
+    if (r)
+    {
+        DCORR_DEV_ERR(ti, "bad arguments: %s\n", ti->error);
+        kfree(dc);
+        return r;
     }
 
     dc->io_wq = alloc_workqueue("dcorr_io", WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
@@ -391,6 +459,15 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         ti->error = "The length must be the capacity in the superblock, see dcorrsetup table";
         DCORR_DEV_ERR(ti, "length %llu, the superblock gives %llu\n", (unsigned long long)ti->len,
                       (unsigned long long)dc->sb.layout.capacity);
+        r = -EINVAL;
+        goto err_put_device;
+    }
+
+    if (dc->defer_parity > dc->sb.layout.parity_columns)
+    {
+        ti->error = "defer_parity must be at most the parity columns";
+        DCORR_DEV_ERR(ti, "defer_parity %u, the device has %u parity columns\n", dc->defer_parity,
+                      dc->sb.layout.parity_columns);
         r = -EINVAL;
         goto err_put_device;
     }
@@ -550,7 +627,8 @@ static void dcorr_resume(struct dm_target *ti)
 /// and the numbers of dirty and failed entries of the cache, positional, in
 /// the order and with the meaning that "Interface" in docs/en/ARCHITECTURE.md
 /// lists; a new counter is added at the end. STATUSTYPE_TABLE (dmsetup table)
-/// gives the lower device as major:minor, so that the line loads again.
+/// gives the lower device as major:minor, then the optional arguments that
+/// differ from their defaults, D as it is now, so that the line loads again.
 /// STATUSTYPE_IMA gives nothing yet.
 /// @param ti           DM target
 /// @param type         What to report
@@ -606,12 +684,51 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
                (unsigned long long)atomic64_read(&stats->log_errors));
         break;
     case STATUSTYPE_TABLE:
+    {
+        unsigned int defer = READ_ONCE(dc->defer_parity);
+        unsigned int n = (defer ? 2 : 0) + (dc->new_parity_mb != DCORR_NEW_PARITY_MB ? 2 : 0);
+
         DMEMIT("%s", dc->lower->name);
+        if (n)
+            DMEMIT(" %u", n);
+        if (defer)
+            DMEMIT(" defer_parity %u", defer);
+        if (dc->new_parity_mb != DCORR_NEW_PARITY_MB)
+            DMEMIT(" new_parity_mb %u", dc->new_parity_mb);
         break;
+    }
     case STATUSTYPE_IMA:
         result[0] = '\0';
         break;
     }
+}
+
+/// @brief Takes a message of dmsetup message: `defer_parity <D>` sets D of deferred parity (D39)
+/// @details D goes from 0 to the parity columns of the device.
+/// @param ti     DM target
+/// @param argc   Number of words of the message
+/// @param argv   The words
+/// @param result Buffer for an answer, unused
+/// @param maxlen Size of the buffer
+/// @return 0, or -EINVAL for a message not understood or a value out of range
+static int dcorr_message(struct dm_target *ti, unsigned int argc, char **argv, char *result, unsigned int maxlen)
+{
+    struct dcorr_ctx *dc = ti->private;
+    unsigned int value;
+
+    if (argc == 2 && !strcasecmp(argv[0], "defer_parity"))
+    {
+        if (kstrtouint(argv[1], 10, &value) || value > dc->sb.layout.parity_columns)
+        {
+            DCORR_DEV_ERR(ti, "defer_parity takes 0 to %u, got %s\n", dc->sb.layout.parity_columns, argv[1]);
+            return -EINVAL;
+        }
+        WRITE_ONCE(dc->defer_parity, value);
+        return 0;
+    }
+
+    DCORR_DEV_ERR(ti, "unknown message %s with %u words\n", argc ? argv[0] : "", argc);
+    return -EINVAL;
 }
 
 /// @brief Gives device mapper the lower device, the range of it the layout uses
@@ -665,7 +782,7 @@ static void dcorr_io_hints(struct dm_target *ti, struct queue_limits *limits)
 
 static struct target_type dcorr_target_type = {
     .name = "dcorr",
-    .version = {1, 0, 0},
+    .version = {1, 1, 0},
     .module = THIS_MODULE,
     .ctr = dcorr_ctr,
     .dtr = dcorr_dtr,
@@ -674,6 +791,7 @@ static struct target_type dcorr_target_type = {
     .preresume = dcorr_preresume,
     .resume = dcorr_resume,
     .status = dcorr_status,
+    .message = dcorr_message,
     .iterate_devices = dcorr_iterate_devices,
     .io_hints = dcorr_io_hints,
 };

@@ -12,6 +12,7 @@
 #include "data_crc.h"
 #include "log.h"
 #include "waits.h"
+#include "new_parity.h"
 
 /// @brief Lower writes of one street
 /// @details
@@ -1037,12 +1038,18 @@ static void cache_settle_reads(struct cache *cache)
 /// flush or a suspend then recomputes the stripes marked for their resync, see
 /// cache_resync_marked. Each
 /// picked entry is written back with its dirty neighbours in streets, which
-/// take them before they are due, see cache_gather. For all of them, once the
+/// take them before they are due, see cache_gather; once half of the pool of
+/// the parity of new data is in use, the worker catches up stripes before it
+/// goes on, see cache_catch_up. For all of them, once the
 /// writes of data have ended, the parity entries that took their deltas are
 /// written back too. A flush tries the failed entries again, and writes the
 /// trailing copies of the metadata after the lower device has flushed, see
 /// cache_sync; so does the worker when too many metadata areas are pinned.
-/// Then it schedules itself for the next entry to come of age.
+/// Once the flushes are completed, the worker catches up the stripes with
+/// deferred members while it has nothing else to do, or all of them for a
+/// suspend (D39, point 6). Then it schedules itself for the next entry to come
+/// of age, or, with stripes left to catch up and nothing dirty, after
+/// CACHE_AGE_MS.
 ///
 /// Once the sync of a barrier or of crowded areas fails, the lower device has
 /// failed to flush, and the worker stops at its level: the entries it picked
@@ -1064,6 +1071,8 @@ void cache_worker(struct work_struct *work)
     LIST_HEAD(picked_parity);
     unsigned int abandoned = 0;
     bool cookie = dcorr_worker_begin();
+    struct new_parity_pool *pool;
+    bool write_all;
     bool resync;
     bool all;
     int r = 0;
@@ -1081,7 +1090,8 @@ void cache_worker(struct work_struct *work)
     spin_lock(&cache->lock);
     flushes = cache->flushes;
     bio_list_init(&cache->flushes);
-    all = cache->write_all || !bio_list_empty(&flushes);
+    write_all = cache->write_all;
+    all = write_all || !bio_list_empty(&flushes);
     resync = all || cache->resync_due;
     cache->resync_due = false;
     if (!bio_list_empty(&flushes))
@@ -1116,6 +1126,8 @@ void cache_worker(struct work_struct *work)
         }
         r = cache_write_back_stripes(cache, cache_gather(cache, entry, cache->gather, cache->gather_masks),
                                      &abandoned);
+        if (!r)
+            r = cache_catch_up(cache, CACHE_CATCH_UP_CROWDED);
     }
 
     if (all && !r)
@@ -1147,7 +1159,15 @@ void cache_worker(struct work_struct *work)
     if (!bio_list_empty(&flushes))
         cache_complete_flushes(cache, &flushes);
 
+    // Once the device has failed to flush, the next pass tries the lower device again
+    if (!r)
+        r = cache_catch_up(cache, write_all ? CACHE_CATCH_UP_ALL : CACHE_CATCH_UP_IDLE);
+
+    pool = cache_new_parity(cache);
     spin_lock(&cache->lock);
+    if (!cache->suspended && list_empty(&cache->dirty) && list_empty(&cache->parity_dirty) && pool &&
+        pool->nr_used)
+        queue_delayed_work(cache->wq, &cache->worker, msecs_to_jiffies(CACHE_AGE_MS));
     if (!cache->suspended && (!list_empty(&cache->dirty) || !list_empty(&cache->parity_dirty)))
     {
         unsigned long due = ULONG_MAX;

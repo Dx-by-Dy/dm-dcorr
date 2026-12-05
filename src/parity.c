@@ -11,6 +11,7 @@
 #include "log.h"
 #include "waits.h"
 #include "gf.h"
+#include "new_parity.h"
 
 /// @brief The number of the stripe of a slot, for the bitmap of stripes to resync
 /// @details Stripes go by the index of their member in column 0, group by group; a short last group has fewer.
@@ -241,23 +242,77 @@ int cache_write_back_picked_parity(struct cache *cache, struct list_head *picked
 /// @brief How a batch of stripes is written back, see cache_batch_ready
 enum cache_batch_kind
 {
-    /// @brief By read-modify-write: none of its stripes is marked for its resync
+    /// @brief By read-modify-write: none of its stripes is marked for its resync or has deferred members
     CACHE_BATCH_RMW,
 
-    /// @brief By a stripe operation: a stripe of it is marked, and none is stuck
+    /// @brief By a stripe operation: a stripe of it is marked, or is caught up as it may defer no more members, and
+    /// none is stuck
     CACHE_BATCH_OP,
 
     /// @brief Its data without parity: all its stripes are stuck (D37, point 7)
     CACHE_BATCH_PLAIN,
+
+    /// @brief Its data with the parity of its stripes deferred: each may defer one more member (D39, point 1)
+    CACHE_BATCH_DEFER,
 };
 
-/// @brief How the stripe of a slot is written back; the lock must be held
-static enum cache_batch_kind cache_stripe_kind(struct cache *cache, u64 slot) __must_hold(&cache->lock)
+/// @brief Whether the parity entries of a stripe hold anything, so that a write back is in flight on it or due;
+/// the lock must be held
+static bool cache_stripe_has_parity(struct cache *cache, u64 slot) __must_hold(&cache->lock)
 {
-    if (!cache_stripe_marked(cache, slot))
+    for (unsigned int i = 0; i < cache->parity_columns; i++)
+    {
+        if (cache_find(cache, cache_parity_slot(cache, slot, i)))
+            return true;
+    }
+
+    return false;
+}
+
+/// @brief How the stripe of a slot is written back; the lock must be held
+/// @details
+/// A stripe marked for its resync goes by a stripe operation, or without
+/// parity if stuck. Another defers its member while D allows one more
+/// deferred member in it, no parity entry of it holds anything, so that
+/// nothing but deferred write backs is in flight on it, and it has an entry of
+/// the pool of the parity of new data or one is free (D39, points 1 to 3). A
+/// stripe with deferred members that may not defer this one is caught up by a
+/// stripe operation that writes it back; the others go by read-modify-write.
+/// @param budget The free entries of the pool not promised to stripes before this one, lowered if this one takes one
+/// @param full   Set if the stripe goes by read-modify-write only as the pool has no free entry
+static enum cache_batch_kind cache_stripe_kind(struct cache *cache, u64 slot, unsigned long *budget, bool *full)
+    __must_hold(&cache->lock)
+{
+    struct new_parity_pool *pool = cache_new_parity(cache);
+    unsigned int defer = READ_ONCE(cache->dc->defer_parity);
+    struct new_parity *entry;
+    u64 columns;
+
+    *full = false;
+    if (cache_stripe_marked(cache, slot))
+        return cache_stripe_stuck(cache, slot) ? CACHE_BATCH_PLAIN : CACHE_BATCH_OP;
+    if (!pool)
         return CACHE_BATCH_RMW;
 
-    return cache_stripe_stuck(cache, slot) ? CACHE_BATCH_PLAIN : CACHE_BATCH_OP;
+    entry = new_parity_find(pool, cache_stripe_index(cache, slot));
+    columns = (entry ? entry->columns : 0) | BIT_ULL(layout_slot_column(&cache->dc->sb.layout, slot));
+    if (hweight64(columns) > defer || cache_stripe_has_parity(cache, slot))
+        return entry ? CACHE_BATCH_OP : CACHE_BATCH_RMW;
+    if (entry)
+        return CACHE_BATCH_DEFER;
+    if (!*budget)
+    {
+        *full = true;
+        return CACHE_BATCH_RMW;
+    }
+    (*budget)--;
+    return CACHE_BATCH_DEFER;
+}
+
+/// @brief The kinds of stripes that go in one batch: those by read-modify-write with those by a stripe operation
+static enum cache_batch_kind cache_batch_class(enum cache_batch_kind kind)
+{
+    return kind == CACHE_BATCH_OP ? CACHE_BATCH_RMW : kind;
 }
 
 /// @brief Waits until n neighbouring stripes may start, and tells how many of them the pool of parity holds; the lock must be held
@@ -311,10 +366,13 @@ static int cache_stripes_ready(struct cache *cache, u64 first, unsigned int n, b
 /// @brief Waits until a batch of gathered chunks may start, and cuts it to what the pool of parity holds; the lock must be held
 /// @details
 /// A batch is the run of stripes from the first whose kind goes together, see
-/// cache_stripe_kind: stuck stripes apart, the others together, by a stripe
-/// operation if one of them is marked for its resync, by read-modify-write
-/// otherwise. It waits as cache_stripes_ready says, and its kind is found again
-/// after each wait, as a completion may have marked a stripe meanwhile. Cut
+/// cache_stripe_kind: stuck stripes apart, deferred ones apart, the others
+/// together, by a stripe operation if one of them goes so, by
+/// read-modify-write otherwise. The deferred ones take the free entries of the
+/// pool of the parity of new data in order, and the stripes past those go by
+/// read-modify-write. It waits as cache_stripes_ready says, and its kind is
+/// found again after each wait, as a completion may have marked a stripe
+/// meanwhile. Cut
 /// short, a batch ends at the last border of a metadata block inside it, as a
 /// street does, so that the streets of two batches share no metadata block,
 /// see cache_next_street.
@@ -323,33 +381,38 @@ static int cache_stripes_ready(struct cache *cache, u64 first, unsigned int n, b
 /// @param rest The chunks gathered from the first of the batch on
 /// @param n    The chunks of the batch, at most rest, set to those that go
 /// @param kind Set to how the batch is written back
+/// @param full Set to the stripes of the batch that go by read-modify-write only as the pool of the parity of new
+///             data has no free entry
 /// @return 0, or the error of a sync of the write back of parity entries
 static int cache_batch_ready(struct cache *cache, struct cache_entry *const *chunks, unsigned int rest,
-                             unsigned int *n, enum cache_batch_kind *kind) __must_hold(&cache->lock)
+                             unsigned int *n, enum cache_batch_kind *kind, unsigned int *full) __must_hold(&cache->lock)
 {
     const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    struct new_parity_pool *pool = cache_new_parity(cache);
     u64 first = layout_member_slot(layout, chunks[0]->slot, 0);
+    bool lacking[CACHE_STRIPE_BATCH];
     unsigned int want = *n;
     unsigned int fits;
     int r;
 
     do
     {
-        bool plain = cache_stripe_kind(cache, chunks[0]->slot) == CACHE_BATCH_PLAIN;
+        unsigned long budget = pool ? pool->nr_entries - pool->nr_used : 0;
+        enum cache_batch_kind class;
 
-        *kind = plain ? CACHE_BATCH_PLAIN : CACHE_BATCH_RMW;
+        *kind = cache_stripe_kind(cache, chunks[0]->slot, &budget, &lacking[0]);
+        class = cache_batch_class(*kind);
         for (*n = 1; *n < want; (*n)++)
         {
-            enum cache_batch_kind next = cache_stripe_kind(cache, chunks[*n]->slot);
+            enum cache_batch_kind next = cache_stripe_kind(cache, chunks[*n]->slot, &budget, &lacking[*n]);
 
-            if ((next == CACHE_BATCH_PLAIN) != plain)
+            if (cache_batch_class(next) != class)
                 break;
             if (next == CACHE_BATCH_OP)
                 *kind = CACHE_BATCH_OP;
         }
-        if (cache_stripe_kind(cache, chunks[0]->slot) == CACHE_BATCH_OP)
-            *kind = CACHE_BATCH_OP;
-        r = cache_stripes_ready(cache, first, *n, *kind != CACHE_BATCH_OP, !plain, &fits);
+        r = cache_stripes_ready(cache, first, *n, *kind != CACHE_BATCH_OP,
+                                *kind == CACHE_BATCH_RMW || *kind == CACHE_BATCH_OP, &fits);
     } while (r == 1);
     if (r)
         return r;
@@ -362,6 +425,10 @@ static int cache_batch_ready(struct cache *cache, struct cache_entry *const *chu
             fits -= past;
     }
     *n = fits;
+
+    *full = 0;
+    for (unsigned int s = 0; *kind == CACHE_BATCH_RMW && s < fits; s++)
+        *full += lacking[s];
 
     return 0;
 }
@@ -505,6 +572,13 @@ static bool cache_member_valid(struct cache *cache, u64 slot, const u8 *data, u8
 /// The areas of the metadata are unpinned first if too many are busy, as the
 /// check of the CRCs takes them, see cache_crowded_flush.
 ///
+/// A stripe with an entry of the parity of new data in cache->batch_new is
+/// caught up (D39, point 1): its parity starts from that entry, which holds
+/// its deferred members times their coefficients, and they are not read. A
+/// deferred member that the operation writes back is read whole, checked by
+/// its CRCs in all sectors, and taken out of the parity before its new data
+/// goes in.
+///
 /// Expected execution context - the worker, may sleep.
 /// @param first  The slot of the member in column 0 of the first stripe
 /// @param chunks The entries of the chunks of data, in order, or NULL
@@ -516,17 +590,27 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
 {
     struct dcorr_ctx *dc = cache->dc;
     const struct dcorr_layout *layout = &dc->sb.layout;
+    struct new_parity *const *entries = cache->batch_new;
     unsigned int data_columns = layout->columns - layout->parity_columns;
     unsigned int own = chunks ? layout_slot_column(layout, chunks[0]->slot) : UINT_MAX;
     const unsigned int bytes = DCORR_CHUNK_SECTORS << SECTOR_SHIFT;
     bool read[CACHE_STRIPE_BATCH];
+    bool skip[CACHE_STRIPE_BATCH];
+    bool cancel[CACHE_STRIPE_BATCH];
     int r;
 
     for (unsigned int s = 0; s < n; s++)
     {
         cache->stale[s] = false;
         for (unsigned int i = 0; i < cache->parity_columns; i++)
-            memzero_page(cache->parity[i * CACHE_STRIPE_BATCH + s]->page, 0, bytes);
+        {
+            struct page *page = cache->parity[i * CACHE_STRIPE_BATCH + s]->page;
+
+            if (entries[s])
+                memcpy_page(page, 0, entries[s]->pages[i], 0, bytes);
+            else
+                memzero_page(page, 0, bytes);
+        }
     }
 
     for (unsigned int column = 0; column < data_columns; column++)
@@ -536,7 +620,15 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
 
         for (unsigned int s = 0; s < n; s++)
         {
-            read[s] = written_test(dc->written, member + s) && (column != own || masks[s] != 0xff);
+            bool deferred = entries[s] && (entries[s]->columns & BIT_ULL(column));
+            bool written = written_test(dc->written, member + s);
+
+            skip[s] = deferred && column != own;
+            cancel[s] = deferred && column == own;
+            // A deferred member has its bit set: its write back ended, and a discard would have marked the stripe
+            if (WARN_ON_ONCE(cancel[s] && !written))
+                cache->stale[s] = true;
+            read[s] = !skip[s] && written && (column != own || masks[s] != 0xff || cancel[s]);
             any |= read[s];
         }
 
@@ -561,7 +653,7 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
                 if (!read[s] || cache->stale[s])
                     continue;
                 data = page_address(cache->stripe_pages[s]);
-                if (r || !cache_member_valid(cache, member + s, data, column == own ? masks[s] : 0))
+                if (r || !cache_member_valid(cache, member + s, data, column == own && !cancel[s] ? masks[s] : 0))
                     cache->stale[s] = true;
             }
         }
@@ -570,7 +662,7 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
         {
             u8 *data;
 
-            if (cache->stale[s] || (column != own && !read[s]))
+            if (cache->stale[s] || skip[s] || (column != own && !read[s]))
                 continue;
 
             data = page_address(cache->stripe_pages[s]);
@@ -578,6 +670,14 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
             {
                 u8 *entry = kmap_local_page(chunks[s]->page);
 
+                // The deferred value of the member out of the parity of new data it started from
+                for (unsigned int i = 0; cancel[s] && i < cache->parity_columns; i++)
+                {
+                    u8 *parity = kmap_local_page(cache->parity[i * CACHE_STRIPE_BATCH + s]->page);
+
+                    gf_mul_add(parity, data, gf_coef(layout->parity_columns, i, column), bytes);
+                    kunmap_local(parity);
+                }
                 if (!read[s])
                     memcpy(data, entry, bytes);
                 else
@@ -604,15 +704,33 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
     return 0;
 }
 
+/// @brief Gives back the entries of the parity of new data of n neighbouring stripes, those that have one
+/// @param first The slot of the member in column 0 of the first stripe
+static void cache_new_parity_drop(struct cache *cache, u64 first, unsigned int n)
+{
+    struct new_parity_pool *pool = cache_new_parity(cache);
+
+    for (unsigned int s = 0; pool && s < n; s++)
+    {
+        struct new_parity *entry = new_parity_find(pool, cache_stripe_index(cache, first + s));
+
+        if (entry)
+            new_parity_free(pool, entry);
+    }
+}
+
 /// @brief Writes back a batch of stripes with a stripe operation over them
 /// @details
-/// The resync of marked stripes (D37, points 5 to 7). The worker takes the
-/// parity entries of the stripes, see cache_take_parity; computes their whole
-/// parity, see cache_stripe_compute; and writes back the chunks of data, if
-/// any, then the parity, in streets, its jobs marked as those of a stripe
-/// operation. A stripe whose parity cannot be computed stays marked and becomes
-/// stuck, see cache->stuck, and its parity entries go back unwritten; the
-/// others are no longer marked.
+/// The resync of marked stripes (D37, points 5 to 7), and the catch-up of
+/// stripes with deferred members (D39). The worker takes the parity entries of
+/// the stripes, see cache_take_parity, and the entries of the parity of new
+/// data of those not marked; computes their whole parity, see
+/// cache_stripe_compute; gives back every entry of the parity of new data of
+/// the stripes, as a marked stripe is recomputed without it; and writes back
+/// the chunks of data, if any, then the parity, in streets, its jobs marked as
+/// those of a stripe operation. A stripe whose parity cannot be computed stays
+/// marked and becomes stuck, see cache->stuck, and its parity entries go back
+/// unwritten; the others are no longer marked.
 ///
 /// Expected execution context - the worker, may sleep.
 /// @param first  The slot of the member in column 0 of the first stripe
@@ -622,12 +740,20 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
 static int cache_write_back_op(struct cache *cache, u64 first, struct cache_entry *const *chunks, const u8 *masks,
                                unsigned int *n, unsigned int *abandoned)
 {
+    struct new_parity_pool *pool = cache_new_parity(cache);
     unsigned int dropped = 0;
     unsigned int stale = 0;
+    unsigned int caught = 0;
     int r;
 
     spin_lock(&cache->lock);
     cache_take_parity(cache, first, *n);
+    for (unsigned int s = 0; s < *n; s++)
+    {
+        cache->batch_new[s] = NULL;
+        if (pool && !cache_stripe_marked(cache, first + s))
+            cache->batch_new[s] = new_parity_find(pool, cache_stripe_index(cache, first + s));
+    }
     spin_unlock(&cache->lock);
 
     r = cache_stripe_compute(cache, first, chunks, masks, *n);
@@ -641,6 +767,10 @@ static int cache_write_back_op(struct cache *cache, u64 first, struct cache_entr
         *n = 0;
         return r;
     }
+
+    for (unsigned int s = 0; s < *n; s++)
+        caught += cache->batch_new[s] && !cache->stale[s];
+    cache_new_parity_drop(cache, first, *n);
 
     spin_lock(&cache->lock);
     for (unsigned int s = 0; s < *n; s++)
@@ -663,6 +793,7 @@ static int cache_write_back_op(struct cache *cache, u64 first, struct cache_entr
     }
     atomic64_add(*n - stale, &cache->stats->stripe_ops);
     atomic64_add(stale, &cache->stats->stale_stripes);
+    atomic64_add(caught, &cache->stats->catch_ups);
 
     cache->in_op = true;
     r = chunks ? cache_write_back_chunks(cache, chunks, masks, *n, abandoned) : 0;
@@ -839,15 +970,159 @@ static int cache_write_back_rmw(struct cache *cache, struct cache_entry *const *
     return cache_write_back_chunks(cache, chunks, masks, *n, abandoned);
 }
 
+/// @brief Gives back the entries of the parity of new data a deferred write back took for its batch, unused
+static void cache_defer_release(struct new_parity_pool *pool, struct new_parity *const *entries, const bool *taken,
+                                unsigned int n)
+{
+    for (unsigned int s = 0; s < n; s++)
+    {
+        if (taken[s])
+            new_parity_free(pool, entries[s]);
+    }
+}
+
+/// @brief Writes back a batch of chunks of data with the parity of their stripes deferred (D39, point 1)
+/// @details
+/// Each stripe takes an entry of the pool of the parity of new data if it has
+/// none, as cache_stripe_kind promised. A chunk not yet deferred and written
+/// back whole is not read. A member deferred already is read, and checked by
+/// its CRCs in the sectors written back, so that its previous value can be
+/// taken out of the parity of new data; a chunk not yet deferred and written
+/// back in part is read and checked in the other sectors, as its parity covers
+/// the whole chunk; a chunk whose bit in the bitmap of written chunks is clear
+/// is whole, see cache_gather. The batch is read with one read, as by
+/// read-modify-write. The change of each chunk, times the coefficient of each
+/// parity, goes into the parity of new data of its stripe, and its column is
+/// recorded there as deferred. Then the data is written back in streets; the
+/// bits of the stripes stay set in the log of dirty stripes until they are
+/// caught up, see cache_clear_log.
+///
+/// A chunk that fails its read or its CRC marks its stripe for its resync, so
+/// that the stripe operation that recomputes it does without its parity of new
+/// data, and the batch is given back undone, as by read-modify-write, with the
+/// entries it took. A deferred write back that fails marks its stripe so too,
+/// see cache_finish_entry (D39, point 7).
+///
+/// Expected execution context - the worker, may sleep.
+/// @param n Set to 0 if nothing of the batch was written back
+/// @return 0; -EAGAIN if a stripe was marked; or the error of a sync
+static int cache_write_back_defer(struct cache *cache, struct cache_entry *const *chunks, const u8 *masks,
+                                  unsigned int *n, unsigned int *abandoned)
+{
+    struct dcorr_ctx *dc = cache->dc;
+    const struct dcorr_layout *layout = &dc->sb.layout;
+    struct new_parity_pool *pool = cache_new_parity(cache);
+    struct new_parity **entries = cache->batch_new;
+    unsigned int own = layout_slot_column(layout, chunks[0]->slot);
+    const unsigned int bytes = DCORR_CHUNK_SECTORS << SECTOR_SHIFT;
+    bool deferred[CACHE_STRIPE_BATCH];
+    bool read[CACHE_STRIPE_BATCH];
+    bool taken[CACHE_STRIPE_BATCH];
+    bool bad[CACHE_STRIPE_BATCH];
+    unsigned int reads = 0;
+    bool failed = false;
+    int rr = 0;
+    int r;
+
+    for (unsigned int s = 0; s < *n; s++)
+    {
+        u64 stripe = cache_stripe_index(cache, chunks[s]->slot);
+
+        entries[s] = new_parity_find(pool, stripe);
+        taken[s] = !entries[s];
+        if (taken[s])
+            entries[s] = new_parity_take(pool, stripe, layout_member_slot(layout, chunks[s]->slot, 0));
+        deferred[s] = entries[s]->columns & BIT_ULL(own);
+        read[s] = !chunks[s]->unwritten && (deferred[s] || masks[s] != 0xff);
+        reads += read[s];
+    }
+
+    if (reads)
+    {
+        r = cache_crowded_flush(cache);
+        if (r)
+        {
+            cache_defer_release(pool, entries, taken, *n);
+            *n = 0;
+            return r;
+        }
+
+        rr = cache_read_column(cache, chunks[0]->slot, *n);
+        if (rr)
+        {
+            atomic64_inc(&cache->stats->read_errors);
+            dcorr_error(dc->ti);
+            DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "the read of %u chunks written back with deferred parity at lower sector %llu failed, err=%d: their stripes are recomputed\n",
+                                *n, (unsigned long long)layout_slot_start(layout, chunks[0]->slot), rr);
+        }
+    }
+
+    for (unsigned int s = 0; s < *n; s++)
+    {
+        bad[s] = read[s] && (rr || !cache_member_valid(cache, chunks[s]->slot, page_address(cache->stripe_pages[s]),
+                                                       deferred[s] ? (u8)~masks[s] : masks[s]));
+        failed |= bad[s];
+    }
+    if (failed)
+    {
+        spin_lock(&cache->lock);
+        for (unsigned int s = 0; s < *n; s++)
+        {
+            if (bad[s])
+                cache_mark_resync(cache, chunks[s]->slot);
+        }
+        spin_unlock(&cache->lock);
+        cache_defer_release(pool, entries, taken, *n);
+        *n = 0;
+        return -EAGAIN;
+    }
+
+    for (unsigned int s = 0; s < *n; s++)
+    {
+        u8 *change = page_address(cache->stripe_pages[s]);
+        u8 *data = kmap_local_page(chunks[s]->page);
+
+        for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
+        {
+            u8 *sector = change + (i << SECTOR_SHIFT);
+            bool in = masks[s] & BIT(i);
+
+            // Not read: written back whole, and not deferred yet
+            if (!read[s] || (in && !deferred[s]))
+                memcpy(sector, data + (i << SECTOR_SHIFT), SECTOR_SIZE);
+            else if (in)
+                gf_mul_add(sector, data + (i << SECTOR_SHIFT), 1, SECTOR_SIZE);
+            else if (deferred[s])
+                memset(sector, 0, SECTOR_SIZE);
+            // else the old data of a chunk written back in part, as read
+        }
+        kunmap_local(data);
+
+        for (unsigned int i = 0; i < cache->parity_columns; i++)
+        {
+            u8 *parity = kmap_local_page(entries[s]->pages[i]);
+
+            gf_mul_add(parity, change, gf_coef(layout->parity_columns, i, own), bytes);
+            kunmap_local(parity);
+        }
+        entries[s]->columns |= BIT_ULL(own);
+    }
+    atomic64_add(*n, &cache->stats->deferred_chunks);
+    atomic64_add(reads, &cache->stats->defer_reads);
+
+    return cache_write_back_chunks(cache, chunks, masks, *n, abandoned);
+}
+
 /// @brief Writes back gathered chunks of data, with the parity of their stripes
 /// @details
 /// The chunks, neighbours in one data column, go in batches of at most
 /// CACHE_STRIPE_BATCH stripes, see cache_batch_ready: by read-modify-write,
-/// see cache_write_back_rmw; by a stripe operation for stripes marked for
-/// their resync, see cache_write_back_op; or without parity for stripes stuck.
-/// A batch given back by read-modify-write goes again, now by a stripe
-/// operation. Once a sync fails, the chunks left
-/// are given up, as in cache_write_back_chunks.
+/// see cache_write_back_rmw; with their parity deferred, see
+/// cache_write_back_defer; by a stripe operation for stripes marked for their
+/// resync or caught up, see cache_write_back_op; or without parity for stripes
+/// stuck. A batch given back by read-modify-write or by a deferred write back
+/// goes again, its stripes found bad now by a stripe operation. Once a sync
+/// fails, the chunks left are given up, as in cache_write_back_chunks.
 ///
 /// Expected execution context - the worker, may sleep.
 /// @param nr        Number of chunks gathered in cache->gather, see cache_gather
@@ -865,14 +1140,18 @@ int cache_write_back_stripes(struct cache *cache, unsigned int nr, unsigned int 
     {
         unsigned int n = min_t(unsigned int, nr - done, CACHE_STRIPE_BATCH);
         enum cache_batch_kind kind;
+        unsigned int full;
 
         spin_lock(&cache->lock);
-        r = cache_batch_ready(cache, chunks + done, nr - done, &n, &kind);
+        r = cache_batch_ready(cache, chunks + done, nr - done, &n, &kind, &full);
         spin_unlock(&cache->lock);
         if (r)
             break;
 
-        if (kind == CACHE_BATCH_OP)
+        atomic64_add(full, &cache->stats->new_parity_full);
+        if (kind == CACHE_BATCH_DEFER)
+            r = cache_write_back_defer(cache, chunks + done, masks + done, &n, abandoned);
+        else if (kind == CACHE_BATCH_OP)
             r = cache_write_back_op(cache, layout_member_slot(layout, chunks[done]->slot, 0), chunks + done,
                                     masks + done, &n, abandoned);
         else if (kind == CACHE_BATCH_PLAIN)
@@ -1053,7 +1332,8 @@ static u64 cache_next_resync(struct cache *cache, u64 index, u64 stripes) __must
 /// whose data members all have their bit clear in the bitmap of written chunks
 /// has zeros for its parity, as after a discard of all of them: its parity
 /// slots get their bits cleared as by a discard, see cache_clear_region, which
-/// writes nothing but metadata, once no write back is in flight. The others go
+/// writes nothing but metadata, once no write back is in flight, and its
+/// parity of new data, if a discard left one, is given back. The others go
 /// by a stripe operation with no chunk of the cache, which reads their data
 /// members and writes their parity only, see cache_write_back_op; one found
 /// stuck stays marked. Each batch waits until nothing is in flight on its
@@ -1125,7 +1405,77 @@ int cache_resync_marked(struct cache *cache)
         for (unsigned int s = 0; s < n; s++)
             cache_clear_resync(cache, first + s);
         spin_unlock(&cache->lock);
+        cache_new_parity_drop(cache, first, n);
         index += n;
+    }
+
+    return r;
+}
+
+/// @brief Whether the catch-up goes on; the lock must be held
+static bool cache_catch_up_due(struct cache *cache, struct new_parity_pool *pool, enum cache_catch_up_mode mode)
+    __must_hold(&cache->lock)
+{
+    if (mode == CACHE_CATCH_UP_ALL || new_parity_crowded(pool))
+        return true;
+
+    return mode == CACHE_CATCH_UP_IDLE && list_empty(&cache->dirty) && list_empty(&cache->parity_dirty) &&
+           bio_list_empty(&cache->flushes) && bio_list_empty(&cache->discards);
+}
+
+/// @brief Catches up the stripes with deferred members, the oldest first (D39, point 6)
+/// @details
+/// A batch is the stripe of the oldest entry of the pool of the parity of new
+/// data and its neighbours after it, in its region and its metadata block,
+/// that have an entry too. A stripe operation over them, with no chunk of the
+/// cache, reads their members not deferred and takes the deferred ones from
+/// their parity of new data, then gives the entries back, see
+/// cache_write_back_op; a marked stripe among them is recomputed without its
+/// entry. Each batch waits until nothing is in flight on its stripes, see
+/// cache_stripes_ready.
+///
+/// With CACHE_CATCH_UP_CROWDED it goes on while half of the pool or more is in
+/// use; with CACHE_CATCH_UP_IDLE also while nothing else waits for the worker:
+/// no dirty entry of data or of parity, no flush and no discard; with
+/// CACHE_CATCH_UP_ALL until the pool is empty. A flush does not wait for it.
+///
+/// Expected execution context - the worker, may sleep.
+/// @return 0, or the error of a sync
+int cache_catch_up(struct cache *cache, enum cache_catch_up_mode mode)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    struct new_parity_pool *pool = cache_new_parity(cache);
+    int r = 0;
+
+    while (!r && pool && pool->nr_used)
+    {
+        struct new_parity *oldest = new_parity_oldest(pool);
+        u64 first = oldest->first;
+        unsigned int at = layout_slot_index(layout, first);
+        unsigned int max = min3((unsigned int)CACHE_STRIPE_BATCH, layout->region_chunks - at,
+                                DCORR_CHUNKS_PER_METADATA_BLOCK - at % DCORR_CHUNKS_PER_METADATA_BLOCK);
+        unsigned int dropped = 0;
+        unsigned int fits;
+        unsigned int n;
+
+        for (n = 1; n < max && new_parity_find(pool, oldest->stripe + n); n++)
+            ;
+
+        spin_lock(&cache->lock);
+        if (!cache_catch_up_due(cache, pool, mode))
+        {
+            spin_unlock(&cache->lock);
+            break;
+        }
+        do
+            r = cache_stripes_ready(cache, first, n, false, true, &fits);
+        while (r == 1);
+        spin_unlock(&cache->lock);
+        if (r)
+            break;
+
+        n = fits;
+        r = cache_write_back_op(cache, first, NULL, NULL, &n, &dropped);
     }
 
     return r;
@@ -1171,19 +1521,24 @@ void cache_resync_logged(struct cache *cache)
 /// @details
 /// Called by the sync once the data and the parity written back are durable,
 /// and so the bits of the bitmap of written chunks, with no job in flight. A
-/// stripe waits for something while it is marked for its resync, stuck, or has
+/// stripe waits for something while it is marked for its resync, stuck, has
 /// an entry in the cache, of data or of parity, dirty, under write back or
-/// failed: so does a stripe operation, which holds the parity entries of its
-/// stripes. Clearing the bit of a stripe about to be written back would only
-/// cost a write of the log to set it again. The blocks changed are written by
-/// the sync, see stripe_log_write_first.
+/// failed, or has deferred members, an entry of the parity of new data, which
+/// its parity on the device does not cover yet (D39, point 6): so does a
+/// stripe operation, which holds the parity entries of its stripes. Clearing
+/// the bit of a stripe about to be written back would only cost a write of the
+/// log to set it again. The blocks changed are written by the sync, see
+/// stripe_log_write_first. Only the worker, or postsuspend once it is
+/// cancelled, runs the sync, so the pool does not change meanwhile.
 ///
 /// Expected execution context - the sync, may sleep.
 void cache_clear_log(struct cache *cache)
 {
     struct stripe_log *log = cache->dc->log;
+    struct new_parity_pool *pool = cache_new_parity(cache);
     u64 stripes = cache_stripes(cache);
     struct cache_entry *entry;
+    struct new_parity *deferred;
     struct rb_node *node;
 
     if (!log->nr_set)
@@ -1196,6 +1551,11 @@ void cache_clear_log(struct cache *cache)
         entry = rb_entry(node, struct cache_entry, node);
         __set_bit(cache_stripe_index(cache, entry->slot), cache->busy);
     }
+    if (pool)
+    {
+        list_for_each_entry(deferred, &pool->used, list)
+            __set_bit(deferred->stripe, cache->busy);
+    }
     for (u64 index = stripe_log_next(log, 0); index < stripes; index = stripe_log_next(log, index + 1))
     {
         if (!test_bit(index, cache->busy) && !test_bit(index, cache->resync) && !test_bit(index, cache->stuck))
@@ -1205,6 +1565,11 @@ void cache_clear_log(struct cache *cache)
     {
         entry = rb_entry(node, struct cache_entry, node);
         __clear_bit(cache_stripe_index(cache, entry->slot), cache->busy);
+    }
+    if (pool)
+    {
+        list_for_each_entry(deferred, &pool->used, list)
+            __clear_bit(deferred->stripe, cache->busy);
     }
     spin_unlock(&cache->lock);
 }

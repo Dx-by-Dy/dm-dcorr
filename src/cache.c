@@ -10,6 +10,7 @@
 #include "stripe_log.h"
 #include "events.h"
 #include "log.h"
+#include "new_parity.h"
 
 static int cache_entry_cmp(const void *slot, const struct rb_node *node)
 {
@@ -729,15 +730,50 @@ void cache_clears_unsynced(struct cache *cache)
     cache->clears = cache->synced_clears + 1;
 }
 
-/// @brief Numbers of dirty and failed entries, and of stripes marked for their resync, for dmsetup status
-/// @details Dirty are the entries not yet on the lower device, of data and of parity, those under write back among them.
-void cache_counters(struct cache *cache, unsigned long *dirty, unsigned long *failed, unsigned long *resync)
+/// @brief Numbers of dirty and failed entries, of stripes marked for their resync and of stripes with deferred
+/// members, for dmsetup status
+/// @details
+/// Dirty are the entries not yet on the lower device, of data and of parity, those under write back among them.
+/// The stripes with deferred members are those with an entry of the parity of new data, read without a lock.
+void cache_counters(struct cache *cache, unsigned long *dirty, unsigned long *failed, unsigned long *resync,
+                    unsigned long *deferred)
 {
+    struct new_parity_pool *pool = cache_new_parity(cache);
+
     spin_lock(&cache->lock);
     *dirty = cache->nr_dirty + cache->nr_writing + cache->nr_parity_dirty + cache->nr_parity_writing;
     *failed = cache->nr_failed;
     *resync = cache->nr_resync;
     spin_unlock(&cache->lock);
+    *deferred = pool ? READ_ONCE(pool->nr_used) : 0;
+}
+
+/// @brief Allocates the pool of the parity of new data, unless it is there, before D is first set above 0 (D39)
+/// @details
+/// The pool lives until the cache is destroyed, so a lower D keeps it. The
+/// worker takes it with smp_load_acquire, once it is whole.
+///
+/// Expected execution context - the constructor or a message of the target, may sleep.
+/// @param mb The size of the pool in MiB, see new_parity_create
+/// @return 0, or -ENOMEM
+int cache_defer_enable(struct cache *cache, unsigned int mb)
+{
+    struct new_parity_pool *pool;
+    int r = 0;
+
+    mutex_lock(&cache->new_parity_lock);
+    if (!cache->new_parity)
+    {
+        pool = new_parity_create(cache->parity_columns, mb);
+        if (IS_ERR(pool))
+            r = PTR_ERR(pool);
+        else
+            // Pairs with cache_new_parity: the worker sees the pool whole
+            smp_store_release(&cache->new_parity, pool);
+    }
+    mutex_unlock(&cache->new_parity_lock);
+
+    return r;
 }
 
 /// @brief Frees the pages of the entries and the tables
@@ -780,6 +816,9 @@ static void cache_free(struct cache *cache)
     kvfree(cache->parity);
     kvfree(cache->parity_masks);
     kvfree(cache->stale);
+    kvfree(cache->batch_new);
+    new_parity_destroy(cache->new_parity);
+    mutex_destroy(&cache->new_parity_lock);
     kvfree(cache->job_table);
     kvfree(cache->gather);
     kvfree(cache->gather_masks);
@@ -819,6 +858,7 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     bio_list_init(&cache->flushes);
     bio_list_init(&cache->discards);
     dcorr_events_init(&cache->events);
+    mutex_init(&cache->new_parity_lock);
     INIT_DELAYED_WORK(&cache->worker, cache_worker);
     cache->dc = dc;
     cache->stats = &dc->stats;
@@ -842,13 +882,14 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     cache->parity = kvcalloc((size_t)cache->parity_columns * CACHE_STRIPE_BATCH, sizeof(*cache->parity), GFP_KERNEL);
     cache->parity_masks = kvmalloc(CACHE_STRIPE_BATCH, GFP_KERNEL);
     cache->stale = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stale), GFP_KERNEL);
+    cache->batch_new = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->batch_new), GFP_KERNEL);
     cache->wq = alloc_ordered_workqueue("dcorr_write_back", WQ_MEM_RECLAIM);
     if (!cache->entries || !cache->parity_entries || !cache->resync || !cache->stuck || !cache->busy ||
         !cache->gather ||
         !cache->gather_masks ||
         !cache->parity_gather || !cache->parity_gather_masks ||
         !cache->stripe_pages || !cache->stripe_bvecs || !cache->parity || !cache->parity_masks || !cache->stale ||
-        !cache->wq || cache_alloc_jobs(cache))
+        !cache->batch_new || !cache->wq || cache_alloc_jobs(cache))
         goto error;
 
     memset(cache->parity_masks, 0xff, CACHE_STRIPE_BATCH);

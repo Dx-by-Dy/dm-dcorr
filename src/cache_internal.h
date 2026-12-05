@@ -6,6 +6,7 @@
 #include <linux/bio.h>
 #include <linux/blkdev.h>
 #include <linux/list.h>
+#include <linux/mutex.h>
 #include <linux/rbtree.h>
 #include <linux/spinlock.h>
 #include <linux/wait.h>
@@ -47,6 +48,8 @@
 
 struct dcorr_ctx;
 struct cache_job;
+struct new_parity;
+struct new_parity_pool;
 
 /// @brief State of a cache entry
 enum cache_state
@@ -304,6 +307,18 @@ struct cache
     /// @brief The stripes of a stripe operation whose parity cannot be computed, see cache_stripe_compute
     bool *stale;
 
+    /// @brief The pool of the parity of new data, NULL until D is first set above 0 (D39), see cache_defer_enable
+    /// @details Set once, under new_parity_lock, and read by the worker with smp_load_acquire; see struct
+    /// new_parity_pool for who uses its entries.
+    struct new_parity_pool *new_parity;
+
+    /// @brief Serializes the allocation of the pool of the parity of new data
+    struct mutex new_parity_lock;
+
+    /// @brief The entries of the parity of new data of the stripes of a stripe operation or of a deferred write
+    /// back, by stripe of the batch; NULL for a stripe that has none, or whose entry the operation does not use
+    struct new_parity **batch_new;
+
     /// @brief Ordered workqueue of the worker, separate from the completions
     struct workqueue_struct *wq;
 
@@ -402,6 +417,13 @@ static inline unsigned int cache_peek_jobs(struct cache *cache) __context_unsafe
         spin_unlock(&(cache)->lock);                          \
     } while (0)
 
+/// @brief The pool of the parity of new data, NULL before D was first set above 0
+static inline struct new_parity_pool *cache_new_parity(struct cache *cache)
+{
+    // Pairs with cache_defer_enable, which publishes the pool once it is whole
+    return smp_load_acquire(&cache->new_parity);
+}
+
 /// @brief Runs the worker now
 static inline void cache_kick(struct cache *cache)
 {
@@ -448,6 +470,21 @@ int cache_write_back_picked_parity(struct cache *cache, struct list_head *picked
 int cache_write_back_stripes(struct cache *cache, unsigned int nr, unsigned int *abandoned);
 int cache_resync_marked(struct cache *cache);
 void cache_clear_log(struct cache *cache);
+
+/// @brief How far the worker catches up the stripes with deferred parity, see cache_catch_up
+enum cache_catch_up_mode
+{
+    /// @brief While half of the pool of the parity of new data or more is in use
+    CACHE_CATCH_UP_CROWDED,
+
+    /// @brief So, and also while the worker has nothing else to do
+    CACHE_CATCH_UP_IDLE,
+
+    /// @brief Every stripe, for a suspend
+    CACHE_CATCH_UP_ALL,
+};
+
+int cache_catch_up(struct cache *cache, enum cache_catch_up_mode mode);
 
 // sync.c
 int cache_flush_before_settle(struct cache *cache);

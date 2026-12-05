@@ -512,6 +512,19 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         goto err_destroy_metadata;
     }
 
+    if (dc->defer_parity)
+    {
+        r = cache_defer_enable(dc->cache, dc->new_parity_mb);
+        if (r)
+        {
+            ti->error = "pool of the parity of new data alloc failed";
+            DCORR_DEV_ERR(ti, "the pool of the parity of new data of %u MiB failed to allocate, err=%d\n",
+                          dc->new_parity_mb, r);
+            cache_destroy(dc->cache);
+            goto err_destroy_metadata;
+        }
+    }
+
     // After everything above: dcorr_take_bitmap reads the context of another table once this is set.
     smp_store_release(&ti->private, dc);
 
@@ -640,14 +653,14 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
 {
     struct dcorr_ctx *dc = ti->private;
     struct dcorr_stats *stats = &dc->stats;
-    unsigned long dirty, failed, resync;
+    unsigned long dirty, failed, resync, deferred;
     unsigned int sz = 0;
 
     switch (type)
     {
     case STATUSTYPE_INFO:
-        cache_counters(dc->cache, &dirty, &failed, &resync);
-        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu %llu %llu",
+        cache_counters(dc->cache, &dirty, &failed, &resync, &deferred);
+        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu %llu %llu %llu %llu %llu %llu %lu",
                (unsigned long long)atomic64_read(&stats->map_waits),
                (unsigned long long)atomic64_read(&stats->free_waits),
                (unsigned long long)atomic64_read(&stats->busy_waits),
@@ -681,7 +694,12 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
                (unsigned long long)atomic64_read(&stats->parity_waits),
                resync,
                (unsigned long long)atomic64_read(&stats->log_writes),
-               (unsigned long long)atomic64_read(&stats->log_errors));
+               (unsigned long long)atomic64_read(&stats->log_errors),
+               (unsigned long long)atomic64_read(&stats->deferred_chunks),
+               (unsigned long long)atomic64_read(&stats->defer_reads),
+               (unsigned long long)atomic64_read(&stats->catch_ups),
+               (unsigned long long)atomic64_read(&stats->new_parity_full),
+               deferred);
         break;
     case STATUSTYPE_TABLE:
     {
@@ -704,13 +722,17 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
 }
 
 /// @brief Takes a message of dmsetup message: `defer_parity <D>` sets D of deferred parity (D39)
-/// @details D goes from 0 to the parity columns of the device.
+/// @details
+/// D goes from 0 to the parity columns of the device. The first D above 0
+/// allocates the pool of the parity of new data, of the size the table gave,
+/// kept until the table goes, see cache_defer_enable.
 /// @param ti     DM target
 /// @param argc   Number of words of the message
 /// @param argv   The words
 /// @param result Buffer for an answer, unused
 /// @param maxlen Size of the buffer
-/// @return 0, or -EINVAL for a message not understood or a value out of range
+/// @return 0; -EINVAL for a message not understood or a value out of range; or -ENOMEM if the pool could not be
+/// allocated, D left as it was
 static int dcorr_message(struct dm_target *ti, unsigned int argc, char **argv, char *result, unsigned int maxlen)
 {
     struct dcorr_ctx *dc = ti->private;
@@ -722,6 +744,17 @@ static int dcorr_message(struct dm_target *ti, unsigned int argc, char **argv, c
         {
             DCORR_DEV_ERR(ti, "defer_parity takes 0 to %u, got %s\n", dc->sb.layout.parity_columns, argv[1]);
             return -EINVAL;
+        }
+        if (value)
+        {
+            int r = cache_defer_enable(dc->cache, dc->new_parity_mb);
+
+            if (r)
+            {
+                DCORR_DEV_ERR(ti, "the pool of the parity of new data of %u MiB failed to allocate, err=%d: D stays %u\n",
+                              dc->new_parity_mb, r, READ_ONCE(dc->defer_parity));
+                return r;
+            }
         }
         WRITE_ONCE(dc->defer_parity, value);
         return 0;

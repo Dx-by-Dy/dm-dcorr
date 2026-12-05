@@ -40,12 +40,12 @@ The terms of the project, in the order they build on each other. The source file
 | Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap with roles of their own, in the header; the log | The log of the stripes whose parity may not match their data: a bit is set on the device before a write back to its stripe, and cleared by the sync once its parity is durable (D32, D37) |
 | Dirty stripe | A stripe whose bit is set in the bitmap of dirty stripes, in RAM or on the device | Recomputed at the first resume of a table, as its parity on the device may not match its data |
 | Stripe cache | The policies of D35 over the cache: a stripe whose data members are all dirty is written with parity computed in RAM, a partial one by read-modify-write or reconstruct-write, whichever reads less, written back by bands | Brings down the cost of a write to a wide stripe; postponed until a measurement asks for it (D35, D39) |
-| Stripe operation | Computing the whole parity of a stripe from its data members, those dirty in the cache from there and the others read and checked by their CRCs, with nothing else of the stripe in flight | The resync of a stripe marked after a failure, a CRC mismatch or a discard, its members read from the device only; the catch-up of deferred parity to come (D37, D39) |
+| Stripe operation | Computing the whole parity of a stripe from its data members, those dirty in the cache from there and the others read and checked by their CRCs, with nothing else of the stripe in flight | The resync of a stripe marked after a failure, a CRC mismatch or a discard, its members read from the device only; the catch-up of deferred parity (D37, D39) |
 | Code | Reed-Solomon over GF(2⁸) with the polynomial 0x11d, the parity rows a Cauchy matrix scaled so that the first is all ones; byte b of parity i is the sum of its coefficients times byte b of the data, a chunk never written counting as zeros | Any m members lost of a stripe can be rebuilt, and one of them by XOR (D38) |
 | Stale stripe | A stripe whose parity on the lower device does not match its data, as a member failed its CRC or its read in a stripe operation, or a write back of parity failed | Counted, and marked for its resync; becomes stuck (D37, point 7) |
 | Stuck stripe | A stripe marked for its resync that a stripe operation found stale, a bit in a second bitmap of the stripes in RAM | Its data is written back without parity, and no stripe operation tries it again until a write back of one of its members succeeds or a discard clears one (D37, point 7) |
 | Resync | Recomputing the parity of a stripe by a stripe operation, for the stripes marked in a bitmap in RAM: the dirty stripes at the first resume of a table, as after a crash; those after a failure, a CRC mismatch of the old data or the old parity, or a discard, which no delta can follow | Brings the parity back to its data; at once after the first resume, at the next write back of a member of a marked stripe and at each flush or suspend (D32, D37) |
-| Deferred parity | A write back of a data member that leaves the parity of its stripe to a later stripe operation, the bit of the stripe kept set in the log; at most D members of a stripe, D from 0 to m set at run time, 0 in a group after its first error | A write of one chunk costs one lower write instead of 1 + m reads and 1 + m writes; to come (D39) |
+| Deferred parity | A write back of a data member that leaves the parity of its stripe to a later stripe operation, the bit of the stripe kept set in the log; at most D members of a stripe, D from 0 to m set at run time, 0 in a group after its first error | A write of one chunk costs one lower write instead of 1 + m reads and 1 + m writes (D39); the switch of a group to D = 0 at its first error is to come |
 | Parity of new data | The m parities computed over the deferred members of a stripe alone, kept in RAM, m pages for each such stripe in a pool of its own; with the pool full, a write back goes by read-modify-write | Keeps the new data protected until the catch-up, and gives it the deferred members without a read (D39) |
 | Catch-up | The stripe operation of a stripe with deferred members: the others read and checked by their CRCs, the deferred ones taken from the parity of new data | Brings the parity of the stripe to its data in the background, the oldest stripe first (D39) |
 | Strict protection | m − D: the members of a stripe that can be lost and rebuilt, for the data it held before its deferred writes; its new data protected by the parity of new data while RAM lives | What a stripe is sure of while its parity is deferred (D39) |
@@ -342,8 +342,9 @@ per chunk, with a page, a mask of the sectors written into it, a place in a tree
 in a list ordered by age (`src/cache.c`). The chunks of a group have slot numbers in the order of their logical
 sectors, as the data columns take the first slots of the group, so neighbours stay neighbours; a parity slot, which
 has no logical sector, gets a parity entry from the parity pool, in the same tree (D35). Only dirty data is kept; clean data is not cached. The worker and the write
-back are in `src/writeback.c`; the parity of the stripes, its pool, read-modify-write, stripe operations and the
-resync, in `src/parity.c`; the syncs in `src/sync.c`; the arithmetic of the parity in `src/gf.c`.
+back are in `src/writeback.c`; the parity of the stripes, its pool, read-modify-write, deferred write backs, stripe
+operations, the catch-up and the resync, in `src/parity.c`; the pool of the parity of new data in
+`src/new_parity.c`; the syncs in `src/sync.c`; the arithmetic of the parity in `src/gf.c`.
 
 The worker writes back the entries older than 1 second, as many as keep at least 55% of the entries free once more
 than half are in use, and all of them for a flush, a FUA write or a suspend. An entry whose write back failed keeps
@@ -366,7 +367,8 @@ entries of its stripe, and once the last one has succeeded the deltas pending ar
 dirty. A dirty parity entry is written back as any entry, by age, when the pool runs short and for a flush, by
 read-modify-write of the parity: the old parity is read and checked by its CRC, zeros if its bit is clear, and the
 delta added to it. A flush writes back the parity entries after the writes of data whose deltas they take, so once a
-flush has passed, the parity of every stripe on the lower device is that of its data.
+flush has passed, the parity of every stripe on the lower device is that of its data, but of the stripes with
+deferred members, whose bits stay set in the log.
 
 A stripe that no delta may follow is marked for its resync, in a bitmap of the stripes in RAM, a bit each: when a
 write back of data or of parity fails, when the old data or the old parity fails its read or its CRC, and when a
@@ -382,6 +384,24 @@ during it and those stuck. A member that fails its read or its CRC in a stripe o
 marked and stuck, in a second bitmap: its parity is not computed, its data is written back without it, and no stripe
 operation tries it again until a write back of one of its members succeeds or a discard clears one (D37, point 7).
 A stripe operation does not take the members dirty in the cache; the stripe cache would (D35), postponed by D39.
+
+**Deferred parity** ([D39](DECISIONS.md#d39-deferred-parity)). With D above 0, a batch whose stripes may each take
+one more deferred member goes without parity: D allows it, no parity entry of the stripe holds anything, so that
+nothing but deferred write backs is in flight on it, and the stripe has an entry in the pool of the parity of new
+data or one is free there. A chunk written back whole and not yet deferred is not read; a member deferred already is
+read and checked by its CRCs in the sectors written back, a chunk written back in part in the other sectors, so that
+the change of the chunk is known; the batch is read with one read. The change, times the coefficient of each parity,
+goes into the parity of new data of its stripe, and the data is written back in streets, the bits of its stripes set
+in the log as for any write back; the sync does not clear the bit of a stripe with deferred members. The catch-up is
+a stripe operation whose parity starts from the parity of new data: it reads the members not deferred, not the
+deferred ones, and gives the entry back once the parity is computed. The worker runs it the oldest stripe first,
+with the neighbours after it that have deferred members too: when it has nothing else to do, no dirty entry, flush
+or discard; at once while half of the pool or more is in use; for every stripe at a suspend; never for a flush. A
+write back that would take a stripe over D goes by the stripe operation that catches it up, a deferred member that
+it writes back read whole and taken out of the parity of new data first. With the pool full, the stripes left go by
+read-modify-write. A deferred write back that fails, or a chunk that fails its read or its CRC, marks its stripe for
+its resync, which does without its parity of new data and gives it back (D39, point 7). The switch of a group to D =
+0 at its first error is to come.
 
 The parity pool holds 1024 parity entries of two pages, 8 MiB, beside the 64 MiB of the cache, and never fewer than
 m; writes from above never take one. With none free, the worker writes back the dirty ones, which needs no entry, and
@@ -401,8 +421,8 @@ The bitmap of dirty stripes is the log of D32, kept by the order of D37, points 
   after a failed sync: its entries keep their data, the flushes fail until the block writes again.
 - **Clear.** The sync, once the flush after the first copies of the bitmap of written chunks has made the parity
   written back durable, and the bits of its members, clears the bits of the stripes that wait for nothing: not
-  marked for their resync, not stuck, and with no entry in the cache, of data or of parity, which a stripe
-  operation holds too. It finds them by a walk of the tree of the cache under its lock. The blocks it changed are
+  marked for their resync, not stuck, with no entry in the cache, of data or of parity, which a stripe
+  operation holds too, and with no deferred members. It finds them by a walk of the tree of the cache under its lock. The blocks it changed are
   written with the trailing metadata, before the last flush of the sync, and their other copies after it with
   FUA. A block whose write failed stays to be written by the next sync; a bit left set on the device costs only a
   resync.
@@ -549,7 +569,8 @@ of the driver goes through `dcorr_submit_bio_wait`, which warns when `current->b
 Nothing on the I/O path allocates memory. The cache, with its pages, the parity pool and 256 write back jobs, the
 bitmaps of stripes to resync and of stuck stripes and the scratch of the sync, 1 MiB per TiB each with 32 columns, the metadata in RAM, with its 32 areas and a scratch area
 where the trailing metadata blocks are built, the bitmap, 32 MiB per TiB, and the log, a block of 4 KiB per group,
-4 MiB per TiB with groups of 1 GiB, are allocated when the target is created. A lower read lives in the per-bio data of its bio, with the entries of its
+4 MiB per TiB with groups of 1 GiB, are allocated when the target is created; the pool of the parity of new data,
+8 MiB by default, when D is first set above 0, kept until the table goes. A lower read lives in the per-bio data of its bio, with the entries of its
 chunk copied into it; a job holds its two bios. `dcorr_map` and the worker wait for an area to be read, or let go when
 all are in use; the workers of `io_wq` never wait.
 
@@ -594,18 +615,19 @@ chose: `small_pools`, `cache_entries`, `cache_jobs`, `cache_settles`, `metadata_
 capacity in the superblock. The optional arguments go in the way of device mapper, their number, then pairs of a
 name and a value, in any order, the last of one given twice taken ([D39](DECISIONS.md#d39-deferred-parity)):
 `defer_parity <D>`, D of deferred parity, from 0 to m, 0 by default; `new_parity_mb <N>`, the size of the pool of
-the parity of new data in MiB, from 0 to 1024, 8 by default. Deferred parity is not in the code yet, so both are
-only kept. `dmsetup table` gives the lower device as major:minor, as every target does, then the optional arguments
+the parity of new data in MiB, from 0 to 1024, 8 by default, m pages for each stripe with deferred members; with 0
+nothing is deferred. `dmsetup table` gives the lower device as major:minor, as every target does, then the optional arguments
 that differ from their defaults, D as it is now, so the line it prints loads again.
 
 **`dmsetup message <device> 0 defer_parity <D>`** sets D at run time, from 0 to m; anything else is refused with
-`EINVAL`.
+`EINVAL`. The first D above 0, of the table or of a message, allocates the pool of the parity of new data, kept until
+the table goes; a message that cannot allocate it fails with `ENOMEM` and leaves D as it was.
 A table whose superblock another device of the driver uses, or with two targets on one, is refused with `EBUSY`
 ([D25](DECISIONS.md#d25-one-device-of-the-driver-per-format)); a reload of the same device is taken.
 
-**`dmsetup status`** prints 35 counters after `<start> <length> dcorr`, in this order. In the driver they are the
-fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`, `failed` and `resync_pending`,
-which are states of the cache; `dcorr_status` prints them:
+**`dmsetup status`** prints 40 counters after `<start> <length> dcorr`, in this order. In the driver they are the
+fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`, `failed`, `resync_pending` and
+`deferred_stripes`, which are states of the cache; `dcorr_status` prints them:
 
 | # | Name in the tests | What it counts |
 | --- | --- | --- |
@@ -636,7 +658,7 @@ which are states of the cache; `dcorr_status` prints them:
 | 25 | `metadata_read_errors` | Metadata blocks of a copy of the metadata that failed to read, counted at each read of the area |
 | 26 | `flush_errors` | Flushes of the lower device that failed |
 | 27 | `streets` | Streets of data written back: write back jobs sent, those of parity not counted |
-| 28 | `stripe_ops` | Stripes whose parity a stripe operation computed and put into parity entries: the resync of stripes marked after a failure or a discard |
+| 28 | `stripe_ops` | Stripes whose parity a stripe operation computed and put into parity entries: the resync of stripes marked after a failure or a discard, and the catch-up |
 | 29 | `stale_stripes` | Stripes left stale: a member failed its CRC or its read in a stripe operation, or a write back of parity failed or was given up |
 | 30 | `rmw_chunks` | Chunks of data written back by read-modify-write |
 | 31 | `rmw_parity` | Parity entries written back by read-modify-write of the old parity |
@@ -644,6 +666,11 @@ which are states of the cache; `dcorr_status` prints them:
 | 33 | `resync_pending` | Stripes marked for their resync now, stuck stripes included |
 | 34 | `log_writes` | Copies of blocks of the bitmap of dirty stripes written, as bits were set or cleared |
 | 35 | `log_errors` | Copies of blocks of the bitmap of dirty stripes that failed to write, and blocks of it read with a copy or both invalid |
+| 36 | `deferred_chunks` | Chunks of data written back with the parity of their stripe deferred |
+| 37 | `defer_reads` | Chunks so written back that were read first: a member deferred already, or a chunk written back in part |
+| 38 | `catch_ups` | Stripes caught up: a stripe operation computed their parity with the deferred members taken from the parity of new data |
+| 39 | `new_parity_full` | Chunks written back by read-modify-write with D above 0, as the pool of the parity of new data had no free entry |
+| 40 | `deferred_stripes` | Stripes with deferred members now, an entry of the pool of the parity of new data each |
 
 The first error that any of `trail_errors`, `settle_mismatches`, `read_only_blocks`, `single_blocks`,
 `bad_superblocks`, `bitmap_write_errors`, counters 22 to 26 and `log_errors` counts raises a device mapper event, see

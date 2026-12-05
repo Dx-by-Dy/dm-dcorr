@@ -117,6 +117,22 @@ struct dcorr_stats
     /// @brief Copies of blocks of the bitmap of dirty stripes that failed to write, and blocks of it read with a copy
     /// or both invalid
     atomic64_t log_errors;
+
+    /// @brief Chunks of data written back with the parity of their stripe deferred (D39): the data alone, the parity
+    /// of their new data kept in RAM
+    atomic64_t deferred_chunks;
+
+    /// @brief Chunks so written back that were read first: a member deferred already, written again, or a chunk
+    /// written back in part
+    atomic64_t defer_reads;
+
+    /// @brief Stripes caught up: a stripe operation computed their parity with the deferred members taken from the
+    /// parity of their new data
+    atomic64_t catch_ups;
+
+    /// @brief Chunks of data written back by read-modify-write with D above 0, as the pool of the parity of new data
+    /// had no free entry
+    atomic64_t new_parity_full;
 };
 
 #endif

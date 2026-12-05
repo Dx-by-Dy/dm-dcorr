@@ -1,6 +1,6 @@
 # Driver tests
 
-508 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+518 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,9 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 508 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 441 tests, 1 skipped
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 36 of them skipped
+deploy/vm.sh test                                     # all 518 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 477 tests, 1 skipped
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 38 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 ```
@@ -311,6 +311,24 @@ in `test_crash.py`.
 | `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again` | 1 | A member damaged on the lower device and another discarded: the stripe is stuck, keeps its bit through a flush while a stripe written beside it is clear; a new table marks it, tries it at once and finds it stale again; once the damaged member is rewritten, a flush recomputes it and clears its bit |
 | `test_a_block_of_the_log_with_a_copy_invalid` | 3 | A bit flipped in the leading, the trailing or both copies of block 0 of the log, then a new table: with one copy, a warning names the valid one, `log_errors` is 1, nothing is marked; with none, an error, all 116 stripes of group 0 dirty and recomputed at once; then a flush writes both copies valid and clear, and the parity matches |
 | `test_a_failed_write_of_the_log_keeps_the_write_back_in_ram` | 1 | `dm-dust` fails one write of the leading copy of the log: the flush fails with `EIO`, `log_errors` is 1, nothing of the data reached the lower device and it reads back from the cache; the next flush writes it back, with its parity and no bit left |
+
+### `test_defer.py`: deferred parity (10 tests)
+
+With D above 0, set by `dmsetup message`, a write back of a data member leaves the parity of its stripe to a later
+catch-up, the parity of its new data kept in RAM (D39). Most tests hold a catch-up back: `dm-delay` makes the reads
+of one member of a stripe A answer 5 s late, so the catch-up of A waits, and the worker with it; meanwhile the tests
+read the lower device, before the catch-up of a stripe B. They compute the parity in Python as `test_parity.py`
+does, of the old data or of the new, and wait for `deferred_stripes` to come back to 0.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_deferred_write_back_leaves_the_parity_to_the_catch_up` | 1 | A member each of A and B written whole with D = 1, then a flush: after it both data are on the lower device, both parities still encode the old data, the bits of both stripes are set in the log, `deferred_chunks` grows by 2, `rmw_chunks` and `catch_ups` by 0; once caught up, `catch_ups` grows by 2, the parity matches the new data and a flush leaves no bit |
+| `test_the_catch_up_takes_the_deferred_members_from_the_parity_of_new_data` | 1 | The deferred member of B overwritten on the lower device before its catch-up: the parity of B encodes the data written, and `crc_mismatches` and `stale_stripes` do not grow |
+| `test_a_member_deferred_already_is_read_before_it_changes_the_parity_of_new_data` | 3 | The deferred member of B written again before its catch-up, whole or in one sector: deferred again, `defer_reads` grows by 1; or with D lowered to 0: written back by the stripe operation that catches B up, without a read-modify-write. The parity matches the last data |
+| `test_a_chunk_written_in_part_is_read_before_it_is_deferred` | 1 | Three sectors of a member of a whole stripe, with D = 2: `deferred_chunks`, `defer_reads` and `catch_ups` grow by 1, and the parity matches |
+| `test_d_bounds_the_deferred_members_of_a_stripe` | 2 | Two members of a stripe written back together: with D = 2 both deferred and one catch-up; with D = 1 one deferred and the other written back by the stripe operation that catches the stripe up; `rmw_chunks` does not grow |
+| `test_with_the_pool_full_a_write_back_goes_by_read_modify_write` | 1 | `normal_pools`: groups of 64 MiB, D = 1 and a pool of 1 MiB, 128 stripes at m = 2; 200 chunks of one column written back together: 128 deferred, 72 by read-modify-write, counted by `new_parity_full`, then 128 catch-ups, and every stripe matches |
+| `test_a_crash_with_deferred_stripes_has_them_recomputed_at_the_first_resume` | 1 | The lower device copied while A and B wait for their catch-up, with their new data, their old parity and their bits set, then the device removed: the driver on the copy logs 2 stripes dirty and recomputes them at once, with no flush, and both match their new data |
 
 ### `test_bitmap.py`: the bitmap of written chunks (30 tests)
 
@@ -1008,3 +1026,17 @@ pools (2026-12-05):
 | The message does not check D against m | 1 of 30 | `test_the_message_sets_d_up_to_the_parity_columns` |
 | `dmsetup table` shows no optional argument | 4 of 30 | Three cases of `test_the_optional_arguments_are_taken_and_shown`, those with an argument shown, and the test of the message |
 | An unknown optional argument skipped instead of refused | 1 of 30 | `test_bad_optional_arguments_are_rejected[unknown]` |
+
+Deferred parity, with `test_defer.py`, on the farm, on the ordinary pools (2026-12-05):
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| The catch-up does without the parity of new data and reads the deferred members | 9 of 10 | Every test but the crash, on `catch_ups`, and the damaged member read |
+| The sync clears the bits of stripes with deferred members | 2 of 10 | `test_a_deferred_write_back_leaves_the_parity_to_the_catch_up` and the crash test, which finds no bit |
+| D ignored: any number of members deferred | 2 of 10 | `test_d_bounds_the_deferred_members_of_a_stripe[1]` and `[D lowered]` |
+| A member deferred already is not read before it is written again | 2 of 10 | `[whole]` and `[one sector]` of the test of a member deferred already: the parity is wrong |
+| A chunk written in part is not read before it is deferred | 1 of 10 | `test_a_chunk_written_in_part_is_read_before_it_is_deferred` |
+| The stripe operation that writes back a deferred member does not take its value out first | 1 of 10 | `[D lowered]` |
+| The pool takes m times more entries than its size holds | 1 of 10 | `test_with_the_pool_full_a_write_back_goes_by_read_modify_write` |
+| A flush catches up every stripe before it completes | 6 of 10 | The tests that hold the catch-up back, all six |
+| No catch-up when the worker has nothing else to do | 7 of 10 | All but the crash, which looks before any catch-up, the full pool, caught up as half of it is in use, and `[1]` of the test of D, caught up by the write back over D |

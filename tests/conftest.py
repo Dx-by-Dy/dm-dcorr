@@ -121,6 +121,11 @@ STATUS_FIELDS = (
     "resync_pending",
     "log_writes",
     "log_errors",
+    "deferred_chunks",
+    "defer_reads",
+    "catch_ups",
+    "new_parity_full",
+    "deferred_stripes",
 )
 
 
@@ -163,7 +168,13 @@ def device_status(name=UPPER_NAME):
     resync_pending: stripes marked for their resync now, those that cannot be recomputed included;
     log_writes: copies of blocks of the bitmap of dirty stripes written, as bits were set or cleared;
     log_errors: copies of blocks of the bitmap of dirty stripes that failed to write, and blocks of it read with a
-    copy or both invalid.
+    copy or both invalid;
+    deferred_chunks: chunks of data written back with the parity of their stripe deferred;
+    defer_reads: chunks so written back that were read first, a member deferred already or a chunk written in part;
+    catch_ups: stripes caught up, their deferred members taken from the parity of their new data;
+    new_parity_full: chunks written back by read-modify-write with D above 0, as the pool of the parity of new data
+    was full;
+    deferred_stripes: stripes with deferred members now, an entry of the parity of new data each.
     """
     fields = run("dmsetup", "status", name).stdout.split()
     assert fields[2] == "dcorr", fields

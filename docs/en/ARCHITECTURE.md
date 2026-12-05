@@ -37,13 +37,14 @@ The terms of the project, in the order they build on each other. The source file
 | Column, parity column, stripe | The regions of a group cut into c columns of L whole regions, c from 3 to 64, 32 by default; the last m are kept for parity; a stripe is the same offset in every column | Room for parity, far from its data, so that a damaged range takes at most m members of a stripe |
 | Redundancy | The share r of the columns kept for parity, given to `dcorrsetup format`: m is r × c rounded, at least 1, 6.25% by default, so 2 of 32 | Chooses the space given to parity per device |
 | Band | The c regions of one index in their columns, one in each | Holds whole stripes: the unit of the stripe cache, of the locks of a stripe and of the scrub to come |
-| Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap, in the header | The log of the stripes whose parity may not match their data, zeroed until the correction stage writes it |
+| Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap with roles of their own, in the header; the log | The log of the stripes whose parity may not match their data: a bit is set on the device before a write back to its stripe, and cleared by the sync once its parity is durable (D32, D37) |
+| Dirty stripe | A stripe whose bit is set in the bitmap of dirty stripes, in RAM or on the device | Recomputed at the first resume of a table, as its parity on the device may not match its data |
 | Stripe cache | The policies of D35 over the cache: a stripe whose data members are all dirty is written with parity computed in RAM, a partial one by read-modify-write or reconstruct-write, whichever reads less, written back by bands | Brings down the cost of a write to a wide stripe; to come (D35, D37) |
 | Stripe operation | Computing the whole parity of a stripe from its data members, those dirty in the cache from there and the others read and checked by their CRCs, with nothing else of the stripe in flight | The resync of a stripe marked after a failure, a CRC mismatch or a discard, its members read from the device only; the reconstruct-write and the full stripe of the stripe cache to come (D37) |
 | Code | Reed-Solomon over GF(2⁸) with the polynomial 0x11d, the parity rows a Cauchy matrix scaled so that the first is all ones; byte b of parity i is the sum of its coefficients times byte b of the data, a chunk never written counting as zeros | Any m members lost of a stripe can be rebuilt, and one of them by XOR (D38) |
 | Stale stripe | A stripe whose parity on the lower device does not match its data, as a member failed its CRC or its read in a stripe operation, or a write back of parity failed | Counted, and marked for its resync; becomes stuck (D37, point 7) |
 | Stuck stripe | A stripe marked for its resync that a stripe operation found stale, a bit in a second bitmap of the stripes in RAM | Its data is written back without parity, and no stripe operation tries it again until a write back of one of its members succeeds or a discard clears one (D37, point 7) |
-| Resync | Recomputing the parity of a stripe by a stripe operation: after a crash for the stripes whose bit is set in the log; after a failure, a CRC mismatch of the old data or the old parity, or a discard, which no delta can follow, for the stripes marked in a bitmap in RAM | Brings the parity back to its data; at the next write back of a member of a marked stripe and at each flush or suspend, after a crash to come (D32, D37) |
+| Resync | Recomputing the parity of a stripe by a stripe operation, for the stripes marked in a bitmap in RAM: the dirty stripes at the first resume of a table, as after a crash; those after a failure, a CRC mismatch of the old data or the old parity, or a discard, which no delta can follow | Brings the parity back to its data; at once after the first resume, at the next write back of a member of a marked stripe and at each flush or suspend (D32, D37) |
 
 **Metadata**
 
@@ -71,7 +72,7 @@ The terms of the project, in the order they build on each other. The source file
 | Parity entry | An entry of the parity pool for a parity slot: a page with the delta of its parity or a whole parity, and a page with the deltas of the writes of data in flight, added once they have succeeded | Gathers the deltas of a stripe into one read-modify-write of each parity (D35, D37) |
 | Parity pool | The parity entries of a device, apart from the entries of the cache: 1024 entries of two pages, 8 MiB, and never fewer than m | Writes from above never take one, so the worker always gets the parity entries of a stripe once it writes the dirty ones back (D37, point 2) |
 | Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits |
-| Write back | Writing an entry to the lower device: the leading metadata block with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new |
+| Write back | Writing an entry to the lower device: the bit of its stripe in the log with FUA if clear, the leading metadata block with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new |
 | Street | A run of dirty sectors of neighbouring chunks of one region, at most 128 chunks and `max_sectors` of the lower device, cut by that limit at the border of a metadata block, written below as one FUA write of its leading metadata blocks, then one data bio | Aggregation: neighbouring dirty sectors cost one pair of lower writes |
 | Job | `struct cache_job`: the lower writes of a street, its leading metadata blocks with FUA, then its data | The unit the worker sends; jobs whose metadata blocks overlap go one at a time |
 | Lower read | `struct lower_read`: a read of the lower device for a read from above that the cache does not serve, with the check of its CRCs | Lives in the per-bio data of the read, so nothing on the I/O path allocates |
@@ -151,8 +152,8 @@ raised only at the release, 1.0.0 (D30). The layout is computed by `src/dcorr-fo
 `dcorrsetup` share; the tests keep a copy of their own in `tests/harness.py`. The correction stage changes it step by
 step, as D31 to D35 settle: the log of dirty stripes, the metadata of parity slots and their CRC. This
 section describes the code of now: the columns of a group are whole regions, c and m chosen per device (D31), the
-metadata is in blocks of 4 KiB (D34), and the parity slots hold the parity of the code of D38 with the CRC of their
-sector of the lower device (D33). The figures below are for the default, c = 32 and m = 2.
+metadata is in blocks of 4 KiB (D34), the parity slots hold the parity of the code of D38 with the CRC of their
+sector of the lower device (D33), and the bitmap of dirty stripes in the headers is the log of D32. The figures below are for the default, c = 32 and m = 2.
 
 ```text
 lower device
@@ -190,8 +191,7 @@ not used. At least 2 groups.
 The header of group `g` holds a full copy of the superblock with the number of the group, the leading copy of the
 bitmap of written chunks of `g`, the trailing copy of the one of `g - 1` (of the last group for group 0), and the
 same two copies of the bitmap of dirty stripes, a bit for each of the L × R stripes of a group, 1 block of 4 KiB at
-1 GiB by default and up to 11 at 4 GiB with 3 columns, zeroed until the correction stage defines them; the rest is
-reserved.
+1 GiB by default and up to 11 at 4 GiB with 3 columns; the rest is reserved.
 The header and the groups are aligned to 1 MiB.
 
 ### Superblock
@@ -240,6 +240,14 @@ One bit per slot of a group, in blocks of 4 KiB with a header of 32 bytes (CRC, 
 32512 bits. The bitmap of group `g` leads in the header of `g` and trails in the header of `g + 1`. The CRC of a
 block starts from the salt, so a block of another device does not pass; its group, index and role are checked
 too. A bit on the device means the data of its chunk is durable, so a device is only formatted, never zeroed.
+
+### Bitmap of dirty stripes
+
+One bit per stripe of a group, L × R, the stripe of offset i in a column being bit i, in blocks of the same format
+with roles of their own, so that a block of one bitmap is never taken for one of the other: the leading copy of the
+group in its header, right after the bitmap of written chunks, the trailing copy in the header of the next group
+(D32). The format writes them empty. A bit on the device means that the parity of the stripe may not match its data
+there; a clear bit, that it does, see [Log of dirty stripes](#log-of-dirty-stripes).
 
 ### Formatting and loading
 
@@ -301,7 +309,8 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
    the street was written back since the last flush, or its bit is clear while a clear of a discard is not yet
    synced, the worker syncs first, once for the street: a barrier. If the two copies of the metadata of a chunk
    differ in the sectors to be written, after a crash or a failed write back, the chunk is read and settled. A
-   chunk whose bit is clear is not read.
+   chunk whose bit is clear is not read. Then the bits of the stripes of the street are made durable in the log of
+   dirty stripes, see [Log of dirty stripes](#log-of-dirty-stripes).
 4. One job per street: when it starts, it computes the CRCs from the pages of the entries, puts them into the
    leading copy of the metadata area in RAM, writes the range of leading metadata blocks from there with FUA,
    and only then the data, in one bio over the pages. A failed street fails all its chunks.
@@ -371,9 +380,40 @@ A stripe operation does not take the members dirty in the cache yet; the stripe 
 
 The parity pool holds 1024 parity entries of two pages, 8 MiB, beside the 64 MiB of the cache, and never fewer than
 m; writes from above never take one. With none free, the worker writes back the dirty ones, which needs no entry, and
-else waits for the jobs in flight, whose deltas make entries dirty or free them. Until the log of dirty stripes, a
-crash between the data and its parity leaves the parity stale unmarked, and the marks a suspend leaves in RAM, of
-stuck stripes, are lost with the table; nothing reads parity yet.
+else waits for the jobs in flight, whose deltas make entries dirty or free them. A crash between the data and its
+parity, and the marks a suspend leaves in RAM, of stuck stripes, are covered by the log of dirty stripes. Nothing
+reads parity yet.
+
+### Log of dirty stripes
+
+The bitmap of dirty stripes is the log of D32, kept by the order of D37, points 1, 8 and 9 (`src/stripe_log.c`):
+
+- **Set.** Before the worker sends a street, of data or of parity, it sets the bits of its stripes in RAM; if any
+  was clear, or its block has a write that failed, it writes the block with the next generation, the first copy
+  with FUA, and waits for it, then the other copy with FUA, which it does not wait for. A street touches the
+  neighbouring stripes of one block, or of two at its border, so a first write back to a clean stripe costs one
+  write of the log, which later write backs to it skip. If the first copy fails to write, the street is given up as
+  after a failed sync: its entries keep their data, the flushes fail until the block writes again.
+- **Clear.** The sync, once the flush after the first copies of the bitmap of written chunks has made the parity
+  written back durable, and the bits of its members, clears the bits of the stripes that wait for nothing: not
+  marked for their resync, not stuck, and with no entry in the cache, of data or of parity, which a stripe
+  operation holds too. It finds them by a walk of the tree of the cache under its lock. The blocks it changed are
+  written with the trailing metadata, before the last flush of the sync, and their other copies after it with
+  FUA. A block whose write failed stays to be written by the next sync; a bit left set on the device costs only a
+  resync.
+- **One write of a block at a time.** Each change of a block waits for both copies of the one before, and so does
+  each sync before it starts, so a crash leaves one copy of the newer log whole, and a flush from above finds the
+  log on the device. Of two valid copies the newer by generation is taken, as for the bitmap of written chunks.
+- **Load.** The first resume of every table reads the log with the bitmap of written chunks, one request per
+  header, marks every dirty stripe for its resync, and the worker recomputes them at once, without waiting for a
+  flush. The driver cannot tell a crash from a table replaced: after a clean suspend only the stuck stripes and
+  those whose clear failed to write keep their bit, and they are to be recomputed too, so the marks of stuck
+  stripes survive a reload. A block of the log with one valid copy is repaired by the next sync; one with none has
+  every bit taken as set, all its stripes recomputed, and is written again. A table that may not write marks
+  nothing.
+
+A rebuilt chunk will be checked by the CRC of the lost member, so a stripe left stale by the log could only turn a
+rebuildable chunk into a detected error, never return wrong data (D32).
 
 ### Metadata in RAM
 
@@ -411,8 +451,10 @@ everything dirty, waits for it, and syncs:
    if there was any: a bit on the device means durable data;
 3. complete the flushes from above: with an error if any entry has failed to write back, or a block of the bitmap
    failed to write, as a flush promises that nothing is left only in RAM;
-4. write the trailing copies of the metadata of the chunks written back, and the other copy of the blocks of the
-   bitmap, and flush if there was any, so that both copies are durable before the chunks are written back again.
+4. clear in the log the bits of the stripes that wait for nothing, write the trailing copies of the metadata of
+   the chunks written back, the other copy of the blocks of the bitmap and the first copy of the blocks of the log
+   changed, and flush if there was any, so that both copies are durable before the chunks are written back again;
+   then the other copy of the blocks of the log, with FUA, see [Log of dirty stripes](#log-of-dirty-stripes).
    A sync with nothing new to write leaves the lower device alone once the flushes from above complete.
 
 If the first flush fails, no trailing copy is written, as the data may not be on the device: the areas stay pinned
@@ -483,7 +525,8 @@ targets of the module is guarded by its mutex. The constructors take the lock as
 and the destructors are left out, as nothing else runs then. The counters a wait reads without the lock are read
 through `cache_peek_*`, which the analysis skips. Not annotated: the entries of the cache and the areas of the
 metadata cache, as the analysis cannot tell that the lock an entry or an area is reached through is the one its
-caller holds, and the bitmap of written chunks, which changes with atomic bit operations.
+caller holds, the bitmap of written chunks, which changes with atomic bit operations, and the log of dirty stripes,
+which only the worker changes, or a suspend or a resume while the worker does not run.
 
 The waits for events, counters and the semaphore of places in flight are no locks to lockdep, so `src/waits.h` gives
 them pseudo-locks, after `dma_fence_begin_signalling()` (D36). The works of `io_wq` and the loads of the metadata
@@ -499,9 +542,9 @@ of the driver goes through `dcorr_submit_bio_wait`, which warns when `current->b
 ### Memory
 
 Nothing on the I/O path allocates memory. The cache, with its pages, the parity pool and 256 write back jobs, the
-bitmaps of stripes to resync and of stuck stripes, 1 MiB per TiB each with 32 columns, the metadata in RAM, with its 32 areas and a scratch area
-where the trailing metadata blocks are built, and the bitmap, 32 MiB per TiB, are allocated when the target is
-created. A lower read lives in the per-bio data of its bio, with the entries of its
+bitmaps of stripes to resync and of stuck stripes and the scratch of the sync, 1 MiB per TiB each with 32 columns, the metadata in RAM, with its 32 areas and a scratch area
+where the trailing metadata blocks are built, the bitmap, 32 MiB per TiB, and the log, a block of 4 KiB per group,
+4 MiB per TiB with groups of 1 GiB, are allocated when the target is created. A lower read lives in the per-bio data of its bio, with the entries of its
 chunk copied into it; a job holds its two bios. `dcorr_map` and the worker wait for an area to be read, or let go when
 all are in use; the workers of `io_wq` never wait.
 
@@ -547,7 +590,7 @@ at load is refused.
 A table whose superblock another device of the driver uses, or with two targets on one, is refused with `EBUSY`
 ([D25](DECISIONS.md#d25-one-device-of-the-driver-per-format)); a reload of the same device is taken.
 
-**`dmsetup status`** prints 33 counters after `<start> <length> dcorr`, in this order. In the driver they are the
+**`dmsetup status`** prints 35 counters after `<start> <length> dcorr`, in this order. In the driver they are the
 fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`, `failed` and `resync_pending`,
 which are states of the cache; `dcorr_status` prints them:
 
@@ -586,9 +629,11 @@ which are states of the cache; `dcorr_status` prints them:
 | 31 | `rmw_parity` | Parity entries written back by read-modify-write of the old parity |
 | 32 | `parity_waits` | Times the worker waited for the parity pool |
 | 33 | `resync_pending` | Stripes marked for their resync now, stuck stripes included |
+| 34 | `log_writes` | Copies of blocks of the bitmap of dirty stripes written, as bits were set or cleared |
+| 35 | `log_errors` | Copies of blocks of the bitmap of dirty stripes that failed to write, and blocks of it read with a copy or both invalid |
 
 The first error that any of `trail_errors`, `settle_mismatches`, `read_only_blocks`, `single_blocks`,
-`bad_superblocks`, `bitmap_write_errors` and counters 22 to 26 counts raises a device mapper event, see
+`bad_superblocks`, `bitmap_write_errors`, counters 22 to 26 and `log_errors` counts raises a device mapper event, see
 [Errors](#errors).
 
 **Queue limits:** the limits of the lower device are stacked through `iterate_devices`, over the range of it

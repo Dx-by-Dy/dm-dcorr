@@ -4,6 +4,7 @@
 #include "cache_internal.h"
 #include "metadata.h"
 #include "written.h"
+#include "stripe_log.h"
 #include "log.h"
 
 /// @brief Flushes the lower device, counting a failure
@@ -53,7 +54,11 @@ int cache_flush_before_settle(struct cache *cache)
 /// written, and the lower device is flushed once more, so that both copies are
 /// durable before a chunk is written back again; with nothing written there it
 /// is not, so that a sync with nothing new leaves the lower device alone once
-/// the flushes from above complete. If a flush before fails, no
+/// the flushes from above complete. With the trailing copies go the first
+/// copies of the blocks of the log of dirty stripes whose bits were cleared, as
+/// their stripes wait for nothing, see cache_clear_log; once that flush is done
+/// their other copies are written with FUA, which the next change of the block
+/// waits for, see stripe_log_write_second. If a flush before fails, no
 /// trailing copy is written, as the data may not be on the device: the areas
 /// stay pinned and their chunks marked as written since the last flush, so
 /// that the next sync writes their trailing copies once the lower device
@@ -69,12 +74,15 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
 {
     struct metadata_cache *metadata = cache->dc->metadata;
     struct written_map *written = cache->dc->written;
+    struct stripe_log *log = cache->dc->log;
     u64 clears = cache->clears;
     unsigned int sent;
     blk_status_t status;
     struct bio *bio;
     int r;
 
+    // The other copies of the log of the sync before, so that a flush from above leaves the log alone too
+    stripe_log_wait(log);
     r = cache_flush_lower(cache);
     if (!r)
     {
@@ -102,17 +110,26 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
         return r;
     }
 
+    // The parity of the stripes written back and the bits of their members are durable now
+    cache_clear_log(cache);
+
     sent = metadata_write_trails(metadata);
     sent += written_write_second(written);
+    sent += stripe_log_write_first(log);
     if (!sent)
         return 0;
 
     r = cache_flush_lower(cache);
     if (r)
+    {
+        stripe_log_abort(log);
         DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_SYNC_TRAIL_FLUSH, "lower flush after the trailing metadata failed, err=%d\n",
                             r);
+        return r;
+    }
+    stripe_log_write_second(log);
 
-    return r;
+    return 0;
 }
 
 /// @brief Waits for all write backs, then completes the flushes and FUA writes

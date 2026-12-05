@@ -38,12 +38,12 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | In force for the choice at the format and the parity written with each write back; its stripe cache moved to correction by D35 |
 | [D30](#d30-the-format-stays-version-1-until-the-release) | 2026-12-01 | The format stays version 1 until the release, 1.0.0 | In force |
 | [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | In force for the layout, c and m per device; the bands as units of the stripe cache and of the scrub to come |
-| [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | Chosen, not in the code yet |
+| [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | In force |
 | [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | In force but the discard of a parity slot |
 | [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force |
 | [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | In force for the key of the cache and parity entries of a delta or of a whole parity, in a pool of their own; the stripe cache to come |
 | [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | In force; the TLA+ model is that of D37 |
-| [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code: points 2 to 7, the resync at the next write back of a member and at a flush or a suspend; the log, points 1, 8 and 9, to come |
+| [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code but the reconstruct-write and the full stripe of the stripe cache in point 5, to come with it; point 9 reworded on 2026-12-05 |
 | [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
@@ -739,7 +739,8 @@ hours on a large device. A log of the stripes in flight, recomputed after a cras
   it today, in the block format of the bitmap of written chunks: the leading copy in the group, the trailing copy in
   the next.
 - **Set by a FUA write before the first write back to a clean stripe**, cleared by the sync once the parity of the
-  stripe is durable. The first resume after a crash recomputes the parity of the stripes whose bit is set.
+  stripe is durable. The first resume of a table recomputes the parity of the stripes whose bit is set, as after a
+  crash (D37, point 9).
 - **Parity slots have bits in the bitmap of written chunks**, and a clear bit means zero parity. The bits of the
   members of one stripe lie in different blocks of that bitmap, which reach the device at different syncs: a stripe
   stays dirty in the log until all of them are durable, so the log covers that window too.
@@ -903,7 +904,11 @@ or in order with the sets.
    [Flushes](ARCHITECTURE.md#flushes)), clears the bits of the stripes that wait for nothing: nothing to recompute,
    no parity entry, no stripe operation and no dirty data entry. Clearing the bit of a stripe about to be written back
    would only cost a write of the log to set it again.
-9. **The first resume after a crash** marks the stripes whose bit is set to resync before any write back.
+9. **The first resume of every table** marks the stripes whose bit is set to resync before any write back, and the
+   worker recomputes them at once, without waiting for a flush. The driver cannot tell a crash from a table
+   replaced, and after a clean suspend only the stripes stuck or whose clear failed keep their bit, which are to be
+   recomputed too; so the marks of stuck stripes survive a reload. At first "the first resume after a crash"; the
+   user's choice of 2026-12-05 for every first resume, and for the resync at once, as crashes are rare.
 
 **What the model checks.** `model/Parity.tla` holds a stripe of k + m members whose data are abstract values and
 whose parity is the vector of data it encodes, so that a delta applied to a parity it does not match gives a wrong

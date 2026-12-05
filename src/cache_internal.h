@@ -253,6 +253,14 @@ struct cache
     /// @brief The stripes marked in cache->resync, stuck ones included
     unsigned long nr_resync __guarded_by(&lock);
 
+    /// @brief Whether the worker is to recompute the marked stripes without waiting for a flush, as the log of
+    /// dirty stripes marked some at the first resume, see cache_resync_logged
+    bool resync_due __guarded_by(&lock);
+
+    /// @brief Scratch of the sync, a bit for each stripe with an entry in the cache, as cache->resync
+    /// @details Set and cleared again under the lock by cache_clear_log, zero otherwise.
+    unsigned long *busy;
+
 
     /// @brief CACHE_JOBS jobs
     struct cache_job *job_table;
@@ -439,6 +447,7 @@ void cache_pick_parity(struct cache *cache, struct list_head *picked, bool all) 
 int cache_write_back_picked_parity(struct cache *cache, struct list_head *picked);
 int cache_write_back_stripes(struct cache *cache, unsigned int nr, unsigned int *abandoned);
 int cache_resync_marked(struct cache *cache);
+void cache_clear_log(struct cache *cache);
 
 // sync.c
 int cache_flush_before_settle(struct cache *cache);

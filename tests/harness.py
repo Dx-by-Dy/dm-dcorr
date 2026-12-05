@@ -170,6 +170,12 @@ class Layout:
             return None
         return group * self.group_capacity + index * self.region_chunks * DATA_SECTORS
 
+    def logical(self, slot):
+        """The logical sector of a slot of data."""
+        group, in_group = divmod(slot, self.group_slots())
+        assert in_group < self.data_slots(group), f"slot {slot} holds parity"
+        return group * self.group_capacity + in_group * DATA_SECTORS
+
     def slot_sector(self, slot):
         """First sector of a slot on the lower device."""
         region, index = divmod(slot, self.region_chunks)
@@ -211,7 +217,32 @@ class Layout:
         return self.group_start(holder) + SUPERBLOCK_SECTORS + self.bitmap_blocks * BITMAP_BLOCK_SECTORS
 
     def dirty_start(self, group):
+        """The leading copy of the bitmap of dirty stripes of a group, after both copies of the bitmap."""
         return self.group_start(group) + SUPERBLOCK_SECTORS + 2 * self.bitmap_blocks * BITMAP_BLOCK_SECTORS
+
+    def trail_dirty_start(self, group):
+        """The trailing copy of the bitmap of dirty stripes of a group, in the header of the next group."""
+        holder = (group + 1) % self.groups
+        return self.dirty_start(holder) + self.dirty_blocks * BITMAP_BLOCK_SECTORS
+
+    @property
+    def group_stripes(self):
+        """Stripes of a group that is not short, the bits of a group in the bitmap of dirty stripes."""
+        return self.column_regions * self.region_chunks
+
+    def stripes_of_group(self, group):
+        return self.regions_of_group(group) // self.columns * self.region_chunks
+
+    def stripe_number(self, slot):
+        """The number of the stripe of a slot, its bit in the bitmap of dirty stripes counted over the groups:
+        the offset of its member in a column, group by group, as cache_stripe_index."""
+        group, in_group = divmod(self.member_slot(slot, 0), self.group_slots())
+        return group * self.group_stripes + in_group
+
+    def stripe_slot(self, number):
+        """The slot of the member in column 0 of a stripe, from its number."""
+        group, offset = divmod(number, self.group_stripes)
+        return group * self.group_slots() + offset
 
 
 @functools.cache
@@ -400,6 +431,9 @@ def crc64_be(crc, data):
 
 BITMAP_LEAD = 0
 BITMAP_TRAIL = 1
+# The roles of the blocks of the bitmap of dirty stripes, enum dcorr_bitmap_role
+DIRTY_LEAD = 2
+DIRTY_TRAIL = 3
 SALT_OFFSET = 48
 SALT_SIZE = 16
 # Where the CRC of the superblock lies; it is taken over the whole superblock with this field zeroed.
@@ -519,9 +553,135 @@ def bitmap_place(layout, logical):
 
 
 def bitmap_block_sector(layout, group, index, role):
-    """Where a copy of a block of the bitmap of a group lies on the lower device."""
-    start = layout.lead_bitmap_start(group) if role == BITMAP_LEAD else layout.trail_bitmap_start(group)
+    """Where a copy of a block of the bitmap of written chunks or of dirty stripes of a group lies on the lower
+    device."""
+    start = {
+        BITMAP_LEAD: layout.lead_bitmap_start,
+        BITMAP_TRAIL: layout.trail_bitmap_start,
+        DIRTY_LEAD: layout.dirty_start,
+        DIRTY_TRAIL: layout.trail_dirty_start,
+    }[role](group)
     return start + index * BITMAP_BLOCK_SECTORS
+
+
+ZERO_CHUNK = bytes(CHUNK_SIZE)
+
+
+class Image:
+    """A lower device in memory, read as a BlockDevice is: the state a replay of a log of writes leads to."""
+
+    def __init__(self, sectors):
+        self.data = bytearray(sectors * SECTOR_SIZE)
+
+    def read(self, sector, count=1):
+        return bytes(self.data[sector * SECTOR_SIZE : (sector + count) * SECTOR_SIZE])
+
+    def write(self, sector, data):
+        self.data[sector * SECTOR_SIZE : sector * SECTOR_SIZE + len(data)] = data
+
+
+class LowerView:
+    """What a lower device holds, read as the driver would: the bits of both bitmaps, the chunks and their leading
+    CRCs; lower is a BlockDevice or an Image."""
+
+    def __init__(self, lower, device):
+        self.lower = lower
+        self.device = device
+        self.salt = lower.read(0)[SALT_OFFSET : SALT_OFFSET + SALT_SIZE]
+        self.blocks = {}
+
+    def newer_copy(self, group, index, roles):
+        """The valid copy of a block with the larger generation, None if neither is valid."""
+        if (group, index, roles) not in self.blocks:
+            copies = []
+            for role in roles:
+                sector = bitmap_block_sector(self.device, group, index, role)
+                block = BitmapBlock.parse(self.lower.read(sector, BITMAP_BLOCK_SECTORS))
+                if block.valid(self.salt) and (block.group, block.index, block.role) == (group, index, role):
+                    copies.append(block)
+            self.blocks[group, index, roles] = max(copies, key=lambda block: block.generation) if copies else None
+        return self.blocks[group, index, roles]
+
+    def bitmap_block(self, group, index):
+        """The newer valid copy of a block of the bitmap of written chunks."""
+        block = self.newer_copy(group, index, (BITMAP_LEAD, BITMAP_TRAIL))
+        assert block, f"no valid copy of block {index} of the bitmap of group {group}"
+        return block
+
+    def written(self, slot):
+        group, in_group = divmod(slot, self.device.group_slots())
+        index, bit = divmod(in_group, BITMAP_BLOCK_BITS)
+        return self.bitmap_block(group, index).bit(bit)
+
+    def dirty(self, stripe):
+        """Whether the bit of a stripe, by the slot of a member, is set in the bitmap of dirty stripes; a block
+        invalid in both copies has every bit set."""
+        group, offset = divmod(self.device.stripe_number(stripe), self.device.group_stripes)
+        index, bit = divmod(offset, BITMAP_BLOCK_BITS)
+        block = self.newer_copy(group, index, (DIRTY_LEAD, DIRTY_TRAIL))
+        return block is None or block.bit(bit)
+
+    def dirty_stripes(self):
+        """The stripes whose bit is set, by the slot of their member in column 0."""
+        stripes = []
+        for group in range(self.device.groups):
+            for offset in range(self.device.stripes_of_group(group)):
+                stripe = self.device.stripe_slot(group * self.device.group_stripes + offset)
+                if self.dirty(stripe):
+                    stripes.append(stripe)
+        return stripes
+
+    def chunk(self, slot):
+        """The chunk in a slot, zeros if its bit is clear, as the code counts it (D38)."""
+        if not self.written(slot):
+            return ZERO_CHUNK
+        return bytes(self.lower.read(self.device.slot_sector(slot), DATA_SECTORS))
+
+    def lead_crcs(self, slot):
+        region, index = divmod(slot, self.device.region_chunks)
+        sector = self.device.lead_area_start(region) + index // CHUNKS_PER_METADATA_SECTOR
+        offset = index % CHUNKS_PER_METADATA_SECTOR * METADATA_ENTRY_SIZE
+        entry = self.lower.read(sector)[offset : offset + METADATA_ENTRY_SIZE]
+        return struct.unpack(f"<{DATA_SECTORS}Q", entry)
+
+    def stripes_of(self, slots):
+        """The stripes of slots, by the slot of their member in column 0."""
+        return sorted({self.device.member_slot(slot, 0) for slot in slots})
+
+    def parity_matches(self, stripe):
+        """Whether the parity slots of a stripe hold the parity of its data, without their CRCs."""
+        device = self.device
+        members = device.stripe_members(stripe)
+        data_columns = device.columns - device.parity_columns
+        expected = stripe_parity([self.chunk(slot) for slot in members[:data_columns]], device.parity_columns)
+        return [self.chunk(slot) for slot in members[data_columns:]] == expected
+
+    def check_stripe(self, stripe):
+        """Asserts that the parity slots of a stripe hold the parity of its data, with their CRCs."""
+        device = self.device
+        members = device.stripe_members(stripe)
+        data_columns = device.columns - device.parity_columns
+        data = [self.chunk(slot) for slot in members[:data_columns]]
+        expected = stripe_parity(data, device.parity_columns)
+        for i, slot in enumerate(members[data_columns:]):
+            if not self.written(slot):
+                assert expected[i] == ZERO_CHUNK, f"parity {i} of stripe {stripe} was never written"
+                continue
+            actual = self.chunk(slot)
+            assert actual == expected[i], f"parity {i} of stripe {stripe} does not match its data"
+            lower = device.slot_sector(slot)
+            crcs = self.lead_crcs(slot)
+            for sector in range(DATA_SECTORS):
+                part = actual[sector * SECTOR_SIZE : (sector + 1) * SECTOR_SIZE]
+                assert crcs[sector] == parity_crc(self.salt, lower + sector, part), (
+                    f"CRC of sector {sector} of parity {i} of stripe {stripe}"
+                )
+
+    def check(self, slots):
+        stripes = self.stripes_of(slots)
+        for stripe in stripes:
+            self.check_stripe(stripe)
+        return len(stripes)
 
 
 def pattern(seed, sectors):

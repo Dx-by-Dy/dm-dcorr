@@ -52,6 +52,8 @@ HUNG_TASK_SECONDS = 30
 TEST_SECONDS = 180
 # Twice CACHE_AGE_MS in src/cache_internal.h, with a margin: the data, then the parity entries that took its deltas.
 WRITE_BACK_SECONDS = 5
+# The resync of the stripes dirty in the log after the first resume of a table, up to a group of 16 MiB
+RESYNC_SECONDS = 20
 SLOW_TEST_SECONDS = 600
 
 # Bugs already recorded in TODO.md. They are listed after the run and do not fail a test;
@@ -117,6 +119,8 @@ STATUS_FIELDS = (
     "rmw_parity",
     "parity_waits",
     "resync_pending",
+    "log_writes",
+    "log_errors",
 )
 
 
@@ -156,7 +160,10 @@ def device_status(name=UPPER_NAME):
     rmw_chunks: chunks of data written back by read-modify-write;
     rmw_parity: parity entries written back by read-modify-write;
     parity_waits: times the worker waited for the pool of parity entries;
-    resync_pending: stripes marked for their resync now, those that cannot be recomputed included.
+    resync_pending: stripes marked for their resync now, those that cannot be recomputed included;
+    log_writes: copies of blocks of the bitmap of dirty stripes written, as bits were set or cleared;
+    log_errors: copies of blocks of the bitmap of dirty stripes that failed to write, and blocks of it read with a
+    copy or both invalid.
     """
     fields = run("dmsetup", "status", name).stdout.split()
     assert fields[2] == "dcorr", fields
@@ -183,6 +190,16 @@ def wait_for_write_back(name=UPPER_NAME, seconds=WRITE_BACK_SECONDS):
     while device_status(name)["dirty"]:
         assert time.monotonic() < deadline, "the cache did not write back by age"
         time.sleep(0.1)
+
+
+def wait_for_resync(name=UPPER_NAME, seconds=RESYNC_SECONDS):
+    """Waits until no stripe is marked for its resync, with no flush, as after the first resume of a table whose log
+    of dirty stripes has bits set; returns the counters then."""
+    deadline = time.monotonic() + seconds
+    while (status := device_status(name))["resync_pending"]:
+        assert time.monotonic() < deadline, f"the marked stripes were not recomputed without a flush: {status}"
+        time.sleep(0.1)
+    return status
 
 
 def drop_metadata(name=UPPER_NAME):

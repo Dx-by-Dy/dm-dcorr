@@ -17,10 +17,14 @@ from harness import (
     BITMAP_BLOCK_SECTORS,
     BITMAP_BLOCK_SIZE,
     BITMAP_HEADER_SIZE,
+    BITMAP_LEAD,
+    BITMAP_TRAIL,
     COLUMNS,
     DATA_COLUMNS,
     DATA_SECTORS,
     DEFAULT_GROUP_SECTORS,
+    DIRTY_LEAD,
+    DIRTY_TRAIL,
     GROUP_HEADER_SECTORS,
     GROUP_SECTORS,
     GROUP_SIZES,
@@ -530,7 +534,8 @@ def test_dcorrsetup_gives_the_layout_of_the_tests(lowers, sectors, group_mib):
 )
 def test_the_header_of_every_group_holds_its_superblock_and_bitmaps(lowers, group_mib, columns):
     """Every group: a superblock with its number; the leading bitmap of the group and the trailing one of
-    the group before, empty, numbered, each with a CRC that starts from the salt; the dirty stripes zero.
+    the group before, empty, numbered, each with a CRC that starts from the salt; the same of the bitmap of
+    dirty stripes, with roles of its own.
 
     With 3 columns of 83 regions at 1 GiB the dirty stripes of a group take 3 blocks."""
     group_sectors = group_mib * 2048
@@ -545,17 +550,22 @@ def test_the_header_of_every_group_holds_its_superblock_and_bitmaps(lowers, grou
         for name in LAYOUT_FIELDS:
             assert get_field(superblock, name) == getattr(device, name), name
         assert get_field(superblock, "salt") == salt
-        blocks = [(device.lead_bitmap_start(group), group, 0), (device.trail_bitmap_start(group), group, 1)]
-        for start, covered, role in blocks:
-            for index in range(device.bitmap_blocks):
+        previous = (group - 1) % device.groups
+        blocks = [
+            (device.lead_bitmap_start(group), group, BITMAP_LEAD, device.bitmap_blocks),
+            (device.trail_bitmap_start(previous), previous, BITMAP_TRAIL, device.bitmap_blocks),
+            (device.dirty_start(group), group, DIRTY_LEAD, device.dirty_blocks),
+            (device.trail_dirty_start(previous), previous, DIRTY_TRAIL, device.dirty_blocks),
+        ]
+        for start, covered, role, count in blocks:
+            assert 0 <= start - device.group_start(group) < GROUP_HEADER_SECTORS, "a copy outside the header"
+            for index in range(count):
                 block = lower.read(start + index * BITMAP_BLOCK_SECTORS, BITMAP_BLOCK_SECTORS)
                 crc, generation, holder, number, kind = struct.unpack_from("<QQQII", block)
                 assert (generation, holder, number, kind) == (1, covered, index, role), (group, role, index)
                 assert crc == bitmap_block_crc(block, salt), (group, role, index)
                 assert crc != crc64_be(0, bytes(8) + bytes(block[8:])), "the salt is not in the CRC"
                 assert block[BITMAP_HEADER_SIZE:] == bytes(BITMAP_BLOCK_SIZE - BITMAP_HEADER_SIZE)
-        dirty = 2 * device.dirty_blocks
-        assert lower.read(device.dirty_start(group), dirty * BITMAP_BLOCK_SECTORS) == bytes(dirty * BITMAP_BLOCK_SIZE)
 
 
 @pytest.mark.parametrize("size", ["3M", "8M", "24M", "8G", "0M", "16", "16K"])

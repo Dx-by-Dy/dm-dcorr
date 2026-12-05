@@ -5,6 +5,7 @@
 #include "cache_internal.h"
 #include "metadata.h"
 #include "written.h"
+#include "stripe_log.h"
 #include "events.h"
 #include "data_crc.h"
 #include "log.h"
@@ -1128,4 +1129,82 @@ int cache_resync_marked(struct cache *cache)
     }
 
     return r;
+}
+
+/// @brief Marks the stripes whose bit is set in the log of dirty stripes for their resync (D37, point 9)
+/// @details
+/// On the first resume of every table, once the log is read, see
+/// dcorr_preresume: the device cannot tell a crash from a table replaced, and
+/// after a clean suspend only the stripes stuck or whose clear failed to write
+/// keep their bit, which are to be recomputed too. Their parity may not match
+/// their data, so they are recomputed before any write back gives a delta to
+/// it: the worker runs the resync at once, without waiting for a flush, see
+/// cache->resync_due. A table that may not write marks nothing.
+///
+/// Expected execution context - preresume, before the worker first runs.
+void cache_resync_logged(struct cache *cache)
+{
+    struct stripe_log *log = cache->dc->log;
+    u64 stripes = cache_stripes(cache);
+    u64 marked = 0;
+
+    if (!stripe_log_loaded(log) || !log->blocks.writable)
+        return;
+
+    spin_lock(&cache->lock);
+    for (u64 index = stripe_log_next(log, 0); index < stripes; index = stripe_log_next(log, index + 1))
+    {
+        if (!stripe_log_exists(log, index) || __test_and_set_bit(index, cache->resync))
+            continue;
+        cache->nr_resync++;
+        marked++;
+    }
+    cache->resync_due = marked != 0;
+    spin_unlock(&cache->lock);
+
+    if (marked)
+        DCORR_DEV_INFO(cache->dc->ti, "%llu stripes are dirty in the log, their parity is recomputed\n",
+                       (unsigned long long)marked);
+}
+
+/// @brief Clears in the log of dirty stripes the bits of the stripes that wait for nothing (D37, point 8)
+/// @details
+/// Called by the sync once the data and the parity written back are durable,
+/// and so the bits of the bitmap of written chunks, with no job in flight. A
+/// stripe waits for something while it is marked for its resync, stuck, or has
+/// an entry in the cache, of data or of parity, dirty, under write back or
+/// failed: so does a stripe operation, which holds the parity entries of its
+/// stripes. Clearing the bit of a stripe about to be written back would only
+/// cost a write of the log to set it again. The blocks changed are written by
+/// the sync, see stripe_log_write_first.
+///
+/// Expected execution context - the sync, may sleep.
+void cache_clear_log(struct cache *cache)
+{
+    struct stripe_log *log = cache->dc->log;
+    u64 stripes = cache_stripes(cache);
+    struct cache_entry *entry;
+    struct rb_node *node;
+
+    if (!log->nr_set)
+        return;
+    stripe_log_wait(log);
+
+    spin_lock(&cache->lock);
+    for (node = rb_first(&cache->tree); node; node = rb_next(node))
+    {
+        entry = rb_entry(node, struct cache_entry, node);
+        __set_bit(cache_stripe_index(cache, entry->slot), cache->busy);
+    }
+    for (u64 index = stripe_log_next(log, 0); index < stripes; index = stripe_log_next(log, index + 1))
+    {
+        if (!test_bit(index, cache->busy) && !test_bit(index, cache->resync) && !test_bit(index, cache->stuck))
+            stripe_log_clear(log, index);
+    }
+    for (node = rb_first(&cache->tree); node; node = rb_next(node))
+    {
+        entry = rb_entry(node, struct cache_entry, node);
+        __clear_bit(cache_stripe_index(cache, entry->slot), cache->busy);
+    }
+    spin_unlock(&cache->lock);
 }

@@ -128,6 +128,10 @@ enum dcorr_bitmap_role
     DCORR_BITMAP_LEAD,
     /// @brief In the header of the next group
     DCORR_BITMAP_TRAIL,
+    /// @brief A block of the bitmap of dirty stripes in the header of the group it covers
+    DCORR_DIRTY_LEAD,
+    /// @brief A block of the bitmap of dirty stripes in the header of the next group
+    DCORR_DIRTY_TRAIL,
 };
 
 /// @brief The superblock, at the start of the header of each group
@@ -174,10 +178,11 @@ struct dcorr_superblock
 
 _Static_assert(sizeof(struct dcorr_superblock) == DCORR_SUPERBLOCK_BYTES, "the superblock is one block of 4 KiB");
 
-/// @brief A block of the bitmap of written chunks
+/// @brief A block of the bitmap of written chunks, or of the bitmap of dirty stripes
 /// @details
 /// Little endian. Bit i of bits, bits[i / 8] >> (i % 8), is the slot
-/// index * DCORR_BITMAP_BLOCK_BITS + i of the group. The CRC is crc64_be
+/// index * DCORR_BITMAP_BLOCK_BITS + i of the group, or in the bitmap of dirty
+/// stripes the stripe of that offset in a column of the group. The CRC is crc64_be
 /// started from zero over the salt of the device, then over the whole block
 /// with the field crc zeroed, so that a block of another device does not pass.
 struct dcorr_bitmap_block
@@ -407,6 +412,12 @@ static inline __u64 dcorr_trail_bitmap_offset(const struct dcorr_layout *layout)
 static inline __u64 dcorr_dirty_offset(const struct dcorr_layout *layout)
 {
     return DCORR_SUPERBLOCK_SECTORS + 2 * layout->bitmap_blocks * DCORR_BITMAP_BLOCK_SECTORS;
+}
+
+/// @brief Offset in the header of a group of the trailing copy of the bitmap of dirty stripes of the group before
+static inline __u64 dcorr_trail_dirty_offset(const struct dcorr_layout *layout)
+{
+    return dcorr_dirty_offset(layout) + layout->dirty_blocks * DCORR_BITMAP_BLOCK_SECTORS;
 }
 
 /// @brief Sectors at the start of the header of a group that the format writes

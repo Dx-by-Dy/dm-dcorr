@@ -1,6 +1,5 @@
 #include <linux/bitmap.h>
 #include <linux/device-mapper.h>
-#include <linux/ktime.h>
 #include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -8,6 +7,13 @@
 #include "written.h"
 #include "log.h"
 #include "waits.h"
+
+static const struct bitmap_kind written_kind = {
+    .name = "bitmap",
+    .lead_role = DCORR_BITMAP_LEAD,
+    .trail_role = DCORR_BITMAP_TRAIL,
+    .rewrite_invalid = false,
+};
 
 static struct dcorr_bitmap_block *written_block(const struct written_map *map, u64 idx)
 {
@@ -109,155 +115,6 @@ bool written_range_read_only(struct written_map *map, u64 first, u64 last)
     return find_next_bit(map->blocks.read_only, last + 1, first) <= last;
 }
 
-/// @brief Reads the used range of the header of a group: its superblock, its leading bitmap, the trailing one
-/// of the group before
-/// @details
-/// The leading blocks go straight into RAM, the rest into the pages given. One
-/// request for all; if it fails, one for each block, and those that fail are
-/// marked as not read.
-/// @param read Set for each piece that read: bit 0 the superblock, 1 + i the leading block i,
-///             1 + blocks + i the trailing block i
-static void written_read_header(struct written_map *map, u64 group, struct page *sb_page, struct page **trail,
-                                struct bio_vec *bvecs, unsigned long *read)
-{
-    const struct dcorr_layout *layout = &map->blocks.sb->layout;
-    u64 blocks = layout->bitmap_blocks;
-    unsigned int pieces = 1 + 2 * blocks;
-    sector_t start = dcorr_group_start(layout, group);
-    struct bio bio;
-    int r;
-
-    bio_init(&bio, map->blocks.bdev, bvecs, pieces, REQ_OP_READ);
-    bio.bi_iter.bi_sector = start;
-    for (unsigned int p = 0; p < pieces; p++)
-    {
-        struct page *page = !p            ? sb_page
-                            : p <= blocks ? map->blocks.pages[group * blocks + p - 1]
-                                          : trail[p - 1 - blocks];
-
-        __bio_add_page(&bio, page, DCORR_BITMAP_BLOCK_BYTES, 0);
-    }
-    r = dcorr_submit_bio_wait(&bio);
-    bio_uninit(&bio);
-
-    if (!r)
-    {
-        bitmap_fill(read, pieces);
-        return;
-    }
-
-    bitmap_zero(read, pieces);
-    for (unsigned int p = 0; p < pieces; p++)
-    {
-        struct page *page = !p            ? sb_page
-                            : p <= blocks ? map->blocks.pages[group * blocks + p - 1]
-                                          : trail[p - 1 - blocks];
-
-        if (!bdev_rw_virt(map->blocks.bdev, start + p * DCORR_BITMAP_BLOCK_SECTORS, page_address(page),
-                          DCORR_BITMAP_BLOCK_BYTES, REQ_OP_READ))
-            __set_bit(p, read);
-    }
-    dcorr_error(map->blocks.ti);
-    DCORR_DEV_ERR(map->blocks.ti, "the header of group %llu failed to read, err=%d, %u of its %u blocks fail\n",
-                  (unsigned long long)group, r, pieces - bitmap_weight(read, pieces), pieces);
-}
-
-/// @brief Reads the bitmap of every group, and checks the superblock of every group but 0 and 1
-/// @details
-/// Expected execution context - preresume, may sleep.
-/// @return 0, or -ENOMEM
-static int written_load(struct written_map *map)
-{
-    const struct dcorr_layout *layout = &map->blocks.sb->layout;
-    u64 blocks = layout->bitmap_blocks;
-    unsigned int pieces = 1 + 2 * blocks;
-    struct page **trail = kcalloc(2 * blocks, sizeof(*trail), GFP_KERNEL);
-    struct page **first_trail;
-    struct bio_vec *bvecs = kcalloc(pieces, sizeof(*bvecs), GFP_KERNEL);
-    unsigned long *read = bitmap_zalloc(pieces, GFP_KERNEL);
-    unsigned long *first_read = bitmap_zalloc(blocks, GFP_KERNEL);
-    unsigned long *trail_read = bitmap_zalloc(blocks, GFP_KERNEL);
-    unsigned long *lead_ok = bitmap_zalloc(map->blocks.nr_blocks, GFP_KERNEL);
-    struct page *sb_page = alloc_page(GFP_KERNEL);
-    ktime_t begin = ktime_get();
-    u64 older = 0;
-    int r = -ENOMEM;
-
-    if (!trail || !bvecs || !read || !first_read || !trail_read || !lead_ok || !sb_page)
-        goto out;
-    first_trail = trail + blocks;
-    for (unsigned int i = 0; i < 2 * blocks; i++)
-    {
-        trail[i] = alloc_page(GFP_KERNEL);
-        if (!trail[i])
-            goto out;
-    }
-
-    for (u64 group = 0; group < layout->groups; group++)
-    {
-        // The header of group 0 holds the trailing copy of the last group, chosen at the end.
-        struct page **pages = group ? trail : first_trail;
-        const char *reason;
-
-        written_read_header(map, group, sb_page, pages, bvecs, read);
-
-        if (group >= 2)
-        {
-            reason = test_bit(0, read) ? superblock_verify(page_address(sb_page), group, map->blocks.sb)
-                                       : "read failed";
-            if (reason)
-            {
-                atomic64_inc(&map->blocks.stats->bad_superblocks);
-                dcorr_error(map->blocks.ti);
-                DCORR_DEV_WARN(map->blocks.ti, "the superblock of group %llu is not valid: %s\n",
-                               (unsigned long long)group,
-                               reason);
-            }
-        }
-
-        for (unsigned int i = 0; i < blocks; i++)
-        {
-            u64 idx = group * blocks + i;
-
-            if (test_bit(1 + i, read) &&
-                bitmap_blocks_valid(&map->blocks, written_block(map, idx), group, i, DCORR_BITMAP_LEAD))
-                __set_bit(idx, lead_ok);
-            assign_bit(i, group ? trail_read : first_read, test_bit(1 + blocks + i, read));
-        }
-
-        if (group)
-            bitmap_blocks_choose(&map->blocks, group - 1, lead_ok, trail, trail_read, &older);
-    }
-    bitmap_blocks_choose(&map->blocks, layout->groups - 1, lead_ok, first_trail, first_read, &older);
-
-    DCORR_DEV_INFO(map->blocks.ti, "bitmap of %llu groups read in %lld ms\n",
-                   (unsigned long long)layout->groups,
-                   ktime_ms_delta(ktime_get(), begin));
-    if (older)
-        DCORR_DEV_INFO(map->blocks.ti, "%llu blocks of the bitmap have an older copy, the next sync writes both\n",
-                       (unsigned long long)older);
-    r = 0;
-
-out:
-    if (trail)
-    {
-        for (unsigned int i = 0; i < 2 * blocks; i++)
-        {
-            if (trail[i])
-                __free_page(trail[i]);
-        }
-    }
-    if (sb_page)
-        __free_page(sb_page);
-    bitmap_free(lead_ok);
-    bitmap_free(trail_read);
-    bitmap_free(first_read);
-    bitmap_free(read);
-    kfree(bvecs);
-    kfree(trail);
-    return r;
-}
-
 /// @brief Frees the bitmap
 void written_destroy(struct written_map *map)
 {
@@ -265,7 +122,7 @@ void written_destroy(struct written_map *map)
     kfree(map);
 }
 
-/// @brief Allocates the bitmap, to be read from the lower device by written_load_once
+/// @brief Allocates the bitmap, to be read from the lower device by bitmap_blocks_load_once
 /// @details
 /// Expected execution context - dcorr_ctr, may sleep.
 /// @param ti       The target, for its name in the log; ti->error is set on failure
@@ -282,9 +139,12 @@ struct written_map *written_create(struct dm_target *ti, struct block_device *bd
     if (!map)
         goto nomem;
 
-    if (bitmap_blocks_init(&map->blocks, ti, bdev, sb, stats, writable, sb->layout.bitmap_blocks,
+    if (bitmap_blocks_init(&map->blocks, &written_kind, ti, bdev, sb, stats, writable, sb->layout.bitmap_blocks,
                            DCORR_LEAD_BITMAP_OFFSET, dcorr_trail_bitmap_offset(&sb->layout)))
         goto nomem_map;
+    map->blocks.write_errors = &stats->bitmap_write_errors;
+    map->blocks.single = &stats->single_blocks;
+    map->blocks.invalid = &stats->read_only_blocks;
 
     return map;
 
@@ -322,7 +182,7 @@ u64 written_take_over(struct written_map *map, struct written_map *old)
 {
     u64 blocks;
 
-    if (map->loaded || !old->loaded || !map->blocks.writable || old->blocks.bdev != map->blocks.bdev ||
+    if (map->blocks.loaded || !old->blocks.loaded || !map->blocks.writable || old->blocks.bdev != map->blocks.bdev ||
         old->blocks.nr_blocks != map->blocks.nr_blocks)
         return 0;
     blocks = bitmap_weight(old->blocks.dirty, old->blocks.nr_blocks);
@@ -334,7 +194,7 @@ u64 written_take_over(struct written_map *map, struct written_map *old)
     swap(map->blocks.trail_first, old->blocks.trail_first);
     swap(map->blocks.read_only, old->blocks.read_only);
     atomic64_set(&map->blocks.stats->read_only_blocks, bitmap_weight(map->blocks.read_only, map->blocks.nr_blocks));
-    map->loaded = true;
+    map->blocks.loaded = true;
 
     return blocks;
 }
@@ -345,37 +205,7 @@ u64 written_take_over(struct written_map *map, struct written_map *old)
 /// nothing changes the bitmap then.
 u64 written_unwritten(struct written_map *map)
 {
-    return map->loaded ? bitmap_weight(map->blocks.dirty, map->blocks.nr_blocks) : 0;
-}
-
-/// @brief Reads the bitmap from the lower device, on the first resume of the table only
-/// @details
-/// Reads the header of every group, see written_load: a block is taken from
-/// its valid copy with the larger generation. Not in the constructor: on a
-/// reload the constructor of the new table runs while the old one still
-/// writes, and the bits it sets after that would be missed. By the first
-/// resume of the new table the old one is suspended and its suspend has
-/// written its bitmap, or the new table has taken it, see written_take_over.
-/// A later resume of the same table keeps the bitmap in RAM: after a sync
-/// that failed, it holds bits the device does not.
-///
-/// Expected execution context - preresume, may sleep.
-/// @return 0, or -ENOMEM, which fails the resume
-int written_load_once(struct written_map *map)
-{
-    int r;
-
-    if (map->loaded)
-        return 0;
-    r = written_load(map);
-    if (r)
-    {
-        DCORR_DEV_ERR(map->blocks.ti, "the bitmap of written chunks cannot be read for want of memory, err=%d\n",
-                      r);
-        return r;
-    }
-    map->loaded = true;
-    return 0;
+    return map->blocks.loaded ? bitmap_weight(map->blocks.dirty, map->blocks.nr_blocks) : 0;
 }
 
 /// @brief Writes the first copy of every changed block, see bitmap_blocks_write_first

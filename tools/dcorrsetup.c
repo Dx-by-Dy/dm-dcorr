@@ -350,17 +350,22 @@ static int cmd_format(const char *path, bool force, uint64_t group_sectors, uint
         sb->group = htole32((uint32_t)group);
         sb->crc = 0;
         sb->crc = htole64(superblock_crc(sb));
-        for (uint64_t i = 0; i < 2 * layout.bitmap_blocks; i++)
+        // The leading and trailing copies of the bitmap of written chunks, then those of the dirty stripes
+        for (uint64_t i = 0; i < 2 * (layout.bitmap_blocks + layout.dirty_blocks); i++)
         {
             struct dcorr_bitmap_block *block =
                 (struct dcorr_bitmap_block *)(header + (DCORR_LEAD_BITMAP_OFFSET +
                                                         i * DCORR_BITMAP_BLOCK_SECTORS) * DCORR_SECTOR_SIZE);
-            bool trail = i >= layout.bitmap_blocks;
+            bool dirty = i >= 2 * layout.bitmap_blocks;
+            uint64_t blocks = dirty ? layout.dirty_blocks : layout.bitmap_blocks;
+            uint64_t in = dirty ? i - 2 * layout.bitmap_blocks : i;
+            bool trail = in >= blocks;
 
             block->generation = htole64(1);
             block->group = htole64(trail ? (group + layout.groups - 1) % layout.groups : group);
-            block->index = htole32((uint32_t)(i % layout.bitmap_blocks));
-            block->role = htole32(trail ? DCORR_BITMAP_TRAIL : DCORR_BITMAP_LEAD);
+            block->index = htole32((uint32_t)(in % blocks));
+            block->role = htole32(dirty ? (trail ? DCORR_DIRTY_TRAIL : DCORR_DIRTY_LEAD)
+                                        : (trail ? DCORR_BITMAP_TRAIL : DCORR_BITMAP_LEAD));
             block->crc = 0;
             block->crc = htole64(bitmap_block_crc(block, sb->salt));
         }

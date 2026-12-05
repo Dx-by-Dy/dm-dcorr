@@ -34,6 +34,7 @@ void cache_discard(struct cache *cache, struct bio *bio);
 void cache_suspend(struct cache *cache);
 void cache_resume(struct cache *cache);
 void cache_clears_unsynced(struct cache *cache);
+void cache_resync_logged(struct cache *cache);
 void cache_counters(struct cache *cache, unsigned long *dirty, unsigned long *failed, unsigned long *resync);
 
 #endif

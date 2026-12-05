@@ -18,6 +18,7 @@ from conftest import (
     device_status,
     dmsetup_remove,
     make_lower,
+    wait_for_resync,
     wait_for_write_back,
 )
 from harness import (
@@ -25,8 +26,11 @@ from harness import (
     GROUP_SECTORS,
     QUIET_SECTOR,
     BlockDevice,
+    Image,
+    LowerView,
     capacity,
     format_device,
+    layout,
     metadata_sector,
     metadata_sectors,
     parity_copies_differ,
@@ -37,7 +41,10 @@ from harness import (
 from logwrites import FLUSH, FUA, mark_index, read_log, replay
 
 LOWER_MIB = 32
-LOG_MIB = 128
+# The log of dm-log-writes, after the lower devices on the test disk of 1 GiB. On the smallest pools the driver syncs
+# at almost every street, each sync writing blocks of the log of dirty stripes too, and ext4 with 4 KiB blocks ran
+# out of 128 MiB there.
+LOG_MIB = 512
 LOG_OFFSET_MIB = 256
 MOUNTPOINT = "/mnt/dcorr_crash"
 FILES = 8
@@ -383,11 +390,19 @@ def test_a_second_crash_after_one_between_the_copies(logged, cut):
         lower.close()
 
     base = logged.log_again()
+    # The stripe was cut between its data and its parity: the first resume of a table recomputes it, which writes
+    # its parity, settled first if its copies differ. With a read, that table was the one of the read, whose
+    # suspend synced; else this one, and the parity written since a sync takes one before its next write, a barrier
+    # or, on the smallest pools, a crowded flush.
+    status = wait_for_resync()
+    if cut == "data, not read":
+        assert status["settle_reads"] == parity, status
     newer = pattern("newer", DATA_SECTORS)
     write_and_flush(logged.upper_path, [(start, newer)])
-    status = device_status()
-    settles = (0 if cut == "data" else 1) + parity
-    assert (status["settle_reads"], status["settle_mismatches"], status["barriers"]) == (settles, 0, 0), status
+    after = device_status()
+    grown = tuple(after[name] - status[name] for name in ("settle_reads", "settle_mismatches", "barriers"))
+    assert grown[:2] == (0 if cut == "data" else 1, 0), after
+    assert grown[2] == 0 or cut == "data, not read", after
     second = logged.finish()
     for point in range(len(second)):
         assert read_after(logged, second[: point + 1], start, base=base) in (survived, newer), (
@@ -622,3 +637,86 @@ def test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new(logged):
         states.add(found)
     assert found == bytes(newer), "the new sector is not durable after the flush"
     assert {zeros, bytes(newer)} <= states, "some states were never reached, so the test checked less"
+
+
+def log_workload(logged):
+    """Writes to stripes of both groups, in several columns, rewrites one, writes back one by age, and flushes;
+    returns the log of the lower device from the mark after the format on, the layout and the stripes written."""
+    device = layout(logged.lower_sectors, logged.group_sectors)
+    logged.mark("formatted")
+    slots = [
+        device.member_slot(0, 0),
+        device.member_slot(0, 5),
+        device.member_slot(3, 0),
+        device.member_slot(3, 29),
+        device.member_slot(device.group_slots() + 2, 7),
+    ]
+    write_and_flush(logged.upper_path, [(device.logical(slot), pattern(f"first {slot}", DATA_SECTORS)) for slot in slots])
+    write_and_flush(logged.upper_path, [
+        (device.logical(slots[0]) + 2, pattern("rewrite", 3)),
+        (device.logical(slots[3]), pattern("second", DATA_SECTORS)),
+    ])
+    upper = BlockDevice(logged.upper_path)
+    try:
+        upper.write(device.logical(slots[1]), pattern("by age", DATA_SECTORS))
+    finally:
+        upper.close()
+    wait_for_write_back()
+    write_and_flush(logged.upper_path, [(device.logical(slots[4]) + 1, pattern("last", 1))])
+    entries = logged.finish()
+    return entries, device, sorted({device.member_slot(slot, 0) for slot in slots})
+
+
+def behind_points(entries, device, stripes):
+    """Walks the log, asserting at each point that every stripe clear in the log has the parity of its data on
+    the device; returns the points at which some stripe dirty in the log has not."""
+    start = mark_index(entries, "formatted")
+    image = Image(device.lower_sectors)
+    behind = []
+    for point, entry in enumerate(entries):
+        if entry.data:
+            image.write(entry.sector, entry.data)
+        if point < start:
+            continue
+        view = LowerView(image, device)
+        for stripe in stripes:
+            if view.dirty(stripe):
+                if not view.parity_matches(stripe):
+                    behind.append(point)
+            else:
+                assert view.parity_matches(stripe), f"stripe {stripe} is clear in the log at entry {point}, its parity behind"
+    return behind
+
+
+def test_a_stripe_clear_in_the_log_has_its_parity_at_any_point(logged):
+    """D37, LogCovers: at a crash at any point of the log of the lower device, each stripe whose bit is clear in the
+    log on the device has the parity of its data there, so only the stripes dirty in the log need a resync. There
+    are points where a stripe has its data and not yet its parity: the log covers them."""
+    entries, device, stripes = log_workload(logged)
+    assert behind_points(entries, device, stripes), "no point with the parity of a stripe behind its data"
+
+
+def test_the_first_resume_after_a_crash_recomputes_the_dirty_stripes(logged):
+    """D37, point 9: after a crash where a stripe has its data and not its parity, the first resume recomputes the
+    stripes dirty in the log at once, without a flush; a flush then makes it durable, and every stripe matches."""
+    entries, device, stripes = log_workload(logged)
+    behind = behind_points(entries, device, stripes)
+    assert behind, "no point with the parity of a stripe behind its data"
+    for point in sorted({behind[0], behind[len(behind) // 2], behind[-1]}):
+        upper = logged.replay(entries[: point + 1])
+        try:
+            status = wait_for_resync()
+            assert status["stripe_ops"] >= 1, status
+            upper.flush()
+            upper.flush()
+        finally:
+            upper.close()
+        dmsetup_remove(UPPER_NAME)
+        lower = BlockDevice(logged.lower_path)
+        try:
+            view = LowerView(lower, device)
+            for stripe in stripes:
+                view.check_stripe(stripe)
+            assert view.dirty_stripes() == [], f"stripes left dirty after a crash at entry {point}"
+        finally:
+            lower.close()

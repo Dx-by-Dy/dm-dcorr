@@ -14,7 +14,6 @@ of written chunks and the metadata from the lower device themselves.
 
 import os
 import random
-import struct
 
 import pytest
 
@@ -30,30 +29,18 @@ from conftest import (
     wait_for_write_back,
 )
 from harness import (
-    BITMAP_BLOCK_BITS,
-    BITMAP_BLOCK_SECTORS,
-    BITMAP_LEAD,
-    BITMAP_TRAIL,
     CHUNK_SIZE,
-    CHUNKS_PER_METADATA_SECTOR,
     DATA_SECTORS,
-    METADATA_ENTRY_SIZE,
     POOLS,
-    SALT_OFFSET,
-    SALT_SIZE,
     SECTOR_SIZE,
     GROUP_SECTORS,
-    BitmapBlock,
-    bitmap_block_sector,
+    LowerView,
     format_device,
     layout,
-    parity_crc,
     pattern,
     run,
-    stripe_parity,
 )
 
-ZERO_CHUNK = bytes(CHUNK_SIZE)
 # CACHE_STRIPE_BATCH in src/cache_internal.h
 STRIPE_BATCH = 128
 
@@ -61,78 +48,6 @@ STRIPE_BATCH = 128
 def flushed(stack):
     """Flushes the device, so that the data, its parity, their metadata and the bitmap are on the lower device."""
     os.fsync(stack.upper.fd)
-
-
-class LowerView:
-    """What the lower device of a stack holds: the bits of the bitmap, the chunks and their leading CRCs."""
-
-    def __init__(self, stack):
-        self.stack = stack
-        self.device = stack.lower_layout
-        self.salt = stack.lower.read(0)[SALT_OFFSET : SALT_OFFSET + SALT_SIZE]
-        self.blocks = {}
-
-    def bitmap_block(self, group, index):
-        """The newer valid copy of a block of the bitmap of written chunks."""
-        if (group, index) not in self.blocks:
-            copies = []
-            for role in (BITMAP_LEAD, BITMAP_TRAIL):
-                sector = bitmap_block_sector(self.device, group, index, role)
-                block = BitmapBlock.parse(self.stack.lower.read(sector, BITMAP_BLOCK_SECTORS))
-                if block.valid(self.salt):
-                    copies.append(block)
-            assert copies, f"no valid copy of block {index} of the bitmap of group {group}"
-            self.blocks[group, index] = max(copies, key=lambda block: block.generation)
-        return self.blocks[group, index]
-
-    def written(self, slot):
-        group, in_group = divmod(slot, self.device.group_slots())
-        index, bit = divmod(in_group, BITMAP_BLOCK_BITS)
-        return self.bitmap_block(group, index).bit(bit)
-
-    def chunk(self, slot):
-        """The chunk in a slot, zeros if its bit is clear, as the code counts it (D38)."""
-        if not self.written(slot):
-            return ZERO_CHUNK
-        return bytes(self.stack.lower.read(self.device.slot_sector(slot), DATA_SECTORS))
-
-    def lead_crcs(self, slot):
-        region, index = divmod(slot, self.device.region_chunks)
-        sector = self.device.lead_area_start(region) + index // CHUNKS_PER_METADATA_SECTOR
-        offset = index % CHUNKS_PER_METADATA_SECTOR * METADATA_ENTRY_SIZE
-        entry = self.stack.lower.read(sector)[offset : offset + METADATA_ENTRY_SIZE]
-        return struct.unpack(f"<{DATA_SECTORS}Q", entry)
-
-    def stripes_of(self, slots):
-        """The stripes of slots, by the slot of their member in column 0."""
-        return sorted({self.device.member_slot(slot, 0) for slot in slots})
-
-    def check_stripe(self, stripe):
-        """Asserts that the parity slots of a stripe hold the parity of its data, with their CRCs."""
-        device = self.device
-        members = device.stripe_members(stripe)
-        data_columns = device.columns - device.parity_columns
-        data = [self.chunk(slot) for slot in members[:data_columns]]
-        expected = stripe_parity(data, device.parity_columns)
-        for i, slot in enumerate(members[data_columns:]):
-            if not self.written(slot):
-                assert expected[i] == ZERO_CHUNK, f"parity {i} of stripe {stripe} was never written"
-                continue
-            actual = self.chunk(slot)
-            assert actual == expected[i], f"parity {i} of stripe {stripe} does not match its data"
-            lower = device.slot_sector(slot)
-            crcs = self.lead_crcs(slot)
-            for sector in range(DATA_SECTORS):
-                part = actual[sector * SECTOR_SIZE : (sector + 1) * SECTOR_SIZE]
-                assert crcs[sector] == parity_crc(self.salt, lower + sector, part), (
-                    f"CRC of sector {sector} of parity {i} of stripe {stripe}"
-                )
-
-    def check(self, slots):
-        stripes = self.stripes_of(slots)
-        for stripe in stripes:
-            self.check_stripe(stripe)
-        return len(stripes)
 
 
 def logical_of(device, slot):
@@ -167,7 +82,7 @@ def write_whole_stripe(stack, stripe):
     for column in range(device.columns - device.parity_columns):
         slots |= write(stack, logical_of(device, device.member_slot(stripe, column)), pattern(column, DATA_SECTORS))
     flushed(stack)
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
     return slots
 
 
@@ -179,7 +94,7 @@ def test_a_write_back_puts_the_parity_of_its_stripe_on_the_lower_device(stack):
     slots = write(stack, 0, pattern("first", DATA_SECTORS))
     flushed(stack)
 
-    view = LowerView(stack)
+    view = LowerView(stack.lower, stack.lower_layout)
     assert view.check(slots) == 1
     status = device_status()
     assert status["rmw_chunks"] >= 1 and status["stale_stripes"] == 0, status
@@ -196,14 +111,14 @@ def test_the_parity_follows_every_member_of_a_stripe(stack):
         slots |= write(stack, start + column % DATA_SECTORS, pattern(f"member {column}", 1 + column % 5))
         wait_for_write_back()
     flushed(stack)
-    view = LowerView(stack)
+    view = LowerView(stack.lower, stack.lower_layout)
     view.check(slots)
 
     # A rewrite of one sector of a chunk written before: the rest of it comes from the lower device.
     start = logical_of(device, device.member_slot(stripe, 3))
     write(stack, start + 6, pattern("rewritten", 1))
     flushed(stack)
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 def test_long_writes_cross_columns(stack):
@@ -214,13 +129,13 @@ def test_long_writes_cross_columns(stack):
     rng = random.Random(1)
     slots = write(stack, start, rng.randbytes(300 * CHUNK_SIZE))
     flushed(stack)
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
     # Random rewrites of single sectors among them, written back together.
     for _ in range(40):
         slots |= write(stack, start + rng.randrange(300 * DATA_SECTORS), rng.randbytes(SECTOR_SIZE))
     flushed(stack)
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 def test_a_street_longer_than_a_batch_goes_in_batches(make_stack):
@@ -232,7 +147,7 @@ def test_a_street_longer_than_a_batch_goes_in_batches(make_stack):
     start = 10 * DATA_SECTORS
     slots = write(stack, start, random.Random(2).randbytes(300 * CHUNK_SIZE))
     flushed(stack)
-    assert LowerView(stack).check(slots) == 300
+    assert LowerView(stack.lower, stack.lower_layout).check(slots) == 300
 
 
 @pytest.mark.parametrize("columns, parity_columns", [(3, 1), (5, 2), (10, 3), (64, 4)])
@@ -247,7 +162,7 @@ def test_the_parity_of_other_columns_and_redundancy(make_stack, columns, parity_
         slots |= write(stack, logical_of(device, device.member_slot(device.slot(0), column)), rng.randbytes(CHUNK_SIZE))
     slots |= write(stack, stack.sectors - 12 * DATA_SECTORS, rng.randbytes(12 * CHUNK_SIZE))
     flushed(stack)
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
     assert device_status()["stale_stripes"] == 0
 
 
@@ -263,7 +178,7 @@ def test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_w
     write(stack, logical_of(device, damaged), pattern("damaged", DATA_SECTORS))
     write(stack, logical_of(device, discarded), pattern("discarded", DATA_SECTORS))
     flushed(stack)
-    LowerView(stack).check({damaged})
+    LowerView(stack.lower, stack.lower_layout).check({damaged})
 
     # A sector of the member changed on the lower device behind the driver: its CRC no longer matches.
     sector = device.slot_sector(damaged) + 2
@@ -281,7 +196,7 @@ def test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_w
     assert status["crc_mismatches"] > before["crc_mismatches"], status
     assert stack.upper.read(logical_of(device, device.member_slot(stripe, 2)), DATA_SECTORS) == data
     with pytest.raises(AssertionError, match="does not match its data"):
-        LowerView(stack).check_stripe(stripe)
+        LowerView(stack.lower, stack.lower_layout).check_stripe(stripe)
 
     # Stuck: a flush with nothing written does not try again.
     before = device_status()
@@ -298,7 +213,7 @@ def test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_w
     write(stack, logical_of(device, damaged), pattern("healed", DATA_SECTORS))
     flushed(stack)
     assert device_status()["resync_pending"] == 0
-    LowerView(stack).check({damaged})
+    LowerView(stack.lower, stack.lower_layout).check({damaged})
 
 
 # On the smallest pools the two metadata areas do not hold the regions of the data and of the parity, so their
@@ -317,7 +232,7 @@ def test_a_rewrite_reads_its_old_data_and_the_old_parity_only(make_stack):
     flushed(stack)
     assert lower_reads(stack) - reads == 3
     assert grew(before, device_status(), "rmw_chunks", "rmw_parity", "stripe_ops") == (1, 2, 0)
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 # On the smallest pools the cache holds 8 chunks and the pool the parity entries of one stripe, so the pressure
@@ -336,7 +251,7 @@ def test_the_deltas_of_many_writes_go_into_one_write_of_each_parity(make_stack):
         write(stack, logical_of(device, device.member_slot(stripe, column)) + column % 8, pattern(column, 1))
     flushed(stack)
     assert grew(before, device_status(), "rmw_chunks", "rmw_parity", "stripe_ops") == (8, 2, 0)
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 def test_a_rewrite_over_old_data_that_fails_its_crc_recomputes_the_stripe(make_stack):
@@ -357,7 +272,7 @@ def test_a_rewrite_over_old_data_that_fails_its_crc_recomputes_the_stripe(make_s
     assert grew(before, status, "stripe_ops", "stale_stripes") == (1, 0), status
     assert status["crc_mismatches"] > before["crc_mismatches"], status
     assert stack.upper.read(logical_of(device, stripe) + 2) == data
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 def test_a_discard_has_its_stripe_recomputed_at_the_next_write_back(make_stack):
@@ -373,14 +288,14 @@ def test_a_discard_has_its_stripe_recomputed_at_the_next_write_back(make_stack):
     write(stack, logical_of(device, device.member_slot(stripe, 2)) + 5, pattern("after the discard", 1))
     flushed(stack)
     assert grew(before, device_status(), "stripe_ops", "stale_stripes") == (1, 0)
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
     # Recomputed, the stripe goes by read-modify-write again.
     before = device_status()
     write(stack, logical_of(device, device.member_slot(stripe, 4)) + 1, pattern("again", 1))
     flushed(stack)
     assert grew(before, device_status(), "rmw_chunks", "stripe_ops") == (1, 0)
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 @pytest.mark.skipif(not POOLS.small_pools, reason="only the smallest pools hold the parity entries of one stripe")
@@ -390,7 +305,7 @@ def test_a_pool_of_one_stripe_serves_the_write_backs_of_many(stack):
     assert POOLS.parity_entries < 2 * stack.lower_layout.parity_columns
     slots = write(stack, 0, pattern("six stripes", 6 * DATA_SECTORS))
     flushed(stack)
-    assert LowerView(stack).check(slots) == 6
+    assert LowerView(stack.lower, stack.lower_layout).check(slots) == 6
     assert device_status()["parity_waits"] > 0
 
 
@@ -465,7 +380,7 @@ def test_a_failed_write_of_parity_has_its_stripe_recomputed_at_a_flush(faulty_st
     status = device_status()
     assert status["resync_pending"] == 0, status
     assert status["stripe_ops"] > failed["stripe_ops"], status
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 def test_a_failed_write_of_data_drops_its_delta(faulty_stack):
@@ -493,7 +408,7 @@ def test_a_failed_write_of_data_drops_its_delta(faulty_stack):
     status = device_status()
     assert (status["failed"], status["resync_pending"]) == (0, 0), status
     assert stack.upper.read(target) == data
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 def test_old_parity_that_fails_its_crc_has_its_stripe_recomputed(make_stack):
@@ -513,7 +428,7 @@ def test_old_parity_that_fails_its_crc_has_its_stripe_recomputed(make_stack):
     assert grew(before, status, "stripe_ops", "stale_stripes") == (1, 1), status
     assert status["crc_mismatches"] > before["crc_mismatches"], status
     assert status["resync_pending"] == 0, status
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 def test_a_discard_alone_has_its_stripe_recomputed_at_the_next_flush(make_stack):
@@ -529,7 +444,7 @@ def test_a_discard_alone_has_its_stripe_recomputed_at_the_next_flush(make_stack)
     status = device_status()
     assert grew(before, status, "stripe_ops") == (1,), status
     assert status["resync_pending"] == 0, status
-    LowerView(stack).check(slots)
+    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 def test_a_stripe_discarded_whole_has_its_parity_cleared_not_written(make_stack):
@@ -549,7 +464,7 @@ def test_a_stripe_discarded_whole_has_its_parity_cleared_not_written(make_stack)
     status = device_status()
     assert grew(before, status, "stripe_ops") == (0,), status
     assert status["resync_pending"] == 0, status
-    view = LowerView(stack)
+    view = LowerView(stack.lower, stack.lower_layout)
     assert [view.written(slot) for slot in parity] == [False, False]
     assert [bytes(stack.lower.read(device.slot_sector(slot), DATA_SECTORS)) for slot in parity] == old
     view.check(slots)

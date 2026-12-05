@@ -7,6 +7,7 @@
 #include "cache_internal.h"
 #include "metadata.h"
 #include "written.h"
+#include "stripe_log.h"
 #include "events.h"
 #include "data_crc.h"
 #include "log.h"
@@ -863,12 +864,14 @@ static bool cache_lead_writable(struct cache *cache, struct metadata_area *area,
 /// cache_prepare_street. A street whose leading metadata blocks may not be
 /// written from RAM, see cache_lead_writable, fails as one whose block failed
 /// in both copies would, with its entries kept; the worker goes on with the
-/// others. Once a sync fails, the street and those after it are given up.
+/// others. The bits of the stripes of a street are made durable in the log of
+/// dirty stripes before it is sent, see stripe_log_set. Once a sync or a write
+/// of the log fails, the street and those after it are given up.
 /// @param chunks    Neighbouring chunks of one region, in order
 /// @param chunk_masks The sectors to write of each, see cache_gather
 /// @param nr        Their number
 /// @param abandoned Increased by the chunks given up after a failed sync
-/// @return 0, or the error of the sync of a barrier or of crowded areas
+/// @return 0, or the error of the sync of a barrier or of crowded areas, or of a write of the log
 int cache_write_back_chunks(struct cache *cache, struct cache_entry *const *chunks, const u8 *chunk_masks,
                             unsigned int nr, unsigned int *abandoned)
 {
@@ -932,6 +935,17 @@ int cache_write_back_chunks(struct cache *cache, struct cache_entry *const *chun
             metadata_put(metadata, area);
             atomic64_inc(&cache->stats->write_errors);
             dcorr_error(cache->dc->ti);
+            cache_drop_street(cache, entries, n);
+            continue;
+        }
+
+        // The stripes of the street are dirty in the log on the device before it is sent (D37, point 1)
+        r = stripe_log_set(cache->dc->log, cache_stripe_index(cache, entries[0]->slot), n);
+        if (r)
+        {
+            metadata_put(metadata, area);
+            *abandoned += n;
+            counted = start + n;
             cache_drop_street(cache, entries, n);
             continue;
         }
@@ -1050,6 +1064,7 @@ void cache_worker(struct work_struct *work)
     LIST_HEAD(picked_parity);
     unsigned int abandoned = 0;
     bool cookie = dcorr_worker_begin();
+    bool resync;
     bool all;
     int r = 0;
 
@@ -1067,6 +1082,8 @@ void cache_worker(struct work_struct *work)
     flushes = cache->flushes;
     bio_list_init(&cache->flushes);
     all = cache->write_all || !bio_list_empty(&flushes);
+    resync = all || cache->resync_due;
+    cache->resync_due = false;
     if (!bio_list_empty(&flushes))
         cache_retry_failed(cache);
 
@@ -1117,8 +1134,14 @@ void cache_worker(struct work_struct *work)
             r = cache_resync_marked(cache);
         }
     }
+    if (!all && resync && !r)
+    {
+        // The stripes the log of dirty stripes marked at the first resume, see cache_resync_logged
+        cache_wait_until(cache, !cache_peek_writing(cache));
+        r = cache_resync_marked(cache);
+    }
     if (abandoned)
-        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_WRITEBACK_STOPPED, "write back stopped: the lower device failed to flush, err=%d, %u chunks kept in RAM\n",
+        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_WRITEBACK_STOPPED, "write back stopped: the lower device failed to flush, or to write the bitmap of dirty stripes, err=%d, %u chunks kept in RAM\n",
                             r, abandoned);
 
     if (!bio_list_empty(&flushes))

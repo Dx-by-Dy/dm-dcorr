@@ -95,7 +95,7 @@ sudo mkfs.ext4 /dev/mapper/dcorr
 Наблюдение:
 
 ```bash
-sudo dmsetup status dcorr              # 33 counters, see Interface
+sudo dmsetup status dcorr              # 35 counters, see Interface
 sudo dmsetup wait dcorr                # returns once an event is raised, as at the first error
 sudo dmsetup remove dcorr
 ```
@@ -104,7 +104,7 @@ sudo dmsetup remove dcorr
 
 | Этап | Что | Состояние |
 | --- | --- | --- |
-| Тестовая база | 409 тестов в VM: данные, порча, крахи, воспроизводимые из журнала, отказывающие диски, файловые системы, нагрузка | Сделано |
+| Тестовая база | 492 теста в VM: данные, порча, крахи, воспроизводимые из журнала, отказывающие диски, файловые системы, нагрузка | Сделано |
 | Кэш | Собственный кэш обратной записи, flush и FUA | Сделано |
 | Целостность и формат | Группы и суперблоки, две копии CRC, битовая карта записанных чанков, discard | Сделано |
 | Интеграция с device mapper | Счётчики, событие, таблица, ограничения очереди, write zeroes; эта документация | Сделано |

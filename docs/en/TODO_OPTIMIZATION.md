@@ -114,6 +114,10 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **The log of dirty stripes has a bit per stripe.** By decision (D32): each first write back to a clean stripe
   costs a FUA write of the log. Fix, if measured to matter: a bit per band (D31), fewer writes of the log for a
   longer resync after a crash.
+- **The sync finds the stripes to clear in the log by a walk under the lock of the cache.** A sync with bits set in
+  the log walks the tree of the cache, up to 17,000 entries with the parity pool, and the bits set in the log,
+  holding the spinlock that writes from above take. Fix, if measured to matter: a count of the entries of each
+  stripe kept as they come and go, or the walk in pieces with the lock dropped between them.
 - **The regions are aligned to 4 KiB only.** The header is 1 MiB and a region 8184 sectors in a group of 1 GiB, as
   the regions fill the group (D31), so a filesystem block of 4 KiB stays aligned but larger units of an SSD may not.
   Fix, if measured to matter: pad the regions, for fewer slots.

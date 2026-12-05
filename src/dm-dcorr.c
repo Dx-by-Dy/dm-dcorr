@@ -9,6 +9,7 @@
 #include "metadata.h"
 #include "read.h"
 #include "written.h"
+#include "stripe_log.h"
 #include "gf.h"
 #include "pools.h"
 
@@ -407,13 +408,22 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         goto err_unclaim;
     }
 
+    dc->log = stripe_log_create(ti, dc->lower->bdev, &dc->sb, &dc->stats,
+                                dm_table_get_mode(ti->table) & BLK_OPEN_WRITE);
+    if (IS_ERR(dc->log))
+    {
+        r = PTR_ERR(dc->log);
+        DCORR_DEV_ERR(ti, "stripe_log_create failed, err=%d\n", r);
+        goto err_destroy_written;
+    }
+
     dc->metadata = metadata_cache_create(ti, dc->lower->bdev, &dc->sb, &dc->stats, dc->written);
     if (IS_ERR(dc->metadata))
     {
         ti->error = "metadata cache alloc failed";
         r = PTR_ERR(dc->metadata);
         DCORR_DEV_ERR(ti, "metadata_cache_create failed, err=%d\n", r);
-        goto err_destroy_written;
+        goto err_destroy_log;
     }
 
     dc->cache = cache_create(dc);
@@ -437,6 +447,8 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 
 err_destroy_metadata:
     metadata_cache_destroy(dc->metadata);
+err_destroy_log:
+    stripe_log_destroy(dc->log);
 err_destroy_written:
     written_destroy(dc->written);
 err_unclaim:
@@ -474,6 +486,7 @@ static void dcorr_dtr(struct dm_target *ti)
         DCORR_DEV_ERR(ti, "%llu blocks of the bitmap are lost, as the last sync failed to write them: the chunks first written since the last good flush will read as zeros\n",
                       (unsigned long long)unwritten);
     metadata_cache_destroy(dc->metadata);
+    stripe_log_destroy(dc->log);
     written_destroy(dc->written);
     dm_put_device(ti, dc->lower);
     kfree(dc);
@@ -498,19 +511,28 @@ static void dcorr_postsuspend(struct dm_target *ti)
     metadata_drop(dc->metadata);
 }
 
-/// @brief Reads the bitmap of written chunks on the first resume of the table
+/// @brief Reads the bitmap of written chunks and the bitmap of dirty stripes on the first resume of the table
 /// @details
-/// See written_load_once: on a reload the old table is suspended by now. If
-/// its suspend failed to write its bitmap, this table takes it instead, see
-/// dcorr_take_bitmap.
+/// See bitmap_blocks_load_once: on a reload the old table is suspended by now.
+/// If its suspend failed to write its bitmap of written chunks, this table
+/// takes it instead, see dcorr_take_bitmap. The bitmap of dirty stripes is
+/// always read from the device, which holds every bit the old table relied on,
+/// and the stripes whose bit is set are marked for their resync, see
+/// cache_resync_logged (D37, point 9).
 /// @param ti DM target
 /// @return 0, or an error that fails the resume
 static int dcorr_preresume(struct dm_target *ti)
 {
     struct dcorr_ctx *dc = ti->private;
+    struct bitmap_blocks *maps[] = {&dc->written->blocks, &dc->log->blocks};
+    bool fresh = !dc->log->blocks.loaded;
+    int r;
 
     dcorr_take_bitmap(dc);
-    return written_load_once(dc->written);
+    r = bitmap_blocks_load_once(maps, ARRAY_SIZE(maps));
+    if (!r && fresh)
+        cache_resync_logged(dc->cache);
+    return r;
 }
 
 /// @brief Lets the cache write back by age again
@@ -547,7 +569,7 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
     {
     case STATUSTYPE_INFO:
         cache_counters(dc->cache, &dirty, &failed, &resync);
-        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu",
+        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu %llu %llu",
                (unsigned long long)atomic64_read(&stats->map_waits),
                (unsigned long long)atomic64_read(&stats->free_waits),
                (unsigned long long)atomic64_read(&stats->busy_waits),
@@ -579,7 +601,9 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
                (unsigned long long)atomic64_read(&stats->rmw_chunks),
                (unsigned long long)atomic64_read(&stats->rmw_parity),
                (unsigned long long)atomic64_read(&stats->parity_waits),
-               resync);
+               resync,
+               (unsigned long long)atomic64_read(&stats->log_writes),
+               (unsigned long long)atomic64_read(&stats->log_errors));
         break;
     case STATUSTYPE_TABLE:
         DMEMIT("%s", dc->lower->name);

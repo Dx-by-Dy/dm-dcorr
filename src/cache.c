@@ -7,6 +7,7 @@
 #include "cache_internal.h"
 #include "metadata.h"
 #include "written.h"
+#include "stripe_log.h"
 #include "events.h"
 #include "log.h"
 
@@ -692,6 +693,8 @@ void cache_suspend(struct cache *cache)
         metadata_unpin_all(cache->dc->metadata);
         DCORR_DEV_ERR(cache->dc->ti, "the lower device failed to flush on suspend, the trailing metadata of the chunks written back since the last flush is not written\n");
     }
+    // The second copies of the log of dirty stripes, which nothing else waits for
+    stripe_log_wait(cache->dc->log);
 
     spin_lock(&cache->lock);
     cache->write_all = false;
@@ -785,6 +788,7 @@ static void cache_free(struct cache *cache)
     kvfree(cache->parity_entries);
     kvfree(cache->resync);
     kvfree(cache->stuck);
+    kvfree(cache->busy);
     kvfree(cache->entries);
     kfree(cache);
 }
@@ -832,13 +836,15 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     cache->parity_entries = kvcalloc(cache->nr_parity_entries, sizeof(*cache->parity_entries), GFP_KERNEL);
     cache->resync = kvcalloc(BITS_TO_LONGS(cache_stripes(cache)), sizeof(unsigned long), GFP_KERNEL);
     cache->stuck = kvcalloc(BITS_TO_LONGS(cache_stripes(cache)), sizeof(unsigned long), GFP_KERNEL);
+    cache->busy = kvcalloc(BITS_TO_LONGS(cache_stripes(cache)), sizeof(unsigned long), GFP_KERNEL);
     cache->stripe_pages = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stripe_pages), GFP_KERNEL);
     cache->stripe_bvecs = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stripe_bvecs), GFP_KERNEL);
     cache->parity = kvcalloc((size_t)cache->parity_columns * CACHE_STRIPE_BATCH, sizeof(*cache->parity), GFP_KERNEL);
     cache->parity_masks = kvmalloc(CACHE_STRIPE_BATCH, GFP_KERNEL);
     cache->stale = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stale), GFP_KERNEL);
     cache->wq = alloc_ordered_workqueue("dcorr_write_back", WQ_MEM_RECLAIM);
-    if (!cache->entries || !cache->parity_entries || !cache->resync || !cache->stuck || !cache->gather ||
+    if (!cache->entries || !cache->parity_entries || !cache->resync || !cache->stuck || !cache->busy ||
+        !cache->gather ||
         !cache->gather_masks ||
         !cache->parity_gather || !cache->parity_gather_masks ||
         !cache->stripe_pages || !cache->stripe_bvecs || !cache->parity || !cache->parity_masks || !cache->stale ||

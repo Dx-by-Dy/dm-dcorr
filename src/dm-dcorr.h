@@ -15,6 +15,7 @@
 struct cache;
 struct metadata_cache;
 struct written_map;
+struct stripe_log;
 
 /// @brief The context of a target
 /// @details
@@ -43,6 +44,9 @@ struct dcorr_ctx
 
     /// @brief The bitmap of written chunks, all of it in RAM
     struct written_map *written;
+
+    /// @brief The bitmap of dirty stripes, the log of the stripes whose parity may not match their data
+    struct stripe_log *log;
 
     /// @brief Free places for lower reads and write back jobs in flight, MAX_IN_FLIGHT at most
     /// @details Taken in dcorr_map for a read and by the worker for a job; given back in

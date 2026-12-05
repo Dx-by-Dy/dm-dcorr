@@ -110,6 +110,13 @@ struct dcorr_stats
 
     /// @brief Times the worker waited for the pool of parity entries
     atomic64_t parity_waits;
+
+    /// @brief Copies of blocks of the bitmap of dirty stripes written, as bits were set or cleared
+    atomic64_t log_writes;
+
+    /// @brief Copies of blocks of the bitmap of dirty stripes that failed to write, and blocks of it read with a copy
+    /// or both invalid
+    atomic64_t log_errors;
 };
 
 #endif

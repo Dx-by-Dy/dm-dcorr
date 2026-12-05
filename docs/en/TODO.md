@@ -138,11 +138,12 @@ nothing from it yet.
   still version 1 (D30); the layout, the write hole, the metadata of parity, the cache and the stripe cache, and the
   tools against deadlocks in D31 to D36, the protocol of parity and of the log in D37, checked by a TLA+ model; of
   them the metadata in blocks of 4 KiB (D34), the columns of whole regions with c and m chosen per device at the
-  format (D31), the bitmap of dirty stripes sized but zeroed, the cache keyed by the slot number (D35), and the
-  parity kept by read-modify-write with deltas, parity entries in a pool of their own, the CRC of a parity slot, and
-  a stripe marked after a failure or a discard recomputed by a stripe operation at the next write back of a member
-  (D33, D37, D38), and at each flush or suspend, a stripe that cannot be recomputed left stuck until a member is
-  written, are in the code. Next: the log.
+  format (D31), the cache keyed by the slot number (D35), the parity kept by read-modify-write with deltas, parity
+  entries in a pool of their own, the CRC of a parity slot, a stripe marked after a failure or a discard recomputed
+  by a stripe operation at the next write back of a member and at each flush or suspend, a stripe that cannot be
+  recomputed left stuck until a member is written (D33, D37, D38), and the log of dirty stripes, set before a write
+  back to a clean stripe, cleared by the sync and read at the first resume of a table, which recomputes the dirty
+  stripes at once (D32, D37), are in the code. Next: the stripe cache.
 - **The code of parity against its model:** the debug build is to emit the events of the protocol of D37, and TLC to
   check that the trace of each run is a behaviour of `model/Parity.tla` (trace validation), once the code holds
   the whole protocol, the log and the stripe cache with it, so that the code cannot drift from the model unseen.

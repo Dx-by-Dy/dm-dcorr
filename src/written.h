@@ -32,9 +32,6 @@ struct written_map
 {
     /// @brief The blocks in RAM and their writes
     struct bitmap_blocks blocks;
-
-    /// @brief Whether the bitmap was read from the device, see written_load_once
-    bool loaded;
 };
 
 struct dm_target;
@@ -42,7 +39,6 @@ struct dm_target;
 struct written_map *written_create(struct dm_target *ti, struct block_device *bdev, const struct superblock_info *sb,
                                    struct dcorr_stats *stats, bool writable);
 void written_destroy(struct written_map *map);
-int written_load_once(struct written_map *map);
 u64 written_take_over(struct written_map *map, struct written_map *old);
 u64 written_unwritten(struct written_map *map);
 bool written_test(struct written_map *map, u64 slot);

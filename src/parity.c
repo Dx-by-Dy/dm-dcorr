@@ -269,13 +269,20 @@ static bool cache_stripe_has_parity(struct cache *cache, u64 slot) __must_hold(&
     return false;
 }
 
+/// @brief Whether the group of a slot is under guard, so that no member of its stripes is deferred (D39, point 5)
+static bool cache_guarded(struct cache *cache, u64 slot)
+{
+    return test_bit(layout_slot_group(&cache->dc->sb.layout, slot), cache->dc->guarded);
+}
+
 /// @brief How the stripe of a slot is written back; the lock must be held
 /// @details
 /// A stripe marked for its resync goes by a stripe operation, or without
 /// parity if stuck. Another defers its member while D allows one more
-/// deferred member in it, no parity entry of it holds anything, so that
-/// nothing but deferred write backs is in flight on it, and it has an entry of
-/// the pool of the parity of new data or one is free (D39, points 1 to 3). A
+/// deferred member in it, its group is not under guard, see dcorr_error, no
+/// parity entry of it holds anything, so that nothing but deferred write backs
+/// is in flight on it, and it has an entry of the pool of the parity of new
+/// data or one is free (D39, points 1 to 3 and 5). A
 /// stripe with deferred members that may not defer this one is caught up by a
 /// stripe operation that writes it back; the others go by read-modify-write.
 /// @param budget The free entries of the pool not promised to stripes before this one, lowered if this one takes one
@@ -296,7 +303,7 @@ static enum cache_batch_kind cache_stripe_kind(struct cache *cache, u64 slot, un
 
     entry = new_parity_find(pool, cache_stripe_index(cache, slot));
     columns = (entry ? entry->columns : 0) | BIT_ULL(layout_slot_column(&cache->dc->sb.layout, slot));
-    if (hweight64(columns) > defer || cache_stripe_has_parity(cache, slot))
+    if (hweight64(columns) > defer || cache_guarded(cache, slot) || cache_stripe_has_parity(cache, slot))
         return entry ? CACHE_BATCH_OP : CACHE_BATCH_RMW;
     if (entry)
         return CACHE_BATCH_DEFER;
@@ -548,7 +555,7 @@ static bool cache_member_valid(struct cache *cache, u64 slot, const u8 *data, u8
         return true;
 
     atomic64_add(mismatches, &cache->stats->crc_mismatches);
-    dcorr_error(cache->dc->ti);
+    dcorr_error(cache->dc->ti, layout_slot_group(layout, slot));
     DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "CRC mismatch in %u sectors of the chunk at sector %llu (lower sector %llu), read for the parity of its stripe: the stripe is marked for its resync\n",
                         mismatches, (unsigned long long)sector, (unsigned long long)layout_slot_start(layout, slot));
     return false;
@@ -642,7 +649,7 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
             if (r)
             {
                 atomic64_inc(&cache->stats->read_errors);
-                dcorr_error(dc->ti);
+                dcorr_error(dc->ti, layout_slot_group(&dc->sb.layout, member));
                 DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "the read of %u members of stripes at lower sector %llu failed, err=%d: their parity is left stale\n",
                                     n, (unsigned long long)layout_slot_start(layout, member), r);
             }
@@ -728,9 +735,9 @@ static void cache_new_parity_drop(struct cache *cache, u64 first, unsigned int n
 /// cache_stripe_compute; gives back every entry of the parity of new data of
 /// the stripes, as a marked stripe is recomputed without it; and writes back
 /// the chunks of data, if any, then the parity, in streets, its jobs marked as
-/// those of a stripe operation. A stripe whose parity cannot be computed stays
-/// marked and becomes stuck, see cache->stuck, and its parity entries go back
-/// unwritten; the others are no longer marked.
+/// those of a stripe operation. A stripe whose parity cannot be computed is
+/// marked, if it was caught up, and becomes stuck, see cache->stuck, and its
+/// parity entries go back unwritten; the others are no longer marked.
 ///
 /// Expected execution context - the worker, may sleep.
 /// @param first  The slot of the member in column 0 of the first stripe
@@ -775,13 +782,18 @@ static int cache_write_back_op(struct cache *cache, u64 first, struct cache_entr
     spin_lock(&cache->lock);
     for (unsigned int s = 0; s < *n; s++)
     {
+        u64 index = cache_stripe_index(cache, first + s);
+
         if (!cache->stale[s])
-            cache_clear_resync(cache, first + s);
-        else
         {
-            stale++;
-            __set_bit(cache_stripe_index(cache, first + s), cache->stuck);
+            cache_clear_resync(cache, first + s);
+            continue;
         }
+        // A stripe caught up is not marked, and its parity no longer has its deferred members
+        if (!__test_and_set_bit(index, cache->resync))
+            cache->nr_resync++;
+        __set_bit(index, cache->stuck);
+        stale++;
     }
     spin_unlock(&cache->lock);
     for (unsigned int s = 0; s < *n; s++)
@@ -907,7 +919,7 @@ static int cache_write_back_rmw(struct cache *cache, struct cache_entry *const *
         if (r)
         {
             atomic64_inc(&cache->stats->read_errors);
-            dcorr_error(dc->ti);
+            dcorr_error(dc->ti, layout_slot_group(&dc->sb.layout, chunks[0]->slot));
             DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "the read of the old data of %u chunks written back at lower sector %llu failed, err=%d: their stripes are recomputed\n",
                                 *n, (unsigned long long)layout_slot_start(layout, chunks[0]->slot), r);
         }
@@ -1051,7 +1063,7 @@ static int cache_write_back_defer(struct cache *cache, struct cache_entry *const
         if (rr)
         {
             atomic64_inc(&cache->stats->read_errors);
-            dcorr_error(dc->ti);
+            dcorr_error(dc->ti, layout_slot_group(&dc->sb.layout, chunks[0]->slot));
             DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "the read of %u chunks written back with deferred parity at lower sector %llu failed, err=%d: their stripes are recomputed\n",
                                 *n, (unsigned long long)layout_slot_start(layout, chunks[0]->slot), rr);
         }
@@ -1236,7 +1248,7 @@ static int cache_write_back_parity(struct cache *cache, unsigned int nr)
             if (rr)
             {
                 atomic64_inc(&cache->stats->read_errors);
-                dcorr_error(dc->ti);
+                dcorr_error(dc->ti, layout_slot_group(&dc->sb.layout, batch[0]->slot));
                 DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "the read of the old parity of %u stripes at lower sector %llu failed, err=%d: they are recomputed\n",
                                     n, (unsigned long long)layout_slot_start(layout, batch[0]->slot), rr);
             }
@@ -1423,16 +1435,59 @@ static bool cache_catch_up_due(struct cache *cache, struct new_parity_pool *pool
            bio_list_empty(&cache->flushes) && bio_list_empty(&cache->discards);
 }
 
+/// @brief Catches up the stripe of an entry of the pool of the parity of new data and its neighbours after it
+/// @details
+/// The neighbours in its region and its metadata block that have an entry
+/// too. A stripe operation over them, with no chunk of the cache, reads their
+/// members not deferred and takes the deferred ones from their parity of new
+/// data, then gives the entries back, see cache_write_back_op; a marked stripe
+/// among them is recomputed without its entry. It waits until nothing is in
+/// flight on its stripes, see cache_stripes_ready.
+///
+/// Expected execution context - the worker, may sleep.
+/// @param n Set to the stripes caught up, 0 if none
+/// @return 0; 1 if the catch-up is not due, see cache_catch_up_due, with nothing done; or the error of a sync
+static int cache_catch_up_from(struct cache *cache, struct new_parity *entry, enum cache_catch_up_mode mode,
+                               unsigned int *n)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    struct new_parity_pool *pool = cache_new_parity(cache);
+    u64 first = entry->first;
+    unsigned int at = layout_slot_index(layout, first);
+    unsigned int max = min3((unsigned int)CACHE_STRIPE_BATCH, layout->region_chunks - at,
+                            DCORR_CHUNKS_PER_METADATA_BLOCK - at % DCORR_CHUNKS_PER_METADATA_BLOCK);
+    unsigned int dropped = 0;
+    unsigned int fits;
+    int r;
+
+    for (*n = 1; *n < max && new_parity_find(pool, entry->stripe + *n); (*n)++)
+        ;
+
+    spin_lock(&cache->lock);
+    if (!cache_catch_up_due(cache, pool, mode))
+    {
+        spin_unlock(&cache->lock);
+        *n = 0;
+        return 1;
+    }
+    do
+        r = cache_stripes_ready(cache, first, *n, false, true, &fits);
+    while (r == 1);
+    spin_unlock(&cache->lock);
+    if (r)
+    {
+        *n = 0;
+        return r;
+    }
+
+    *n = fits;
+    return cache_write_back_op(cache, first, NULL, NULL, n, &dropped);
+}
+
 /// @brief Catches up the stripes with deferred members, the oldest first (D39, point 6)
 /// @details
 /// A batch is the stripe of the oldest entry of the pool of the parity of new
-/// data and its neighbours after it, in its region and its metadata block,
-/// that have an entry too. A stripe operation over them, with no chunk of the
-/// cache, reads their members not deferred and takes the deferred ones from
-/// their parity of new data, then gives the entries back, see
-/// cache_write_back_op; a marked stripe among them is recomputed without its
-/// entry. Each batch waits until nothing is in flight on its stripes, see
-/// cache_stripes_ready.
+/// data and its neighbours after it, see cache_catch_up_from.
 ///
 /// With CACHE_CATCH_UP_CROWDED it goes on while half of the pool or more is in
 /// use; with CACHE_CATCH_UP_IDLE also while nothing else waits for the worker:
@@ -1443,39 +1498,52 @@ static bool cache_catch_up_due(struct cache *cache, struct new_parity_pool *pool
 /// @return 0, or the error of a sync
 int cache_catch_up(struct cache *cache, enum cache_catch_up_mode mode)
 {
-    const struct dcorr_layout *layout = &cache->dc->sb.layout;
     struct new_parity_pool *pool = cache_new_parity(cache);
+    unsigned int n;
     int r = 0;
 
     while (!r && pool && pool->nr_used)
+        r = cache_catch_up_from(cache, new_parity_oldest(pool), mode, &n);
+
+    return r == 1 ? 0 : r;
+}
+
+/// @brief Whether the stripe of an entry may not keep its deferred members: more than D, or its group under guard
+static bool cache_catch_up_now(struct cache *cache, const struct new_parity *entry)
+{
+    return hweight64(entry->columns) > READ_ONCE(cache->dc->defer_parity) || cache_guarded(cache, entry->first);
+}
+
+/// @brief Catches up at once the stripes that may not keep their deferred members (D39, points 3 and 5)
+/// @details
+/// Those with more deferred members than D, once D is lowered, and those of a
+/// group gone under guard, see dcorr_ctx.catch_up_first: the worker runs it
+/// before it writes back anything else, whatever the age of the stripes. Goes
+/// through the entries in the order of their stripes, each batch as in
+/// cache_catch_up_from, its neighbours with it.
+///
+/// Expected execution context - the worker, may sleep.
+/// @return 0, or the error of a sync
+int cache_catch_up_first(struct cache *cache)
+{
+    struct new_parity_pool *pool = cache_new_parity(cache);
+    u64 stripe = 0;
+    int r = 0;
+
+    while (!r && pool)
     {
-        struct new_parity *oldest = new_parity_oldest(pool);
-        u64 first = oldest->first;
-        unsigned int at = layout_slot_index(layout, first);
-        unsigned int max = min3((unsigned int)CACHE_STRIPE_BATCH, layout->region_chunks - at,
-                                DCORR_CHUNKS_PER_METADATA_BLOCK - at % DCORR_CHUNKS_PER_METADATA_BLOCK);
-        unsigned int dropped = 0;
-        unsigned int fits;
+        struct new_parity *entry = new_parity_next(pool, stripe);
         unsigned int n;
 
-        for (n = 1; n < max && new_parity_find(pool, oldest->stripe + n); n++)
-            ;
-
-        spin_lock(&cache->lock);
-        if (!cache_catch_up_due(cache, pool, mode))
-        {
-            spin_unlock(&cache->lock);
-            break;
-        }
-        do
-            r = cache_stripes_ready(cache, first, n, false, true, &fits);
-        while (r == 1);
-        spin_unlock(&cache->lock);
-        if (r)
+        while (entry && !cache_catch_up_now(cache, entry))
+            entry = rb_entry_safe(rb_next(&entry->node), struct new_parity, node);
+        if (!entry)
             break;
 
-        n = fits;
-        r = cache_write_back_op(cache, first, NULL, NULL, &n, &dropped);
+        stripe = entry->stripe + 1;
+        r = cache_catch_up_from(cache, entry, CACHE_CATCH_UP_ALL, &n);
+        if (n)
+            stripe += n - 1;
     }
 
     return r;

@@ -45,7 +45,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | In force; the TLA+ model is that of D37 |
 | [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code but the reconstruct-write and the full stripe of the stripe cache in point 5, postponed with it; point 9 reworded on 2026-12-05; extended by D39 |
 | [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
-| [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code but point 5, a group at D = 0 after its first error, and in point 3 the stripes over a lowered D caught up first; those to come (K8) |
+| [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1032,8 +1032,11 @@ or in a pool of its own; the catch-up bound in time, or only ordered.
    by the parity of new data while RAM lives, and after a crash only detected by its CRC. Eventual protection: m,
    once the stripe is caught up.
 5. **At the first error of a group** (a failed write, a read that fails, a CRC mismatch met by the protocol) the
-   group goes to D = 0 until the next resume of the table: no new member is deferred, and the stripes deferred
-   already are caught up, so strict protection rises to m.
+   group goes to D = 0 until the table is replaced, a resume of the same table keeping it: no new member is
+   deferred, and the stripes deferred already are caught up first, so strict protection rises to m. New term: group
+   under guard. The errors are those the event of the first error counts, each on the group of the slot, the
+   metadata area or the block of a bitmap that failed; a failed flush, in no group, puts every group under guard.
+   Reworded on 2026-12-05, the user's choice: it said "until the next resume of the table".
 6. **No bound in time.** The catch-up runs in the background, the oldest stripe first, and before any write that
    would take a stripe over D. The sync does not clear the bit of a stripe with deferred members.
 7. **Failures** follow points 6 and 7 of D37: a failed deferred write, or a previous value that fails its CRC,
@@ -1063,7 +1066,7 @@ meanwhile, as parity logging (Stodolsky, Gibson and Holland, 1993) keeps its upd
 
 **What the model checks.** `model/Parity.tla` holds the deferred writes, the rewrite read of a member deferred
 already, the parity of new data in a pool of its own, D set at run time and the group at D = 0 after an error until
-the next resume; the catch-up is the stripe operation of D37, point 5. Besides the properties of D37, TLC checks:
+the table goes, which in the model is a crash; the catch-up is the stripe operation of D37, point 5. Besides the properties of D37, TLC checks:
 
 - **DeferWithinD**: no stripe holds more deferred members than the D in force when the last of them was deferred,
   none after an error;

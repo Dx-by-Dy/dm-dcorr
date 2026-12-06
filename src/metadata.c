@@ -116,7 +116,7 @@ static unsigned int metadata_load_copy(struct metadata_area *area, enum metadata
     }
 
     atomic64_add(failed, &area->mc->stats->metadata_read_errors);
-    dcorr_error(area->mc->ti);
+    dcorr_error(area->mc->ti, layout_region_group(&area->mc->sb->layout, area->region));
     DCORR_DEV_ERR_LIMIT(area->mc->ti, DCORR_LIMIT_METADATA_READ, "%s copy of the metadata of region %llu failed to read, err=%d, %u of its blocks fail\n",
                         copy == METADATA_LEAD ? "leading" : "trailing", (unsigned long long)area->region, r, failed);
 

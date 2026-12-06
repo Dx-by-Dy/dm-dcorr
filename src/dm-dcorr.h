@@ -68,6 +68,18 @@ struct dcorr_ctx
     /// @brief Bit 0 is set by the first error of the device, see dcorr_error
     unsigned long errors_seen;
 
+    /// @brief Groups under guard: a bit each, set by the first error of the group, see dcorr_error (D39, point 5)
+    /// @details
+    /// No member of a stripe of a group under guard is deferred, until the table
+    /// goes: a resume keeps them. Set from any context with set_bit, read with
+    /// test_bit.
+    unsigned long *guarded;
+
+    /// @brief Bit 0 is set once a group goes under guard or D is lowered, so that the worker catches up first the
+    /// stripes that may no longer keep their deferred members, see cache_catch_up_first
+    /// @details Set after the change it tells of, test_and_clear_bit by the worker before it reads it.
+    unsigned long catch_up_first;
+
     /// @brief Raises the device mapper event of the first error, from process context
     struct work_struct event_work;
 
@@ -75,7 +87,7 @@ struct dcorr_ctx
     struct ratelimit_state limits[DCORR_LIMIT_COUNT];
 
     /// @brief D of deferred parity (D39): the data members of a stripe that may be written without its parity
-    /// @details From 0 to the parity columns, set by the table and by dmsetup message; read with READ_ONCE.
+    /// @details From 0 to the parity columns, set by the table and by dmsetup message with xchg; read with READ_ONCE.
     unsigned int defer_parity;
 
     /// @brief The size of the pool of the parity of new data, in MiB, set by the table (D39)

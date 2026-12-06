@@ -60,7 +60,7 @@ static void lower_read_check(struct lower_read *read)
         const struct dcorr_layout *layout = &read->dc->sb.layout;
 
         atomic64_add(mismatches, &read->dc->stats.crc_mismatches);
-        dcorr_error(read->dc->ti);
+        dcorr_error(read->dc->ti, layout_slot_group(&read->dc->sb.layout, read->node.slot));
         DCORR_DEV_ERR_LIMIT(read->dc->ti, DCORR_LIMIT_CRC_MISMATCH, "CRC mismatch in %u of %u sectors read at sector %llu (lower sector %llu), the first at sector %llu (lower sector %llu)\n",
                             mismatches, read->nr_sectors, (unsigned long long)read->sector,
                             (unsigned long long)layout_data_sector(layout, read->sector),
@@ -166,7 +166,7 @@ static void lower_read_end_io(struct bio *bio)
         WRITE_ONCE(read->status, bio->bi_status);
         read->read_failed = true;
         atomic64_inc(&read->dc->stats.read_errors);
-        dcorr_error(read->dc->ti);
+        dcorr_error(read->dc->ti, layout_slot_group(&read->dc->sb.layout, read->node.slot));
     }
 
     queue_work(read->dc->io_wq, &read->complete_work);

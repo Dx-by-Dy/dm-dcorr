@@ -187,7 +187,7 @@ int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n)
         {
             set_bit(idx, map->dirty);
             atomic64_inc(map->write_errors);
-            dcorr_error(map->ti);
+            dcorr_error(map->ti, idx / map->group_blocks);
             DCORR_DEV_ERR_LIMIT(map->ti, DCORR_LIMIT_BITMAP_WRITE, "block %llu of the %s of group %llu failed to write, err=%d: the write back to its stripes is given up\n",
                                 (unsigned long long)(idx % map->group_blocks), map->kind->name,
                                 (unsigned long long)(idx / map->group_blocks), error);

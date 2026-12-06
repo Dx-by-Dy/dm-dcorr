@@ -13,6 +13,9 @@ before the catch-up of the other stripes, which the tests read themselves and co
 Python (D38), see LowerView in harness.py.
 """
 
+import errno
+import itertools
+import threading
 import time
 
 import pytest
@@ -32,6 +35,7 @@ from conftest import (
     make_lower,
     wait_for_resync,
 )
+from test_parity import fail_writes, faulty_stack, write_whole_stripe  # noqa: F401 - faulty_stack is a fixture
 from harness import (
     CHUNK_SIZE,
     DATA_SECTORS,
@@ -208,8 +212,9 @@ def test_the_catch_up_takes_the_deferred_members_from_the_parity_of_new_data(hel
 @pytest.mark.parametrize("rewrite", ["whole", "one sector", "D lowered"])
 def test_a_member_deferred_already_is_read_before_it_changes_the_parity_of_new_data(held, rewrite):
     """D39, point 1: the member of B written again while the catch-ups wait is read first, and its previous value
-    taken out of the parity of new data: deferred again, whole or in one sector; or, with D lowered to 0, by the
-    stripe operation that writes it back and catches B up. Either way the parity matches the last data."""
+    taken out of the parity of new data: deferred again, whole or in one sector. With D lowered to 0 instead, B is
+    caught up first, D39 point 3, and the member goes by read-modify-write. Either way the parity matches the last
+    data."""
     stack, device = held.stack, held.device
     before = device_status()
     new = held.defer_both()
@@ -227,10 +232,10 @@ def test_a_member_deferred_already_is_read_before_it_changes_the_parity_of_new_d
 
     status = wait_for_catch_up()
     if rewrite == "D lowered":
-        assert grew(before, status, "deferred_chunks", "defer_reads", "catch_ups") == (2, 0, 2), status
+        assert grew(before, status, "deferred_chunks", "defer_reads", "catch_ups", "rmw_chunks") == (2, 0, 2, 1), status
     else:
-        assert grew(before, status, "deferred_chunks", "defer_reads", "catch_ups") == (3, 1, 2), status
-    assert grew(before, status, "rmw_chunks", "stale_stripes") == (0, 0), status
+        assert grew(before, status, "deferred_chunks", "defer_reads", "catch_ups", "rmw_chunks") == (3, 1, 2, 0), status
+    assert grew(before, status, "stale_stripes") == (0,), status
     stack.upper.flush_settled()
     view = LowerView(stack.lower, device)
     view.check_stripe(held.b)
@@ -348,3 +353,302 @@ def test_a_crash_with_deferred_stripes_has_them_recomputed_at_the_first_resume(h
     finally:
         copy.close()
 
+
+
+def wait_until(condition, what, seconds=CATCH_UP_SECONDS):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, f"{what}: {device_status()}"
+        time.sleep(0.1)
+
+
+def damage(stack, slot):
+    """Writes over a chunk on the lower device, so that a read of it fails its CRC."""
+    stack.lower.write(stack.lower_layout.slot_sector(slot), pattern("damaged", DATA_SECTORS))
+
+
+def read_fails(stack, slot):
+    with pytest.raises(OSError) as error:
+        stack.upper.read(stack.lower_layout.logical(slot), DATA_SECTORS)
+    assert error.value.errno == errno.EIO, error.value
+
+
+class Busy:
+    """Writes the members in column 0 of stripes BUSY_STRIPES of group 0 again and again, one every BUSY_PERIOD, in a
+    thread: the cache always holds a dirty entry younger than its age of write back, so the worker never has nothing
+    else to do and catches up only what it must. With D above 0 those members are deferred, one in each stripe."""
+
+    def __init__(self, stack):
+        self.stack = stack
+        self.stop = threading.Event()
+        self.error = None
+        self.thread = threading.Thread(target=self.run)
+
+    def run(self):
+        device = self.stack.lower_layout
+        try:
+            for turn in itertools.count():
+                for stripe in BUSY_STRIPES:
+                    if self.stop.wait(BUSY_PERIOD):
+                        return
+                    write_member(self.stack, device.member_slot(stripe, 0), pattern(f"busy {turn}", DATA_SECTORS))
+        except Exception as error:  # noqa: BLE001 - raised again in the test
+            self.error = error
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.thread.join()
+        if self.error and not exc[0]:
+            raise self.error
+
+
+# Not neighbours, so that no street of one takes the others before they are due
+BUSY_STRIPES = range(20, 60, 3)
+BUSY_PERIOD = 0.05
+
+
+def test_an_error_puts_its_group_under_guard_until_the_table_is_replaced(stack):
+    """D39, point 5, and the user's choice of 2026-12-05: a CRC mismatch met in group 1 puts it under guard: a member
+    of its stripes goes by read-modify-write, while one of group 0 is still deferred; a suspend and a resume keep the
+    guard, a table loaded in place of this one starts with none."""
+    device = stack.lower_layout
+    guarded = device.group_slots() + 20
+    other = 40
+    chunks = write_stripe(stack, guarded, "old 1") | write_stripe(stack, other, "old 0")
+    bad = write_member(stack, device.member_slot(device.group_slots() + 80, 0), pattern("bad", DATA_SECTORS))
+    stack.upper.flush_settled()
+    message("defer_parity", 1)
+    assert device_status()["guarded_groups"] == 0
+
+    damage(stack, bad)
+    read_fails(stack, bad)
+    assert device_status()["guarded_groups"] == 1
+
+    def rewrite(seed):
+        before = device_status()
+        for stripe in (guarded, other):
+            slot = device.member_slot(stripe, 0)
+            chunks[slot] = pattern(f"{seed} {stripe}", DATA_SECTORS)
+            write_member(stack, slot, chunks[slot])
+        stack.upper.flush()
+        status = wait_for_catch_up()
+        return grew(before, status, "deferred_chunks", "rmw_chunks")
+
+    assert rewrite("guarded") == (1, 1)
+    run("dmsetup", "suspend", UPPER_NAME)
+    run("dmsetup", "resume", UPPER_NAME)
+    assert device_status()["guarded_groups"] == 1
+    assert rewrite("resumed") == (1, 1)
+
+    stack.table = stack.table.rstrip("\n") + " 2 defer_parity 1\n"
+    run("dmsetup", "reload", UPPER_NAME, stdin=stack.table)
+    run("dmsetup", "resume", UPPER_NAME)
+    assert device_status()["guarded_groups"] == 0
+    assert rewrite("replaced") == (2, 0)
+
+    stack.upper.flush_settled()
+    view = LowerView(stack.lower, device)
+    for stripe in (guarded, other):
+        view.check_stripe(stripe)
+        assert parity_on_device(stack, stripe) == parity_of(device, stripe, chunks)
+
+
+def defer_while_busy(stack, stripe, old, columns):
+    """Writes the members of a stripe that holds old in the columns given while the worker is busy, and waits until
+    they are written back by age, deferred: the data on the device, its parity not. Returns the data as it is to
+    be."""
+    device = stack.lower_layout
+    chunks = dict(old)
+    before = device_status()
+    for column in columns:
+        slot = device.member_slot(stripe, column)
+        chunks[slot] = pattern(f"new {column}", DATA_SECTORS)
+        write_member(stack, slot, chunks[slot])
+    view = LowerView(stack.lower, device)
+    slots = [device.member_slot(stripe, column) for column in columns]
+    wait_until(lambda: all(view.chunk(slot) == chunks[slot] for slot in slots),
+               "the members were not written back by age")
+    assert parity_on_device(stack, stripe) == parity_of(device, stripe, old), f"the parity changed: {grew(before, device_status(), 'deferred_chunks', 'rmw_chunks', 'catch_ups', 'stripe_ops', 'defer_reads')}"
+    assert device_status()["deferred_chunks"] - before["deferred_chunks"] >= len(columns)
+    return chunks
+
+
+def wait_for_parity(stack, stripe, chunks):
+    wait_until(lambda: parity_on_device(stack, stripe) == parity_of(stack.lower_layout, stripe, chunks),
+               "the stripe was not caught up while the worker was busy")
+
+
+# On the smallest pools the cache is under pressure at once, so the worker writes back the busy members as soon as
+# they come and then has nothing else to do.
+@pytest.mark.normal_pools
+def test_the_deferred_stripes_of_a_group_gone_under_guard_are_caught_up_first(stack):
+    """D39, point 5: once group 1 is under guard, its stripe with a deferred member is caught up at once, while the
+    worker is busy: the stripes deferred in group 0 meanwhile wait for it to have nothing else to do."""
+    device = stack.lower_layout
+    stripe = device.group_slots() + 20
+    old = write_stripe(stack, stripe, "old")
+    bad = write_member(stack, device.member_slot(device.group_slots() + 80, 0), pattern("bad", DATA_SECTORS))
+    stack.upper.flush_settled()
+    message("defer_parity", 1)
+    with Busy(stack):
+        chunks = defer_while_busy(stack, stripe, old, [0])
+        before = device_status()
+        damage(stack, bad)
+        read_fails(stack, bad)
+        wait_for_parity(stack, stripe, chunks)
+        status = device_status()
+        assert status["guarded_groups"] == 1, status
+        assert grew(before, status, "catch_ups") == (1,), status
+        assert status["deferred_stripes"] > 0, f"the worker had nothing else to do: {status}"
+    stack.upper.flush_settled()
+    LowerView(stack.lower, device).check_stripe(stripe)
+
+
+@pytest.mark.normal_pools
+def test_a_lower_d_has_the_stripes_over_it_caught_up_first(stack):
+    """D39, point 3: a stripe with two deferred members once D goes from 2 to 1 is caught up at once, while the
+    worker is busy; the stripes of one deferred member wait."""
+    device = stack.lower_layout
+    stripe = device.group_slots() + 20
+    old = write_stripe(stack, stripe, "old")
+    stack.upper.flush_settled()
+    message("defer_parity", 2)
+    with Busy(stack):
+        chunks = defer_while_busy(stack, stripe, old, [0, 1])
+        before = device_status()
+        message("defer_parity", 1)
+        wait_for_parity(stack, stripe, chunks)
+        status = device_status()
+        assert grew(before, status, "catch_ups") == (1,), status
+        assert status["deferred_stripes"] > 0, f"the worker had nothing else to do: {status}"
+    stack.upper.flush_settled()
+    LowerView(stack.lower, device).check_stripe(stripe)
+
+
+def test_a_failed_deferred_write_has_its_stripe_recomputed(faulty_stack):
+    """D39, point 7, and D37, point 6: a deferred write back that fails leaves the device with the old data or the
+    new, so its stripe is marked, to be recomputed without its parity of new data, which is dropped; the failed
+    flush puts every group under guard. Once the writes go through, the next flush writes the
+    member back by read-modify-write."""
+    stack = faulty_stack
+    device = stack.lower_layout
+    stripe = device.group_slots() + 5
+    slots = write_whole_stripe(stack, stripe)
+    message("defer_parity", 1)
+    slot = device.member_slot(stripe, 2)
+    before = device_status()
+
+    fail_writes(stack, slot)
+    try:
+        write_member(stack, slot, pattern("failed", DATA_SECTORS))
+        with pytest.raises(OSError):
+            stack.upper.flush()
+        failed = device_status()
+    finally:
+        fail_writes(stack)
+    assert grew(before, failed, "deferred_chunks") == (1,), failed
+    assert (failed["failed"], failed["guarded_groups"]) == (1, 2), failed
+    # Recomputed by the resync of the flush, or, on the smallest pools, whose crowded sync fails first, still marked
+    assert (failed["deferred_stripes"], failed["resync_pending"]) in ((0, 0), (1, 1)), failed
+
+    stack.upper.flush_settled()
+    status = device_status()
+    assert (status["failed"], status["resync_pending"], status["deferred_stripes"]) == (0, 0, 0), status
+    assert stack.upper.read(device.logical(slot), DATA_SECTORS) == pattern("failed", DATA_SECTORS)
+    LowerView(stack.lower, device).check(slots)
+
+
+def test_a_deferred_member_that_fails_its_crc_when_read_again_has_its_stripe_recomputed(held):
+    """D39, point 7: the member of B deferred already is damaged on the device, then written again: the read before
+    it changes the parity of new data fails its CRC, so B is marked and recomputed with the member written."""
+    stack, device = held.stack, held.device
+    before = device_status()
+    new = held.defer_both()
+    slot = device.member_slot(held.b, 0)
+    damage(stack, slot)
+    new[slot] = pattern("rewritten", DATA_SECTORS)
+    write_member(stack, slot, new[slot])
+    assert device_status()["deferred_stripes"] == 2, "the catch-up was not held while the test wrote"
+
+    status = wait_for_catch_up()
+    assert grew(before, status, "crc_mismatches", "guarded_groups") == (DATA_SECTORS, 1), status
+    stack.upper.flush_settled()
+    status = device_status()
+    assert status["resync_pending"] == 0, status
+    LowerView(stack.lower, device).check_stripe(held.b)
+    assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)
+
+
+def test_a_member_that_fails_its_crc_at_the_catch_up_leaves_the_stripe_stuck(held):
+    """D39, point 7, and D37, point 7: a member of B not deferred is damaged before the catch-up of B, which fails
+    its CRC: B is stuck, its parity of new data dropped, its bit kept; once that member is written again, the next
+    flush recomputes B."""
+    stack, device = held.stack, held.device
+    before = device_status()
+    new = held.defer_both()
+    slot = device.member_slot(held.b, 2)
+    damage(stack, slot)
+    assert device_status()["deferred_stripes"] == 2, "the catch-up was not held while the test damaged the member"
+
+    status = wait_for_catch_up()
+    assert grew(before, status, "catch_ups", "crc_mismatches", "stale_stripes") == (1, DATA_SECTORS, 1), status
+    assert status["resync_pending"] == 1, status
+    stack.upper.flush_settled()
+    assert LowerView(stack.lower, device).dirty(held.b), "the bit of a stuck stripe was cleared"
+
+    new[slot] = pattern("written again", DATA_SECTORS)
+    write_member(stack, slot, new[slot])
+    stack.upper.flush_settled()
+    status = device_status()
+    assert status["resync_pending"] == 0, status
+    LowerView(stack.lower, device).check_stripe(held.b)
+    assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)
+
+
+def test_a_discard_of_a_deferred_member_has_its_stripe_recomputed(held):
+    """D39, point 7, and D37: a discard of the member of B deferred while its catch-up waits marks B; the stripe
+    operation that recomputes it takes the member as zeros, not from the parity of new data: A alone is caught up."""
+    stack, device = held.stack, held.device
+    before = device_status()
+    new = held.defer_both()
+    slot = device.member_slot(held.b, 0)
+    stack.upper.discard(device.logical(slot), DATA_SECTORS)
+    new[slot] = bytes(CHUNK_SIZE)
+
+    status = wait_for_catch_up()
+    assert grew(before, status, "catch_ups", "stale_stripes") == (1, 0), status
+    stack.upper.flush_settled()
+    assert device_status()["resync_pending"] == 0
+    LowerView(stack.lower, device).check_stripe(held.b)
+    assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)
+
+
+def test_a_deferred_member_written_again_once_its_group_is_under_guard_is_taken_out_first(held):
+    """D39, points 1 and 5: while the catch-ups wait, a chunk X of group 1 damaged on the device is written in part,
+    then the member of B deferred already is written again. The write back of X fails its CRC and puts group 1 under
+    guard, so the member of B, written back next, may not be deferred again: the stripe operation that writes it
+    back catches B up, reads the member whole and takes its value out of the parity of new data first."""
+    stack, device = held.stack, held.device
+    x = device.member_slot(device.group_slots() + 30, 0)
+    message("defer_parity", 0)
+    write_member(stack, x, pattern("x", DATA_SECTORS))
+    stack.upper.flush_settled()
+    message("defer_parity", 1)
+
+    new = held.defer_both()
+    damage(stack, x)
+    write_member(stack, x, pattern("x again", 1))
+    slot = device.member_slot(held.b, 0)
+    new[slot] = pattern("rewritten", DATA_SECTORS)
+    write_member(stack, slot, new[slot])
+    assert device_status()["deferred_stripes"] == 2, "the catch-up was not held while the test wrote"
+
+    status = wait_for_catch_up()
+    assert status["guarded_groups"] == 1, status
+    stack.upper.flush_settled()
+    LowerView(stack.lower, device).check_stripe(held.b)
+    assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)

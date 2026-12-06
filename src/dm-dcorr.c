@@ -1,3 +1,4 @@
+#include <linux/bitmap.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 
@@ -463,6 +464,14 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
         goto err_put_device;
     }
 
+    dc->guarded = bitmap_zalloc(dc->sb.layout.groups, GFP_KERNEL);
+    if (!dc->guarded)
+    {
+        ti->error = "bitmap of the groups under guard alloc failed";
+        r = -ENOMEM;
+        goto err_put_device;
+    }
+
     if (dc->defer_parity > dc->sb.layout.parity_columns)
     {
         ti->error = "defer_parity must be at most the parity columns";
@@ -548,6 +557,7 @@ err_put_device:
 err_destroy_wq:
     destroy_workqueue(dc->io_wq);
 err_free:
+    bitmap_free(dc->guarded);
     kfree(dc);
     return r;
 }
@@ -579,6 +589,7 @@ static void dcorr_dtr(struct dm_target *ti)
     stripe_log_destroy(dc->log);
     written_destroy(dc->written);
     dm_put_device(ti, dc->lower);
+    bitmap_free(dc->guarded);
     kfree(dc);
 }
 
@@ -660,7 +671,7 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
     {
     case STATUSTYPE_INFO:
         cache_counters(dc->cache, &dirty, &failed, &resync, &deferred);
-        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu %llu %llu %llu %llu %llu %llu %lu",
+        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu %llu %llu %llu %llu %llu %llu %lu %u",
                (unsigned long long)atomic64_read(&stats->map_waits),
                (unsigned long long)atomic64_read(&stats->free_waits),
                (unsigned long long)atomic64_read(&stats->busy_waits),
@@ -699,7 +710,8 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
                (unsigned long long)atomic64_read(&stats->defer_reads),
                (unsigned long long)atomic64_read(&stats->catch_ups),
                (unsigned long long)atomic64_read(&stats->new_parity_full),
-               deferred);
+               deferred,
+               bitmap_weight(dc->guarded, dc->sb.layout.groups));
         break;
     case STATUSTYPE_TABLE:
     {
@@ -725,7 +737,8 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
 /// @details
 /// D goes from 0 to the parity columns of the device. The first D above 0
 /// allocates the pool of the parity of new data, of the size the table gave,
-/// kept until the table goes, see cache_defer_enable.
+/// kept until the table goes, see cache_defer_enable. A lower D has the
+/// stripes over it caught up first (D39, point 3), see cache_catch_up_first.
 /// @param ti     DM target
 /// @param argc   Number of words of the message
 /// @param argv   The words
@@ -756,7 +769,9 @@ static int dcorr_message(struct dm_target *ti, unsigned int argc, char **argv, c
                 return r;
             }
         }
-        WRITE_ONCE(dc->defer_parity, value);
+        // Fully ordered: the worker that sees catch_up_first sees the lower D
+        if (value < xchg(&dc->defer_parity, value))
+            set_bit(0, &dc->catch_up_first);
         return 0;
     }
 

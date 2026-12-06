@@ -68,6 +68,7 @@ struct new_parity_pool
 struct new_parity_pool *new_parity_create(unsigned int parity_columns, unsigned int mb);
 void new_parity_destroy(struct new_parity_pool *pool);
 struct new_parity *new_parity_find(struct new_parity_pool *pool, u64 stripe);
+struct new_parity *new_parity_next(struct new_parity_pool *pool, u64 stripe);
 struct new_parity *new_parity_take(struct new_parity_pool *pool, u64 stripe, u64 first);
 void new_parity_free(struct new_parity_pool *pool, struct new_parity *entry);
 

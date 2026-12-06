@@ -103,7 +103,7 @@ in a run, **From reading** means it was only found in the code.
 - **Nothing tells the user in person of a failing drive.** By decision (D22): the driver counts the errors and
   raises a device mapper event at the first one, but something has to wait for it. An idea of the user, to think
   over: a daemon that reads SMART and the counters of the driver and warns.
-- **`dmsetup status` gives the counters as 40 bare numbers.** Their meaning is only their place in the line,
+- **`dmsetup status` gives the counters as 41 bare numbers.** Their meaning is only their place in the line,
   described in [the interface](ARCHITECTURE.md#interface). An idea of the user on 2026-11-17: a command of
   `dcorrsetup`, as `dcorrsetup status NAME`, that reads the status of the device and prints each counter with
   its name, grouped (waits, cache, metadata, bitmap, errors), the errors that are not zero first. Until then
@@ -148,9 +148,9 @@ nothing from it yet.
   recomputed left stuck until a member is written (D33, D37, D38), and the log of dirty stripes, set before a write
   back to a clean stripe, cleared by the sync and read at the first resume of a table, which recomputes the dirty
   stripes at once (D32, D37), are in the code, and so is deferred parity: up to D members of a stripe written back
-  without its parity, the parity of their new data in a pool of its own, the catch-up by a stripe operation (D39).
-  Next: the switch of a group to D = 0 at its first error, and the stripes over a lowered D caught up first; the
-  stripe cache is postponed until a measurement asks for it.
+  without its parity, the parity of their new data in a pool of its own, the catch-up by a stripe operation, a group
+  under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
+  first (D39). Next: the trace validation below; the stripe cache is postponed until a measurement asks for it.
 - **The code of parity against its model:** the debug build is to emit the events of the protocol of D37, and TLC to
   check that the trace of each run is a behaviour of `model/Parity.tla` (trace validation), once the code holds
   the whole protocol, the log and deferred parity with it, so that the code cannot drift from the model unseen.

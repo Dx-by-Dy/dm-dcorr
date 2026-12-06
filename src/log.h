@@ -1,8 +1,10 @@
 #ifndef LOG_H
 #define LOG_H
 
+#include <linux/limits.h>
 #include <linux/printk.h>
 #include <linux/ratelimit.h>
+#include <linux/types.h>
 
 /*
  * The messages of the driver, and the event of the first error of a device.
@@ -61,7 +63,10 @@ enum dcorr_limit
 __printf(3, 4) void dcorr_log(struct dm_target *ti, enum dcorr_level level, const char *fmt, ...);
 bool dcorr_ratelimit(struct dm_target *ti, enum dcorr_limit limit, const char *func);
 void dcorr_limits_init(struct ratelimit_state *limits);
-void dcorr_error(struct dm_target *ti);
+/// @brief The group of dcorr_error for an error that lies in no group, such as a failed flush: every group
+#define DCORR_ALL_GROUPS U64_MAX
+
+void dcorr_error(struct dm_target *ti, u64 group);
 void dcorr_event_work(struct work_struct *work);
 
 /*

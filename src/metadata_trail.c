@@ -143,7 +143,7 @@ static void metadata_trail_done(struct metadata_cache *mc, struct metadata_area 
     if (r)
     {
         atomic64_add(end - first, &mc->stats->trail_errors);
-        dcorr_error(mc->ti);
+        dcorr_error(mc->ti, layout_region_group(&mc->sb->layout, area->region));
         DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_TRAIL_WRITE, "trailing metadata of region %llu failed to write at block %u, err=%d\n",
                              (unsigned long long)area->region, first, r);
     }
@@ -292,7 +292,7 @@ static void metadata_check_trails(struct metadata_cache *mc, struct metadata_are
             continue;
         __clear_bit(index, blocks);
         atomic64_inc(&mc->stats->trail_errors);
-        dcorr_error(mc->ti);
+        dcorr_error(mc->ti, layout_region_group(&mc->sb->layout, area->region));
     }
 }
 
@@ -417,7 +417,7 @@ static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metada
     if (failed)
     {
         atomic64_add(failed, &mc->stats->write_errors);
-        dcorr_error(mc->ti);
+        dcorr_error(mc->ti, layout_region_group(&mc->sb->layout, area->region));
         DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_ZERO_LEAD, "%u leading metadata blocks of region %llu were not zeroed after a discard\n",
                              failed, (unsigned long long)area->region);
     }
@@ -539,7 +539,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 
     if (metadata_read_chunk(mc, slot))
     {
         atomic64_add(hweight8(differ), &mc->stats->settle_mismatches);
-        dcorr_error(mc->ti);
+        dcorr_error(mc->ti, layout_region_group(&mc->sb->layout, area->region));
         DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_UNREAD, "the chunk at sector %llu (lower sector %llu) did not read before its write back\n",
                              (unsigned long long)sector, (unsigned long long)layout_slot_start(layout, slot));
         return;
@@ -563,7 +563,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 
     if (mismatches)
     {
         atomic64_add(mismatches, &mc->stats->settle_mismatches);
-        dcorr_error(mc->ti);
+        dcorr_error(mc->ti, layout_region_group(&mc->sb->layout, area->region));
         DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_MISMATCH, "the chunk at sector %llu (lower sector %llu): %u sectors match neither copy of the metadata before its write back\n",
                              (unsigned long long)sector, (unsigned long long)layout_slot_start(layout, slot), mismatches);
     }

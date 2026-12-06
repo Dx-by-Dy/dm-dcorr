@@ -106,7 +106,7 @@ static void bitmap_blocks_choose(struct bitmap_blocks *map, u64 group, const uns
         {
             memset(lead->bits, 0xff, sizeof(lead->bits));
             atomic64_inc(map->invalid);
-            dcorr_error(map->ti);
+            dcorr_error(map->ti, group);
             if (kind->rewrite_invalid)
             {
                 lead->generation = 0;
@@ -129,7 +129,7 @@ static void bitmap_blocks_choose(struct bitmap_blocks *map, u64 group, const uns
         if (map->writable)
             set_bit(idx, map->dirty);
         atomic64_inc(map->single);
-        dcorr_error(map->ti);
+        dcorr_error(map->ti, group);
         DCORR_DEV_WARN(map->ti, "block %u of the %s of group %llu has only its %s copy valid, the next sync writes the other\n",
                        i, kind->name, (unsigned long long)group, tv ? "trailing" : "leading");
     }
@@ -209,7 +209,7 @@ static void bitmap_blocks_read_header(struct bitmap_blocks *const *maps, unsigne
                           DCORR_BITMAP_BLOCK_BYTES, REQ_OP_READ))
             __set_bit(p, read);
     }
-    dcorr_error(first->ti);
+    dcorr_error(first->ti, group);
     DCORR_DEV_ERR(first->ti, "the header of group %llu failed to read, err=%d, %u of its %u blocks fail\n",
                   (unsigned long long)group, r, pieces - bitmap_weight(read, pieces), pieces);
 }
@@ -300,7 +300,7 @@ static int bitmap_blocks_load(struct bitmap_blocks *const *maps, unsigned int nr
             if (reason)
             {
                 atomic64_inc(&maps[0]->stats->bad_superblocks);
-                dcorr_error(maps[0]->ti);
+                dcorr_error(maps[0]->ti, group);
                 DCORR_DEV_WARN(maps[0]->ti, "the superblock of group %llu is not valid: %s\n",
                                (unsigned long long)group,
                                reason);
@@ -517,7 +517,7 @@ void bitmap_blocks_second_done(struct bitmap_blocks *map, u64 idx)
     if (!io->error)
         return;
     atomic64_inc(map->write_errors);
-    dcorr_error(map->ti);
+    dcorr_error(map->ti, idx / map->group_blocks);
     DCORR_DEV_ERR_LIMIT(map->ti, DCORR_LIMIT_BITMAP_COPY_WRITE, "%s copy of block %llu of the %s of group %llu failed to write, err=%d\n",
                         trail ? "trailing" : "leading", (unsigned long long)(idx % map->group_blocks), map->kind->name,
                         (unsigned long long)(idx / map->group_blocks), io->error);
@@ -560,7 +560,7 @@ int bitmap_blocks_write_first(struct bitmap_blocks *map)
         clear_bit(idx, map->pending);
         set_bit(idx, map->dirty);
         atomic64_inc(map->write_errors);
-        dcorr_error(map->ti);
+        dcorr_error(map->ti, idx / map->group_blocks);
         DCORR_DEV_ERR_LIMIT(map->ti, DCORR_LIMIT_BITMAP_WRITE, "block %llu of the %s of group %llu failed to write, err=%d\n",
                             (unsigned long long)(idx % map->group_blocks), map->kind->name,
                             (unsigned long long)(idx / map->group_blocks), map->ios[idx].error);

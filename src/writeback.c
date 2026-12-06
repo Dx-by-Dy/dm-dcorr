@@ -285,7 +285,7 @@ static void cache_job_end(struct work_struct *work)
     if (status)
     {
         atomic64_inc(&cache->stats->write_errors);
-        dcorr_error(dc->ti);
+        dcorr_error(dc->ti, layout_slot_group(layout, slot));
         DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_WRITEBACK_FAILED, "write back of %s at sector %llu (lower sector %llu, %u sectors) failed at its %s, status=%d\n",
                             layout_slot_parity(layout, slot) ? "parity" : "data",
                             (unsigned long long)(layout_crc_sector(layout, slot) + first),
@@ -935,7 +935,7 @@ int cache_write_back_chunks(struct cache *cache, struct cache_entry *const *chun
         {
             metadata_put(metadata, area);
             atomic64_inc(&cache->stats->write_errors);
-            dcorr_error(cache->dc->ti);
+            dcorr_error(cache->dc->ti, layout_slot_group(&cache->dc->sb.layout, entries[0]->slot));
             cache_drop_street(cache, entries, n);
             continue;
         }
@@ -1036,13 +1036,14 @@ static void cache_settle_reads(struct cache *cache)
 /// the dirty parity entries, as many as keep part of their pool free, first,
 /// so that no picked parity entry waits while the data is written back. A
 /// flush or a suspend then recomputes the stripes marked for their resync, see
-/// cache_resync_marked. Each
-/// picked entry is written back with its dirty neighbours in streets, which
-/// take them before they are due, see cache_gather; once half of the pool of
-/// the parity of new data is in use, the worker catches up stripes before it
-/// goes on, see cache_catch_up. For all of them, once the
-/// writes of data have ended, the parity entries that took their deltas are
-/// written back too. A flush tries the failed entries again, and writes the
+/// cache_resync_marked. Once a group has gone under guard or D has been
+/// lowered, the worker first catches up the stripes that may not keep their
+/// deferred members, see cache_catch_up_first. Each picked entry is written
+/// back with its dirty neighbours in streets, which take them before they are
+/// due, see cache_gather; once half of the pool of the parity of new data is
+/// in use, the worker catches up stripes before it goes on, see
+/// cache_catch_up. For all of them, once the writes of data have ended, the
+/// parity entries that took their deltas are written back too. A flush tries the failed entries again, and writes the
 /// trailing copies of the metadata after the lower device has flushed, see
 /// cache_sync; so does the worker when too many metadata areas are pinned.
 /// Once the flushes are completed, the worker catches up the stripes with
@@ -1113,6 +1114,14 @@ void cache_worker(struct work_struct *work)
     spin_unlock(&cache->lock);
 
     r = cache_write_back_picked_parity(cache, &picked_parity);
+
+    // A group gone under guard or a lower D: such stripes are caught up before any other write back
+    if (!r && test_and_clear_bit(0, &cache->dc->catch_up_first))
+    {
+        r = cache_catch_up_first(cache);
+        if (r)
+            set_bit(0, &cache->dc->catch_up_first);
+    }
 
     while (!list_empty(&picked))
     {

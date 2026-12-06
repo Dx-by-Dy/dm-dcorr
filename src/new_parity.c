@@ -97,6 +97,28 @@ struct new_parity *new_parity_find(struct new_parity_pool *pool, u64 stripe)
     return rb_entry_safe(rb_find(&stripe, &pool->tree, new_parity_cmp), struct new_parity, node);
 }
 
+/// @brief The entry in use with the lowest stripe from a stripe on, or NULL
+struct new_parity *new_parity_next(struct new_parity_pool *pool, u64 stripe)
+{
+    struct rb_node *node = pool->tree.rb_node;
+    struct new_parity *next = NULL;
+
+    while (node)
+    {
+        struct new_parity *entry = rb_entry(node, struct new_parity, node);
+
+        if (entry->stripe < stripe)
+            node = node->rb_right;
+        else
+        {
+            next = entry;
+            node = node->rb_left;
+        }
+    }
+
+    return next;
+}
+
 /// @brief Takes a free entry for a stripe that has none, the newest by age; the caller saw that one is free
 /// @param stripe The number of the stripe, see cache_stripe_index
 /// @param first  The slot of its member in column 0

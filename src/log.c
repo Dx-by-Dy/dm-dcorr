@@ -1,3 +1,6 @@
+#include <linux/bitops.h>
+#include <linux/bug.h>
+
 #include "dm-dcorr.h"
 #include "log.h"
 
@@ -78,11 +81,33 @@ void dcorr_event_work(struct work_struct *work)
 /// keep the waiters busy. Any context: the event is raised from a work item,
 /// as dm_table_event takes a mutex. Before the constructor returns there is
 /// no context yet, and nothing to raise.
-/// @param ti The target of the device
-void dcorr_error(struct dm_target *ti)
+///
+/// The group of the error goes under guard until the table goes: no member of
+/// its stripes is deferred any more, and the worker catches up first those
+/// deferred already (D39, point 5), see dcorr_ctx.guarded.
+/// @param ti    The target of the device
+/// @param group The group where the error lies: of the slot, the region or the block of a bitmap that failed, or
+/// DCORR_ALL_GROUPS
+void dcorr_error(struct dm_target *ti, u64 group)
 {
     struct dcorr_ctx *dc = READ_ONCE(ti->private);
+    u64 groups;
+    bool guarded = false;
 
-    if (dc && !test_and_set_bit(0, &dc->errors_seen))
+    if (!dc)
+        return;
+
+    if (!test_and_set_bit(0, &dc->errors_seen))
         schedule_work(&dc->event_work);
+
+    groups = dc->sb.layout.groups;
+    if (group != DCORR_ALL_GROUPS)
+        guarded = !WARN_ON_ONCE(group >= groups) && !test_and_set_bit(group, dc->guarded);
+    else
+        for (u64 g = 0; g < groups; g++)
+            guarded |= !test_and_set_bit(g, dc->guarded);
+
+    // After the bit of the group, which the worker reads once it sees this one, see dcorr_ctx.catch_up_first
+    if (guarded)
+        set_bit(0, &dc->catch_up_first);
 }

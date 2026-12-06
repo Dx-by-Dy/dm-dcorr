@@ -97,6 +97,18 @@ static inline u64 layout_group_slots(const struct dcorr_layout *layout)
     return layout->group_regions * layout->region_chunks;
 }
 
+/// @brief The group of a slot
+static inline u64 layout_slot_group(const struct dcorr_layout *layout, u64 slot)
+{
+    return slot / layout_group_slots(layout);
+}
+
+/// @brief The group of a region
+static inline u64 layout_region_group(const struct dcorr_layout *layout, sector_t region)
+{
+    return region / layout->group_regions;
+}
+
 /// @brief Regions of a column of the group of a slot: L, or fewer in a short last group
 static inline u64 layout_slot_column_regions(const struct dcorr_layout *layout, u64 slot)
 {

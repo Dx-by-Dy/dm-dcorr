@@ -17,7 +17,7 @@ static int cache_flush_lower(struct cache *cache)
     if (r)
     {
         atomic64_inc(&cache->stats->flush_errors);
-        dcorr_error(cache->dc->ti);
+        dcorr_error(cache->dc->ti, DCORR_ALL_GROUPS);
         return r;
     }
     cache->lower_flushed = true;

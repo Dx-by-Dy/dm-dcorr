@@ -485,6 +485,7 @@ enum cache_catch_up_mode
 };
 
 int cache_catch_up(struct cache *cache, enum cache_catch_up_mode mode);
+int cache_catch_up_first(struct cache *cache);
 
 // sync.c
 int cache_flush_before_settle(struct cache *cache);

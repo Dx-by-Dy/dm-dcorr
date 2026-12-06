@@ -90,8 +90,10 @@ Step ==
       [] e.e = "OpCompute"   -> OpCompute(S)
       [] e.e = "OpWrite"     -> OpWrite(Slot(e.m))
       [] e.e = "OpEnd"       -> OpEnd(S)
+      [] e.e = "ResyncEmpty" -> ResyncEmpty(S)
+      [] e.e = "MarkResync"  -> MarkResync(S)
       [] e.e = "SyncStart"   -> SyncFlush /\ Fails(e.ok)
-      [] e.e = "SyncBits"    -> SyncBits
+      [] e.e = "SyncBits"    -> SyncBits /\ Fails(e.ok)
       [] e.e = "SyncClear"   -> (S \in Clearing) = e.clear /\ SyncClearAs(e.write)
       [] e.e = "SyncLog"     -> SyncLog
       [] OTHER               -> FALSE

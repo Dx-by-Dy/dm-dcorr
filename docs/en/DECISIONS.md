@@ -43,7 +43,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force |
 | [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | In force for the key of the cache and parity entries of a delta or of a whole parity, in a pool of their own; the stripe cache postponed by D39 |
 | [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | In force; the TLA+ model is that of D37 |
-| [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code but the reconstruct-write and the full stripe of the stripe cache in point 5, postponed with it; point 9 reworded on 2026-12-05; extended by D39 |
+| [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code but the reconstruct-write and the full stripe of the stripe cache in point 5, postponed with it; point 9 reworded on 2026-12-05; extended by D39; points 1, 5, 6 and 8 brought to the code on 2026-12-06 (D40) |
 | [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | The model side in force; the tracepoints to come |
@@ -881,6 +881,8 @@ or in order with the sets.
    time: a set waits for the write of a clear, and the sync waits for its own write. Each change writes the leading
    copy with FUA, which the write back waits for, then the trailing copy, and the next change of the block waits for
    both, so a crash leaves the old log or the new one. A block whose write failed is written again by the next sync.
+   Only the writes wait for the bit: the old data of a read-modify-write, a member deferred already and the members a
+   stripe operation reads may be read before it.
 2. **Parity entries.** A parity entry holds the delta of its parity, the changes of its data members multiplied by
    their coefficients, or a whole parity. Parity entries are a pool of their own, at least m, apart from the entries
    of data, and writes from above never take one. Before a write back of data the worker takes the parity entries
@@ -897,19 +899,26 @@ or in order with the sets.
    from there, the others read and checked by their CRCs. It is the recompute of a stripe to resync, and the
    reconstruct-write and the full stripe of the stripe cache, chosen by the number of reads. Nothing else of the
    stripe is in flight meanwhile: it waits for the write backs of the stripe, and they wait for it. The whole parity
-   goes into the parity entries, then the members taken from the cache are written back. A read that completes after
-   its operation was given up is dropped.
+   goes into the parity entries, then the members taken from the cache are written back, and the parity with them,
+   not after them. A read that completes after its operation was given up is dropped.
 6. **A stripe is recomputed, never repaired by a delta**, when the device holds data or parity no delta can be built
    on: a write back of data or of parity failed, or old data or old parity failed its CRC. The stripe is marked to
    resync, its parity entries drop what they hold, read-modify-write of the stripe stops, and a stripe operation
-   recomputes it, a member whose old data failed taken from the cache. A delta is never retried.
+   recomputes it, a member whose old data failed taken from the cache. A delta is never retried. A write back given
+   up before its job, after a failed sync or write of the log, marks its stripe too, as its delta or the parity of
+   new data may hold it already, and a stripe operation of the stripe is given up with it. A stripe to recompute
+   whose data members all have their bit clear has zeros for its parity: the bits of its parity slots are cleared,
+   as by a discard, and nothing is written.
 7. **A stripe that cannot be recomputed**, as a member not in the cache fails its CRC, writes its data back without
    parity, keeps its bit set, and is tried again after one of its members is written. A reconstruct-write chosen for
    speed that meets such a member falls back to read-modify-write.
 8. **The sync**, after the flush of the lower device and the first copies of the bitmap of written chunks (see
    [Flushes](ARCHITECTURE.md#flushes)), clears the bits of the stripes that wait for nothing: nothing to recompute,
    no parity entry, no stripe operation and no dirty data entry. Clearing the bit of a stripe about to be written back
-   would only cost a write of the log to set it again.
+   would only cost a write of the log to set it again. A sync may come between the reads of a stripe operation and its
+   writes, nothing being in flight. If the bitmap fails to write, the sync stops there, and the next one does it all.
+   These four additions, to points 1, 5, 6 and 8, bring the model to what the code does, found on 2026-12-06 when the
+   events of the code were set against the model for D40.
 9. **The first resume of every table** marks the stripes whose bit is set to resync before any write back, and the
    worker recomputes them at once, without waiting for a flush. The driver cannot tell a crash from a table
    replaced, and after a clean suspend only the stripes stuck or whose clear failed keep their bit, which are to be
@@ -1112,14 +1121,19 @@ run of the tests on the farm, or by a command of its own.
    above into an entry of the cache (`Write`), the write backs (`StartRMW`, `StartDefer`, `StartPlain`,
    `StartParity`, each saying whether it reads first), their reads and writes done (`RmwRead`, `DeferRead`,
    `ParRead`, `DataDone`, `ParDone`, each saying whether the read passed its CRC or the write succeeded), a stripe
-   operation (`StartOp` with the members it writes, `OpRead`, `OpReadDone`, `OpCompute`, `OpWrite`, `OpEnd`), the
-   log (`LogSet` of a stripe whose bit is not known on the device, `LogWrite` and `LogDone` of a block, `LogClear`
-   of a stripe by the sync), the sync (`SyncStart` with the result of its flush, `SyncBits`, `SyncClear`, `SyncLog`),
-   `SetD`, `Guard` of a group or of all, and at the first resume of a table `Resume`, with k, m, D and the stripes a
-   group and a block of the log hold, then `Loaded` for each stripe its log holds. A test writes `Crash` where it
-   takes the copy of a crash. An event is emitted under the lock that orders the change it tells, one for each
-   stripe when the code handles several at once. A trace is a file of these events, one JSON object a line, each
-   naming its table (`dev`) and its stripe, member (`m`, 1 to k for data, k + 1 to k + m for parity) or block.
+   operation (`StartOp` with the members it writes, `OpRead`, `OpReadDone`, `OpCompute`, `OpWrite`), a stripe with
+   no data written recomputed by clearing the bits of its parity (`ResyncEmpty`), a stripe marked when a write back
+   is given up before its job (`MarkResync`), the log (`LogSet` of a stripe whose bit is not known on the device,
+   `LogWrite` and `LogDone` of a block, `LogClear` of a stripe by the sync), the sync (`SyncStart` and `SyncBits`
+   with the result of their flush and of the write of the bitmap, `SyncClear`, `SyncLog`), `SetD`, `Guard` of a
+   group or of all, and at the first resume of a table `Resume`, with k, m, D and the stripes a group and a block of
+   the log hold, then `Loaded` for each stripe its log holds. A test writes `Crash` where it takes the copy of a
+   crash. The events of a write back that succeeds are emitted when its job is sent, after the bit of the log; a
+   failure where the code finds it; the end of a write where the code counts it, under the lock of the cache; one
+   for each stripe when the code handles several at once. The end of a stripe operation is no event: the projection
+   puts `OpEnd` after its last write of data, or after `OpCompute` if it writes none. A trace is a file of these
+   events, one JSON object a line, each naming its table (`dev`) and its stripe, member (`m`, 1 to k for data,
+   k + 1 to k + m for parity) or block.
 3. **Each stripe apart**: `tools/tlc.py --trace` projects a trace on each stripe it touches, and TLC checks each
    projection, with one stripe, k and m of the table, the pools and the requests in flight unbounded. A projection
    holds the events of its stripe and of the table, and of the other stripes the steps that touch it: a write of its
@@ -1142,7 +1156,13 @@ run of the tests on the farm, or by a command of its own.
 
 **What it does not check.** Each stripe apart, it misses what only the stripes together show: the bounds of the
 pools, of the cache and of the requests in flight, which the tests check. Discards and write zeroes change the data
-and the bitmap outside the model until K10 brings them in, so the tests that use them are not traced until then.
+and the bitmap outside the model until K10 brings them in, so the tests that use them are not traced until then. The
+model writes whole chunks: a read of the rest of a chunk written in part, or of a deferred member a stripe operation
+writes again, that fails is the event `Outside`, which ends the check of its stripe there, the trace checked up to it.
+
+Setting the events of the code against the model found where they differ, on 2026-12-06, and the user chose: the
+model takes what the code does in points 1, 5, 6 and 8 of D37, and the code gives up the stripe operations by choice,
+which met a member failing its CRC unlike point 7.
 
 **Why.** The events are the actions of the model, so the projection and `model/Trace.tla` stay small, and a rule of
 the protocol the code breaks shows as the first event the model refuses. A stripe apart keeps the state of TLC to one

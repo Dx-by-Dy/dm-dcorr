@@ -12,11 +12,10 @@
 {"e": "OpCompute", "dev": "a", "stripe": 0}
 {"e": "OpWrite", "dev": "a", "stripe": 0, "m": 2}
 {"e": "DataDone", "dev": "a", "stripe": 0, "m": 2, "ok": true}
-{"e": "OpEnd", "dev": "a", "stripe": 0}
 {"e": "StartParity", "dev": "a", "stripe": 0, "m": 3, "read": false}
 {"e": "ParDone", "dev": "a", "stripe": 0, "m": 3, "ok": true}
 {"e": "SyncStart", "dev": "a", "ok": true}
-{"e": "SyncBits", "dev": "a"}
+{"e": "SyncBits", "dev": "a", "ok": true}
 {"e": "LogClear", "dev": "a", "stripe": 0}
 {"e": "LogWrite", "dev": "a", "block": 0}
 {"e": "SyncClear", "dev": "a"}
@@ -33,11 +32,10 @@
 {"e": "OpRead", "dev": "b", "stripe": 0, "m": 2}
 {"e": "OpReadDone", "dev": "b", "stripe": 0, "m": 2, "ok": true}
 {"e": "OpCompute", "dev": "b", "stripe": 0}
-{"e": "OpEnd", "dev": "b", "stripe": 0}
 {"e": "StartParity", "dev": "b", "stripe": 0, "m": 3, "read": false}
 {"e": "ParDone", "dev": "b", "stripe": 0, "m": 3, "ok": true}
 {"e": "SyncStart", "dev": "b", "ok": true}
-{"e": "SyncBits", "dev": "b"}
+{"e": "SyncBits", "dev": "b", "ok": true}
 {"e": "LogClear", "dev": "b", "stripe": 0}
 {"e": "LogWrite", "dev": "b", "block": 0}
 {"e": "SyncClear", "dev": "b"}

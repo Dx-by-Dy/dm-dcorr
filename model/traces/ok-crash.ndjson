@@ -11,11 +11,10 @@
 {"e": "Loaded", "dev": "b", "stripe": 0}
 {"e": "StartOp", "dev": "b", "stripe": 0, "members": []}
 {"e": "OpCompute", "dev": "b", "stripe": 0}
-{"e": "OpEnd", "dev": "b", "stripe": 0}
 {"e": "StartParity", "dev": "b", "stripe": 0, "m": 3, "read": false}
 {"e": "ParDone", "dev": "b", "stripe": 0, "m": 3, "ok": true}
 {"e": "SyncStart", "dev": "b", "ok": true}
-{"e": "SyncBits", "dev": "b"}
+{"e": "SyncBits", "dev": "b", "ok": true}
 {"e": "LogClear", "dev": "b", "stripe": 0}
 {"e": "LogWrite", "dev": "b", "block": 0}
 {"e": "SyncClear", "dev": "b"}

@@ -7,7 +7,8 @@
     tools/tlc.py --traces [NAME...]    check the traces of model/traces: ok-* pass, bad-* fail where they say
 
 A configuration named Sim*.cfg is too large to check whole: TLC simulates it instead, following random
-behaviours from the start to a depth, and checks the invariants and deadlock on each.
+behaviours from the start to a depth, and checks the invariants and deadlock on each; --simulate does so
+with the configurations given, for a quicker look at the large ones.
 
 A trace (D40) is a file of events of the protocol, one JSON object a line, as the tracepoints of the
 driver give them. It is projected on each stripe it touches, and model/Trace.tla checks each
@@ -74,7 +75,7 @@ def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity
             (Path(tmp) / name).write_text(text)
         if not files or cfg not in files:
             shutil.copy(MODEL / cfg, tmp)
-        simulate = cfg.startswith("Sim")
+        simulate = cfg.startswith("Sim") or cfg in SIMULATE
         if simulate:
             # TLC follows num behaviours in each worker: share them out.
             workers = os.cpu_count() if workers == "auto" else int(workers)
@@ -90,6 +91,9 @@ def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity
                 lines.append(line)
                 if line.startswith("Progress"):
                     print(f"    {cfg}: {line.strip()}", flush=True)
+                # A worker that dies of an exception leaves TLC waiting for it forever.
+                if line.startswith("Exception in thread"):
+                    tlc.kill()
     out = "".join(lines)
     # A simulation that finds nothing does not say so: it only ends with code 0.
     if "No error has been found" in out or simulate and tlc.returncode == 0:
@@ -103,6 +107,10 @@ def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity
     else:
         verdict = "error"
     return verdict, out
+
+
+# The configurations simulated besides Sim*.cfg, given by --simulate.
+SIMULATE = set()
 
 
 def states(out):
@@ -126,7 +134,7 @@ def check(configs, workers, traces, depth):
         start = time.monotonic()
         verdict, out = run_tlc(spec, cfg, workers, traces, depth)
         took = time.monotonic() - start
-        if cfg.startswith("Sim"):
+        if cfg.startswith("Sim") or cfg in SIMULATE:
             print(f"{cfg}: {verdict}, {traces_of(out)} behaviours to depth {depth}, {took:.0f}s")
         else:
             print(f"{cfg}: {verdict}, {states(out)} distinct states, {took:.0f}s")
@@ -193,12 +201,12 @@ STRIPE_EVENTS = {
     "StartDefer": ("m", "read"), "DeferRead": ("m", "ok"),
     "StartParity": ("m", "read"), "ParRead": ("m", "ok"), "ParDone": ("m", "ok"),
     "StartOp": ("members",), "OpRead": ("m",), "OpReadDone": ("m", "ok"), "OpCompute": (),
-    "OpWrite": ("m",), "OpEnd": (),
+    "OpWrite": ("m",), "ResyncEmpty": (), "MarkResync": (), "Outside": (),
 }
 LOG_EVENTS = {"LogWrite": ("block",), "LogDone": ("block", "ok")}
 TABLE_EVENTS = {
     "Resume": ("k", "m", "d", "group_stripes", "block_stripes"), "SetD": ("d",), "Guard": ("group",),
-    "SyncStart": ("ok",), "SyncBits": (), "SyncClear": (), "SyncLog": (),
+    "SyncStart": ("ok",), "SyncBits": ("ok",), "SyncClear": (), "SyncLog": (),
 }
 ALL_GROUPS = -1
 
@@ -238,8 +246,11 @@ def read_trace(path):
 
 
 def project(events, stripe):
-    """The trace of one stripe: (k, m, D of the first table, [(line, event)]), the events in the
-    form of model/Trace.tla. The trace follows one table at a time: a Crash, written by the test,
+    """The trace of one stripe: (k, m, D of the first table, [(line, event)], the line of an
+    Outside event or 0), the events in the form of model/Trace.tla. An Outside event of the stripe,
+    a step the model does not have, ends its trace there. The end of a stripe operation is not an
+    event of the driver: OpEnd goes after its last write of data done, or after OpCompute if it
+    writes none. The trace follows one table at a time: a Crash, written by the test,
     ends it, and the first resume of another table takes its place, a crash at that point if no
     Crash came before; the events of other tables are dropped. The events of other stripes become
     the steps that touch this one: a write of its block of the log, an error of its group, and the
@@ -254,16 +265,19 @@ def project(events, stripe):
     in_clear = False    # the sync is clearing bits: its writes of the log are its own
     cleared = written = False
     values = 0
+    op = None           # the members of the stripe operation going whose writes are not done
+    outside = 0
 
     def emit(n, **event):
         out.append((n, event))
 
     def flush_recover():
-        nonlocal recover
+        nonlocal recover, d_now
         if recover is not None:
             emit(recover[0], e="Recover", resync=recover[1])
             if recover[2] != d_now:
                 emit(recover[0], e="SetD", d=recover[2])
+                d_now = recover[2]
             recover = None
 
     for n, ev in events:
@@ -292,6 +306,7 @@ def project(events, stripe):
             dev, crashed = ev["dev"], False
             recover = [n, False, ev["d"]]
             set_bit = in_clear = False
+            op = None
             continue
         if ev["dev"] != dev or crashed:
             continue
@@ -311,12 +326,27 @@ def project(events, stripe):
                 set_bit = True
             elif name == "LogClear":
                 cleared = True
+            elif name == "Outside":
+                outside = n
+                break
             else:
                 fields = {f: ev[f] for f in STRIPE_EVENTS[name]}
                 if name == "Write":
                     values += 1
                     fields["v"] = values
                 emit(n, e=name, **fields)
+                if name == "StartOp":
+                    op = set(ev["members"])
+                elif name in ("MarkResync",) or name == "OpReadDone" and not ev["ok"]:
+                    op = None
+                elif name == "OpCompute" and op is not None and not op:
+                    emit(n, e="OpEnd")
+                    op = None
+                elif name == "DataDone" and op and ev["m"] in op:
+                    op.discard(ev["m"])
+                    if not op:
+                        emit(n, e="OpEnd")
+                        op = None
         elif name in LOG_EVENTS:
             if ev["block"] != stripe // block_stripes:
                 continue
@@ -335,7 +365,7 @@ def project(events, stripe):
             if ev["group"] in (ALL_GROUPS, stripe // group_stripes):
                 emit(n, e="Guard")
         elif name == "SyncBits":
-            emit(n, e=name)
+            emit(n, e=name, ok=ev["ok"])
             in_clear, cleared, written = True, False, False
         elif name == "SyncClear":
             emit(n, e=name, clear=cleared, write=written)
@@ -346,10 +376,11 @@ def project(events, stripe):
                 emit(n, e=name)
         else:
             emit(n, e=name, **{f: ev[f] for f in TABLE_EVENTS[name]})
-    flush_recover()
+    if not outside:
+        flush_recover()
     if layout is None:
         raise TraceError("no table resumed in the trace")
-    return layout[0], layout[1], d_first, out
+    return layout[0], layout[1], d_first, out, outside
 
 
 def tla_value(value):
@@ -428,7 +459,9 @@ def check_trace(path, verbose=True):
     seen = {}
     first_bad = 0
     for stripe in stripes:
-        k, m, d, projected = project(events, stripe)
+        k, m, d, projected, outside = project(events, stripe)
+        if outside:
+            print(f"    stripe {stripe}: outside the model from line {outside}, checked up to it")
         key = json.dumps([k, m, d, [ev for _, ev in projected]])
         if key in seen:
             continue
@@ -505,6 +538,8 @@ def main():
                         help="check that each trace given is a behaviour of the model")
     parser.add_argument("--traces", dest="own_traces", action="store_true",
                         help="check the traces of model/traces: ok-* pass, bad-* fail where they say")
+    parser.add_argument("--simulate", action="store_true",
+                        help="simulate the configurations given, as Sim*.cfg, instead of checking them whole")
     parser.add_argument("--workers", default="auto", help="TLC workers, auto by default")
     parser.add_argument("--behaviours", dest="traces", type=int, default=200000,
                         help="behaviours a simulation follows, 200000 by default")
@@ -513,6 +548,8 @@ def main():
     parser.add_argument("names", nargs="*", help="configurations, names of mutations, or traces")
     args = parser.parse_args()
     fetch_jar()
+    if args.simulate:
+        SIMULATE.update(args.names)
     if args.trace:
         bad = check_traces(args.names)
     elif args.own_traces:

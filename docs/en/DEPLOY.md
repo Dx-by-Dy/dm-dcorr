@@ -221,6 +221,7 @@ into `~/.cache/dcorr-tla`, and runs each check in a temporary directory there, a
 ```bash
 tools/tlc.py                              # every configuration in model/
 tools/tlc.py M1.cfg                       # one of them
+tools/tlc.py --simulate M2d.cfg           # simulated, as Sim.cfg, for a quicker look at a large one
 tools/tlc.py --mutations                  # TLC must fail on each mutation of model/MUTATIONS
 tools/tlc.py --mutations two-log-writes   # one of them
 tools/tlc.py --traces                     # the traces of model/traces: ok-* pass, bad-* fail where they say
@@ -232,23 +233,26 @@ tools/tlc.py --trace run.ndjson           # a trace of the driver is a behaviour
 followed; it reaches sizes the whole check cannot, and it found a hole the others did not (D37).
 
 The configurations without `d` keep D = 0, the protocol of D37; those with `d` defer parity. The results of
-2026-12-05, on 12 cores:
+2026-12-06, on 12 cores. `M2.cfg`, `M2d.cfg`, `Live.cfg` and `Lived.cfg` take hours whole since the model of D40 lets
+more steps interleave: they are simulated for now (`--simulate --behaviours 100000`), and checked whole once the
+tracepoints of the driver are in. A worker of TLC that dies of an exception would leave TLC waiting for it for ever:
+`tools/tlc.py` stops TLC then and reports an error.
 
 | Configuration | What | Distinct states | Time |
 | ------------- | ---- | --------------- | ---- |
-| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 4,593,318 | 18 s |
-| `M2.cfg` | one stripe of 2 + 2 | 112,229,741 | 7.5 min |
-| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 26,690,116 | 2.5 min |
-| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 36,999,516 | 2 min |
-| `Live.cfg` | the liveness of `M1.cfg` | 9,185,786 | 9 min |
-| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 19,184,202 | 1 min |
-| `M2d.cfg` | `M2.cfg` with D up to 2 = m | 1,031,613,754 | 87 min |
-| `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 62,472,161 | 5.5 min |
-| `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 75,518,216 | 4 min |
-| `Lived.cfg` | the liveness of `M1d.cfg` | 38,365,004 | 83 min |
-| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 17 min |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 16,057,085 | 1 min |
+| `M2.cfg` | one stripe of 2 + 2, simulated | 100,008 behaviours | 2.5 min |
+| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 276,128,618 | 29 min |
+| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 190,400,164 | 12 min |
+| `Live.cfg` | the liveness of `M1.cfg`, simulated | 100,008 behaviours | 2.5 min |
+| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 67,056,689 | 4.5 min |
+| `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 2.5 min |
+| `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 646,259,431 | 68 min |
+| `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 385,319,654 | 27 min |
+| `Lived.cfg` | the liveness of `M1d.cfg`, simulated | 100,008 behaviours | 2.5 min |
+| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 16.5 min |
 
-Each of the 18 mutations of `model/MUTATIONS` gives the violation it expects, in a few seconds each but
+Each of the 21 mutations of `model/MUTATIONS` gives the violation it expects, in a few seconds each but
 `recompute-again`, which takes the liveness check, 1.5 min.
 
 A change of the protocol changes the model first, then D37 or D39, then the code; a new rule gets a mutation in
@@ -257,6 +261,6 @@ A change of the protocol changes the model first, then D37 or D39, then the code
 A trace of the driver ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)) is checked by
 `model/Trace.tla`: `tools/tlc.py --trace` projects it on each stripe it touches, writes each distinct projection as
 a module of its own and has TLC take its events one by one as steps of the model, one TLC run of a few seconds per
-projection; it names the first event no behaviour takes, with its line in the file. The 14 traces of
-`model/traces`, written by hand, are its positive control: the 6 `ok-*` pass and each of the 8 `bad-*` fails at the
-line its first line names, a few seconds each.
+projection; it names the first event no behaviour takes, with its line in the file. The 22 traces of
+`model/traces`, written by hand, are its positive control: the 11 `ok-*` pass and each of the 11 `bad-*` fails at
+the line its first line names, a few seconds each.

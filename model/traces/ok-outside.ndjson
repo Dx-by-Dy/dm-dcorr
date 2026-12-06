@@ -1,0 +1,8 @@
+{"e": "Note", "text": "A failed read of the rest of a chunk written in part: outside the model from there."}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 1, "group_stripes": 64, "block_stripes": 64}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "Outside", "dev": "a", "stripe": 0}
+{"e": "StartDefer", "dev": "a", "stripe": 0, "m": 2, "read": true}

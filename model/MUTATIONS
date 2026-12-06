@@ -18,11 +18,11 @@ The sync clears the bits of the log before the bitmap of written chunks reaches 
           /\ syncPhase' = "clear"
 >>>
 <<<
-    /\ bitDur' = bitRam
-    /\ syncPhase' = "clear"
+    /\ \/ /\ bitDur' = bitRam
+          /\ syncPhase' = "clear"
 ===
-    /\ bitDur' = bitRam
-    /\ syncPhase' = "idle"
+    /\ \/ /\ bitDur' = bitRam
+          /\ syncPhase' = "idle"
 >>>
 <<<
        THEN /\ C = {} /\ ~logStale
@@ -42,11 +42,16 @@ The sync clears the bits of the log before the bitmap of written chunks reaches 
 ## writeback-before-log M1.cfg LogCovers
 A data member is written back once its bit is set in RAM, before the write of the log completes.
 <<<
-    /\ logKnown[st] /\ ~resync[st] /\ op[st] = None /\ nent[st] = None
-    /\ PlaceFree /\ CanGetPar(st)
+    /\ bitRam[d] \/ logKnown[st]
 ===
-    /\ logRam[st] /\ ~resync[st] /\ op[st] = None /\ nent[st] = None
-    /\ PlaceFree /\ CanGetPar(st)
+    /\ bitRam[d] \/ logRam[st]
+>>>
+<<<
+       ELSE /\ logKnown[st]
+            /\ job' = [job EXCEPT ![d].phase = "write", ![d].old = r]
+===
+       ELSE /\ logRam[st]
+            /\ job' = [job EXCEPT ![d].phase = "write", ![d].old = r]
 >>>
 
 ## two-log-writes M1.cfg LogKnownDurable
@@ -108,11 +113,11 @@ A failed write back of data keeps the parity entries as if the device held the o
 A read-modify-write runs while a stripe operation recomputes the parity of its stripe, and its delta lands on the
 whole parity, which does not hold the old data it was built on.
 <<<
-    /\ logKnown[st] /\ ~resync[st] /\ op[st] = None /\ nent[st] = None
-    /\ PlaceFree /\ CanGetPar(st)
+    /\ bitRam[d] \/ logKnown[st]
+    /\ ~resync[st] /\ op[st] = None /\ nent[st] = None
 ===
-    /\ logKnown[st] /\ ~resync[st] /\ nent[st] = None
-    /\ PlaceFree /\ CanGetPar(st)
+    /\ bitRam[d] \/ logKnown[st]
+    /\ ~resync[st] /\ nent[st] = None
 >>>
 
 ## parity-from-data-entries S2.cfg deadlock
@@ -161,9 +166,16 @@ DNow == dlim
 ## defer-before-log M1d.cfg LogCovers
 A member is written without its parity before the bit of its stripe is on the device.
 <<<
-    /\ logKnown[st] /\ ~resync[st] /\ ~stuck[st] /\ op[st] = None /\ PlaceFree
+    /\ i \in Deferred(st) \/ logKnown[st]
 ===
-    /\ ~resync[st] /\ ~stuck[st] /\ op[st] = None /\ PlaceFree
+    /\ TRUE
+>>>
+<<<
+       ELSE /\ logKnown[st]
+            /\ job' = [job EXCEPT ![d].phase = "write"]
+===
+       ELSE /\ TRUE
+            /\ job' = [job EXCEPT ![d].phase = "write"]
 >>>
 
 ## clear-deferred M1d.cfg LogCovers
@@ -197,4 +209,31 @@ A deferred stripe is never caught up unless it has data to write back.
     /\ resync[st] \/ nent[st] # None \/ (D # {} /\ ~rmwOnly[st])
 ===
     /\ resync[st] \/ (D # {} /\ ~rmwOnly[st])
+>>>
+
+## op-write-before-log M1.cfg LogCovers
+A stripe operation, whose reads may come before the bit of its stripe is on the device, writes a member before it.
+<<<
+    /\ Worker /\ op[st] # None /\ op[st].phase = "write" /\ logKnown[st]
+===
+    /\ Worker /\ op[st] # None /\ op[st].phase = "write"
+>>>
+
+## resync-empty-written M1.cfg AtRestConsistent
+A stripe to recompute has the bits of its parity cleared though a data member holds data.
+<<<
+    /\ \A d \in DataOf(st) : ~bitRam[d]
+    /\ bitRam' = TLCEval([s \in Slots |-> IF s \in ParOf(st) THEN FALSE ELSE bitRam[s]])
+===
+    /\ bitRam' = TLCEval([s \in Slots |-> IF s \in ParOf(st) THEN FALSE ELSE bitRam[s]])
+>>>
+
+## sync-bits-fail-goes-on M1.cfg LogCovers
+The sync clears the bits of the log though the bitmap of written chunks failed to write.
+<<<
+          /\ bitDur' \in {bitDur, bitRam}
+          /\ syncPhase' = "idle"
+===
+          /\ bitDur' \in {bitDur, bitRam}
+          /\ syncPhase' = "clear"
 >>>

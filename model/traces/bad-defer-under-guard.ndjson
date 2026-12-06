@@ -1,0 +1,8 @@
+{"e": "Note", "text": "A member deferred once its group is under guard.", "fails": 8}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 1, "group_stripes": 64, "block_stripes": 64}
+{"e": "Guard", "dev": "a", "group": 0}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartDefer", "dev": "a", "stripe": 0, "m": 1, "read": false}

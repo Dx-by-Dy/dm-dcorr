@@ -1,0 +1,10 @@
+{"e": "Note", "text": "The catch-up reads a deferred member instead of taking its parity of new data.", "fails": 10}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 1, "group_stripes": 64, "block_stripes": 64}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartDefer", "dev": "a", "stripe": 0, "m": 1, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "StartOp", "dev": "a", "stripe": 0, "members": []}
+{"e": "OpRead", "dev": "a", "stripe": 0, "m": 1}

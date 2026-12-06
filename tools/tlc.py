@@ -3,9 +3,16 @@
 
     tools/tlc.py [CONFIG...]           check the model with each configuration, all by default
     tools/tlc.py --mutations [NAME...] check that TLC fails on each mutation of model/MUTATIONS
+    tools/tlc.py --trace FILE...       check that each trace of the driver is a behaviour of the model
+    tools/tlc.py --traces [NAME...]    check the traces of model/traces: ok-* pass, bad-* fail where they say
 
 A configuration named Sim*.cfg is too large to check whole: TLC simulates it instead, following random
 behaviours from the start to a depth, and checks the invariants and deadlock on each.
+
+A trace (D40) is a file of events of the protocol, one JSON object a line, as the tracepoints of the
+driver give them. It is projected on each stripe it touches, and model/Trace.tla checks each
+projection: TLC takes its events one by one as steps of the actions of model/Parity.tla, choosing
+what the driver does not see, and the trace passes once some behaviour takes them all.
 
 TLC runs on the host: it is a model checker, not the driver. The jar of TLC is fetched once, at a
 pinned version checked by its SHA-256, into ~/.cache/dcorr-tla, and every run works in a temporary
@@ -14,6 +21,7 @@ directory there, removed after it, so nothing is left in the tree. Java 11 or la
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -54,22 +62,25 @@ def fetch_jar():
         sys.exit(f"tlc: {JAR} does not match its SHA-256, remove it and run again")
 
 
-def run_tlc(spec_text, cfg, workers, traces=0, depth=0):
-    """Run TLC on a copy of the model; return (verdict, the last lines of the output)."""
+def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity.tla"):
+    """Run TLC on a copy of the model, with files written beside it; return (verdict, its output)."""
     # The states of TLC take gigabytes: on the disk, not in /tmp, which may be in RAM.
     (CACHE / "runs").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=CACHE / "runs") as tmp:
         for tla in MODEL.glob("*.tla"):
             shutil.copy(tla, tmp)
         (Path(tmp) / "Parity.tla").write_text(spec_text)
-        shutil.copy(MODEL / cfg, tmp)
+        for name, text in (files or {}).items():
+            (Path(tmp) / name).write_text(text)
+        if not files or cfg not in files:
+            shutil.copy(MODEL / cfg, tmp)
         simulate = cfg.startswith("Sim")
         if simulate:
             # TLC follows num behaviours in each worker: share them out.
             workers = os.cpu_count() if workers == "auto" else int(workers)
         command = ["java", "-XX:+UseParallelGC", "-cp", str(JAR), "tlc2.TLC",
                    "-workers", str(workers), "-metadir", str(Path(tmp) / "states"),
-                   "-config", cfg, "Parity.tla"]
+                   "-config", cfg, spec]
         if simulate:
             command[-1:-1] = ["-simulate", f"num={-(-traces // workers)}", "-depth", str(depth)]
         lines = []
@@ -174,19 +185,339 @@ def check_mutations(names, workers):
     return missed
 
 
+# The events of a trace (D40): those of one stripe name its member m, those of the log its block; the
+# others are of the table. The fields each must have, besides e and dev.
+STRIPE_EVENTS = {
+    "Write": ("m",), "LogSet": (), "LogClear": (), "Loaded": (),
+    "StartRMW": ("m", "read"), "RmwRead": ("m", "ok"), "DataDone": ("m", "ok"), "StartPlain": ("m",),
+    "StartDefer": ("m", "read"), "DeferRead": ("m", "ok"),
+    "StartParity": ("m", "read"), "ParRead": ("m", "ok"), "ParDone": ("m", "ok"),
+    "StartOp": ("members",), "OpRead": ("m",), "OpReadDone": ("m", "ok"), "OpCompute": (),
+    "OpWrite": ("m",), "OpEnd": (),
+}
+LOG_EVENTS = {"LogWrite": ("block",), "LogDone": ("block", "ok")}
+TABLE_EVENTS = {
+    "Resume": ("k", "m", "d", "group_stripes", "block_stripes"), "SetD": ("d",), "Guard": ("group",),
+    "SyncStart": ("ok",), "SyncBits": (), "SyncClear": (), "SyncLog": (),
+}
+ALL_GROUPS = -1
+
+
+class TraceError(Exception):
+    pass
+
+
+def read_trace(path):
+    """The events of a trace with the number of the line of each; Note lines are comments."""
+    events = []
+    for n, line in enumerate(Path(path).read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError as e:
+            raise TraceError(f"{path}:{n}: not JSON: {e}") from None
+        name = event.get("e")
+        if name == "Note":
+            continue
+        if name == "Crash":
+            events.append((n, event))
+            continue
+        for table in (STRIPE_EVENTS, LOG_EVENTS, TABLE_EVENTS):
+            if name in table:
+                fields = table[name]
+                break
+        else:
+            raise TraceError(f"{path}:{n}: unknown event {name!r}")
+        need = ("dev",) + (("stripe",) if name in STRIPE_EVENTS else ()) + fields
+        missing = [f for f in need if f not in event]
+        if missing:
+            raise TraceError(f"{path}:{n}: {name} lacks {', '.join(missing)}")
+        events.append((n, event))
+    return events
+
+
+def project(events, stripe):
+    """The trace of one stripe: (k, m, D of the first table, [(line, event)]), the events in the
+    form of model/Trace.tla. The trace follows one table at a time: a Crash, written by the test,
+    ends it, and the first resume of another table takes its place, a crash at that point if no
+    Crash came before; the events of other tables are dropped. The events of other stripes become
+    the steps that touch this one: a write of its block of the log, an error of its group, and the
+    sync waits for the write of the log only if it wrote the block."""
+    out = []
+    layout = None
+    dev = None          # the table followed
+    crashed = False     # it is ended, by a Crash, until the next resume
+    d_now = None
+    recover = None      # [line, the stripe is in the log] of the resume of the table, until its first other event
+    set_bit = False     # a LogSet of the stripe waits for the write of its block
+    in_clear = False    # the sync is clearing bits: its writes of the log are its own
+    cleared = written = False
+    values = 0
+
+    def emit(n, **event):
+        out.append((n, event))
+
+    def flush_recover():
+        nonlocal recover
+        if recover is not None:
+            emit(recover[0], e="Recover", resync=recover[1])
+            if recover[2] != d_now:
+                emit(recover[0], e="SetD", d=recover[2])
+            recover = None
+
+    for n, ev in events:
+        name = ev["e"]
+        if name == "Crash":
+            if dev is not None and not crashed:
+                flush_recover()
+                emit(n, e="Crash")
+                crashed = True
+            continue
+        if name == "Resume":
+            if ev["dev"] == dev:
+                continue
+            shape = (ev["k"], ev["m"], ev["group_stripes"], ev["block_stripes"])
+            if layout is None:
+                layout = shape
+                d_first = d_now = ev["d"]
+                dev = ev["dev"]
+                recover = None
+                continue
+            if shape != layout:
+                raise TraceError(f"line {n}: the layout of the table changed")
+            flush_recover()
+            if not crashed:
+                emit(n, e="Crash")
+            dev, crashed = ev["dev"], False
+            recover = [n, False, ev["d"]]
+            set_bit = in_clear = False
+            continue
+        if ev["dev"] != dev or crashed:
+            continue
+        k, m, group_stripes, block_stripes = layout
+        if name == "Loaded":
+            if ev["stripe"] == stripe:
+                if recover is None:
+                    raise TraceError(f"line {n}: the first table found the stripe in the log, "
+                                     "the device was not new")
+                recover[1] = True
+            continue
+        flush_recover()
+        if name in STRIPE_EVENTS:
+            if ev["stripe"] != stripe:
+                continue
+            if name == "LogSet":
+                set_bit = True
+            elif name == "LogClear":
+                cleared = True
+            else:
+                fields = {f: ev[f] for f in STRIPE_EVENTS[name]}
+                if name == "Write":
+                    values += 1
+                    fields["v"] = values
+                emit(n, e=name, **fields)
+        elif name in LOG_EVENTS:
+            if ev["block"] != stripe // block_stripes:
+                continue
+            if name == "LogDone":
+                emit(n, e="LogDone", ok=ev["ok"])
+            elif in_clear:
+                written = True
+            else:
+                emit(n, e="SetLog" if set_bit else "LogOther")
+                set_bit = False
+        elif name == "SetD":
+            if ev["d"] != d_now:
+                emit(n, e="SetD", d=ev["d"])
+                d_now = ev["d"]
+        elif name == "Guard":
+            if ev["group"] in (ALL_GROUPS, stripe // group_stripes):
+                emit(n, e="Guard")
+        elif name == "SyncBits":
+            emit(n, e=name)
+            in_clear, cleared, written = True, False, False
+        elif name == "SyncClear":
+            emit(n, e=name, clear=cleared, write=written)
+            in_clear = False
+        elif name == "SyncLog":
+            # The sync waits for the writes of the log it made: none of this block, no step.
+            if written:
+                emit(n, e=name)
+        else:
+            emit(n, e=name, **{f: ev[f] for f in TABLE_EVENTS[name]})
+    flush_recover()
+    if layout is None:
+        raise TraceError("no table resumed in the trace")
+    return layout[0], layout[1], d_first, out
+
+
+def tla_value(value):
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, list):
+        return "{" + ", ".join(tla_value(v) for v in value) + "}"
+    if isinstance(value, int):
+        return str(value)
+    return f'"{value}"'
+
+
+def trace_files(k, m, d, events):
+    """TraceData.tla and the configuration of model/Trace.tla for one projected trace."""
+    records = [", ".join(f"{f} |-> {tla_value(v)}" for f, v in ev.items()) for _, ev in events]
+    data = ("---- MODULE TraceData ----\n"
+            f"TraceD == {d}\n"
+            "Trace == <<\n    " + ",\n    ".join(f"[{r}]" for r in records) + "\n>>\n"
+            "====\n")
+    writes = sum(ev["e"] == "Write" for _, ev in events)
+    big = len(events) + 1
+    cfg = f"""CONSTANTS
+    K = {k}
+    M = {m}
+    Stripes = {{s1}}
+    Values = {{{", ".join(str(v) for v in range(1, writes + 1))}}}
+    DataEntries = {big}
+    ParEntries = {big * m}
+    Places = {big}
+    DeferMax = {m}
+    NewEntries = {big * m}
+    MaxWrites = {writes}
+    MaxCrashes = {big}
+    MaxFailures = {big}
+    MaxDamage = {big}
+    MaxDChanges = {big}
+    None = None
+    Bad = Bad
+    Garbage = Garbage
+    s1 = s1
+INIT TraceInit
+NEXT TraceNext
+CHECK_DEADLOCK FALSE
+INVARIANTS
+    LogCovers
+    AtRestConsistent
+    NoGarbage
+    NoBadInParity
+    LogKnownDurable
+    DeferWithinD
+    DeferTracked
+    NewMatches
+    TraceLeft
+"""
+    return {"TraceData.tla": data, "Trace.cfg": cfg}
+
+
+def check_projection(k, m, d, events):
+    """Run TLC on one projected trace; return (None, out) if it passed, or (the index of the first
+    event the model refused, or a broken invariant, out)."""
+    spec = (MODEL / "Parity.tla").read_text()
+    verdict, out = run_tlc(spec, "Trace.cfg", 1, files=trace_files(k, m, d, events), spec="Trace.tla")
+    if verdict == "TraceLeft":
+        return None, out
+    if verdict in ("passed", "deadlock"):
+        taken = [int(x) for x in re.findall(r'<<"taken", (\d+)>>', out)]
+        return max(taken, default=0), out
+    return verdict, out
+
+
+def check_trace(path, verbose=True):
+    """Check every stripe of a trace; return the raw line of the first event refused, or 0 if it
+    passed. A trace that cannot be read or projected raises TraceError."""
+    events = read_trace(path)
+    stripes = sorted({ev["stripe"] for _, ev in events if ev["e"] in STRIPE_EVENTS})
+    seen = {}
+    first_bad = 0
+    for stripe in stripes:
+        k, m, d, projected = project(events, stripe)
+        key = json.dumps([k, m, d, [ev for _, ev in projected]])
+        if key in seen:
+            continue
+        seen[key] = stripe
+        start = time.monotonic()
+        result, out = check_projection(k, m, d, projected)
+        took = time.monotonic() - start
+        if result is None:
+            if verbose:
+                print(f"    stripe {stripe}: {len(projected)} events passed, {took:.0f}s")
+            continue
+        if isinstance(result, int):
+            line, event = projected[result] if result < len(projected) else (0, {"e": "end"})
+            print(f"    stripe {stripe}: the model refuses event {result + 1} of {len(projected)}, "
+                  f"line {line}: {json.dumps(event)}")
+        else:
+            line = projected[-1][0] if projected else 0
+            print(f"    stripe {stripe}: {result}")
+            print(tail(out))
+        if not first_bad or line < first_bad:
+            first_bad = line
+    if verbose:
+        print(f"    {len(stripes)} stripes, {len(seen)} distinct projections")
+    return first_bad
+
+
+def check_traces(paths):
+    bad = 0
+    for path in paths:
+        print(f"{path}:")
+        try:
+            line = check_trace(path)
+        except TraceError as e:
+            print(f"    {e}")
+            bad += 1
+            continue
+        print(f"{path}: {'passed' if not line else f'FAILED at line {line}'}")
+        bad += bool(line)
+    return bad
+
+
+def check_own_traces(names):
+    """The traces of model/traces: each ok-* must pass, and each bad-* fail at the line its first
+    Note gives in its field fails, so that a trace the model would take whole cannot pass unseen."""
+    wrong = 0
+    for path in sorted((MODEL / "traces").glob("*.ndjson")):
+        if names and path.stem not in names:
+            continue
+        first = json.loads(path.read_text().splitlines()[0])
+        expected = first.get("fails", 0) if path.stem.startswith("bad-") else 0
+        if path.stem.startswith("bad-") and not expected:
+            print(f"{path.name}: its first line gives no line where it fails")
+            wrong += 1
+            continue
+        try:
+            line = check_trace(path, verbose=False)
+        except TraceError as e:
+            print(f"{path.name}: {e}")
+            wrong += 1
+            continue
+        right = line == expected
+        got = f"fails at line {line}" if line else "passes"
+        print(f"{path.name}: {'as expected' if right else 'WRONG'}, {got}"
+              + (f" (expected line {expected})" if expected and not right else ""))
+        wrong += not right
+    return wrong
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mutations", action="store_true",
                         help="check that TLC fails on the mutations of model/MUTATIONS")
+    parser.add_argument("--trace", action="store_true",
+                        help="check that each trace given is a behaviour of the model")
+    parser.add_argument("--traces", dest="own_traces", action="store_true",
+                        help="check the traces of model/traces: ok-* pass, bad-* fail where they say")
     parser.add_argument("--workers", default="auto", help="TLC workers, auto by default")
-    parser.add_argument("--traces", type=int, default=200000,
+    parser.add_argument("--behaviours", dest="traces", type=int, default=200000,
                         help="behaviours a simulation follows, 200000 by default")
     parser.add_argument("--depth", type=int, default=300,
                         help="the length of a behaviour of a simulation, 300 by default")
-    parser.add_argument("names", nargs="*", help="configurations, or names of mutations")
+    parser.add_argument("names", nargs="*", help="configurations, names of mutations, or traces")
     args = parser.parse_args()
     fetch_jar()
-    if args.mutations:
+    if args.trace:
+        bad = check_traces(args.names)
+    elif args.own_traces:
+        bad = check_own_traces(args.names)
+    elif args.mutations:
         bad = check_mutations(args.names, args.workers)
     else:
         configs = args.names or sorted(p.name for p in MODEL.glob("*.cfg"))

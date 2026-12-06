@@ -46,6 +46,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code but the reconstruct-write and the full stripe of the stripe cache in point 5, postponed with it; point 9 reworded on 2026-12-05; extended by D39 |
 | [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
+| [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | The model side in force; the tracepoints to come |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1089,3 +1090,64 @@ the switch to D = 0 at the first error spends no protection on a drive that has 
 keeps the parity of new data from taking the parity entries a write back needs (D37, point 2), and its size bounds
 the RAM. TLC found one hole in the first draft: a deferred member could be read for its rewrite after a failure of
 another member had dropped the parity of new data; point 7 has the write go on, the stripe being recomputed anyway.
+
+## D40. Trace validation of the driver against the model
+
+**Why a choice was needed.** TLC checks the protocol of parity and of the log in `model/Parity.tla` (D37, D39), and
+the tests check what the driver does, but nothing checks that the code does what the model does: a write back that
+starts before its bit of the log is durable, or a deferral in a group under guard, may pass every test whose data
+comes back right. The user moved trace validation into the correction stage on 2026-12-03, once the code would hold
+the whole protocol, deferred parity with it.
+
+**Options.** Where the events come from: tracepoints in every build, off by default, or only in the debug build. How
+much of a trace TLC takes at once: the whole run, the stripes together and the pools bounded as in the driver, or
+each stripe apart, with the steps of the others that touch it and the pools unbounded. How the check is run: in every
+run of the tests on the farm, or by a command of its own.
+
+**Chosen**, on 2026-12-06, the choices of the user; K8c implements it:
+
+1. **Tracepoints in every build**, off by default, so that the code checked is the code shipped; a fixture of the
+   tests turns them on for a test and takes the trace, and a trace that lost events fails its test.
+2. **An event is the step of an action of the model**, with its parameters and what the driver saw: a write from
+   above into an entry of the cache (`Write`), the write backs (`StartRMW`, `StartDefer`, `StartPlain`,
+   `StartParity`, each saying whether it reads first), their reads and writes done (`RmwRead`, `DeferRead`,
+   `ParRead`, `DataDone`, `ParDone`, each saying whether the read passed its CRC or the write succeeded), a stripe
+   operation (`StartOp` with the members it writes, `OpRead`, `OpReadDone`, `OpCompute`, `OpWrite`, `OpEnd`), the
+   log (`LogSet` of a stripe whose bit is not known on the device, `LogWrite` and `LogDone` of a block, `LogClear`
+   of a stripe by the sync), the sync (`SyncStart` with the result of its flush, `SyncBits`, `SyncClear`, `SyncLog`),
+   `SetD`, `Guard` of a group or of all, and at the first resume of a table `Resume`, with k, m, D and the stripes a
+   group and a block of the log hold, then `Loaded` for each stripe its log holds. A test writes `Crash` where it
+   takes the copy of a crash. An event is emitted under the lock that orders the change it tells, one for each
+   stripe when the code handles several at once. A trace is a file of these events, one JSON object a line, each
+   naming its table (`dev`) and its stripe, member (`m`, 1 to k for data, k + 1 to k + m for parity) or block.
+3. **Each stripe apart**: `tools/tlc.py --trace` projects a trace on each stripe it touches, and TLC checks each
+   projection, with one stripe, k and m of the table, the pools and the requests in flight unbounded. A projection
+   holds the events of its stripe and of the table, and of the other stripes the steps that touch it: a write of its
+   block of the log, which carries its bit as it is in RAM, an error of its group, a sync started or a log written
+   by the sync for them. `model/Trace.tla` adds these steps to the actions of `model/Parity.tla`, which gains
+   `SyncFlush` and `SyncClearAs` for them, their meaning unchanged.
+4. **One table at a time**: a `Crash` ends the table followed; the first resume of another table takes its place,
+   a crash at that point if no `Crash` came before, its D set by `SetD` if it differs; its `Loaded` events give
+   whether the log holds the stripe. The first table is on a new device, the start of the model.
+5. **The values** of the model are the writes from above in the order of the projection: TLC follows which value
+   each slot and each parity holds without the data. What the driver does not see is left to TLC, which follows
+   every choice: what a crash kept, whether a failed write landed, and a damage of a slot just before a read that
+   fails its CRC, as if the device had written its cache back first, which it may do at any time.
+6. **The verdict**: a trace passes if some behaviour of the model takes all its events in order; otherwise
+   `tools/tlc.py` names the first event no behaviour takes, with its line. The invariants of the model are checked
+   on every state on the way.
+7. **A command of its own**, `deploy/farm.py trace`, for the tests of parity, not every run of the tests;
+   `tools/tlc.py --traces` checks the traces of `model/traces`, written by hand: each `ok-*` passes, and each
+   `bad-*` breaks one rule and fails at the line it names, the positive control of the check.
+
+**What it does not check.** Each stripe apart, it misses what only the stripes together show: the bounds of the
+pools, of the cache and of the requests in flight, which the tests check. Discards and write zeroes change the data
+and the bitmap outside the model until K10 brings them in, so the tests that use them are not traced until then.
+
+**Why.** The events are the actions of the model, so the projection and `model/Trace.tla` stay small, and a rule of
+the protocol the code breaks shows as the first event the model refuses. A stripe apart keeps the state of TLC to one
+stripe whatever the size of the run; the stripes together can come later if a bug between them asks for it. The
+tracepoints cost nothing while off, and checking the build that ships leaves no second build to keep. The hand-
+written traces show that the check refuses a write back before the log, a deferral at D = 0 or under guard, a
+read-modify-write that skips its read, a bit cleared before the parity is written, a table that forgets the log and
+a catch-up that reads a deferred member.

@@ -223,10 +223,12 @@ tools/tlc.py                              # every configuration in model/
 tools/tlc.py M1.cfg                       # one of them
 tools/tlc.py --mutations                  # TLC must fail on each mutation of model/MUTATIONS
 tools/tlc.py --mutations two-log-writes   # one of them
+tools/tlc.py --traces                     # the traces of model/traces: ok-* pass, bad-* fail where they say
+tools/tlc.py --trace run.ndjson           # a trace of the driver is a behaviour of the model, each stripe apart
 ```
 
 `Sim.cfg` is simulated rather than checked whole: TLC follows random behaviours from the start and checks each,
-200,000 of up to 300 steps by default (`--traces`, `--depth`). A simulation finds no proof, only no error in what it
+200,000 of up to 300 steps by default (`--behaviours`, `--depth`). A simulation finds no proof, only no error in what it
 followed; it reaches sizes the whole check cannot, and it found a hole the others did not (D37).
 
 The configurations without `d` keep D = 0, the protocol of D37; those with `d` defer parity. The results of
@@ -251,3 +253,10 @@ Each of the 18 mutations of `model/MUTATIONS` gives the violation it expects, in
 
 A change of the protocol changes the model first, then D37 or D39, then the code; a new rule gets a mutation in
 `model/MUTATIONS` that breaks it, and TLC must find it.
+
+A trace of the driver ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)) is checked by
+`model/Trace.tla`: `tools/tlc.py --trace` projects it on each stripe it touches, writes each distinct projection as
+a module of its own and has TLC take its events one by one as steps of the model, one TLC run of a few seconds per
+projection; it names the first event no behaviour takes, with its line in the file. The 14 traces of
+`model/traces`, written by hand, are its positive control: the 6 `ok-*` pass and each of the 8 `bad-*` fails at the
+line its first line names, a few seconds each.

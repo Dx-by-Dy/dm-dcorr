@@ -24,7 +24,7 @@
 (* without updating its parity, its bit kept set in the log, and the       *)
 (* parity of their new data kept in RAM, in a pool of its own, until a     *)
 (* stripe operation catches the parity up. D changes at run time and is 0  *)
-(* after the first error until the next resume.                            *)
+(* after the first error until the table is replaced, here a crash.        *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
@@ -573,12 +573,17 @@ OpEnd(st) ==
 (* only cost a set again. A block of the log whose last write failed is    *)
 (* written again.                                                          *)
 
-SyncStart ==
+(* The sync is due when it has something to do; Trace.tla starts it for  *)
+(* the stripes outside its projection too.                                *)
+SyncDue ==
+    \/ \E s \in Slots : vol[s] # None
+    \/ bitRam # bitDur \/ logStale
+    \/ \E st \in Stripes : Clearable(st)
+
+SyncFlush ==
     /\ Worker /\ logIO = <<>>
     /\ \A s \in Slots : job[s] = None
     /\ \A st \in Stripes : op[st] = None
-    /\ (\E s \in Slots : vol[s] # None) \/ bitRam # bitDur \/ logStale
-       \/ \E st \in Stripes : Clearable(st)
     /\ \/ /\ dur' = [s \in Slots |-> View(s)]
           /\ vol' = [s \in Slots |-> None]
           /\ syncPhase' = "bits"
@@ -590,17 +595,24 @@ SyncStart ==
     /\ UNCHANGED <<bad, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, dlim,
                    writes, crashes, damages, dchanges>>
 
+SyncStart == SyncDue /\ SyncFlush
+
 SyncBits ==
     /\ Up /\ syncPhase = "bits"
     /\ bitDur' = bitRam
     /\ syncPhase' = "clear"
     /\ UNCHANGED <<dur, vol, bad, bitRam, logv, cachev, defv, mode, crashLeft, dctl, cntv>>
 
-SyncClear ==
-    LET C == {st \in Stripes : Clearable(st)} IN
+(* The log is written if a bit was cleared or its last write failed;       *)
+(* Trace.tla also writes it for the stripes outside its projection.       *)
+Clearing == {st \in Stripes : Clearable(st)}
+
+SyncClearAs(write) ==
+    LET C == Clearing IN
     /\ Up /\ syncPhase = "clear"
-    /\ IF C = {} /\ ~logStale
-       THEN /\ syncPhase' = "idle"
+    /\ IF ~write
+       THEN /\ C = {} /\ ~logStale
+            /\ syncPhase' = "idle"
             /\ UNCHANGED logv
        ELSE /\ logRam' = [st \in Stripes |-> IF st \in C THEN FALSE ELSE logRam[st]]
             /\ logKnown' = [st \in Stripes |-> IF st \in C THEN FALSE ELSE logKnown[st]]
@@ -609,6 +621,8 @@ SyncClear ==
             /\ syncPhase' = "log"
             /\ UNCHANGED logDur
     /\ UNCHANGED <<diskv, cachev, defv, mode, crashLeft, dctl, cntv>>
+
+SyncClear == SyncClearAs(Clearing # {} \/ logStale)
 
 SyncLog ==
     /\ Up /\ syncPhase = "log" /\ logIO = <<>>

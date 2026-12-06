@@ -25,11 +25,11 @@ The sync clears the bits of the log before the bitmap of written chunks reaches 
     /\ syncPhase' = "idle"
 >>>
 <<<
-       THEN /\ syncPhase' = "idle"
-            /\ UNCHANGED logv
+       THEN /\ C = {} /\ ~logStale
+            /\ syncPhase' = "idle"
 ===
-       THEN /\ syncPhase' = "bits"
-            /\ UNCHANGED logv
+       THEN /\ C = {} /\ ~logStale
+            /\ syncPhase' = "bits"
 >>>
 <<<
     /\ Up /\ syncPhase = "log" /\ logIO = <<>>

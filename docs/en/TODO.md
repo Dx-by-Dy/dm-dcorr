@@ -151,9 +151,12 @@ nothing from it yet.
   without its parity, the parity of their new data in a pool of its own, the catch-up by a stripe operation, a group
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
   first (D39). Next: the trace validation below; the stripe cache is postponed until a measurement asks for it.
-- **The code of parity against its model:** the debug build is to emit the events of the protocol of D37, and TLC to
-  check that the trace of each run is a behaviour of `model/Parity.tla` (trace validation), once the code holds
-  the whole protocol, the log and deferred parity with it, so that the code cannot drift from the model unseen.
+- **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
+  to emit the events of the protocol of D37 and D39, and TLC to check that the trace of each test of parity is a
+  behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
+  model side is done: `model/Trace.tla`, the projection in `tools/tlc.py --trace`, and the traces of
+  `model/traces`, written by hand, as its positive control. Next: the tracepoints and the fixture of the tests, then
+  `deploy/farm.py trace`.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.

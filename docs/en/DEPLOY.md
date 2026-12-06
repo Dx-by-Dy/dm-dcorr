@@ -264,3 +264,16 @@ a module of its own and has TLC take its events one by one as steps of the model
 projection; it names the first event no behaviour takes, with its line in the file. The 22 traces of
 `model/traces`, written by hand, are its positive control: the 11 `ok-*` pass and each of the 11 `bad-*` fails at
 the line its first line names, a few seconds each.
+
+The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running); in the development
+VM, until `deploy/farm.py trace` does it for the tests of parity:
+
+```bash
+deploy/vm.sh test test_parity.py --trace-dir /tmp/traces
+mkdir -p /tmp/traces && deploy/vm.sh ssh 'sudo tar -C /tmp/traces -cf - .' | tar -C /tmp/traces -xf -
+tools/tlc.py --trace /tmp/traces/*.ndjson
+```
+
+The tests that use discards or write zeroes are not traced until K10 brings them into the model: their trace is
+refused where the model does not know of a stripe marked by a discard. Nor are those that change the log on the
+lower device behind the driver: their trace is refused at the resume that finds it.

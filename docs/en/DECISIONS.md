@@ -46,7 +46,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code but the reconstruct-write and the full stripe of the stripe cache in point 5, postponed with it; point 9 reworded on 2026-12-05; extended by D39; points 1, 5, 6 and 8 brought to the code on 2026-12-06 (D40) |
 | [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
-| [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | The model side in force; the tracepoints to come |
+| [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | The model side, the tracepoints and the fixture in force; `deploy/farm.py trace` to come |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1159,10 +1159,24 @@ pools, of the cache and of the requests in flight, which the tests check. Discar
 and the bitmap outside the model until K10 brings them in, so the tests that use them are not traced until then. The
 model writes whole chunks: a read of the rest of a chunk written in part, or of a deferred member a stripe operation
 writes again, that fails is the event `Outside`, which ends the check of its stripe there, the trace checked up to it.
+Neither is a test that changes the log on the lower device behind the driver, as some tests of the log do.
 
 Setting the events of the code against the model found where they differ, on 2026-12-06, and the user chose: the
 model takes what the code does in points 1, 5, 6 and 8 of D37, and the code gives up the stripe operations by choice,
 which met a member failing its CRC unlike point 7.
+
+**In the code**, on 2026-12-06: three tracepoints of the system `dcorr` in `src/trace.h`, `dcorr_stripe`,
+`dcorr_log` and `dcorr_table`; the fixture `protocol_trace` of `tests/conftest.py` turns them on with `--trace-dir`,
+in an instance of tracefs with the global clock, so that the events of the CPUs merge in the order they happened,
+and a test that copies the lower device marks the crash through `trace_marker`. The path that takes a write back
+sets the event that starts it; a batch given back after a failed read emits the failed reads only, and goes again.
+A write back given up before its first job is `MarkResync` only if it marked its stripe or wrote for a stripe
+operation: a stripe marked already has no step to take. A stripe operation emits its start, its reads and its
+compute once its parity is computed, as its reads may come before the bit; one cut short by a failed sync emits
+nothing. A deferred write back whose read fails emits it before the error puts the group under guard, as the
+member was deferred before: the model defers nothing under guard. The blocks of the log go group by group, as the driver numbers them, and the projection finds the block of
+a stripe the same way. A driver that sends a street before the bits of its stripes are durable passes its tests,
+and the check of the trace refuses its first `StartRMW`.
 
 **Why.** The events are the actions of the model, so the projection and `model/Trace.tla` stay small, and a rule of
 the protocol the code breaks shows as the first event the model refuses. A stripe apart keeps the state of TLC to one

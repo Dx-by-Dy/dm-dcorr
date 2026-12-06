@@ -238,6 +238,9 @@ def pytest_addoption(parser):
     parser.addoption("--farm-report", metavar="FILE",
                      help="clear the kernel log, then write a JSON line per phase of each test to FILE and mark the "
                      "start of each test in the kernel log, for deploy/farm.py")
+    parser.addoption("--trace-dir", metavar="DIR",
+                     help="write the trace of the protocol of each test (D40) to DIR, a file TEST.ndjson each, for "
+                     "tools/tlc.py --trace")
 
 
 def pytest_configure(config):
@@ -341,6 +344,100 @@ def kernel_log(watchdog):
             unknown.append(message)
     os.close(fd)
     assert not unknown, "kernel reports:\n" + "\n".join(unknown)
+
+
+# The trace of the protocol (D40): the tracepoints of src/trace.h, in an instance of tracefs of its own, turned on for
+# each test with --trace-dir. The clock is global, so that the events of the CPUs merge in the order they happened.
+TRACEFS = "/sys/kernel/tracing"
+TRACE_INSTANCE = f"{TRACEFS}/instances/dcorr"
+TRACE_BUFFER_KB = 16384
+# The fields of each event in the trace, as tools/tlc.py reads them; read and ok are booleans, members a list.
+TRACE_FIELDS = {
+    "Write": ("stripe", "m"), "LogSet": ("stripe",), "LogClear": ("stripe",), "Loaded": ("stripe",),
+    "StartRMW": ("stripe", "m", "read"), "RmwRead": ("stripe", "m", "ok"), "DataDone": ("stripe", "m", "ok"),
+    "StartPlain": ("stripe", "m"), "StartDefer": ("stripe", "m", "read"), "DeferRead": ("stripe", "m", "ok"),
+    "StartParity": ("stripe", "m", "read"), "ParRead": ("stripe", "m", "ok"), "ParDone": ("stripe", "m", "ok"),
+    "StartOp": ("stripe", "members"), "OpRead": ("stripe", "m"), "OpReadDone": ("stripe", "m", "ok"),
+    "OpCompute": ("stripe",), "OpWrite": ("stripe", "m"), "ResyncEmpty": ("stripe",), "MarkResync": ("stripe",),
+    "Outside": ("stripe",),
+    "LogWrite": ("block",), "LogDone": ("block", "ok"),
+    "Resume": ("k", "m", "d", "group_stripes", "block_stripes"), "SetD": ("d",), "Guard": ("group",),
+    "SyncStart": ("ok",), "SyncBits": ("ok",), "SyncClear": (), "SyncLog": (),
+}
+TRACE_LINE = re.compile(r": (?:dcorr_\w+: (?P<event>e=.*)|tracing_mark_write: dcorr: (?P<mark>\w+))$")
+TRACE_LOST = re.compile(r"^(?:overrun|dropped events): (\d+)$", re.M)
+
+
+def trace_write(name, value):
+    with open(f"{TRACE_INSTANCE}/{name}", "w") as f:
+        f.write(value)
+
+
+def trace_mark(name):
+    """Puts an event the driver does not emit into the trace, in its place among the others: Crash where a test takes
+    the copy of a crash. Nothing without --trace-dir."""
+    if os.path.isdir(TRACE_INSTANCE) and open(f"{TRACE_INSTANCE}/tracing_on").read().strip() == "1":
+        trace_write("trace_marker", f"dcorr: {name}")
+
+
+def trace_event(line):
+    """The event of a line of the trace of tracefs as tools/tlc.py reads it, or None for another line."""
+    match = TRACE_LINE.search(line)
+    if not match:
+        return None
+    if match["mark"]:
+        return {"e": match["mark"]}
+    fields = dict(item.split("=", 1) for item in match["event"].split())
+    name = fields["e"]
+    event = {"e": name, "dev": int(fields["dev"])}
+    for field in TRACE_FIELDS[name]:
+        if field == "members":
+            mask = int(fields[field], 16)
+            event[field] = [bit + 1 for bit in range(64) if mask >> bit & 1]
+        elif field in ("read", "ok"):
+            event[field] = fields[field] == "1"
+        else:
+            event[field] = int(fields[field])
+    return event
+
+
+@pytest.fixture(autouse=True)
+def protocol_trace(request, kernel_log):
+    """With --trace-dir, takes the trace of the protocol of the test, the devices it made removed, into
+    DIR/TEST.ndjson; a trace that lost events fails the test."""
+    directory = request.config.getoption("--trace-dir")
+    if not directory:
+        yield
+        return
+    os.makedirs(TRACE_INSTANCE, exist_ok=True)
+    trace_write("tracing_on", "0")
+    trace_write("events/dcorr/enable", "0")
+    trace_write("trace_clock", "global")
+    trace_write("buffer_size_kb", str(TRACE_BUFFER_KB))
+    trace_write("trace", "")
+    trace_write("events/dcorr/enable", "1")
+    trace_write("tracing_on", "1")
+    yield
+    trace_write("tracing_on", "0")
+    trace_write("events/dcorr/enable", "0")
+    lost = 0
+    for cpu in os.listdir(f"{TRACE_INSTANCE}/per_cpu"):
+        with open(f"{TRACE_INSTANCE}/per_cpu/{cpu}/stats") as stats:
+            lost += sum(int(n) for n in TRACE_LOST.findall(stats.read()))
+    events = []
+    with open(f"{TRACE_INSTANCE}/trace") as trace:
+        for line in trace:
+            if "LOST" in line and "EVENTS" in line:
+                lost += 1
+            event = trace_event(line.rstrip("\n"))
+            if event:
+                events.append(event)
+    os.makedirs(directory, exist_ok=True)
+    name = re.sub(r"[^\w.-]+", "_", request.node.nodeid.replace("::", "__"))
+    with open(os.path.join(directory, name + ".ndjson"), "w") as out:
+        for event in events:
+            out.write(json.dumps(event) + "\n")
+    assert not lost, f"the trace of the protocol lost events: {lost}"
 
 
 @contextmanager

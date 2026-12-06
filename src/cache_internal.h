@@ -13,10 +13,12 @@
 #include <linux/workqueue.h>
 
 #include "cache.h"
+#include "dm-dcorr.h"
 #include "events.h"
 #include "layout.h"
 #include "pools.h"
 #include "stats.h"
+#include "trace.h"
 
 /// @brief Write back starts when this share of the entries is in use
 #define CACHE_START_PERCENT 50
@@ -129,6 +131,43 @@ struct cache_entry
 
     /// @brief Parity: the deltas of the writes of data in flight, by their coefficients; zero otherwise
     struct page *pending;
+
+    /// @brief The event that starts its write back in the trace (D40), set by the kind of the write back, see
+    /// cache_trace_start
+    enum dcorr_trace_stripe trace_start;
+
+    /// @brief Its write back reads first, an event of its own after trace_start
+    bool trace_read;
+
+    /// @brief Where the trace of its write back is, see enum cache_trace_state
+    u8 trace_state;
+};
+
+/// @brief The reads of the members of a stripe by a stripe operation, emitted once its parity is computed (D40)
+struct cache_op_trace
+{
+    /// @brief The data columns read that passed their CRCs, bit c for column c, in the order of the columns
+    u64 read;
+
+    /// @brief The data column whose read failed, after those, or -1
+    int bad;
+
+    /// @brief The read that failed is of the member the operation writes back, which the model has not: the rest of
+    /// a chunk written back in part, or a deferred member written again
+    bool outside;
+};
+
+/// @brief Where the trace of the write back of an entry is (D40)
+enum cache_trace_state
+{
+    /// @brief Nothing emitted: given up before its first job, it marks its stripe, see cache_trace_give_up
+    CACHE_TRACE_PENDING,
+
+    /// @brief Its start emitted with its first job: its end is emitted where the code counts it
+    CACHE_TRACE_STARTED,
+
+    /// @brief Its failure emitted where the code found it, as a read that failed: its end emits nothing
+    CACHE_TRACE_REPORTED,
 };
 
 /// @brief Write back cache of a device
@@ -307,6 +346,9 @@ struct cache
     /// @brief The stripes of a stripe operation whose parity cannot be computed, see cache_stripe_compute
     bool *stale;
 
+    /// @brief The reads of the members of each stripe of a stripe operation, for the trace, see struct cache_op_trace
+    struct cache_op_trace *op_trace;
+
     /// @brief The pool of the parity of new data, NULL until D is first set above 0 (D39), see cache_defer_enable
     /// @details Set once, under new_parity_lock, and read by the worker with smp_load_acquire; see struct
     /// new_parity_pool for who uses its entries.
@@ -463,7 +505,7 @@ bool cache_stripe_stuck(struct cache *cache, u64 slot) __must_hold(&cache->lock)
 void cache_clear_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 bool cache_stripe_marked(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 bool cache_parity_settle(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
-void cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+bool cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 void cache_finish_parity(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
 void cache_pick_parity(struct cache *cache, struct list_head *picked, bool all) __must_hold(&cache->lock);
 int cache_write_back_picked_parity(struct cache *cache, struct list_head *picked);
@@ -492,5 +534,36 @@ int cache_flush_before_settle(struct cache *cache);
 int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed);
 void cache_complete_flushes(struct cache *cache, struct bio_list *flushes);
 int cache_crowded_flush(struct cache *cache);
+
+/// @brief The number of a member in the trace (D40): 1 to k for data, k + 1 to k + m for parity
+static inline int cache_trace_member(struct cache *cache, u64 slot)
+{
+    return layout_slot_column(&cache->dc->sb.layout, slot) + 1;
+}
+
+/// @brief Emits an event of the member of a slot, if the tracepoint is on
+static inline void cache_trace(struct cache *cache, enum dcorr_trace_stripe e, u64 slot, int read, int ok)
+{
+    if (trace_dcorr_stripe_enabled())
+        trace_dcorr_stripe(cache->dc->trace_id, e, cache_stripe_index(cache, slot), cache_trace_member(cache, slot),
+                           read, ok, 0);
+}
+
+/// @brief Emits an event of the stripe of a slot, of no member, if the tracepoint is on
+static inline void cache_trace_stripe(struct cache *cache, enum dcorr_trace_stripe e, u64 slot)
+{
+    if (trace_dcorr_stripe_enabled())
+        trace_dcorr_stripe(cache->dc->trace_id, e, cache_stripe_index(cache, slot), -1, -1, -1, 0);
+}
+
+/// @brief Sets the event that will start the write back of an entry, see cache_trace_start
+static inline void cache_trace_kind(struct cache_entry *entry, enum dcorr_trace_stripe start, bool read)
+{
+    entry->trace_start = start;
+    entry->trace_read = read;
+}
+
+void cache_trace_start(struct cache *cache, struct cache_entry *const *entries, unsigned int nr);
+void cache_trace_end(struct cache *cache, struct cache_entry *entry, bool newly_marked) __must_hold(&cache->lock);
 
 #endif

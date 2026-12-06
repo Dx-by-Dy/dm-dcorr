@@ -94,7 +94,7 @@ The terms of the project, in the order they build on each other. The source file
 | Tree of reads | The reads of the lower device in flight, by slot number | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions |
 | Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device |
 | Event of the first error | A device mapper event raised once per table, at the first error counted | Wakes `dmsetup wait` or `dmeventd`, so that the user moves the data off a failing drive |
-| Trace | The events of the protocol of parity and of the log that a run of the driver gives through its tracepoints, each the step of an action of the TLA+ model, one JSON object a line; projected on each stripe apart (D40; the tracepoints to come) | TLC checks that each projection is a behaviour of the model, so that the code cannot drift from the model unseen |
+| Trace | The events of the protocol of parity and of the log that a run of the driver gives through its tracepoints, each the step of an action of the TLA+ model, one JSON object a line; projected on each stripe apart (D40) | TLC checks that each projection is a behaviour of the model, so that the code cannot drift from the model unseen |
 
 ## Threat model
 
@@ -377,8 +377,9 @@ write back of data or of parity fails, when the old data or the old parity fails
 discard clears a member. Its parity entries drop what they hold, and the next write back of one of its members goes
 by a stripe operation: it waits until nothing is in flight on the stripes, reads the same range of each data column
 with one read, checked by its CRCs, puts the new data over the old sectors, computes the whole parity into the
-parity entries, and writes back the data, then the parity. Read-modify-write of a stripe waits only for the jobs of
-a stripe operation. A flush or a suspend, once its data and parity entries are written back, recomputes the marked
+parity entries, and writes back the data, then the parity. A batch holds stripes that go one way only: a stripe
+operation takes no neighbour that would go by read-modify-write. Read-modify-write of a stripe waits only for the
+jobs of a stripe operation. A flush or a suspend, once its data and parity entries are written back, recomputes the marked
 stripes left, in order, in batches as above, by a stripe operation that writes the parity only; a stripe whose data
 members all have their bit clear, as after a discard of all of them, has zeros for its parity, so the bits of its
 parity slots are cleared as by a discard and no parity is written. So a flush leaves marked only the stripes marked
@@ -636,6 +637,11 @@ the table goes; a message that cannot allocate it fails with `ENOMEM` and leaves
 has the stripes with more deferred members than the new D caught up first.
 A table whose superblock another device of the driver uses, or with two targets on one, is refused with `EBUSY`
 ([D25](DECISIONS.md#d25-one-device-of-the-driver-per-format)); a reload of the same device is taken.
+
+**The tracepoints** `dcorr:dcorr_stripe`, `dcorr:dcorr_log` and `dcorr:dcorr_table` (`src/trace.h`) give the
+events of the protocol of parity and of the log, each the step of an action of the model, as `key=value` fields:
+the trace of [D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model). They are in every build and
+off until turned on in tracefs, which the tests do with `--trace-dir`; a field an event does not have is -1.
 
 **`dmsetup status`** prints 41 counters after `<start> <length> dcorr`, in this order. In the driver they are the
 fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`, `failed`, `resync_pending` and

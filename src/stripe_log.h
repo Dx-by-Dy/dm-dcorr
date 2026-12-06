@@ -62,5 +62,6 @@ void stripe_log_clear(struct stripe_log *log, u64 stripe);
 unsigned int stripe_log_write_first(struct stripe_log *log);
 void stripe_log_write_second(struct stripe_log *log);
 void stripe_log_abort(struct stripe_log *log);
+void stripe_log_trace_flushed(struct stripe_log *log, bool ok);
 
 #endif

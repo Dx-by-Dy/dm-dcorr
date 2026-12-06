@@ -1,0 +1,142 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * The tracepoints of the protocol of parity and of the log (D40): each event is
+ * the step of an action of model/Parity.tla, with its parameters and what the
+ * driver saw. They are in every build and off until turned on in tracefs, as
+ * the fixture of the tests does; tools/tlc.py --trace checks a trace against
+ * the model. A field that an event does not have is -1.
+ */
+#undef TRACE_SYSTEM
+#define TRACE_SYSTEM dcorr
+
+#if !defined(DCORR_TRACE_H) || defined(TRACE_HEADER_MULTI_READ)
+#define DCORR_TRACE_H
+
+#include <linux/tracepoint.h>
+
+#ifndef DCORR_TRACE_ENUMS
+#define DCORR_TRACE_ENUMS
+
+/// @brief The events of a stripe, see the actions of model/Parity.tla
+enum dcorr_trace_stripe
+{
+    DCORR_TRACE_WRITE,
+    DCORR_TRACE_LOG_SET,
+    DCORR_TRACE_LOG_CLEAR,
+    DCORR_TRACE_LOADED,
+    DCORR_TRACE_START_RMW,
+    DCORR_TRACE_RMW_READ,
+    DCORR_TRACE_DATA_DONE,
+    DCORR_TRACE_START_PLAIN,
+    DCORR_TRACE_START_DEFER,
+    DCORR_TRACE_DEFER_READ,
+    DCORR_TRACE_START_PARITY,
+    DCORR_TRACE_PAR_READ,
+    DCORR_TRACE_PAR_DONE,
+    DCORR_TRACE_START_OP,
+    DCORR_TRACE_OP_READ,
+    DCORR_TRACE_OP_READ_DONE,
+    DCORR_TRACE_OP_COMPUTE,
+    DCORR_TRACE_OP_WRITE,
+    DCORR_TRACE_RESYNC_EMPTY,
+    DCORR_TRACE_MARK_RESYNC,
+    DCORR_TRACE_OUTSIDE,
+};
+
+/// @brief The events of a block of the log of dirty stripes
+enum dcorr_trace_log
+{
+    DCORR_TRACE_LOG_WRITE,
+    DCORR_TRACE_LOG_DONE,
+};
+
+/// @brief The events of a table
+enum dcorr_trace_table
+{
+    DCORR_TRACE_RESUME,
+    DCORR_TRACE_SET_D,
+    DCORR_TRACE_GUARD,
+    DCORR_TRACE_SYNC_START,
+    DCORR_TRACE_SYNC_BITS,
+    DCORR_TRACE_SYNC_CLEAR,
+    DCORR_TRACE_SYNC_LOG,
+};
+
+#endif
+
+/*
+ * An event of a stripe: m is its member, 1 to k for data and k + 1 to k + m
+ * for parity; read whether a write back reads first; ok whether a read passed
+ * its CRC or a write succeeded; members, of StartOp, the bits of the data
+ * members the operation writes, bit 0 for member 1.
+ */
+TRACE_EVENT(dcorr_stripe,
+            TP_PROTO(unsigned int dev, enum dcorr_trace_stripe e, u64 stripe, int m, int read, int ok, u64 members),
+            TP_ARGS(dev, e, stripe, m, read, ok, members),
+            TP_STRUCT__entry(__field(unsigned int, dev) __field(unsigned int, e) __field(u64, stripe) __field(int, m)
+                                 __field(int, read) __field(int, ok) __field(u64, members)),
+            TP_fast_assign(__entry->dev = dev; __entry->e = e; __entry->stripe = stripe; __entry->m = m;
+                           __entry->read = read; __entry->ok = ok; __entry->members = members;),
+            TP_printk("e=%s dev=%u stripe=%llu m=%d read=%d ok=%d members=%llx",
+                      __print_symbolic(__entry->e,
+                                       { DCORR_TRACE_WRITE, "Write" }, { DCORR_TRACE_LOG_SET, "LogSet" },
+                                       { DCORR_TRACE_LOG_CLEAR, "LogClear" }, { DCORR_TRACE_LOADED, "Loaded" },
+                                       { DCORR_TRACE_START_RMW, "StartRMW" }, { DCORR_TRACE_RMW_READ, "RmwRead" },
+                                       { DCORR_TRACE_DATA_DONE, "DataDone" },
+                                       { DCORR_TRACE_START_PLAIN, "StartPlain" },
+                                       { DCORR_TRACE_START_DEFER, "StartDefer" },
+                                       { DCORR_TRACE_DEFER_READ, "DeferRead" },
+                                       { DCORR_TRACE_START_PARITY, "StartParity" },
+                                       { DCORR_TRACE_PAR_READ, "ParRead" }, { DCORR_TRACE_PAR_DONE, "ParDone" },
+                                       { DCORR_TRACE_START_OP, "StartOp" }, { DCORR_TRACE_OP_READ, "OpRead" },
+                                       { DCORR_TRACE_OP_READ_DONE, "OpReadDone" },
+                                       { DCORR_TRACE_OP_COMPUTE, "OpCompute" }, { DCORR_TRACE_OP_WRITE, "OpWrite" },
+                                       { DCORR_TRACE_RESYNC_EMPTY, "ResyncEmpty" },
+                                       { DCORR_TRACE_MARK_RESYNC, "MarkResync" }, { DCORR_TRACE_OUTSIDE, "Outside" }),
+                      __entry->dev, (unsigned long long)__entry->stripe, __entry->m, __entry->read, __entry->ok,
+                      (unsigned long long)__entry->members));
+
+/* An event of a block of the log of dirty stripes, numbered as stripe_log_locate does */
+TRACE_EVENT(dcorr_log,
+            TP_PROTO(unsigned int dev, enum dcorr_trace_log e, u64 block, int ok),
+            TP_ARGS(dev, e, block, ok),
+            TP_STRUCT__entry(__field(unsigned int, dev) __field(unsigned int, e) __field(u64, block) __field(int, ok)),
+            TP_fast_assign(__entry->dev = dev; __entry->e = e; __entry->block = block; __entry->ok = ok;),
+            TP_printk("e=%s dev=%u block=%llu ok=%d",
+                      __print_symbolic(__entry->e, { DCORR_TRACE_LOG_WRITE, "LogWrite" },
+                                       { DCORR_TRACE_LOG_DONE, "LogDone" }),
+                      __entry->dev, (unsigned long long)__entry->block, __entry->ok));
+
+/*
+ * An event of a table: Resume with k, m, d, the stripes of a group and of a
+ * block of the log; SetD with d; Guard with the group, -1 for all; the steps of
+ * the sync with ok.
+ */
+TRACE_EVENT(dcorr_table,
+            TP_PROTO(unsigned int dev, enum dcorr_trace_table e, int k, int m, int d, s64 group, u64 group_stripes,
+                     u64 block_stripes, int ok),
+            TP_ARGS(dev, e, k, m, d, group, group_stripes, block_stripes, ok),
+            TP_STRUCT__entry(__field(unsigned int, dev) __field(unsigned int, e) __field(int, k) __field(int, m)
+                                 __field(int, d) __field(s64, group) __field(u64, group_stripes)
+                                     __field(u64, block_stripes) __field(int, ok)),
+            TP_fast_assign(__entry->dev = dev; __entry->e = e; __entry->k = k; __entry->m = m; __entry->d = d;
+                           __entry->group = group; __entry->group_stripes = group_stripes;
+                           __entry->block_stripes = block_stripes; __entry->ok = ok;),
+            TP_printk("e=%s dev=%u k=%d m=%d d=%d group=%lld group_stripes=%llu block_stripes=%llu ok=%d",
+                      __print_symbolic(__entry->e,
+                                       { DCORR_TRACE_RESUME, "Resume" }, { DCORR_TRACE_SET_D, "SetD" },
+                                       { DCORR_TRACE_GUARD, "Guard" }, { DCORR_TRACE_SYNC_START, "SyncStart" },
+                                       { DCORR_TRACE_SYNC_BITS, "SyncBits" },
+                                       { DCORR_TRACE_SYNC_CLEAR, "SyncClear" }, { DCORR_TRACE_SYNC_LOG, "SyncLog" }),
+                      __entry->dev, __entry->k, __entry->m, __entry->d, (long long)__entry->group,
+                      (unsigned long long)__entry->group_stripes, (unsigned long long)__entry->block_stripes,
+                      __entry->ok));
+
+#endif /* DCORR_TRACE_H */
+
+/* This part must be outside the guard */
+#undef TRACE_INCLUDE_PATH
+#define TRACE_INCLUDE_PATH .
+#undef TRACE_INCLUDE_FILE
+#define TRACE_INCLUDE_FILE trace
+#include <trace/define_trace.h>

@@ -116,9 +116,12 @@ bool cache_parity_settle(struct cache *cache, struct cache_entry *entry) __must_
 /// becomes clean, the deltas of writes in flight are dropped as they settle,
 /// and one under write back is zeroed once its write ends, see
 /// cache_parity_settle.
-void cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock)
+/// @return Whether the stripe was not marked before
+bool cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock)
 {
-    if (!__test_and_set_bit(cache_stripe_index(cache, slot), cache->resync))
+    bool newly = !__test_and_set_bit(cache_stripe_index(cache, slot), cache->resync);
+
+    if (newly)
         cache->nr_resync++;
 
     for (unsigned int i = 0; i < cache->parity_columns; i++)
@@ -137,6 +140,8 @@ void cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock)
         }
         cache_parity_settle(cache, entry);
     }
+
+    return newly;
 }
 
 /// @brief Ends the write back of a parity entry once its last job is done; the lock must be held
@@ -148,6 +153,8 @@ void cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock)
 /// came meanwhile, or goes back to the pool, see cache_parity_settle.
 void cache_finish_parity(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
 {
+    bool newly = false;
+
     cache->nr_parity_writing--;
 
     if (!entry->status)
@@ -155,8 +162,9 @@ void cache_finish_parity(struct cache *cache, struct cache_entry *entry) __must_
     else
     {
         atomic64_inc(&cache->stats->stale_stripes);
-        cache_mark_resync(cache, entry->slot);
+        newly = cache_mark_resync(cache, entry->slot);
     }
+    cache_trace_end(cache, entry, newly);
 
     memzero_page(entry->page, 0, DCORR_CHUNK_SECTORS << SECTOR_SHIFT);
     entry->whole = false;
@@ -316,12 +324,6 @@ static enum cache_batch_kind cache_stripe_kind(struct cache *cache, u64 slot, un
     return CACHE_BATCH_DEFER;
 }
 
-/// @brief The kinds of stripes that go in one batch: those by read-modify-write with those by a stripe operation
-static enum cache_batch_kind cache_batch_class(enum cache_batch_kind kind)
-{
-    return kind == CACHE_BATCH_OP ? CACHE_BATCH_RMW : kind;
-}
-
 /// @brief Waits until n neighbouring stripes may start, and tells how many of them the pool of parity holds; the lock must be held
 /// @details
 /// The stripes wait for the jobs in flight on them: only those of a stripe
@@ -372,10 +374,11 @@ static int cache_stripes_ready(struct cache *cache, u64 first, unsigned int n, b
 
 /// @brief Waits until a batch of gathered chunks may start, and cuts it to what the pool of parity holds; the lock must be held
 /// @details
-/// A batch is the run of stripes from the first whose kind goes together, see
-/// cache_stripe_kind: stuck stripes apart, deferred ones apart, the others
-/// together, by a stripe operation if one of them goes so, by
-/// read-modify-write otherwise. The deferred ones take the free entries of the
+/// A batch is the run of stripes from the first of the same kind, see
+/// cache_stripe_kind: a stripe operation takes only the stripes that must go
+/// so, never one that would go by read-modify-write: a stripe is not
+/// recomputed by choice, as the model of D37 has it (D40). The deferred ones
+/// take the free entries of the
 /// pool of the parity of new data in order, and the stripes past those go by
 /// read-modify-write. It waits as cache_stripes_ready says, and its kind is
 /// found again after each wait, as a completion may have marked a stripe
@@ -405,18 +408,12 @@ static int cache_batch_ready(struct cache *cache, struct cache_entry *const *chu
     do
     {
         unsigned long budget = pool ? pool->nr_entries - pool->nr_used : 0;
-        enum cache_batch_kind class;
 
         *kind = cache_stripe_kind(cache, chunks[0]->slot, &budget, &lacking[0]);
-        class = cache_batch_class(*kind);
         for (*n = 1; *n < want; (*n)++)
         {
-            enum cache_batch_kind next = cache_stripe_kind(cache, chunks[*n]->slot, &budget, &lacking[*n]);
-
-            if (cache_batch_class(next) != class)
+            if (cache_stripe_kind(cache, chunks[*n]->slot, &budget, &lacking[*n]) != *kind)
                 break;
-            if (next == CACHE_BATCH_OP)
-                *kind = CACHE_BATCH_OP;
         }
         r = cache_stripes_ready(cache, first, *n, *kind != CACHE_BATCH_OP,
                                 *kind == CACHE_BATCH_RMW || *kind == CACHE_BATCH_OP, &fits);
@@ -525,21 +522,22 @@ static int cache_read_column(struct cache *cache, u64 slot, unsigned int n)
     return r;
 }
 
-/// @brief Whether a chunk read for parity matches its CRCs, but in the sectors skipped
+/// @brief The sectors of a chunk read for parity that match neither copy of its CRCs, but those skipped
 /// @details
 /// A member read by a stripe operation, or the old data or the old parity read
 /// by read-modify-write. A sector passes if it matches either copy of the
 /// metadata, as for a read from above.
-static bool cache_member_valid(struct cache *cache, u64 slot, const u8 *data, u8 skip)
+/// @return Their number, or -1 if the metadata of the chunk cannot be read
+static int cache_member_mismatches(struct cache *cache, u64 slot, const u8 *data, u8 skip)
 {
     const struct dcorr_layout *layout = &cache->dc->sb.layout;
     sector_t sector = layout_crc_sector(layout, slot);
     struct metadata_entry md[METADATA_COPIES];
-    unsigned int mismatches = 0;
+    int mismatches = 0;
     bool written;
 
     if (metadata_copy_entries(cache->dc->metadata, slot, md, &written))
-        return false;
+        return -1;
 
     for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
     {
@@ -551,14 +549,30 @@ static bool cache_member_valid(struct cache *cache, u64 slot, const u8 *data, u8
         if (crc != md[METADATA_LEAD].crc[i] && crc != md[METADATA_TRAIL].crc[i])
             mismatches++;
     }
-    if (!mismatches)
-        return true;
+
+    return mismatches;
+}
+
+/// @brief Counts the sectors of a chunk read for parity that failed their CRCs, and puts its group under guard
+static void cache_member_report(struct cache *cache, u64 slot, int mismatches)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
 
     atomic64_add(mismatches, &cache->stats->crc_mismatches);
     dcorr_error(cache->dc->ti, layout_slot_group(layout, slot));
-    DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "CRC mismatch in %u sectors of the chunk at sector %llu (lower sector %llu), read for the parity of its stripe: the stripe is marked for its resync\n",
-                        mismatches, (unsigned long long)sector, (unsigned long long)layout_slot_start(layout, slot));
-    return false;
+    DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "CRC mismatch in %d sectors of the chunk at sector %llu (lower sector %llu), read for the parity of its stripe: the stripe is marked for its resync\n",
+                        mismatches, (unsigned long long)layout_crc_sector(layout, slot),
+                        (unsigned long long)layout_slot_start(layout, slot));
+}
+
+/// @brief Whether a chunk read for parity matches its CRCs, but in the sectors skipped, see cache_member_mismatches
+static bool cache_member_valid(struct cache *cache, u64 slot, const u8 *data, u8 skip)
+{
+    int mismatches = cache_member_mismatches(cache, slot, data, skip);
+
+    if (mismatches > 0)
+        cache_member_report(cache, slot, mismatches);
+    return !mismatches;
 }
 
 /// @brief Computes the parity of n neighbouring stripes into their parity entries: a stripe operation
@@ -609,6 +623,7 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
     for (unsigned int s = 0; s < n; s++)
     {
         cache->stale[s] = false;
+        cache->op_trace[s] = (struct cache_op_trace){.bad = -1};
         for (unsigned int i = 0; i < cache->parity_columns; i++)
         {
             struct page *page = cache->parity[i * CACHE_STRIPE_BATCH + s]->page;
@@ -634,7 +649,10 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
             cancel[s] = deferred && column == own;
             // A deferred member has its bit set: its write back ended, and a discard would have marked the stripe
             if (WARN_ON_ONCE(cancel[s] && !written))
+            {
                 cache->stale[s] = true;
+                cache->op_trace[s].outside = true;
+            }
             read[s] = !skip[s] && written && (column != own || masks[s] != 0xff || cancel[s]);
             any |= read[s];
         }
@@ -656,12 +674,19 @@ static int cache_stripe_compute(struct cache *cache, u64 first, struct cache_ent
             for (unsigned int s = 0; s < n; s++)
             {
                 const u8 *data;
+                bool valid;
 
                 if (!read[s] || cache->stale[s])
                     continue;
                 data = page_address(cache->stripe_pages[s]);
-                if (r || !cache_member_valid(cache, member + s, data, column == own && !cancel[s] ? masks[s] : 0))
-                    cache->stale[s] = true;
+                valid = !r && cache_member_valid(cache, member + s, data, column == own && !cancel[s] ? masks[s] : 0);
+                if (valid && column != own)
+                    cache->op_trace[s].read |= BIT_ULL(column);
+                if (valid)
+                    continue;
+                cache->stale[s] = true;
+                cache->op_trace[s].bad = column;
+                cache->op_trace[s].outside = column == own;
             }
         }
 
@@ -726,6 +751,55 @@ static void cache_new_parity_drop(struct cache *cache, u64 first, unsigned int n
     }
 }
 
+/// @brief Emits the read of a member by a stripe operation that failed its read or its CRC
+static void cache_trace_op_failed(struct cache *cache, u64 member)
+{
+    cache_trace(cache, DCORR_TRACE_OP_READ, member, -1, -1);
+    cache_trace(cache, DCORR_TRACE_OP_READ_DONE, member, -1, 0);
+}
+
+/// @brief Emits the stripe operations of a batch whose parity is computed, and sets how their entries start (D40)
+/// @details
+/// For each stripe: its start, with the member it writes back if any; the
+/// reads of its other members, in the order of the columns; then the read that
+/// failed, or the parity computed. The data of a stale stripe goes without
+/// parity, as that of a stuck one; the parity of the others is written whole.
+static void cache_trace_op(struct cache *cache, u64 first, struct cache_entry *const *chunks, unsigned int n)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    unsigned int own = chunks ? layout_slot_column(layout, chunks[0]->slot) : 0;
+
+    for (unsigned int s = 0; s < n; s++)
+    {
+        const struct cache_op_trace *op = &cache->op_trace[s];
+        unsigned long read = op->read;
+        unsigned int column;
+
+        if (chunks)
+            cache_trace_kind(chunks[s], cache->stale[s] ? DCORR_TRACE_START_PLAIN : DCORR_TRACE_OP_WRITE, false);
+        for (unsigned int i = 0; i < cache->parity_columns && !cache->stale[s]; i++)
+            cache_trace_kind(cache->parity[i * CACHE_STRIPE_BATCH + s], DCORR_TRACE_START_PARITY, false);
+
+        if (!trace_dcorr_stripe_enabled())
+            continue;
+        trace_dcorr_stripe(cache->dc->trace_id, DCORR_TRACE_START_OP, cache_stripe_index(cache, first + s), -1, -1,
+                           -1, chunks ? BIT_ULL(own) : 0);
+        for_each_set_bit(column, &read, BITS_PER_LONG)
+        {
+            u64 member = layout_member_slot(layout, first + s, column);
+
+            cache_trace(cache, DCORR_TRACE_OP_READ, member, -1, -1);
+            cache_trace(cache, DCORR_TRACE_OP_READ_DONE, member, -1, 1);
+        }
+        if (op->outside)
+            cache_trace_stripe(cache, DCORR_TRACE_OUTSIDE, first + s);
+        else if (op->bad >= 0)
+            cache_trace_op_failed(cache, layout_member_slot(layout, first + s, op->bad));
+        else if (!cache->stale[s])
+            cache_trace_stripe(cache, DCORR_TRACE_OP_COMPUTE, first + s);
+    }
+}
+
 /// @brief Writes back a batch of stripes with a stripe operation over them
 /// @details
 /// The resync of marked stripes (D37, points 5 to 7), and the catch-up of
@@ -775,6 +849,7 @@ static int cache_write_back_op(struct cache *cache, u64 first, struct cache_entr
         return r;
     }
 
+    cache_trace_op(cache, first, chunks, *n);
     for (unsigned int s = 0; s < *n; s++)
         caught += cache->batch_new[s] && !cache->stale[s];
     cache_new_parity_drop(cache, first, *n);
@@ -902,6 +977,7 @@ static int cache_write_back_rmw(struct cache *cache, struct cache_entry *const *
         }
         chunks[s]->rmw = true;
         any |= !chunks[s]->unwritten;
+        cache_trace_kind(chunks[s], DCORR_TRACE_START_RMW, !chunks[s]->unwritten);
     }
     spin_unlock(&cache->lock);
 
@@ -933,6 +1009,14 @@ static int cache_write_back_rmw(struct cache *cache, struct cache_entry *const *
     }
     if (failed)
     {
+        // The failed reads only: the other chunks of the batch go again, and emit their events then
+        for (unsigned int s = 0; s < *n; s++)
+        {
+            if (!bad[s])
+                continue;
+            cache_trace(cache, DCORR_TRACE_START_RMW, chunks[s]->slot, 1, -1);
+            cache_trace(cache, DCORR_TRACE_RMW_READ, chunks[s]->slot, -1, 0);
+        }
         spin_lock(&cache->lock);
         for (unsigned int s = 0; s < *n; s++)
         {
@@ -1031,6 +1115,7 @@ static int cache_write_back_defer(struct cache *cache, struct cache_entry *const
     bool read[CACHE_STRIPE_BATCH];
     bool taken[CACHE_STRIPE_BATCH];
     bool bad[CACHE_STRIPE_BATCH];
+    int mismatches[CACHE_STRIPE_BATCH];
     unsigned int reads = 0;
     bool failed = false;
     int rr = 0;
@@ -1047,6 +1132,8 @@ static int cache_write_back_defer(struct cache *cache, struct cache_entry *const
         deferred[s] = entries[s]->columns & BIT_ULL(own);
         read[s] = !chunks[s]->unwritten && (deferred[s] || masks[s] != 0xff);
         reads += read[s];
+        // The read of the rest of a chunk not deferred yet is not a step of the model, only that of a deferred one
+        cache_trace_kind(chunks[s], DCORR_TRACE_START_DEFER, deferred[s]);
     }
 
     if (reads)
@@ -1063,7 +1150,6 @@ static int cache_write_back_defer(struct cache *cache, struct cache_entry *const
         if (rr)
         {
             atomic64_inc(&cache->stats->read_errors);
-            dcorr_error(dc->ti, layout_slot_group(&dc->sb.layout, chunks[0]->slot));
             DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "the read of %u chunks written back with deferred parity at lower sector %llu failed, err=%d: their stripes are recomputed\n",
                                 *n, (unsigned long long)layout_slot_start(layout, chunks[0]->slot), rr);
         }
@@ -1071,12 +1157,33 @@ static int cache_write_back_defer(struct cache *cache, struct cache_entry *const
 
     for (unsigned int s = 0; s < *n; s++)
     {
-        bad[s] = read[s] && (rr || !cache_member_valid(cache, chunks[s]->slot, page_address(cache->stripe_pages[s]),
-                                                       deferred[s] ? (u8)~masks[s] : masks[s]));
+        mismatches[s] = read[s] && !rr ? cache_member_mismatches(cache, chunks[s]->slot,
+                                                                 page_address(cache->stripe_pages[s]),
+                                                                 deferred[s] ? (u8)~masks[s] : masks[s])
+                                       : 0;
+        bad[s] = read[s] && (rr || mismatches[s]);
         failed |= bad[s];
     }
     if (failed)
     {
+        // The failed reads go into the trace before the guard their errors put the group under, as the model
+        // deferred these members before it: a deferral under guard is a step it does not take (D40)
+        for (unsigned int s = 0; s < *n; s++)
+        {
+            if (!bad[s])
+                continue;
+            if (!deferred[s])
+                cache_trace_stripe(cache, DCORR_TRACE_OUTSIDE, chunks[s]->slot);
+            else
+            {
+                cache_trace(cache, DCORR_TRACE_START_DEFER, chunks[s]->slot, 1, -1);
+                cache_trace(cache, DCORR_TRACE_DEFER_READ, chunks[s]->slot, -1, 0);
+            }
+            if (mismatches[s] > 0)
+                cache_member_report(cache, chunks[s]->slot, mismatches[s]);
+        }
+        if (rr)
+            dcorr_error(dc->ti, layout_slot_group(&dc->sb.layout, chunks[0]->slot));
         spin_lock(&cache->lock);
         for (unsigned int s = 0; s < *n; s++)
         {
@@ -1125,6 +1232,16 @@ static int cache_write_back_defer(struct cache *cache, struct cache_entry *const
     return cache_write_back_chunks(cache, chunks, masks, *n, abandoned);
 }
 
+/// @brief Writes back a batch of chunks of data of stuck stripes, without their parity (D37, point 7)
+static int cache_write_back_plain(struct cache *cache, struct cache_entry *const *chunks, const u8 *masks,
+                                  unsigned int n, unsigned int *abandoned)
+{
+    for (unsigned int s = 0; s < n; s++)
+        cache_trace_kind(chunks[s], DCORR_TRACE_START_PLAIN, false);
+
+    return cache_write_back_chunks(cache, chunks, masks, n, abandoned);
+}
+
 /// @brief Writes back gathered chunks of data, with the parity of their stripes
 /// @details
 /// The chunks, neighbours in one data column, go in batches of at most
@@ -1167,7 +1284,7 @@ int cache_write_back_stripes(struct cache *cache, unsigned int nr, unsigned int 
             r = cache_write_back_op(cache, layout_member_slot(layout, chunks[done]->slot, 0), chunks + done,
                                     masks + done, &n, abandoned);
         else if (kind == CACHE_BATCH_PLAIN)
-            r = cache_write_back_chunks(cache, chunks + done, masks + done, n, abandoned);
+            r = cache_write_back_plain(cache, chunks + done, masks + done, n, abandoned);
         else
             r = cache_write_back_rmw(cache, chunks + done, masks + done, &n, abandoned);
         if (r == -EAGAIN)
@@ -1231,6 +1348,7 @@ static int cache_write_back_parity(struct cache *cache, unsigned int nr)
         for (unsigned int s = 0; s < n; s++)
         {
             read[s] = !batch[s]->whole && !batch[s]->unwritten;
+            cache_trace_kind(batch[s], DCORR_TRACE_START_PARITY, read[s]);
             bad[s] = false;
             any |= read[s];
             rmw += !batch[s]->whole;
@@ -1272,6 +1390,13 @@ static int cache_write_back_parity(struct cache *cache, unsigned int nr)
         }
         atomic64_add(rmw, &cache->stats->rmw_parity);
 
+        for (unsigned int s = 0; s < n; s++)
+        {
+            if (!bad[s])
+                continue;
+            cache_trace(cache, DCORR_TRACE_START_PARITY, batch[s]->slot, 1, -1);
+            cache_trace(cache, DCORR_TRACE_PAR_READ, batch[s]->slot, -1, 0);
+        }
         spin_lock(&cache->lock);
         for (unsigned int s = 0; s < n; s++)
         {
@@ -1279,6 +1404,7 @@ static int cache_write_back_parity(struct cache *cache, unsigned int nr)
                 continue;
             batch[s]->jobs = 0;
             batch[s]->status = BLK_STS_IOERR;
+            batch[s]->trace_state = CACHE_TRACE_REPORTED;
             cache_finish_entry(cache, batch[s]);
         }
         cache_event(cache);
@@ -1415,7 +1541,10 @@ int cache_resync_marked(struct cache *cache)
             break;
         spin_lock(&cache->lock);
         for (unsigned int s = 0; s < n; s++)
+        {
             cache_clear_resync(cache, first + s);
+            cache_trace_stripe(cache, DCORR_TRACE_RESYNC_EMPTY, first + s);
+        }
         spin_unlock(&cache->lock);
         cache_new_parity_drop(cache, first, n);
         index += n;
@@ -1576,6 +1705,8 @@ void cache_resync_logged(struct cache *cache)
             continue;
         cache->nr_resync++;
         marked++;
+        if (trace_dcorr_stripe_enabled())
+            trace_dcorr_stripe(cache->dc->trace_id, DCORR_TRACE_LOADED, index, -1, -1, -1, 0);
     }
     cache->resync_due = marked != 0;
     spin_unlock(&cache->lock);

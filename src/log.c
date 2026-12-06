@@ -3,6 +3,7 @@
 
 #include "dm-dcorr.h"
 #include "log.h"
+#include "trace.h"
 
 /// @brief Prints a message of the device, named as dmsetup names it
 /// @details
@@ -109,5 +110,9 @@ void dcorr_error(struct dm_target *ti, u64 group)
 
     // After the bit of the group, which the worker reads once it sees this one, see dcorr_ctx.catch_up_first
     if (guarded)
+    {
         set_bit(0, &dc->catch_up_first);
+        trace_dcorr_table(dc->trace_id, DCORR_TRACE_GUARD, -1, -1, -1,
+                          group == DCORR_ALL_GROUPS ? -1 : (s64)group, 0, 0, -1);
+    }
 }

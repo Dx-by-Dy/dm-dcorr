@@ -1,6 +1,6 @@
 # Тесты драйвера
 
-526 тестов на pytest. Они работают от root в VM для разработки и отказываются работать где-либо ещё, так как
+527 тестов на pytest. Они работают от root в VM для разработки и отказываются работать где-либо ещё, так как
 перезаписывают `/dev/vdb`. VM описана в [DEPLOY.md](DEPLOY.md), почему тесты устроены так — в
 [D1](DECISIONS.md#d1-тесты-работают-в-vm-крахи-воспроизводятся-из-журнала).
 
@@ -9,17 +9,24 @@
 ## Запуск
 
 ```bash
-deploy/vm.sh test                                     # all 526 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 485 tests, 1 skipped
+deploy/vm.sh test                                     # all 527 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 486 tests, 1 skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 40 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
+deploy/vm.sh test test_parity.py --trace-dir /tmp/traces   # with the trace of the protocol of each test (D40)
 ```
 
 `deploy/vm.sh test` копирует рабочее дерево в VM, пересобирает и перезагружает драйвер, затем запускает pytest
 через `deploy/vm/guest.sh`. Журналы попадают в `~/vms/corrdm/logs/`: вывод тестов и журнал ядра прогона.
 `deploy/farm.py run` вместо этого запускает их на ферме VM, по тесту на каждой, на обоих пулах сразу, см.
 [DEPLOY.md](DEPLOY.md#ферма).
+
+С `--trace-dir DIR` фикстура `protocol_trace` из `tests/conftest.py` включает точки трассировки драйвера
+(`src/trace.h`) на каждый тест, в отдельном экземпляре tracefs с глобальными часами, и пишет события протокола
+чётности и журнала, после удаления устройств теста, в `DIR/TEST.ndjson` для `tools/tlc.py --trace` (D40); тест, чья
+трасса потеряла события, падает. Тест, копирующий нижнее устройство так, как его оставил бы крах, отмечает это место
+через `trace_mark("Crash")`.
 
 | Код выхода | Значение |
 | ---------- | -------- |
@@ -263,7 +270,7 @@ Street записывается обратно одной записью FUA е�
 | `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable` | 1 | На тестовом диске данные street ставятся в очередь только после того, как запись FUA его ведущего блока метаданных завершилась, вместе со своим flush; журнал `dm-log-writes` этого не показывает, так как пишет записи FUA сразу, а остальные — при следующем flush |
 | `test_streets_sharing_a_metadata_block_go_one_at_a_time` | 2 | На тестовом диске чанки 0 и 16 региона 0 и региона 1, который начинается со слота 116, два street с записями в разных секторах одного блока метаданных: вторая запись FUA блока ставится в очередь только после того, как завершились данные первого street |
 
-### `test_parity.py`: чётность полос (19 тестов)
+### `test_parity.py`: чётность полос (20 тестов)
 
 Обратная запись данных идёт через read-modify-write, а полоса, помеченная к пересчёту, — операцией над полосой (D37,
 D38). Когда flush сделал всё надёжным, тесты читают с нижнего устройства члены данных каждой полосы, куда шла запись,
@@ -280,6 +287,7 @@ D38). Когда flush сделал всё надёжным, тесты чита
 | `test_a_street_longer_than_a_batch_goes_in_batches` | 1 | С группами по 64 MiB street из 300 чанков в одном регионе: 300 полос пачками по 128 или по стольку, сколько вмещает пул чётности с минимальными пулами |
 | `test_the_parity_of_other_columns_and_redundancy` | 4 | c + m из 3 + 1, простой XOR, 5 + 2, 10 + 3 и 64 + 4: прогон в группе 0, член полосы 0 в каждой другой колонке данных и прогон в последней группе |
 | `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written` | 1 | Сектор члена изменён на нижнем устройстве, другой член получает discard, что помечает полосу, затем записан третий: операция над полосой находит плохой член, данные записываются обратно и читаются, а полоса не совпадает со своей чётностью; записанный член позволяет пересчёту при flush попробовать ещё раз, так что `stale_stripes` растёт на 2, `crc_mismatches` растёт, `resync_pending` равен 1. Затем flush без записей ничего не пробует; записанный другой член идёт без чётности и даёт ещё одну попытку; плохой член, перезаписанный целиком, позволяет flush пересчитать полосу (D37, пункт 7) |
+| `test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write` | 1 | Член одной полосы получает discard, что помечает её, член следующей изменён на нижнем устройстве, затем колонка 0 обеих записана одной записью: помеченная полоса идёт операцией над полосой одна, а другая — read-modify-write, который не читает плохой член, так что `stripe_ops` и `rmw_chunks` растут на 1, `stale_stripes` и `crc_mismatches` на 0, а `resync_pending` равен 0. На минимальных пулах пачка и так из одной полосы |
 | `test_a_failed_write_of_parity_has_its_stripe_recomputed_at_a_flush` | 1 | `normal_pools`: dm-flakey отказывает в записи в слот чётности, а с ней и в flush нижнего устройства: перезапись одного сектора, её flush отказывает, `write_errors` растёт, `resync_pending` равен 1; когда записи снова проходят, следующий flush пересчитывает полосу, и она совпадает (D37, пункт 6) |
 | `test_a_failed_write_of_data_drops_its_delta` | 1 | dm-flakey отказывает в записи в член данных: перезапись одного сектора не записывается обратно, `failed` равен 1; когда записи снова проходят, следующий flush записывает её обратно, `failed` и `resync_pending` равны 0, сектор читается, и полоса совпадает, дельта учтена один раз (D37, пункты 3 и 6) |
 | `test_old_parity_that_fails_its_crc_has_its_stripe_recomputed` | 1 | Сектор слота чётности изменён на нижнем устройстве, затем перезаписан сектор данных: старая чётность не проходит CRC, `stale_stripes` и `stripe_ops` растут на 1, `crc_mismatches` растёт, `resync_pending` равен 0, и полоса совпадает (D37, пункт 6) |
@@ -1057,3 +1065,11 @@ Read-modify-write и пул чётности, с `test_parity.py` (2026-12-03):
 | Уже отложенный член, не прошедший CRC при новом чтении, считается верным | 1 из 18 | `test_a_deferred_member_that_fails_its_crc_when_read_again_has_its_stripe_recomputed` |
 | Операция над полосой берёт чётность новых данных помеченной полосы | 3 из 18 | Неудачная отложенная запись, член, не прошедший CRC при новом чтении, и discard |
 | Догон, встретивший плохой член, оставляет полосу застрявшей, но не помеченной | 1 из 18 | `test_a_member_that_fails_its_crc_at_the_catch_up_leaves_the_stripe_stuck` |
+
+Пачки и трасса протокола, 2026-12-06 (прогон `20261206-115136-mutate` и один тест в VM для разработки с
+`--trace-dir`):
+
+| Изменение | Итог | Где |
+| --------- | ---- | --- |
+| Операция над полосой берёт соседей, которые пошли бы read-modify-write, код до исправления | Упал на обычных пулах, 1 из 2; не пойман на минимальных, где пачка из одной полосы | `test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write` |
+| Улица отправлена раньше, чем биты её полос стали долговечны в журнале | Тест прошёл; его трасса упала, модель отказала в `StartRMW` до `LogSet` | `tools/tlc.py --trace` на трассе `test_a_write_back_puts_the_parity_of_its_stripe_on_the_lower_device` |

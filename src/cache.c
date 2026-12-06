@@ -233,6 +233,7 @@ void cache_write(struct cache *cache, struct bio *bio)
 
     copy_to_entry(entry, bio, first);
     cache_mark_dirty(cache, entry, first, bio_sectors(bio));
+    cache_trace(cache, DCORR_TRACE_WRITE, entry->slot, -1, -1);
 
     kick = fua || cache->nr_free < CACHE_START_FREE;
     if (fua)
@@ -816,6 +817,7 @@ static void cache_free(struct cache *cache)
     kvfree(cache->parity);
     kvfree(cache->parity_masks);
     kvfree(cache->stale);
+    kvfree(cache->op_trace);
     kvfree(cache->batch_new);
     new_parity_destroy(cache->new_parity);
     mutex_destroy(&cache->new_parity_lock);
@@ -883,13 +885,14 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     cache->parity_masks = kvmalloc(CACHE_STRIPE_BATCH, GFP_KERNEL);
     cache->stale = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stale), GFP_KERNEL);
     cache->batch_new = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->batch_new), GFP_KERNEL);
+    cache->op_trace = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->op_trace), GFP_KERNEL);
     cache->wq = alloc_ordered_workqueue("dcorr_write_back", WQ_MEM_RECLAIM);
     if (!cache->entries || !cache->parity_entries || !cache->resync || !cache->stuck || !cache->busy ||
         !cache->gather ||
         !cache->gather_masks ||
         !cache->parity_gather || !cache->parity_gather_masks ||
         !cache->stripe_pages || !cache->stripe_bvecs || !cache->parity || !cache->parity_masks || !cache->stale ||
-        !cache->batch_new || !cache->wq || cache_alloc_jobs(cache))
+        !cache->batch_new || !cache->op_trace || !cache->wq || cache_alloc_jobs(cache))
         goto error;
 
     memset(cache->parity_masks, 0xff, CACHE_STRIPE_BATCH);

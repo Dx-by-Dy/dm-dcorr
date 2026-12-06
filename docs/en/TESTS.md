@@ -1,6 +1,6 @@
 # Driver tests
 
-526 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+527 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,17 +9,24 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 526 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 485 tests, 1 skipped
+deploy/vm.sh test                                     # all 527 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 486 tests, 1 skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 40 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
+deploy/vm.sh test test_parity.py --trace-dir /tmp/traces   # with the trace of the protocol of each test (D40)
 ```
 
 `deploy/vm.sh test` copies the working tree to the VM, rebuilds and reloads the driver, then runs
 pytest through `deploy/vm/guest.sh`. Logs go to `~/vms/corrdm/logs/`: the test output and the kernel log of the run.
 `deploy/farm.py run` runs them on a farm of VMs instead, a test at a time on each, on both pools at once, see
 [DEPLOY.md](DEPLOY.md#the-farm).
+
+With `--trace-dir DIR`, the fixture `protocol_trace` of `tests/conftest.py` turns on the tracepoints of the driver
+(`src/trace.h`) for each test, in an instance of tracefs of its own with the global clock, and writes the events of
+the protocol of parity and of the log, the devices of the test removed, to `DIR/TEST.ndjson`, for
+`tools/tlc.py --trace` (D40); a test whose trace lost events fails. A test that copies the lower device as a crash
+would leave it marks the place with `trace_mark("Crash")`.
 
 | Exit code | Meaning |
 | --------- | ------- |
@@ -268,7 +275,7 @@ a failed sector failed one chunk.
 | `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable` | 1 | On the test disk, the data of a street is queued only after the FUA write of its leading metadata block has completed, its flush included; the log of `dm-log-writes` cannot show it, as it logs FUA writes at once and others at the next flush |
 | `test_streets_sharing_a_metadata_block_go_one_at_a_time` | 2 | On the test disk, chunks 0 and 16 of region 0 and of region 1, which starts at slot 116, two streets with their entries in different sectors of one metadata block: the second FUA write of the block is queued only after the data of the first street has completed |
 
-### `test_parity.py`: the parity of the stripes (19 tests)
+### `test_parity.py`: the parity of the stripes (20 tests)
 
 A write back of data goes by read-modify-write, and a stripe marked for its resync by a stripe operation (D37, D38).
 Once a flush has made everything durable, the tests read from the lower device the data members of each stripe
@@ -285,6 +292,7 @@ parity. The counters tell which way each stripe went.
 | `test_a_street_longer_than_a_batch_goes_in_batches` | 1 | With groups of 64 MiB, a street of 300 chunks in one region: 300 stripes, in batches of 128, or of what the parity pool holds with the smallest pools |
 | `test_the_parity_of_other_columns_and_redundancy` | 4 | c + m of 3 + 1, a plain XOR, 5 + 2, 10 + 3 and 64 + 4: a run in group 0, a member of stripe 0 in each other data column and a run in the last group |
 | `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written` | 1 | A sector of a member changed on the lower device, another member discarded, which marks the stripe, then a third written: the stripe operation finds the bad member, the data is written back and reads back, and the stripe does not match its parity; the member written lets the resync of the flush try once more, so `stale_stripes` grows by 2, `crc_mismatches` grows and `resync_pending` is 1. Then a flush with nothing written tries nothing; another member written goes without parity and gives one more try; the bad member rewritten whole lets the flush recompute the stripe (D37, point 7) |
+| `test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write` | 1 | A member of one stripe discarded, which marks it, and a member of the next one changed on the lower device, then column 0 of both written in one write: the marked stripe goes by a stripe operation alone and the other by read-modify-write, which does not read the bad member, so `stripe_ops` and `rmw_chunks` grow by 1, `stale_stripes` and `crc_mismatches` by 0, and `resync_pending` is 0. On the smallest pools a batch has one stripe anyway |
 | `test_a_failed_write_of_parity_has_its_stripe_recomputed_at_a_flush` | 1 | `normal_pools`: dm-flakey fails the writes to a parity slot, and with them the flushes of the lower device: a rewrite of one sector, its flush fails, `write_errors` grows and `resync_pending` is 1; once the writes go through, the next flush recomputes the stripe, and it matches (D37, point 6) |
 | `test_a_failed_write_of_data_drops_its_delta` | 1 | dm-flakey fails the writes to a data member: a rewrite of one sector fails to write back, `failed` is 1; once the writes go through, the next flush writes it back, `failed` and `resync_pending` are 0, the sector reads back and the stripe matches, the delta counted once (D37, points 3 and 6) |
 | `test_old_parity_that_fails_its_crc_has_its_stripe_recomputed` | 1 | A sector of a parity slot changed on the lower device, then a sector of data rewritten: the old parity fails its CRC, `stale_stripes` and `stripe_ops` grow by 1, `crc_mismatches` grows, `resync_pending` is 0 and the stripe matches (D37, point 6) |
@@ -1064,3 +1072,11 @@ Deferred parity, with `test_defer.py`, on the farm, on the ordinary pools (2026-
 | A member deferred already that fails its CRC when read again is taken as valid | 1 of 18 | `test_a_deferred_member_that_fails_its_crc_when_read_again_has_its_stripe_recomputed` |
 | A stripe operation takes the parity of new data of a marked stripe | 3 of 18 | The failed deferred write, the member that fails its CRC when read again and the discard |
 | A catch-up that meets a bad member leaves its stripe stuck but not marked | 1 of 18 | `test_a_member_that_fails_its_crc_at_the_catch_up_leaves_the_stripe_stuck` |
+
+Batches and the trace of the protocol, on 2026-12-06 (runs `20261206-115136-mutate`, and one test in the development
+VM with `--trace-dir`):
+
+| Change | Result | Where |
+| ------ | ------ | ----- |
+| A stripe operation takes the neighbours that would go by read-modify-write, the code before | Failed on the ordinary pools, 1 of 2; not caught on the smallest, whose batch has one stripe | `test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write` |
+| A street sent before the bits of its stripes are durable in the log | The test passed; its trace failed, the model refusing the `StartRMW` before the `LogSet` | `tools/tlc.py --trace` on the trace of `test_a_write_back_puts_the_parity_of_its_stripe_on_the_lower_device` |

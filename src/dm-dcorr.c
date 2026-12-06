@@ -14,9 +14,15 @@
 #include "gf.h"
 #include "pools.h"
 
+#define CREATE_TRACE_POINTS
+#include "trace.h"
+
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Alexey Smirnov");
 MODULE_DESCRIPTION("Device mapper target that detects damaged data with a CRC64 per sector");
+
+/// @brief The tables created since the module was loaded, which number them in the trace, see dcorr_ctx.trace_id
+static atomic_t dcorr_tables = ATOMIC_INIT(0);
 
 /// @brief Guards dcorr_claims
 static DEFINE_MUTEX(dcorr_claims_lock);
@@ -391,6 +397,7 @@ static int dcorr_ctr(struct dm_target *ti, unsigned int argc, char **argv)
     }
 
     dc->new_parity_mb = DCORR_NEW_PARITY_MB;
+    dc->trace_id = atomic_inc_return(&dcorr_tables);
     dm_consume_args(&as, 1);
     r = dcorr_read_options(ti, dc, &as);
     if (!r && as.argc)
@@ -632,7 +639,14 @@ static int dcorr_preresume(struct dm_target *ti)
     dcorr_take_bitmap(dc);
     r = bitmap_blocks_load_once(maps, ARRAY_SIZE(maps));
     if (!r && fresh)
+    {
+        const struct dcorr_layout *layout = &dc->sb.layout;
+
+        trace_dcorr_table(dc->trace_id, DCORR_TRACE_RESUME, layout->columns - layout->parity_columns,
+                          layout->parity_columns, READ_ONCE(dc->defer_parity), -1,
+                          (u64)layout->column_regions * layout->region_chunks, DCORR_BITMAP_BLOCK_BITS, -1);
         cache_resync_logged(dc->cache);
+    }
     return r;
 }
 
@@ -772,6 +786,7 @@ static int dcorr_message(struct dm_target *ti, unsigned int argc, char **argv, c
         // Fully ordered: the worker that sees catch_up_first sees the lower D
         if (value < xchg(&dc->defer_parity, value))
             set_bit(0, &dc->catch_up_first);
+        trace_dcorr_table(dc->trace_id, DCORR_TRACE_SET_D, -1, -1, value, -1, 0, 0, -1);
         return 0;
     }
 

@@ -33,6 +33,7 @@ from conftest import (
     dmsetup_remove,
     kernel_messages,
     make_lower,
+    trace_mark,
     wait_for_resync,
 )
 from test_parity import fail_writes, faulty_stack, write_whole_stripe  # noqa: F401 - faulty_stack is a fixture
@@ -333,6 +334,7 @@ def test_a_crash_with_deferred_stripes_has_them_recomputed_at_the_first_resume(h
     try:
         for sector in range(0, stack.lower_sectors, CHUNK_SIZE // SECTOR_SIZE * 256):
             copy.write(sector, stack.lower.read(sector, CHUNK_SIZE // SECTOR_SIZE * 256))
+        trace_mark("Crash")
         assert device_status()["deferred_stripes"] == 2, "the catch-up was not held while the test copied"
         held.remove()
 

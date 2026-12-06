@@ -216,6 +216,37 @@ def test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_w
     LowerView(stack.lower, stack.lower_layout).check({damaged})
 
 
+def test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write(stack):
+    """A batch holds stripes that go one way only (D40): the neighbour of a stripe marked for its resync, written back
+    with it, goes by read-modify-write, which reads none of its other members, not by the stripe operation of the
+    marked one, which would read them all and leave it stuck on a member that fails its CRC. On the smallest pools
+    the parity pool holds one stripe, so a batch has one stripe anyway."""
+    device = stack.lower_layout
+    marked = device.slot(0)
+    neighbour = device.slot(DATA_SECTORS)
+    discarded = device.member_slot(marked, 3)
+    damaged = device.member_slot(neighbour, 1)
+    write(stack, logical_of(device, discarded), pattern("discarded", DATA_SECTORS))
+    write(stack, logical_of(device, damaged), pattern("damaged", DATA_SECTORS))
+    flushed(stack)
+
+    # A member of the neighbour changed behind the driver, and a member of the other stripe discarded, which marks it.
+    sector = device.slot_sector(damaged) + 2
+    stack.lower.write(sector, bytes(stack.lower.read(sector))[::-1])
+    stack.upper.discard(logical_of(device, discarded), DATA_SECTORS)
+    before = device_status()
+
+    # Column 0 of both stripes in one write, so their chunks go in one street and their stripes in one batch.
+    slots = write(stack, 0, pattern("both", 2 * DATA_SECTORS))
+    assert slots == {marked, neighbour}
+    flushed(stack)
+
+    status = device_status()
+    assert grew(before, status, "stripe_ops", "rmw_chunks", "stale_stripes", "crc_mismatches") == (1, 1, 0, 0), status
+    assert status["resync_pending"] == 0, status
+    LowerView(stack.lower, stack.lower_layout).check({marked})
+
+
 # On the smallest pools the two metadata areas do not hold the regions of the data and of the parity, so their
 # metadata is read again.
 @pytest.mark.normal_pools

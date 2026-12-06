@@ -155,8 +155,9 @@ nothing from it yet.
   to emit the events of the protocol of D37 and D39, and TLC to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
   model side is done: `model/Trace.tla`, the projection in `tools/tlc.py --trace`, and the traces of
-  `model/traces`, written by hand, as its positive control. Next: the tracepoints and the fixture of the tests, then
-  `deploy/farm.py trace`.
+  `model/traces`, written by hand, as its positive control; so are the tracepoints of `src/trace.h` and the fixture
+  of the tests, `--trace-dir`. Next: `deploy/farm.py trace`, which runs the tests of parity with the trace and checks
+  each, and the whole check of the large configurations of the model.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.

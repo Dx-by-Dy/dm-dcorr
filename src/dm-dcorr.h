@@ -92,6 +92,9 @@ struct dcorr_ctx
 
     /// @brief The size of the pool of the parity of new data, in MiB, set by the table (D39)
     unsigned int new_parity_mb;
+
+    /// @brief The number of the table in the events of the trace (D40), counted by the module from 1
+    unsigned int trace_id;
 };
 
 #endif

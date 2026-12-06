@@ -348,7 +348,9 @@ def project(events, stripe):
                         emit(n, e="OpEnd")
                         op = None
         elif name in LOG_EVENTS:
-            if ev["block"] != stripe // block_stripes:
+            # The blocks of the log go group by group, as stripe_log_locate numbers them
+            group_blocks = -(-group_stripes // block_stripes)
+            if ev["block"] != stripe // group_stripes * group_blocks + stripe % group_stripes // block_stripes:
                 continue
             if name == "LogDone":
                 emit(n, e="LogDone", ok=ev["ok"])

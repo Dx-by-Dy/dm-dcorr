@@ -148,6 +148,54 @@ static bool cache_place_job(struct cache *cache, struct cache_job *job) __must_h
     return true;
 }
 
+/// @brief Emits the start of the write back of the entries of a street not started yet, before its job is sent
+/// @details
+/// The events of a write back that succeeds are emitted when its first job is
+/// sent, after the bits of its stripes are durable in the log (D40): its start,
+/// see cache_entry.trace_start, and a read that passed. A read that failed is
+/// emitted where the code finds it, and the end of the write back where the
+/// code counts it, see cache_trace_end.
+void cache_trace_start(struct cache *cache, struct cache_entry *const *entries, unsigned int nr)
+{
+    for (unsigned int i = 0; i < nr; i++)
+    {
+        struct cache_entry *entry = entries[i];
+        enum dcorr_trace_stripe start = entry->trace_start;
+        bool reads = start == DCORR_TRACE_START_RMW || start == DCORR_TRACE_START_DEFER ||
+                     start == DCORR_TRACE_START_PARITY;
+
+        if (entry->trace_state != CACHE_TRACE_PENDING)
+            continue;
+        entry->trace_state = CACHE_TRACE_STARTED;
+        cache_trace(cache, start, entry->slot, reads ? entry->trace_read : -1, -1);
+        if (reads && entry->trace_read)
+            cache_trace(cache, start == DCORR_TRACE_START_RMW     ? DCORR_TRACE_RMW_READ
+                               : start == DCORR_TRACE_START_DEFER ? DCORR_TRACE_DEFER_READ
+                                                                  : DCORR_TRACE_PAR_READ,
+                        entry->slot, -1, 1);
+    }
+}
+
+/// @brief Emits the end of the write back of an entry, as it ends; the lock must be held
+/// @details
+/// A write back started ends with whether it succeeded. One given up before its
+/// first job, after a failed sync or write of the log, is the step MarkResync
+/// of the model if it marked its stripe or gave up a write of a stripe
+/// operation; a stripe marked already has nothing to step. One whose failed
+/// read was emitted ends with nothing.
+/// @param newly_marked Whether its end marked its stripe for its resync
+void cache_trace_end(struct cache *cache, struct cache_entry *entry, bool newly_marked) __must_hold(&cache->lock)
+{
+    bool parity = layout_slot_parity(&cache->dc->sb.layout, entry->slot);
+
+    if (entry->trace_state == CACHE_TRACE_STARTED)
+        cache_trace(cache, parity ? DCORR_TRACE_PAR_DONE : DCORR_TRACE_DATA_DONE, entry->slot, -1, !entry->status);
+    else if (entry->trace_state == CACHE_TRACE_PENDING && entry->status &&
+             (newly_marked || entry->trace_start == DCORR_TRACE_OP_WRITE))
+        cache_trace_stripe(cache, DCORR_TRACE_MARK_RESYNC, entry->slot);
+    entry->trace_state = CACHE_TRACE_PENDING;
+}
+
 /// @brief Ends the write back of an entry once its last job is done; the lock must be held
 /// @details
 /// A written entry is freed, and the bit of its chunk set in the bitmap of
@@ -159,6 +207,8 @@ static bool cache_place_job(struct cache *cache, struct cache_job *job) __must_h
 /// cache_parity_settle. Parity entries end in cache_finish_parity.
 void cache_finish_entry(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
 {
+    bool newly = false;
+
     if (layout_slot_parity(&cache->dc->sb.layout, entry->slot))
     {
         cache_finish_parity(cache, entry);
@@ -168,7 +218,8 @@ void cache_finish_entry(struct cache *cache, struct cache_entry *entry) __must_h
     cache->nr_writing--;
 
     if (entry->status)
-        cache_mark_resync(cache, entry->slot);
+        newly = cache_mark_resync(cache, entry->slot);
+    cache_trace_end(cache, entry, newly);
 
     if (entry->rmw)
     {
@@ -560,6 +611,7 @@ void cache_take_for_street(struct cache *cache, struct cache_entry *entry) __mus
     entry->prepared = false;
     entry->jobs = 0;
     entry->status = BLK_STS_OK;
+    entry->trace_state = CACHE_TRACE_PENDING;
 }
 
 /// @brief Gathers the neighbouring chunks that streets join with a picked entry, into gather
@@ -951,6 +1003,7 @@ int cache_write_back_chunks(struct cache *cache, struct cache_entry *const *chun
             continue;
         }
 
+        cache_trace_start(cache, entries, n);
         cache_submit_job(cache, area, entries, masks, n);
     }
 

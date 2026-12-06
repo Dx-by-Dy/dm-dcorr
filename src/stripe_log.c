@@ -2,8 +2,10 @@
 #include <linux/device-mapper.h>
 #include <linux/slab.h>
 
+#include "dm-dcorr.h"
 #include "stripe_log.h"
 #include "log.h"
+#include "trace.h"
 #include "waits.h"
 
 static const struct bitmap_kind stripe_log_kind = {
@@ -20,6 +22,28 @@ static u64 stripe_log_locate(const struct stripe_log *log, u64 stripe, unsigned 
 
     *bit = offset % DCORR_BITMAP_BLOCK_BITS;
     return stripe / log->group_stripes * log->blocks.group_blocks + offset / DCORR_BITMAP_BLOCK_BITS;
+}
+
+/// @brief The number of the table in the trace (D40), see dcorr_ctx.trace_id
+static unsigned int stripe_log_trace_id(const struct stripe_log *log)
+{
+    const struct dcorr_ctx *dc = READ_ONCE(log->blocks.ti->private);
+
+    return dc ? dc->trace_id : 0;
+}
+
+/// @brief Emits an event of a stripe of the log, if the tracepoint is on
+static void stripe_log_trace(const struct stripe_log *log, enum dcorr_trace_stripe e, u64 stripe)
+{
+    if (trace_dcorr_stripe_enabled())
+        trace_dcorr_stripe(stripe_log_trace_id(log), e, stripe, -1, -1, -1, 0);
+}
+
+/// @brief Emits an event of a block of the log, if the tracepoint is on
+static void stripe_log_trace_block(const struct stripe_log *log, enum dcorr_trace_log e, u64 idx, int ok)
+{
+    if (trace_dcorr_log_enabled())
+        trace_dcorr_log(stripe_log_trace_id(log), e, idx, ok);
 }
 
 static unsigned long *stripe_log_bits(const struct stripe_log *log, u64 idx)
@@ -157,6 +181,9 @@ int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n)
     {
         u64 idx = stripe_log_locate(log, s, &bit);
 
+        // A bit not known on the device: not set, or set in a block not written since
+        if (!test_bit_le(bit, stripe_log_bits(log, idx)) || test_bit(idx, map->dirty))
+            stripe_log_trace(log, DCORR_TRACE_LOG_SET, s);
         if (!__test_and_set_bit_le(bit, stripe_log_bits(log, idx)))
         {
             log->nr_set++;
@@ -172,6 +199,7 @@ int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n)
             continue;
         set_bit(idx, map->pending);
         block->generation = cpu_to_le64(le64_to_cpu(block->generation) + 1);
+        stripe_log_trace_block(log, DCORR_TRACE_LOG_WRITE, idx, -1);
         bitmap_blocks_submit(map, idx, bitmap_blocks_first_role(map, idx), REQ_FUA);
     }
     dcorr_might_wait_completion();
@@ -183,6 +211,7 @@ int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n)
 
         if (!test_and_clear_bit(idx, map->pending))
             continue;
+        stripe_log_trace_block(log, DCORR_TRACE_LOG_DONE, idx, !error);
         if (error)
         {
             set_bit(idx, map->dirty);
@@ -216,6 +245,7 @@ void stripe_log_clear(struct stripe_log *log, u64 stripe)
         return;
     log->nr_set--;
     set_bit(idx, log->blocks.dirty);
+    stripe_log_trace(log, DCORR_TRACE_LOG_CLEAR, stripe);
 }
 
 /// @brief Writes the first copy of every changed block, with the next generation, and waits for them
@@ -229,9 +259,13 @@ unsigned int stripe_log_write_first(struct stripe_log *log)
 {
     struct bitmap_blocks *map = &log->blocks;
 
+    unsigned long idx;
+
     stripe_log_wait(log);
     if (bitmap_empty(map->dirty, map->nr_blocks))
         return 0;
+    for_each_set_bit(idx, map->dirty, map->nr_blocks)
+        stripe_log_trace_block(log, DCORR_TRACE_LOG_WRITE, idx, -1);
     bitmap_blocks_write_first(map);
     return bitmap_weight(map->pending, map->nr_blocks);
 }
@@ -252,6 +286,24 @@ void stripe_log_write_second(struct stripe_log *log)
                              REQ_FUA);
         set_bit(idx, log->seconds);
     }
+}
+
+/// @brief Emits the end of the writes of stripe_log_write_first, after the sync has stepped past them (D40)
+/// @details
+/// Those that went end as the flush after them did; a block whose write failed
+/// is dirty again, and no other block is dirty then.
+/// @param ok Whether the flush after them succeeded
+void stripe_log_trace_flushed(struct stripe_log *log, bool ok)
+{
+    struct bitmap_blocks *map = &log->blocks;
+    unsigned long idx;
+
+    if (!trace_dcorr_log_enabled())
+        return;
+    for_each_set_bit(idx, map->dirty, map->nr_blocks)
+        stripe_log_trace_block(log, DCORR_TRACE_LOG_DONE, idx, 0);
+    for_each_set_bit(idx, map->pending, map->nr_blocks)
+        stripe_log_trace_block(log, DCORR_TRACE_LOG_DONE, idx, ok);
 }
 
 /// @brief Makes the blocks of stripe_log_write_first dirty again, when the flush after them failed

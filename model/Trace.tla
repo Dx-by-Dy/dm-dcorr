@@ -106,12 +106,15 @@ TraceInit ==
     /\ l = 1
     /\ TLCSet(1, 0)
 
+(* Besides the events, the steps the driver does not emit: what a crash   *)
+(* kept, the send of a write back of parity taken before, and a damage.   *)
 TraceNext ==
     \/ /\ l <= Len(Trace)
        /\ Step
        /\ l' = l + 1
        /\ IF l > TLCGet(1) THEN TLCSet(1, l) /\ PrintT(<<"taken", l>>) ELSE TRUE
     \/ CrashSlot /\ UNCHANGED l
+    \/ \E p \in ParSlots : ParSend(p) /\ UNCHANGED l
     \/ \E s \in Slots : FailedRead(s) /\ TraceDamage(s) /\ UNCHANGED l
 
 (* Violated once the whole trace is taken: the verdict that it passed. *)

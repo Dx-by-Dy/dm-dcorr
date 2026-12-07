@@ -181,11 +181,10 @@ int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n)
     {
         u64 idx = stripe_log_locate(log, s, &bit);
 
-        // A bit not known on the device: not set, or set in a block not written since
-        if (!test_bit_le(bit, stripe_log_bits(log, idx)) || test_bit(idx, map->dirty))
-            stripe_log_trace(log, DCORR_TRACE_LOG_SET, s);
+        // A bit set before goes to the device with its block, a write of the log for the stripes of the block (D40)
         if (!__test_and_set_bit_le(bit, stripe_log_bits(log, idx)))
         {
+            stripe_log_trace(log, DCORR_TRACE_LOG_SET, s);
             log->nr_set++;
             set_bit(idx, map->dirty);
         }

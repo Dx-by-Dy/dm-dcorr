@@ -150,14 +150,14 @@ nothing from it yet.
   stripes at once (D32, D37), are in the code, and so is deferred parity: up to D members of a stripe written back
   without its parity, the parity of their new data in a pool of its own, the catch-up by a stripe operation, a group
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
-  first (D39). Next: the trace validation below; the stripe cache is postponed until a measurement asks for it.
+  first (D39). Next: the rebuild at a read, the recovery path below; the stripe cache is postponed until a measurement asks for it.
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
   to emit the events of the protocol of D37 and D39, and TLC to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
   model side is done: `model/Trace.tla`, the projection in `tools/tlc.py --trace`, and the traces of
-  `model/traces`, written by hand, as its positive control; so are the tracepoints of `src/trace.h` and the fixture
-  of the tests, `--trace-dir`. Next: `deploy/farm.py trace`, which runs the tests of parity with the trace and checks
-  each, and the whole check of the large configurations of the model.
+  `model/traces`, written by hand, as its positive control; so are the tracepoints of `src/trace.h`, the fixture
+  of the tests, `--trace-dir`, and `deploy/farm.py trace`, which runs the tests of parity with the trace and checks
+  each. Left out until their protocols are in the model: the tests marked `untraced`, with discards until K10.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
   iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.
@@ -208,26 +208,59 @@ By decision of the user on 2026-12-03, for stage 2.
   `tools/check-docs.py` a check that both agree; and the links out of `docs/`, to `README.md` and to the tests, need
   to become links to the repository on the site.
 
+## Models of the protocols
+
+- **Only the protocol of parity and of the log has a model.** `model/Parity.tla` (D37, D39) is checked whole by TLC
+  within small bounds, and the traces of the tests of parity against it (D40); the other protocols where the order of
+  the writes to the device and a crash meet are checked by tests alone. Their models, each a protocol apart, small
+  enough for TLC to check whole: the rebuild at a read and discard brought into `model/Parity.tla` with them; then a
+  model of the copies of the metadata and their CRCs with the sync, a write back over a chunk written since the last
+  flush and the trailing copies, the next by risk; the superblock and the resume; the scrub. Each writes down what it
+  assumes of its neighbours, as a contract the model of the neighbour must keep as an invariant: `model/Parity.tla`
+  assumes that a read checked by its CRCs tells damaged data from good, and that the data is durable once the lower
+  device flushed. The layout, the arithmetic of the code and the pools stay with the tests.
+- **Four configurations are only simulated.** Since D40 lets more steps interleave, `M2.cfg`, `M2d.cfg`, `Live.cfg`
+  and `Lived.cfg` take hours whole: `M2.cfg` passed in 2 h, `M2d.cfg` did not end in 10 h (see
+  [DEPLOY](DEPLOY.md#checking-the-model)). They are checked whole once, at the end of the correction stage, when its
+  changes to the model are in (the user's choice of 2026-12-07).
+- **The models are not joined.** Each checks its own protocol against what it assumes of the others, not the device
+  as a whole. To join them, an abstract specification of the device, as: after a crash every stripe is consistent
+  or marked, which the models refine, checked by TLC on the smallest constants; and an inductive invariant, `LogCovers`
+  first, checked by TLC or Apalache, for a guarantee at any length of a behaviour, not only to the bound of a check;
+  TLAPS only if ever. After the optimization stage, which may change the protocols (the user's choice of
+  2026-12-06).
+
 ## Optimization
 
 Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 
 ## Stages
 
-Every functional requirement comes before the numbers (D28); the format stays version 1 until the release (D30).
+A functional requirement that changes the format, a protocol or a hot path comes before the numbers, the others
+may come after the optimization (D41); the format stays version 1 until the release (D30).
 
 1. **Correction.** The erasure code of [ECC.md](ECC.md), in steps, each its own commit: the format on paper; tools
    against deadlocks (Clang context analysis, lockdep annotations on the waits lockdep cannot see, a debug build with
    the smallest pools under stress); the metadata in blocks of 4 KiB and lower devices with 4 KiB logical blocks; the
    layout of stripes; the cache keyed by the physical slot; a TLA+ model of the protocol of parity, of the stripe
    cache and of the log of dirty stripes; parity at write back; the log and the resync after a crash; the stripe
-   cache (D35), replaced by deferred parity (D39); the rebuild at a read; discard with parity; the scrub; the members of a stripe written apart in time.
-2. **The other functional requirements.** Among the items above, those chosen at the start of the stage (the repair
-   of a superblock, `dcorrsetup status`, a new UUID for a copy, growth, IMA, a daemon for SMART, the functions
-   turned off where the stack has them, the kinds of drives, the checks of the documentation and its site).
-3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
+   cache (D35), replaced by deferred parity (D39); the rebuild at a read; discard with parity; the scrub; the members
+   of a stripe written apart in time; the models of the other protocols, see
+   [Models of the protocols](#models-of-the-protocols); at its end, every configuration of the models checked whole.
+2. **Refactoring.** The structure of the code once parity has settled: the worker, the long functions
+   (`cache_write_back_parity`, `cache_write_back_rmw`, `cache_worker`, `dcorr_ctr`), `src/cache.c`; the new
+   requirements go into these places.
+3. **The requirements that change the format, a protocol or a hot path.** Growth; the functions turned off where
+   the stack has them; the kinds of drives told apart, with a place for their policies; a choice on the metadata
+   of the sector of NVMe and SAS drives for the CRCs, if only no; the repair of a superblock.
+4. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
    through the driver against the lower device: on the debug kernel KASAN and kmemleak hold freed bios back, 100
    to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a clone per 4 KiB.
-4. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline; the format
-   may still change.
-5. **Release 1.0.0.**
+5. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline, local changes
+   before those of a protocol; the tuning for the kinds of drives; the choices of the format taken together: the
+   CRC, the proportions of the metadata, the unit of the log, the copies of the metadata of parity.
+6. **The models joined**, as their protocols have settled, see [Models of the protocols](#models-of-the-protocols).
+7. **The other functional requirements**, which touch no hot path, after the optimization or beside it: the status
+   in words and `dcorrsetup status`, IMA, a daemon for SMART, a new UUID for a copy, the checks of the documentation
+   and its site.
+8. **Release 1.0.0.**

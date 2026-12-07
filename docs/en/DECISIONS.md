@@ -34,7 +34,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D25](#d25-one-device-of-the-driver-per-format) | 2026-11-30 | One device of the driver per format, by the UUID of its superblock | In force |
 | [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
 | [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
-| [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force |
+| [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force; the stages after correction ordered by D41 |
 | [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | In force for the choice at the format and the parity written with each write back; its stripe cache moved to correction by D35 |
 | [D30](#d30-the-format-stays-version-1-until-the-release) | 2026-12-01 | The format stays version 1 until the release, 1.0.0 | In force |
 | [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | In force for the layout, c and m per device; the bands as units of the stripe cache and of the scrub to come |
@@ -46,7 +46,8 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D37](#d37-the-protocol-of-parity-and-of-the-log) | 2026-12-03 | The protocol of parity and of the log | Checked by TLC; in the code but the reconstruct-write and the full stripe of the stripe cache in point 5, postponed with it; point 9 reworded on 2026-12-05; extended by D39; points 1, 5, 6 and 8 brought to the code on 2026-12-06 (D40) |
 | [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
-| [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | The model side, the tracepoints and the fixture in force; `deploy/farm.py trace` to come |
+| [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
+| [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -916,7 +917,9 @@ or in order with the sets.
    [Flushes](ARCHITECTURE.md#flushes)), clears the bits of the stripes that wait for nothing: nothing to recompute,
    no parity entry, no stripe operation and no dirty data entry. Clearing the bit of a stripe about to be written back
    would only cost a write of the log to set it again. A sync may come between the reads of a stripe operation and its
-   writes, nothing being in flight. If the bitmap fails to write, the sync stops there, and the next one does it all.
+   writes, nothing being in flight, and between the take of a parity entry for its write back and the send of its job
+   (`ParSend` in the model): the deltas of new writes already wait for the next one, and none of its I/O is sent while
+   the worker syncs. If the bitmap fails to write, the sync stops there, and the next one does it all.
    These four additions, to points 1, 5, 6 and 8, bring the model to what the code does, found on 2026-12-06 when the
    events of the code were set against the model for D40.
 9. **The first resume of every table** marks the stripes whose bit is set to resync before any write back, and the
@@ -1145,8 +1148,9 @@ run of the tests on the farm, or by a command of its own.
    whether the log holds the stripe. The first table is on a new device, the start of the model.
 5. **The values** of the model are the writes from above in the order of the projection: TLC follows which value
    each slot and each parity holds without the data. What the driver does not see is left to TLC, which follows
-   every choice: what a crash kept, whether a failed write landed, and a damage of a slot just before a read that
-   fails its CRC, as if the device had written its cache back first, which it may do at any time.
+   every choice: what a crash kept, whether a failed write landed, when the job of a write back of parity taken
+   before is sent, and a damage of a slot just before a read that fails its CRC, as if the device had written its
+   cache back first, which it may do at any time.
 6. **The verdict**: a trace passes if some behaviour of the model takes all its events in order; otherwise
    `tools/tlc.py` names the first event no behaviour takes, with its line. The invariants of the model are checked
    on every state on the way.
@@ -1174,9 +1178,13 @@ A write back given up before its first job is `MarkResync` only if it marked its
 operation: a stripe marked already has no step to take. A stripe operation emits its start, its reads and its
 compute once its parity is computed, as its reads may come before the bit; one cut short by a failed sync emits
 nothing. A deferred write back whose read fails emits it before the error puts the group under guard, as the
-member was deferred before: the model defers nothing under guard. The blocks of the log go group by group, as the driver numbers them, and the projection finds the block of
-a stripe the same way. A driver that sends a street before the bits of its stripes are durable passes its tests,
-and the check of the trace refuses its first `StartRMW`.
+member was deferred before: the model defers nothing under guard. A write back of parity emits its start as its
+entry is taken, under the lock, as from then the deltas of new writes wait in its pending page: the step
+`StartParity` takes what the entry holds then; its read comes with its first job, or fails at its end, given up
+too. `LogSet` is emitted only for a bit newly set: a bit set before reaches the device with its block, in the model
+a write of the log for another stripe. The blocks of the log go group by group, as the driver numbers them, and
+the projection finds the block of a stripe the same way. A driver that sends a street before the bits of its
+stripes are durable passes its tests, and the check of the trace refuses its first `StartRMW`.
 
 **Why.** The events are the actions of the model, so the projection and `model/Trace.tla` stay small, and a rule of
 the protocol the code breaks shows as the first event the model refuses. A stripe apart keeps the state of TLC to one
@@ -1185,3 +1193,27 @@ tracepoints cost nothing while off, and checking the build that ships leaves no 
 written traces show that the check refuses a write back before the log, a deferral at D = 0 or under guard, a
 read-modify-write that skips its read, a bit cleared before the parity is written, a table that forgets the log and
 a catch-up that reads a deferred member.
+
+## D41. The order of the stages after correction
+
+**Why a choice was needed.** The stages put every functional requirement left after correction before the baseline
+and the optimization. An optimization done early is wasted if a requirement later changes the path it tuned; one
+done late leaves the protocols to change after their models and tests have gone cold. And the speed of the work
+itself hangs less on the speed of the driver than on its structure, the debug kernel and the waits of the tests.
+
+**Options.** Every functional requirement before the numbers, as the stages said; the optimization right after
+correction; or the requirements split by whether they change the format, a protocol or a hot path.
+
+**Chosen**, on 2026-12-06, the choice of the user: correction; then the refactoring of the structure of the code;
+then the requirements that change the format, a protocol or a hot path: growth, the functions turned off where the
+stack has them, the kinds of drives told apart with a place for their policies, a choice on the metadata of the
+sector of NVMe and SAS drives for the CRCs, the repair of a superblock; then the baseline; then the optimization,
+the tuning for the kinds of drives and the choices of the format, CRC, proportions of the metadata, the unit of the
+log, the copies of the metadata of parity, taken together; then the models of the protocols joined; the other
+requirements, the status in words, `dcorrsetup status`, IMA, a daemon for SMART, a new UUID for a copy, the site of
+the documentation, which touch no hot path, after the optimization or beside it; then the release.
+
+**Why.** A requirement that changes what is hot or what is on the device comes before the optimization of it, so
+that none of it is wasted; one that does not can come at any time. The optimization goes by the numbers of the
+baseline, local changes before those of a protocol, which the models and the traces check while they are fresh.
+The format stays version 1 until the release (D30), so its choices cost nothing until then, and are best made once.

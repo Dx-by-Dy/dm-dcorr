@@ -225,9 +225,13 @@ Crash ==
     /\ UNCHANGED <<diskv, logRam, logKnown, logIO, logStale, cachev, defv, syncPhase, dctl,
                    writes, failures, damages, dchanges>>
 
+(* Whether the job of a slot is on its way to the device: a job of parity *)
+(* is taken first, then sent.                                            *)
+Sent(s) == IF job[s].kind = "par" THEN job[s].sent ELSE TRUE
+
 Outcomes(s) ==
     {dur[s]} \cup (IF vol[s] # None THEN {vol[s]} ELSE {})
-             \cup (IF job[s] # None /\ job[s].phase = "write" THEN {job[s].val} ELSE {})
+             \cup (IF job[s] # None /\ job[s].phase = "write" /\ Sent(s) THEN {job[s].val} ELSE {})
 
 CrashSlot ==
     /\ mode = "crashing"
@@ -428,7 +432,8 @@ DeferRead(d) ==
 (* The write back of a parity entry: a full parity is written as it is; a  *)
 (* delta by read-modify-write of the verified parity, zeros if its bit is  *)
 (* clear. New deltas gather in the entry meanwhile. The parity a stripe    *)
-(* operation computed is written while it writes its members.             *)
+(* operation computed is written while it writes its members. The entry   *)
+(* is taken first, then its job sent, see ParSend.                        *)
 
 StartParity(p) ==
     LET st == p[1]
@@ -438,18 +443,28 @@ StartParity(p) ==
     /\ IF op[st] = None THEN TRUE ELSE op[st].phase = "write"
     /\ job' = [job EXCEPT ![p] =
                  IF c # Garbage /\ c.kind = "full"
-                 THEN [kind |-> "par", phase |-> "write", snap |-> c, val |-> c.v]
+                 THEN [kind |-> "par", phase |-> "write", snap |-> c, val |-> c.v, sent |-> FALSE]
                  ELSE IF bitRam[p]
-                 THEN [kind |-> "par", phase |-> "read", snap |-> c, val |-> ZeroVec]
+                 THEN [kind |-> "par", phase |-> "read", snap |-> c, val |-> ZeroVec,
+                       sent |-> FALSE]
                  ELSE [kind |-> "par", phase |-> "write", snap |-> c,
-                       val |-> Apply(ZeroVec, c)]]
+                       val |-> Apply(ZeroVec, c), sent |-> FALSE]]
     /\ pent' = [pent EXCEPT ![p] = EmptyD]
     /\ UNCHANGED <<diskv, logv, dent, op, resync, stuck, rmwOnly, defv, ctlv, dctl, cntv>>
+
+(* The worker sends the job of a write back of parity it took before. A   *)
+(* sync may come between, as the driver flushes the lower device before   *)
+(* it reads the old parity, but not while a job is sent: the worker waits *)
+(* for the jobs in flight, and sends none while it syncs.                 *)
+ParSend(p) ==
+    /\ Worker /\ job[p] # None /\ job[p].kind = "par" /\ ~job[p].sent
+    /\ job' = [job EXCEPT ![p].sent = TRUE]
+    /\ UNCHANGED <<diskv, logv, pent, dent, op, resync, stuck, rmwOnly, defv, ctlv, dctl, cntv>>
 
 ParRead(p) ==
     LET st == p[1]
         r == ReadOf(p) IN
-    /\ Up /\ job[p] # None /\ job[p].kind = "par" /\ job[p].phase = "read"
+    /\ Up /\ job[p] # None /\ job[p].kind = "par" /\ job[p].sent /\ job[p].phase = "read"
     /\ IF r = Bad
        THEN /\ job' = [job EXCEPT ![p] = None]
             /\ resync' = [resync EXCEPT ![st] = TRUE]
@@ -462,7 +477,7 @@ ParRead(p) ==
 ParDone(p) ==
     LET st == p[1]
         j == job[p] IN
-    /\ Up /\ j # None /\ j.kind = "par" /\ j.phase = "write"
+    /\ Up /\ j # None /\ j.kind = "par" /\ j.sent /\ j.phase = "write"
     /\ \/ /\ vol' = [vol EXCEPT ![p] = j.val]
           /\ bad' = [bad EXCEPT ![p] = FALSE]
           /\ bitRam' = [bitRam EXCEPT ![p] = TRUE]
@@ -632,7 +647,7 @@ SyncDue ==
 
 SyncFlush ==
     /\ Worker /\ logIO = <<>>
-    /\ \A s \in Slots : job[s] = None
+    /\ \A s \in Slots : IF job[s] = None THEN TRUE ELSE ~Sent(s)
     /\ \/ /\ dur' = [s \in Slots |-> View(s)]
           /\ vol' = [s \in Slots |-> None]
           /\ syncPhase' = "bits"
@@ -717,7 +732,7 @@ Sys ==
     \/ \E d \in DataSlots : StartRMW(d) \/ RmwRead(d) \/ DataDone(d) \/ StartPlain(d)
                            \/ OpRead(d) \/ OpReadDone(d) \/ OpWrite(d)
                            \/ StartDefer(d) \/ DeferRead(d)
-    \/ \E p \in ParSlots : StartParity(p) \/ ParRead(p) \/ ParDone(p)
+    \/ \E p \in ParSlots : StartParity(p) \/ ParSend(p) \/ ParRead(p) \/ ParDone(p)
     \/ \E st \in Stripes : (\E D \in SUBSET DataOf(st) : StartOp(st, D))
                            \/ OpCompute(st) \/ OpEnd(st) \/ ResyncEmpty(st) \/ MarkResync(st)
     \/ SyncStart \/ SyncBits \/ SyncClear \/ SyncLog
@@ -736,7 +751,8 @@ Fairness ==
          /\ WF_vars(StartPlain(d)) /\ WF_vars(OpRead(d)) /\ WF_vars(OpReadDone(d))
          /\ WF_vars(OpWrite(d)) /\ WF_vars(DeferRead(d))
     /\ \A p \in ParSlots :
-         WF_vars(StartParity(p)) /\ WF_vars(ParRead(p)) /\ WF_vars(ParDone(p))
+         /\ WF_vars(StartParity(p)) /\ WF_vars(ParSend(p))
+         /\ WF_vars(ParRead(p)) /\ WF_vars(ParDone(p))
     /\ WF_vars(SyncStart) /\ WF_vars(SyncBits) /\ WF_vars(SyncClear) /\ WF_vars(SyncLog)
 
 Spec == Init /\ [][Next]_vars /\ Fairness

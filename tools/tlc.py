@@ -3,7 +3,8 @@
 
     tools/tlc.py [CONFIG...]           check the model with each configuration, all by default
     tools/tlc.py --mutations [NAME...] check that TLC fails on each mutation of model/MUTATIONS
-    tools/tlc.py --trace FILE...       check that each trace of the driver is a behaviour of the model
+    tools/tlc.py --trace FILE...       check that each trace of the driver is a behaviour of the model;
+                                       exit 1 when the model refuses one, 2 when one could not be checked
     tools/tlc.py --traces [NAME...]    check the traces of model/traces: ok-* pass, bad-* fail where they say
 
 A configuration named Sim*.cfg is too large to check whole: TLC simulates it instead, following random
@@ -37,6 +38,10 @@ VERSION = "1.8.0"
 SHA256 = "71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7"
 URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{VERSION}/tla2tools.jar"
 
+# The heap of a TLC run on a projected trace: the default, a quarter of the RAM, grows to 8 GB and takes
+# 15 s for a run of 1 s, and a few runs at once ran this host out of memory.
+TRACE_HEAP = "1g"
+
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = ROOT / "model"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "dcorr-tla"
@@ -63,8 +68,9 @@ def fetch_jar():
         sys.exit(f"tlc: {JAR} does not match its SHA-256, remove it and run again")
 
 
-def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity.tla"):
-    """Run TLC on a copy of the model, with files written beside it; return (verdict, its output)."""
+def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity.tla", heap=None):
+    """Run TLC on a copy of the model, with files written beside it, the heap of Java bounded by heap if
+    given; return (verdict, its output)."""
     # The states of TLC take gigabytes: on the disk, not in /tmp, which may be in RAM.
     (CACHE / "runs").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=CACHE / "runs") as tmp:
@@ -79,7 +85,7 @@ def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity
         if simulate:
             # TLC follows num behaviours in each worker: share them out.
             workers = os.cpu_count() if workers == "auto" else int(workers)
-        command = ["java", "-XX:+UseParallelGC", "-cp", str(JAR), "tlc2.TLC",
+        command = ["java", "-XX:+UseParallelGC", *([f"-Xmx{heap}"] if heap else []), "-cp", str(JAR), "tlc2.TLC",
                    "-workers", str(workers), "-metadir", str(Path(tmp) / "states"),
                    "-config", cfg, spec]
         if simulate:
@@ -444,7 +450,8 @@ def check_projection(k, m, d, events):
     """Run TLC on one projected trace; return (None, out) if it passed, or (the index of the first
     event the model refused, or a broken invariant, out)."""
     spec = (MODEL / "Parity.tla").read_text()
-    verdict, out = run_tlc(spec, "Trace.cfg", 1, files=trace_files(k, m, d, events), spec="Trace.tla")
+    verdict, out = run_tlc(spec, "Trace.cfg", 1, files=trace_files(k, m, d, events), spec="Trace.tla",
+                           heap=TRACE_HEAP)
     if verdict == "TraceLeft":
         return None, out
     if verdict in ("passed", "deadlock"):
@@ -480,9 +487,10 @@ def check_trace(path, verbose=True):
             print(f"    stripe {stripe}: the model refuses event {result + 1} of {len(projected)}, "
                   f"line {line}: {json.dumps(event)}")
         else:
-            line = projected[-1][0] if projected else 0
+            # TLC itself failed, as when out of memory: no verdict on the trace.
             print(f"    stripe {stripe}: {result}")
             print(tail(out))
+            raise TraceError(f"TLC gave no verdict on stripe {stripe}: {result}")
         if not first_bad or line < first_bad:
             first_bad = line
     if verbose:
@@ -491,18 +499,20 @@ def check_trace(path, verbose=True):
 
 
 def check_traces(paths):
-    bad = 0
+    """Check each trace; return the number the model refused and the number that could not be checked."""
+    refused = unchecked = 0
     for path in paths:
         print(f"{path}:")
         try:
             line = check_trace(path)
         except TraceError as e:
             print(f"    {e}")
-            bad += 1
+            print(f"{path}: NOT CHECKED")
+            unchecked += 1
             continue
         print(f"{path}: {'passed' if not line else f'FAILED at line {line}'}")
-        bad += bool(line)
-    return bad
+        refused += bool(line)
+    return refused, unchecked
 
 
 def check_own_traces(names):
@@ -553,8 +563,10 @@ def main():
     if args.simulate:
         SIMULATE.update(args.names)
     if args.trace:
-        bad = check_traces(args.names)
-    elif args.own_traces:
+        refused, unchecked = check_traces(args.names)
+        print("==> PASSED" if not refused + unchecked else "==> FAILED")
+        sys.exit(2 if unchecked else 1 if refused else 0)
+    if args.own_traces:
         bad = check_own_traces(args.names)
     elif args.mutations:
         bad = check_mutations(args.names, args.workers)

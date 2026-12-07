@@ -218,6 +218,7 @@ void cache_pick_parity(struct cache *cache, struct list_head *picked, bool all) 
         entry->state = CACHE_WRITING;
         cache->nr_parity_dirty--;
         cache->nr_parity_writing++;
+        cache_trace_parity_taken(cache, entry);
     }
 }
 
@@ -1348,7 +1349,6 @@ static int cache_write_back_parity(struct cache *cache, unsigned int nr)
         for (unsigned int s = 0; s < n; s++)
         {
             read[s] = !batch[s]->whole && !batch[s]->unwritten;
-            cache_trace_kind(batch[s], DCORR_TRACE_START_PARITY, read[s]);
             bad[s] = false;
             any |= read[s];
             rmw += !batch[s]->whole;
@@ -1390,21 +1390,14 @@ static int cache_write_back_parity(struct cache *cache, unsigned int nr)
         }
         atomic64_add(rmw, &cache->stats->rmw_parity);
 
-        for (unsigned int s = 0; s < n; s++)
-        {
-            if (!bad[s])
-                continue;
-            cache_trace(cache, DCORR_TRACE_START_PARITY, batch[s]->slot, 1, -1);
-            cache_trace(cache, DCORR_TRACE_PAR_READ, batch[s]->slot, -1, 0);
-        }
         spin_lock(&cache->lock);
         for (unsigned int s = 0; s < n; s++)
         {
             if (!bad[s])
                 continue;
+            // Its read not emitted yet, its end emits the read that failed, see cache_trace_end
             batch[s]->jobs = 0;
             batch[s]->status = BLK_STS_IOERR;
-            batch[s]->trace_state = CACHE_TRACE_REPORTED;
             cache_finish_entry(cache, batch[s]);
         }
         cache_event(cache);

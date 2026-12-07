@@ -119,7 +119,9 @@ the kernel log (sysrq `w` and `t`):
 During the run `kernel.hung_task_timeout_secs` is lowered to 30.
 
 **Markers.** `slow` takes more than a few seconds. `known_hang` hangs the guest and runs only on request.
-A `-m` given to pytest replaces the default one, so `-m known_hang` runs those.
+A `-m` given to pytest replaces the default one, so `-m known_hang` runs those. `untraced`, with its reason, does what
+the model of parity leaves out, so `deploy/farm.py trace` leaves it out (D40): 7 tests that use discards, until K10,
+and 2 that change the log on the lower device behind the driver.
 
 **Known bugs.** A test for a known bug is a strict `xfail`, with the title of its `TODO.md` item as the
 reason: when the bug is fixed the test fails until the mark is removed. A bug that hangs the guest
@@ -335,7 +337,7 @@ through dm-flakey on 10 + 2 columns, as `test_parity.py` does; each error puts i
 | ---- | ----- | ------ |
 | `test_a_deferred_write_back_leaves_the_parity_to_the_catch_up` | 1 | A member each of A and B written whole with D = 1, then a flush: after it both data are on the lower device, both parities still encode the old data, the bits of both stripes are set in the log, `deferred_chunks` grows by 2, `rmw_chunks` and `catch_ups` by 0; once caught up, `catch_ups` grows by 2, the parity matches the new data and a flush leaves no bit |
 | `test_the_catch_up_takes_the_deferred_members_from_the_parity_of_new_data` | 1 | The deferred member of B overwritten on the lower device before its catch-up: the parity of B encodes the data written, and `crc_mismatches` and `stale_stripes` do not grow |
-| `test_a_member_deferred_already_is_read_before_it_changes_the_parity_of_new_data` | 3 | The deferred member of B written again before its catch-up, whole or in one sector: deferred again, `defer_reads` grows by 1; or with D lowered to 0: B is caught up first and the member goes by read-modify-write. The parity matches the last data |
+| `test_a_member_deferred_already_is_read_before_it_changes_the_parity_of_new_data` | 3 | The deferred member of B written again before its catch-up, whole or in one sector: deferred again, `defer_reads` grows by 1; or with D lowered to 0: B is caught up first and the member goes by read-modify-write, which the test waits for, as it comes after the catch-ups are counted. The parity matches the last data |
 | `test_a_chunk_written_in_part_is_read_before_it_is_deferred` | 1 | Three sectors of a member of a whole stripe, with D = 2: `deferred_chunks`, `defer_reads` and `catch_ups` grow by 1, and the parity matches |
 | `test_d_bounds_the_deferred_members_of_a_stripe` | 2 | Two members of a stripe written back together: with D = 2 both deferred and one catch-up; with D = 1 one deferred and the other written back by the stripe operation that catches the stripe up; `rmw_chunks` does not grow |
 | `test_with_the_pool_full_a_write_back_goes_by_read_modify_write` | 1 | `normal_pools`: groups of 64 MiB, D = 1 and a pool of 1 MiB, 128 stripes at m = 2; 200 chunks of one column written back together: 128 deferred, 72 by read-modify-write, counted by `new_parity_full`, then 128 catch-ups, and every stripe matches |
@@ -1080,3 +1082,4 @@ VM with `--trace-dir`):
 | ------ | ------ | ----- |
 | A stripe operation takes the neighbours that would go by read-modify-write, the code before | Failed on the ordinary pools, 1 of 2; not caught on the smallest, whose batch has one stripe | `test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write` |
 | A street sent before the bits of its stripes are durable in the log | The test passed; its trace failed, the model refusing the `StartRMW` before the `LogSet` | `tools/tlc.py --trace` on the trace of `test_a_write_back_puts_the_parity_of_its_stripe_on_the_lower_device` |
+| The same, through `deploy/farm.py trace --patch` (run `20261206-160941-trace`) | 2 failed, `test_a_failed_write_of_the_log_keeps_the_write_back_in_ram` on both pools; the 64 others passed and their traces were refused, 61 at a `StartRMW` and 3 at a `StartDefer` | `test_parity.py`, `test_defer.py`, `test_log.py` |

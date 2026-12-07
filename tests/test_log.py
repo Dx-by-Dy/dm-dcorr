@@ -136,6 +136,7 @@ def test_a_stripe_written_back_stays_dirty_in_the_log_until_a_flush(stack):
     view(stack).check(slots)
 
 
+@pytest.mark.untraced("the log changed on the lower device behind the driver, outside the model of parity")
 def test_the_first_resume_recomputes_the_stripes_dirty_in_the_log(stack):
     """D37, point 9: a table reads the log at its first resume and recomputes the stripes whose bit is set at once,
     with no flush; a stripe whose parity does not match but whose bit is clear is left as it is."""
@@ -165,6 +166,7 @@ def test_the_first_resume_recomputes_the_stripes_dirty_in_the_log(stack):
     assert view(stack).dirty_stripes() == []
 
 
+@pytest.mark.untraced("a discard, outside the model of parity until K10")
 def test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again(stack):
     """D37, point 7: a stripe that cannot be recomputed keeps its bit through flushes, so the table that replaces
     this one marks it again; once its damaged member is rewritten, a flush recomputes it and clears its bit."""
@@ -202,7 +204,8 @@ def test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again(stack):
     view(stack).check([damaged, clean])
 
 
-@pytest.mark.parametrize("damaged", ["leading", "trailing", "both"])
+@pytest.mark.parametrize("damaged", ["leading", "trailing", pytest.param("both", marks=pytest.mark.untraced(
+    "the log changed on the lower device behind the driver, outside the model of parity"))])
 def test_a_block_of_the_log_with_a_copy_invalid(stack, damaged):
     """A block of the log with one valid copy is taken from it and repaired by the next sync; one with none has
     every stripe of it recomputed at once, and is written again whole and clear."""

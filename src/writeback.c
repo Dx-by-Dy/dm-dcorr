@@ -148,13 +148,22 @@ static bool cache_place_job(struct cache *cache, struct cache_job *job) __must_h
     return true;
 }
 
+/// @brief The event of the read of a write back that starts with start
+static enum dcorr_trace_stripe cache_trace_read_event(enum dcorr_trace_stripe start)
+{
+    return start == DCORR_TRACE_START_RMW     ? DCORR_TRACE_RMW_READ
+           : start == DCORR_TRACE_START_DEFER ? DCORR_TRACE_DEFER_READ
+                                              : DCORR_TRACE_PAR_READ;
+}
+
 /// @brief Emits the start of the write back of the entries of a street not started yet, before its job is sent
 /// @details
 /// The events of a write back that succeeds are emitted when its first job is
 /// sent, after the bits of its stripes are durable in the log (D40): its start,
-/// see cache_entry.trace_start, and a read that passed. A read that failed is
-/// emitted where the code finds it, and the end of the write back where the
-/// code counts it, see cache_trace_end.
+/// see cache_entry.trace_start, and a read that passed. A write back of parity
+/// has emitted its start already, as it was taken, see cache_trace_parity_taken;
+/// here only its read. A read that failed is emitted where the code finds it,
+/// and the end of the write back where the code counts it, see cache_trace_end.
 void cache_trace_start(struct cache *cache, struct cache_entry *const *entries, unsigned int nr)
 {
     for (unsigned int i = 0; i < nr; i++)
@@ -164,35 +173,53 @@ void cache_trace_start(struct cache *cache, struct cache_entry *const *entries, 
         bool reads = start == DCORR_TRACE_START_RMW || start == DCORR_TRACE_START_DEFER ||
                      start == DCORR_TRACE_START_PARITY;
 
-        if (entry->trace_state != CACHE_TRACE_PENDING)
-            continue;
-        entry->trace_state = CACHE_TRACE_STARTED;
-        cache_trace(cache, start, entry->slot, reads ? entry->trace_read : -1, -1);
+        if (entry->trace_state == CACHE_TRACE_PENDING)
+        {
+            entry->trace_state = CACHE_TRACE_STARTED;
+            cache_trace(cache, start, entry->slot, reads ? entry->trace_read : -1, -1);
+        }
         if (reads && entry->trace_read)
-            cache_trace(cache, start == DCORR_TRACE_START_RMW     ? DCORR_TRACE_RMW_READ
-                               : start == DCORR_TRACE_START_DEFER ? DCORR_TRACE_DEFER_READ
-                                                                  : DCORR_TRACE_PAR_READ,
-                        entry->slot, -1, 1);
+            cache_trace(cache, cache_trace_read_event(start), entry->slot, -1, 1);
+        entry->trace_read = false;
     }
+}
+
+/// @brief Emits the start of the write back of a parity entry as it is taken for it; the lock must be held
+/// @details
+/// From then on the deltas of new writes of data wait in its pending page, so
+/// its start is the step StartParity of the model, which takes what the entry
+/// holds (D40); its read, if it reads, is emitted with its first job or where
+/// it fails. The bit of its stripe is in the log already, set before the write
+/// of data whose delta it holds, and stays until the entry is written.
+void cache_trace_parity_taken(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
+{
+    cache_trace_kind(entry, DCORR_TRACE_START_PARITY,
+                     !entry->whole && written_test(cache->dc->written, entry->slot));
+    entry->trace_state = CACHE_TRACE_STARTED;
+    cache_trace(cache, DCORR_TRACE_START_PARITY, entry->slot, entry->trace_read, -1);
 }
 
 /// @brief Emits the end of the write back of an entry, as it ends; the lock must be held
 /// @details
-/// A write back started ends with whether it succeeded. One given up before its
-/// first job, after a failed sync or write of the log, is the step MarkResync
-/// of the model if it marked its stripe or gave up a write of a stripe
-/// operation; a stripe marked already has nothing to step. One whose failed
-/// read was emitted ends with nothing.
+/// A write back started ends with whether it succeeded, or, if it was to read
+/// and its read was not emitted, with the failure of the read: a read that
+/// failed, or a write back of parity given up after it was taken. One given up
+/// before its first job, after a failed sync or write of the log, is the step
+/// MarkResync of the model if it marked its stripe or gave up a write of a
+/// stripe operation; a stripe marked already has nothing to step.
 /// @param newly_marked Whether its end marked its stripe for its resync
 void cache_trace_end(struct cache *cache, struct cache_entry *entry, bool newly_marked) __must_hold(&cache->lock)
 {
     bool parity = layout_slot_parity(&cache->dc->sb.layout, entry->slot);
 
-    if (entry->trace_state == CACHE_TRACE_STARTED)
+    if (entry->trace_state == CACHE_TRACE_STARTED && entry->trace_read)
+        cache_trace(cache, cache_trace_read_event(entry->trace_start), entry->slot, -1, 0);
+    else if (entry->trace_state == CACHE_TRACE_STARTED)
         cache_trace(cache, parity ? DCORR_TRACE_PAR_DONE : DCORR_TRACE_DATA_DONE, entry->slot, -1, !entry->status);
     else if (entry->trace_state == CACHE_TRACE_PENDING && entry->status &&
              (newly_marked || entry->trace_start == DCORR_TRACE_OP_WRITE))
         cache_trace_stripe(cache, DCORR_TRACE_MARK_RESYNC, entry->slot);
+    entry->trace_read = false;
     entry->trace_state = CACHE_TRACE_PENDING;
 }
 
@@ -605,13 +632,14 @@ void cache_take_for_street(struct cache *cache, struct cache_entry *entry) __mus
     {
         entry->state = CACHE_WRITING;
         cache_count_writing(cache, entry);
+        if (layout_slot_parity(&cache->dc->sb.layout, entry->slot))
+            cache_trace_parity_taken(cache, entry);
     }
     list_del_init(&entry->list);
     entry->unwritten = !written_test(cache->dc->written, entry->slot);
     entry->prepared = false;
     entry->jobs = 0;
     entry->status = BLK_STS_OK;
-    entry->trace_state = CACHE_TRACE_PENDING;
 }
 
 /// @brief Gathers the neighbouring chunks that streets join with a picked entry, into gather

@@ -137,6 +137,7 @@ deploy/farm.py run -m "not slow"        # the fast ones on both pools
 deploy/farm.py run -p smallest test_parity.py
 deploy/farm.py run --failed             # again what did not pass in the last run
 deploy/farm.py mutate DIR -t test_log.py  # test_log.py on a mutant of the tree for each patch in DIR
+deploy/farm.py trace                    # the tests of parity, each trace checked against the model (D40)
 deploy/farm.py stop                     # shut every VM of the farm down
 ```
 
@@ -182,6 +183,17 @@ deploy/farm.py stop                     # shut every VM of the farm down
   of each test in `logs/MUTANT/POOLS/`, the patches in `patches/`; `summary.txt` has a line per mutant and pools,
   caught or `NOT CAUGHT`, with the tests that did not pass. Such a run keeps no durations and leaves `runs/latest` to
   the last run of the tests. The exit code is 0 when every mutant is caught on some pools.
+- `trace` runs the tests of `test_parity.py`, `test_defer.py` and `test_log.py`, or those given, with `--trace-dir`
+  on both pools, all but those marked `untraced`, and checks the trace of each test that passed against the model of
+  parity ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)). Once a session ends the farm
+  takes its traces to this host, into `traces/POOLS/` of the run, and checks them with `tools/tlc.py --trace` of a
+  copy of `model/` and `tools/tlc.py` taken at the start, four at a time, while the tests go on; a test whose trace
+  the model refuses is `refused`, the output of TLC at the end of its log. A test that touches thousands of stripes
+  would take hours to check, a TLC run per distinct projection, so the other files are traced only when given. With
+  `--patch PATCH` it traces the mutant of the patch instead, the positive control of the check: its tests pass and
+  its traces are refused. The logs are in `runs/DATE-TIME-trace/`; such a run keeps no durations, as the trace slows
+  the tests, and leaves `runs/latest` alone. The exit code is 0 when every test passed, its trace taken by the
+  model, or was skipped.
 
 ## Breaking the driver on purpose
 
@@ -234,25 +246,27 @@ followed; it reaches sizes the whole check cannot, and it found a hole the other
 
 The configurations without `d` keep D = 0, the protocol of D37; those with `d` defer parity. The results of
 2026-12-06, on 12 cores. `M2.cfg`, `M2d.cfg`, `Live.cfg` and `Lived.cfg` take hours whole since the model of D40 lets
-more steps interleave: they are simulated for now (`--simulate --behaviours 100000`), and checked whole once the
-tracepoints of the driver are in. A worker of TLC that dies of an exception would leave TLC waiting for it for ever:
+more steps interleave, so they are simulated (`--simulate --behaviours 100000`). Checked whole on 2026-12-06,
+`M2.cfg` passed with 1,284,819,038 distinct states in 2 h; `M2d.cfg` was stopped after 10 h at depth 38, with
+4,817,948,853 distinct states, 644,813,912 still on the queue and 240 GB of states on the disk. The four are checked
+whole at the end of the correction stage (see [TODO](TODO.md#models-of-the-protocols)). A worker of TLC that dies of an exception would leave TLC waiting for it for ever:
 `tools/tlc.py` stops TLC then and reports an error.
 
 | Configuration | What | Distinct states | Time |
 | ------------- | ---- | --------------- | ---- |
-| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 16,057,085 | 1 min |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 24,319,027 | 2 min |
 | `M2.cfg` | one stripe of 2 + 2, simulated | 100,008 behaviours | 2.5 min |
-| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 276,128,618 | 29 min |
-| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 190,400,164 | 12 min |
+| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 381,610,110 | 40 min |
+| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 292,610,154 | 20 min |
 | `Live.cfg` | the liveness of `M1.cfg`, simulated | 100,008 behaviours | 2.5 min |
-| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 67,056,689 | 4.5 min |
+| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 100,555,312 | 7 min |
 | `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 2.5 min |
-| `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 646,259,431 | 68 min |
-| `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 385,319,654 | 27 min |
+| `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 886,844,137 | 94 min |
+| `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 590,456,825 | 44 min |
 | `Lived.cfg` | the liveness of `M1d.cfg`, simulated | 100,008 behaviours | 2.5 min |
-| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 16.5 min |
+| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 17 min |
 
-Each of the 21 mutations of `model/MUTATIONS` gives the violation it expects, in a few seconds each but
+Each of the 22 mutations of `model/MUTATIONS` gives the violation it expects, in a few seconds each but
 `recompute-again`, which takes the liveness check, 1.5 min.
 
 A change of the protocol changes the model first, then D37 or D39, then the code; a new rule gets a mutation in
@@ -265,8 +279,9 @@ projection; it names the first event no behaviour takes, with its line in the fi
 `model/traces`, written by hand, are its positive control: the 11 `ok-*` pass and each of the 11 `bad-*` fails at
 the line its first line names, a few seconds each.
 
-The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running); in the development
-VM, until `deploy/farm.py trace` does it for the tests of parity:
+The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running), and
+`deploy/farm.py trace` checks those of the tests of parity, see [The farm](#the-farm). A trace of a test in the
+development VM:
 
 ```bash
 deploy/vm.sh test test_parity.py --trace-dir /tmp/traces
@@ -274,6 +289,7 @@ mkdir -p /tmp/traces && deploy/vm.sh ssh 'sudo tar -C /tmp/traces -cf - .' | tar
 tools/tlc.py --trace /tmp/traces/*.ndjson
 ```
 
-The tests that use discards or write zeroes are not traced until K10 brings them into the model: their trace is
-refused where the model does not know of a stripe marked by a discard. Nor are those that change the log on the
-lower device behind the driver: their trace is refused at the resume that finds it.
+The tests marked `untraced` are left out by `deploy/farm.py trace`: those that use discards or write zeroes, until
+K10 brings them into the model, as their trace is refused where the model does not know of a stripe marked by a
+discard; and those that change the log on the lower device behind the driver, as their trace is refused at the resume
+that finds it.

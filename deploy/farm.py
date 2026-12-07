@@ -6,15 +6,19 @@ deploy/vm.sh with its own directory, port and test disk. A run takes a snapshot 
 VM afresh, builds the driver in each for the ordinary or the smallest pools, and hands out the tests, the longest
 known first: a long test alone, short ones of a file together in one session. The time, outcome, output and kernel
 log of each test are kept apart, and a hang or a lost VM resets that VM and the run goes on. mutate runs the tests
-on mutants of the snapshot, each with a patch applied, the positive controls of the tests. See docs/en/DEPLOY.md.
+on mutants of the snapshot, each with a patch applied, the positive controls of the tests. trace runs the tests of
+parity with the trace of the protocol and checks each trace against the model on this host with tools/tlc.py (D40).
+See docs/en/DEPLOY.md.
 
     deploy/farm.py setup                  # copy the image of the development VM to every host
     deploy/farm.py run [-p POOLS] [-m EXPR] [--failed] [TESTS...]
     deploy/farm.py mutate [-p POOLS] [-m EXPR] PATCHES... [-t TESTS...]
+    deploy/farm.py trace [-p POOLS] [-m EXPR] [--patch PATCH] [TESTS...]
     deploy/farm.py stop                   # shut every VM of the farm down
 """
 
 import argparse
+import concurrent.futures
 import datetime
 import getpass
 import json
@@ -66,6 +70,13 @@ IDLE_SECONDS = 5
 UNBUILT = "unbuilt"
 # No tree copied into the VM since it booted.
 UNSYNCED = object()
+# The tests trace runs by default, those of the protocol of parity and of the log, and how many traces it checks at
+# once, a TLC of one worker each: a trace of a test that touches thousands of stripes would take hours.
+TRACE_TESTS = ("test_parity.py", "test_defer.py", "test_log.py")
+TRACE_CHECKS = 4
+# The outcome of a test that passed but whose trace the model refuses.
+REFUSED = "refused"
+TRACE_FILE_MARK = "dcorr-farm-trace "
 
 
 def now():
@@ -238,6 +249,11 @@ def safe_name(test):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", test)[:150]
 
 
+def trace_name(test):
+    """The name of the file of the trace of a test, as the fixture protocol_trace of tests/conftest.py writes it."""
+    return re.sub(r"[^\w.-]+", "_", test.replace("::", "__")) + ".ndjson"
+
+
 def session_outcome(code):
     """What ended a session early, from its exit code: the test it was in gets this outcome."""
     return {HANG_EXIT: "hang", 124: "timeout", 255: "lost"}.get(code, "error")
@@ -336,6 +352,20 @@ class Run:
     def prepare(self):
         """What a run needs on every host beyond the snapshot of the tree: nothing here, see Mutate."""
 
+    def selection(self):
+        """The marker expression of the tests a run takes at most."""
+        return "not known_hang"
+
+    def session_arguments(self, session):
+        """What a session gives pytest beyond the report and the tests: nothing here, see Trace."""
+        return []
+
+    def after_session(self, vm, key, session):
+        """What a run takes from the VM once a session ended, before its results: nothing here, see Trace."""
+
+    def finish(self):
+        """What a run waits for once every VM is done: nothing here, see Trace."""
+
     def estimate(self, pool, test):
         return self.durations.get(pool, {}).get(test, UNKNOWN_SECONDS)
 
@@ -344,7 +374,7 @@ class Run:
         if self.arguments.failed:
             tests = self.failed_tests()
         else:
-            selection = "not known_hang" + (f" and ({self.arguments.m})" if self.arguments.m else "")
+            selection = self.selection() + (f" and ({self.arguments.m})" if self.arguments.m else "")
             arguments = ["run", "--collect-only", "-q", "-m", selection, *self.arguments.tests]
             code, output = vm.vm_sh(*arguments)
             found = [line for line in output.splitlines() if re.match(r"\S+\.py::", line)]
@@ -519,7 +549,8 @@ class Run:
         report = f"/run/dcorr-farm-{session}.jsonl"
         limit = TEST_TIMEOUT + sum(self.estimate(pool, test) for test in tests) + HOST_SLACK
         started = time.monotonic()
-        code, output = vm.vm_sh("run", f"--farm-report={report}", *tests, timeout=limit)
+        code, output = vm.vm_sh("run", f"--farm-report={report}", *self.session_arguments(session), *tests,
+                                timeout=limit)
         seconds = time.monotonic() - started
         fetched, text = vm.vm_sh("ssh", f"sudo cat {report}; sudo rm -f {report}; echo {shlex.quote(REPORT_END)}; sudo dmesg",
                                  timeout=KERNEL_LOG_TIMEOUT)
@@ -540,6 +571,7 @@ class Run:
                 vm.recover()
             return
         vm.refusals = 0
+        self.after_session(vm, key, session)
         kernel_parts = split_kernel_log(kernel)
         ended = session_outcome(code) if code not in (0, 1) else None
         notes = []
@@ -675,6 +707,7 @@ class Run:
         try:
             for thread in threads:
                 thread.join()
+            self.finish()
         except KeyboardInterrupt:
             print(f"{now()} interrupted; the VMs are left running, stop them with: deploy/farm.py stop", flush=True)
         if not self.collected.is_set():
@@ -713,22 +746,7 @@ class Mutate(Run):
         return f"{len(self.patches)} mutants on the {' and '.join(self.arguments.pools)} pools in {sessions} sessions"
 
     def prepare(self):
-        """Makes a mutant of the snapshot for each patch, in mutants/ of the farm, and copies them to every host."""
-        tree = FARM_DIR / "tree"
-        mutants = FARM_DIR / "mutants"
-        shutil.rmtree(mutants, ignore_errors=True)
-        (self.directory / "patches").mkdir()
-        for mutation, patch in self.patches.items():
-            shutil.copytree(tree, mutants / mutation, symlinks=True)
-            shutil.copy2(patch, self.directory / "patches" / f"{mutation}.patch")
-            done = subprocess.run(["patch", "-p1", "--batch", "--forward", "--no-backup-if-mismatch", "-r", "-", "-d",
-                                   str(mutants / mutation), "-i", str(patch)], capture_output=True, text=True)
-            if done.returncode != 0:
-                raise RuntimeError(f"{patch} does not apply to the snapshot of the tree:\n{done.stdout}{done.stderr}")
-        for host in self.hosts:
-            if not host.local:
-                host.check(["mkdir", "-p", f"{host.farm}/mutants"])
-                host.rsync_to([f"{mutants}/"], f"{host.farm}/mutants/")
+        make_mutants(self.patches, self.directory, self.hosts)
 
     def mark_latest(self):
         pass
@@ -775,6 +793,138 @@ class Mutate(Run):
         table = self.outcomes()
         return (self.collect_error or self.done < self.total
                 or not all(self.caught(mutation, table) for mutation in self.patches))
+
+
+class Trace(Run):
+    """The tests of parity with the trace of the protocol (D40), on the snapshot of the tree or on one mutant of it.
+
+    Each session writes the trace of each of its tests in the VM; the farm takes them to the host once it ends, and
+    checks the trace of each test that passed with tools/tlc.py --trace, TRACE_CHECKS at once, while the tests go on.
+    A trace the model refuses makes its test refused. The tests marked untraced are left out: what they do is outside
+    the model. Such a run keeps no durations, as the trace slows the tests, and leaves runs/latest alone."""
+
+    def __init__(self, hosts, arguments):
+        self.patches = arguments.patches
+        super().__init__(hosts, arguments)
+        self.checker = self.directory / "checker"
+        self.checks = concurrent.futures.ThreadPoolExecutor(TRACE_CHECKS)
+        # The traces of the tests whose sessions ended, by pools, mutant and the name of the file, until recorded.
+        self.traces = {}
+
+    def name(self):
+        return f"{self.stamp}-trace"
+
+    def keys(self):
+        return [(pool, mutation) for mutation in self.patches or [None] for pool in self.arguments.pools]
+
+    def selection(self):
+        return "not known_hang and not untraced"
+
+    def prepare(self):
+        """Copies the model and tools/tlc.py of the tree as they are now, so that each trace is checked against the
+        same model however the tree changes; makes the mutant, if any."""
+        (self.checker / "tools").mkdir(parents=True)
+        shutil.copytree(REPO_DIR / "model", self.checker / "model")
+        shutil.copy2(REPO_DIR / "tools" / "tlc.py", self.checker / "tools" / "tlc.py")
+        if self.patches:
+            make_mutants(self.patches, self.directory, self.hosts)
+
+    def session_arguments(self, session):
+        return [f"--trace-dir={self.vm_traces(session)}"]
+
+    @staticmethod
+    def vm_traces(session):
+        return f"/run/dcorr-farm-traces-{session}"
+
+    def after_session(self, vm, key, session):
+        """Takes the traces of the session out of the VM, each file after a line of its own name."""
+        directory = self.vm_traces(session)
+        script = (f"cd {directory} 2>/dev/null && for f in *.ndjson; do [ -f \"$f\" ] && "
+                  f"echo {shlex.quote(TRACE_FILE_MARK)}\"$f\" && cat \"$f\"; done; rm -rf {directory}")
+        code, output = vm.vm_sh("ssh", f"sudo sh -c {shlex.quote(script)}", timeout=COMMAND_TIMEOUT)
+        if code != 0:
+            vm.note(f"session {session}: the traces could not be taken (exit {code}):\n{output[-500:]}")
+            return
+        name, lines = None, []
+        found = {}
+        for line in output.splitlines(keepends=True):
+            if line.startswith(TRACE_FILE_MARK):
+                name, lines = line[len(TRACE_FILE_MARK):].strip(), []
+                found[name] = lines
+            elif name is not None:
+                lines.append(line)
+        with self.lock:
+            for name, lines in found.items():
+                self.traces[key, name] = "".join(lines)
+
+    def record(self, result):
+        """Records a test that did not pass at once; queues the check of the trace of one that passed."""
+        if result["outcome"] != "passed":
+            super().record(result)
+            return
+        key = (result["pool"], result.get("mutation"))
+        with self.lock:
+            text = self.traces.pop((key, trace_name(result["test"])), None)
+        if text is None:
+            super().record({**result, "outcome": "error", "notes": [*result["notes"], "no trace of the test"]})
+            return
+        path = self.directory / "traces" / (result.get("mutation") or "") / result["pool"] / trace_name(result["test"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        self.checks.submit(self.check, result, path)
+
+    def check(self, result, path):
+        """Checks the trace of a test against the model, adds the output of TLC to the log of the test and records
+        the test, refused if the model refuses the trace."""
+        try:
+            started = time.monotonic()
+            done = subprocess.run([sys.executable, str(self.checker / "tools" / "tlc.py"), "--trace", str(path)],
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+            output = done.stdout + done.stderr
+            seconds = time.monotonic() - started
+            with open(result["log"], "a") as log:
+                log.write(f"\n==> tools/tlc.py --trace {path}: exit {done.returncode}, {seconds:.0f}s\n{output}")
+            if done.returncode != 0:
+                # tools/tlc.py exits 1 when the model refuses the trace, 2 when TLC could not check it.
+                outcome = REFUSED if done.returncode == 1 else "error"
+                lines = [line.strip() for line in output.splitlines() if "refuses" in line or "NOT CHECKED" in line]
+                result = {**result, "outcome": outcome,
+                          "notes": [*result["notes"], f"trace: {lines[0] if lines else f'exit {done.returncode}'}"]}
+        except Exception:
+            result = {**result, "outcome": "error", "notes": [*result["notes"], traceback.format_exc()]}
+        super().record(result)
+
+    def finish(self):
+        self.checks.shutdown(wait=True)
+
+    def summary(self, started):
+        return super().summary(started) + f"\nTraces in {self.directory}/traces/\n"
+
+    def mark_latest(self):
+        pass
+
+    def save_durations(self):
+        pass
+
+
+def make_mutants(patches, directory, hosts):
+    """Makes a mutant of the snapshot for each patch, in mutants/ of the farm, and copies them to every host; the
+    patches are kept in directory/patches."""
+    tree = FARM_DIR / "tree"
+    mutants = FARM_DIR / "mutants"
+    shutil.rmtree(mutants, ignore_errors=True)
+    (directory / "patches").mkdir()
+    for mutation, patch in patches.items():
+        shutil.copytree(tree, mutants / mutation, symlinks=True)
+        shutil.copy2(patch, directory / "patches" / f"{mutation}.patch")
+        done = subprocess.run(["patch", "-p1", "--batch", "--forward", "--no-backup-if-mismatch", "-r", "-", "-d",
+                               str(mutants / mutation), "-i", str(patch)], capture_output=True, text=True)
+        if done.returncode != 0:
+            raise RuntimeError(f"{patch} does not apply to the snapshot of the tree:\n{done.stdout}{done.stderr}")
+    for host in hosts:
+        if not host.local:
+            host.check(["mkdir", "-p", f"{host.farm}/mutants"])
+            host.rsync_to([f"{mutants}/"], f"{host.farm}/mutants/")
 
 
 def read_patches(paths):
@@ -847,6 +997,15 @@ def main():
                                help="patches for patch -p1 at the top of the tree, or directories of *.patch")
     mutate_parser.add_argument("-t", "--tests", nargs="+", action="extend", default=[],
                                help="pytest node ids or files, as in tests/ (default every test)")
+    trace_parser = commands.add_parser("trace", help="run the tests of parity and check their traces against the model")
+    trace_parser.add_argument("-p", "--pools", default=",".join(POOLS),
+                              help="the pools to test on, a list of ordinary and smallest (default both)")
+    trace_parser.add_argument("-m", default="", help="a pytest marker expression, as: not slow")
+    trace_parser.add_argument("--patch", help="a patch for patch -p1 at the top of the tree: trace its mutant instead, "
+                              "as a positive control of the check")
+    trace_parser.add_argument("--keep", action="store_true", help="leave the VMs running at the end")
+    trace_parser.add_argument("tests", nargs="*",
+                              help=f"pytest node ids or files, as in tests/ (default {' '.join(TRACE_TESTS)})")
     commands.add_parser("stop", help="shut every VM of the farm down")
     arguments = parser.parse_args()
 
@@ -863,6 +1022,11 @@ def main():
             arguments.patches = read_patches(arguments.patches)
             arguments.failed = False
             run = Mutate(hosts, arguments)
+        elif arguments.command == "trace":
+            arguments.patches = read_patches([arguments.patch]) if arguments.patch else {}
+            arguments.tests = arguments.tests or list(TRACE_TESTS)
+            arguments.failed = False
+            run = Trace(hosts, arguments)
         else:
             run = Run(hosts, arguments)
         try:

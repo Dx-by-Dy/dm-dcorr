@@ -136,7 +136,7 @@ struct cache_entry
     /// cache_trace_start
     enum dcorr_trace_stripe trace_start;
 
-    /// @brief Its write back reads first, an event of its own after trace_start
+    /// @brief Its write back reads first, an event of its own after trace_start, not emitted yet
     bool trace_read;
 
     /// @brief Where the trace of its write back is, see enum cache_trace_state
@@ -160,14 +160,12 @@ struct cache_op_trace
 /// @brief Where the trace of the write back of an entry is (D40)
 enum cache_trace_state
 {
-    /// @brief Nothing emitted: given up before its first job, it marks its stripe, see cache_trace_give_up
+    /// @brief Nothing emitted: given up before its first job, it marks its stripe, see cache_trace_end
     CACHE_TRACE_PENDING,
 
-    /// @brief Its start emitted with its first job: its end is emitted where the code counts it
+    /// @brief Its start emitted, with its first job, or for parity as it was taken: its end is emitted where the code
+    /// counts it
     CACHE_TRACE_STARTED,
-
-    /// @brief Its failure emitted where the code found it, as a read that failed: its end emits nothing
-    CACHE_TRACE_REPORTED,
 };
 
 /// @brief Write back cache of a device
@@ -564,6 +562,7 @@ static inline void cache_trace_kind(struct cache_entry *entry, enum dcorr_trace_
 }
 
 void cache_trace_start(struct cache *cache, struct cache_entry *const *entries, unsigned int nr);
+void cache_trace_parity_taken(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
 void cache_trace_end(struct cache *cache, struct cache_entry *entry, bool newly_marked) __must_hold(&cache->lock);
 
 #endif

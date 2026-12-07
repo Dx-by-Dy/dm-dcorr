@@ -166,6 +166,7 @@ def test_the_parity_of_other_columns_and_redundancy(make_stack, columns, parity_
     assert device_status()["stale_stripes"] == 0
 
 
+@pytest.mark.untraced("a discard, outside the model of parity until K10")
 def test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written(stack):
     """D37, point 7: a member whose CRC fails cannot go into the parity; the data is still written back, and the
     stripe is not tried again until one of its members is written.
@@ -216,6 +217,7 @@ def test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_w
     LowerView(stack.lower, stack.lower_layout).check({damaged})
 
 
+@pytest.mark.untraced("a discard, outside the model of parity until K10")
 def test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write(stack):
     """A batch holds stripes that go one way only (D40): the neighbour of a stripe marked for its resync, written back
     with it, goes by read-modify-write, which reads none of its other members, not by the stripe operation of the
@@ -306,6 +308,7 @@ def test_a_rewrite_over_old_data_that_fails_its_crc_recomputes_the_stripe(make_s
     LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
+@pytest.mark.untraced("a discard, outside the model of parity until K10")
 def test_a_discard_has_its_stripe_recomputed_at_the_next_write_back(make_stack):
     """A discard turns a member into zeros with no delta: it marks the stripe for its resync, and the next write
     back of a member recomputes it."""
@@ -462,6 +465,7 @@ def test_old_parity_that_fails_its_crc_has_its_stripe_recomputed(make_stack):
     LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
+@pytest.mark.untraced("a discard, outside the model of parity until K10")
 def test_a_discard_alone_has_its_stripe_recomputed_at_the_next_flush(make_stack):
     """A discard of a member with no write after it: the resync of the flush recomputes its stripe."""
     stack = make_stack(columns=10, parity_columns=2)
@@ -478,6 +482,7 @@ def test_a_discard_alone_has_its_stripe_recomputed_at_the_next_flush(make_stack)
     LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
+@pytest.mark.untraced("a discard, outside the model of parity until K10")
 def test_a_stripe_discarded_whole_has_its_parity_cleared_not_written(make_stack):
     """Every data member of a stripe discarded: its parity is zeros, which a clear bit of each parity slot says, so
     the resync clears the bits and writes no parity; the old parity stays on the device, unread."""

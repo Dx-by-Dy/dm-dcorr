@@ -233,6 +233,11 @@ def test_a_member_deferred_already_is_read_before_it_changes_the_parity_of_new_d
 
     status = wait_for_catch_up()
     if rewrite == "D lowered":
+        # The member goes by read-modify-write once B is caught up, so after the catch-ups are counted
+        deadline = time.monotonic() + CATCH_UP_SECONDS
+        while grew(before, status, "rmw_chunks") == (0,) and time.monotonic() < deadline:
+            time.sleep(0.1)
+            status = device_status()
         assert grew(before, status, "deferred_chunks", "defer_reads", "catch_ups", "rmw_chunks") == (2, 0, 2, 1), status
     else:
         assert grew(before, status, "deferred_chunks", "defer_reads", "catch_ups", "rmw_chunks") == (3, 1, 2, 0), status
@@ -611,6 +616,7 @@ def test_a_member_that_fails_its_crc_at_the_catch_up_leaves_the_stripe_stuck(hel
     assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)
 
 
+@pytest.mark.untraced("a discard, outside the model of parity until K10")
 def test_a_discard_of_a_deferred_member_has_its_stripe_recomputed(held):
     """D39, point 7, and D37: a discard of the member of B deferred while its catch-up waits marks B; the stripe
     operation that recomputes it takes the member as zeros, not from the parity of new data: A alone is caught up."""

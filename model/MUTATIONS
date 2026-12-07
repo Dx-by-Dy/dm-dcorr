@@ -237,3 +237,12 @@ The sync clears the bits of the log though the bitmap of written chunks failed t
           /\ bitDur' \in {bitDur, bitRam}
           /\ syncPhase' = "clear"
 >>>
+
+## par-send-during-sync M1.cfg LogCovers
+The worker sends a write back of parity it took before while the sync runs: its write may land between the flush
+and the bitmap, which records a parity only in the volatile cache of the device.
+<<<
+    /\ Worker /\ job[p] # None /\ job[p].kind = "par" /\ ~job[p].sent
+===
+    /\ Up /\ job[p] # None /\ job[p].kind = "par" /\ ~job[p].sent
+>>>

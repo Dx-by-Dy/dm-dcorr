@@ -140,13 +140,14 @@ flowchart TD
     bit -- yes --> register["Register in the tree of reads, copy both entries from RAM"]
     register --> lower["Read the data from the lower device"]
     lower --> error{"Lower error?"}
-    error -- yes --> eio["BLK_STS_IOERR for this bio only"]
+    error -- yes --> rebuild["Hand the read to the worker to rebuild"]
     error -- no --> crc{"Each sector matches the leading or the trailing CRC?"}
     crc -- yes --> only{"A sector matched only the leading copy, the chunk not written back since the flush?"}
     only -- yes --> settle["Hand the chunk to the worker to settle"]
     only -- no --> ok(["Complete"])
     settle --> ok
-    crc -- no --> eio
+    crc -- no --> rebuild
+    rebuild --> ok
     copy --> ok
     zeros --> ok
 ```
@@ -154,12 +155,42 @@ flowchart TD
 Covered by [`test_cache.py`](../../tests/test_cache.py): `test_a_read_of_a_partly_dirty_chunk`,
 `test_a_dirty_sector_reads_while_a_clean_one_is_damaged`, `test_a_read_of_a_clean_sector_waits_for_the_write_back`;
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_device_of_random_data_reads_zeros_once_formatted`;
-[`test_corruption.py`](../../tests/test_corruption.py): `test_data_corruption_fails_only_that_sector`,
+[`test_corruption.py`](../../tests/test_corruption.py): `test_data_corruption_is_rebuilt_and_written_in_place`,
 `test_crc_corruption_in_one_copy_is_covered_by_the_other`;
 [`test_metadata.py`](../../tests/test_metadata.py): `test_a_read_takes_one_lower_read_when_the_metadata_is_in_ram`;
-[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_failed_data_sector_fails_only_its_reads`;
-[`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_old_data_put_back_fails_once_the_new_was_read`;
-[`test_crash.py`](../../tests/test_crash.py): `test_a_second_crash_after_one_between_the_copies`.
+[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_failed_data_sector_is_rebuilt_and_written_in_place`;
+[`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_old_data_put_back_is_found_once_the_new_was_read`;
+[`test_crash.py`](../../tests/test_crash.py): `test_a_second_crash_after_one_between_the_copies`. The rebuild:
+[The rebuild at a read](#the-rebuild-at-a-read).
+
+## The rebuild at a read
+
+A read whose lower read fails, or with a sector that fails its CRC: an erasure, rebuilt by the worker from the other
+members of the stripe and its parity (D42).
+
+```mermaid
+flowchart TD
+    erasure(["A read with an erasure"]) --> worker["The worker takes it at the start of a pass"]
+    worker --> entry{"The chunk has an entry in the cache?"}
+    entry -- "yes, failed to write back" --> eio["BLK_STS_IOERR, rebuild_failed grows"]
+    entry -- yes --> later["Left for a pass after its write back"] --> worker
+    entry -- no --> marked{"The stripe marked for its resync, or with deferred members?"}
+    marked -- yes --> eio
+    marked -- no --> ready["Wait for the jobs on the stripe, write back its dirty parity entries"]
+    ready --> reread["Read every member again: the sectors of the read that fail their read or their CRC are the erasures"]
+    reread --> solve{"At each offset, no more data members lost than parities left?"}
+    solve -- no --> eio
+    solve -- yes --> crc{"A copy of the CRC of the chunk accepts each value solved?"}
+    crc -- no --> eio
+    crc -- yes --> give(["The read gets the data; the sectors rebuilt are written in place, rebuilt counts them"])
+```
+
+Covered by [`test_rebuild.py`](../../tests/test_rebuild.py) (all);
+[`test_corruption.py`](../../tests/test_corruption.py): `test_data_corruption_is_rebuilt_and_written_in_place`,
+`test_data_corruption_beyond_the_parity_fails_only_that_sector`, `test_crc_corruption_fails_only_that_sector`;
+[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_failed_data_sector_is_rebuilt_and_written_in_place`,
+`test_a_failed_write_in_place_leaves_the_sector_to_rebuild_again`;
+[`test_cache.py`](../../tests/test_cache.py): `test_a_dirty_sector_reads_while_a_clean_one_is_damaged`.
 
 ## An entry of the cache
 
@@ -399,7 +430,7 @@ Covered by [`test_discard.py`](../../tests/test_discard.py): `test_the_device_of
 ```mermaid
 flowchart LR
     subgraph reads["A read fails"]
-        rd["data sector"] --> rdo["only the bios over it fail"]
+        rd["data sector"] --> rdo["rebuilt from its stripe and written in place; else only the bios over it fail"]
         rm1["metadata block, one copy"] --> rm1o["taken from the other copy, warned; checked before it is written over"]
         rm2["metadata block, both copies"] --> rm2o["its 64 chunks fail, reads and writes"]
     end
@@ -468,16 +499,16 @@ A write acknowledged by the lower device and never on its medium.
 flowchart TD
     lost(["A write back, partly lost"]) --> what{"What was lost?"}
     what -- "data of a rewrite" --> a1["Before the flush: the old data reads, the trailing copy matches it"]
-    a1 --> a2["After the flush: both copies hold the new CRC, the chunk fails"]
-    what -- "data of a first write" --> b1["Fails at once: zeros below match neither copy, through the seed"]
+    a1 --> a2["After the flush: both copies hold the new CRC, the old data fails it, the new is rebuilt from the parity"]
+    what -- "data of a first write" --> b1["Rebuilt at once: zeros below match neither copy, through the seed"]
     what -- "the leading metadata block" --> c1["The trailing copy covers it, the next write back settles it"]
-    what -- "the trailing metadata block, or a crash before it" --> t1["The old CRC stays until the chunk is read or written back; a read of the new data settles it, and the old data put back fails"]
+    what -- "the trailing metadata block, or a crash before it" --> t1["The old CRC stays until the chunk is read or written back; a read of the new data settles it, and the old data put back fails and is rebuilt"]
     what -- "one copy of a bitmap block" --> d1["The other copy, of the newer generation, is taken"]
-    what -- "data and both metadata copies" --> e1["The old data passes, for ever: the blind spot, for the parity of the correction stage"]
+    what -- "data and both metadata copies" --> e1["The old data passes once the table is replaced: the blind spot, for the scrub of the correction stage"]
 ```
 
 Covered by [`test_lost_writes.py`](../../tests/test_lost_writes.py) (all); the seed by
 [`test_corruption.py`](../../tests/test_corruption.py): `test_zeroed_chunk_is_detected`,
 `test_chunk_copied_elsewhere_is_detected`, `test_sectors_swapped_inside_a_chunk_with_their_crcs_are_detected`,
-`test_a_zeroed_region_with_its_chunks_written_is_detected`, `test_a_region_shifted_whole_with_its_metadata_is_detected`,
+`test_a_zeroed_region_with_its_chunks_written_is_rebuilt`, `test_a_region_shifted_whole_with_its_metadata_is_rebuilt`,
 `test_a_chunk_from_another_device_is_detected`.

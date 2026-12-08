@@ -1,6 +1,5 @@
 """The write back cache: when data reaches the lower device, and what reads see before it does."""
 
-import errno
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -149,16 +148,19 @@ def test_a_read_of_a_partly_dirty_chunk(stack, original):
 
 
 def test_a_dirty_sector_reads_while_a_clean_one_is_damaged(stack, original):
+    """The dirty sector comes from the cache at once. The damaged clean one is rebuilt once the dirty one is written
+    back, as only then the parity on the device holds the chunk (D42)."""
     stack.lower.flip_bit(physical_sector(FIRST + 6, stack.lower_sectors))
     update = pattern("update", 1)
     stack.upper.write(FIRST + 3, update)
     assert stack.upper.read(FIRST + 3) == update
     assert stack.upper.read(FIRST, 3) == original[: 3 * SECTOR_SIZE]
-    for sector, count in [(FIRST + 6, 1), (FIRST, DATA_SECTORS)]:
-        with pytest.raises(OSError) as error:
-            stack.upper.read(sector, count)
-        assert error.value.errno == errno.EIO
     assert stack.status()["dirty"] == 1, "the sector was written back during the reads"
+    before = stack.status()
+    assert stack.upper.read(FIRST + 6) == original[6 * SECTOR_SIZE :][:SECTOR_SIZE]
+    assert stack.upper.read(FIRST, DATA_SECTORS) == with_sectors(original, [(3, update)])
+    status = stack.status()
+    assert (status["rebuilt"] - before["rebuilt"], status["dirty"]) == (1, 0), status
 
 
 @pytest.mark.slow

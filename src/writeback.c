@@ -1109,8 +1109,9 @@ static void cache_settle_reads(struct cache *cache)
 
 /// @brief The worker
 /// @details
-/// Carries out the discards first, see cache_discard_bios, and settles the
-/// chunks that reads handed to it, see cache_settle_reads. Then writes back
+/// Carries out the discards first, see cache_discard_bios, settles the
+/// chunks that reads handed to it, see cache_settle_reads, and rebuilds the
+/// reads with an erasure, see cache_rebuild_reads. Then writes back
 /// the dirty entries, the oldest first: all of them for a flush,
 /// a FUA write or a suspend, and otherwise those older than CACHE_AGE_MS and
 /// as many as keep CACHE_STOP_FREE entries free or on their way to it; and so
@@ -1168,6 +1169,7 @@ void cache_worker(struct work_struct *work)
         cache_discard_bios(cache, &discards);
 
     cache_settle_reads(cache);
+    cache_rebuild_reads(cache);
 
     spin_lock(&cache->lock);
     flushes = cache->flushes;
@@ -1255,6 +1257,9 @@ void cache_worker(struct work_struct *work)
 
     pool = cache_new_parity(cache);
     spin_lock(&cache->lock);
+    // A read left for the write back of its chunk, which may end with nothing else for the worker to do
+    if (!list_empty(&cache->rebuilds))
+        queue_delayed_work(cache->wq, &cache->worker, msecs_to_jiffies(CACHE_AGE_MS));
     if (!cache->suspended && list_empty(&cache->dirty) && list_empty(&cache->parity_dirty) && pool &&
         pool->nr_used)
         queue_delayed_work(cache->wq, &cache->worker, msecs_to_jiffies(CACHE_AGE_MS));

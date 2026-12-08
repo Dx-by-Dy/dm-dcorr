@@ -340,6 +340,14 @@ def physical_sector(logical, lower_sectors, group_sectors=GROUP_SECTORS):
     return device.slot_sector(device.slot(logical)) + logical % DATA_SECTORS
 
 
+def parity_sectors(logical, lower_sectors, group_sectors=GROUP_SECTORS):
+    """Sectors on the lower device of the parity members of the stripe of a logical sector, at the offset of the
+    sector in its chunk: damaged with it, they leave nothing to rebuild it from (D42)."""
+    device = layout(lower_sectors, group_sectors)
+    members = device.stripe_members(device.slot(logical))
+    return [device.slot_sector(slot) + logical % DATA_SECTORS for slot in members[device.columns - device.parity_columns :]]
+
+
 def metadata_sector(logical, lower_sectors, group_sectors=GROUP_SECTORS):
     """Sector on the lower device that holds the leading copy of the CRCs for a logical data sector,
     among other chunks."""

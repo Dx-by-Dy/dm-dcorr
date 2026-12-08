@@ -133,6 +133,13 @@ struct dcorr_stats
     /// @brief Chunks of data written back by read-modify-write with D above 0, as the pool of the parity of new data
     /// had no free entry
     atomic64_t new_parity_full;
+
+    /// @brief Sectors of data rebuilt at a read from the other members of their stripe and its parity, and given to
+    /// the read (D42)
+    atomic64_t rebuilt;
+
+    /// @brief Reads with an erasure that could not be rebuilt, and failed (D42)
+    atomic64_t rebuild_failed;
 };
 
 #endif

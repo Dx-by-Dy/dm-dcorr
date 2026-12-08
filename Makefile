@@ -1,6 +1,6 @@
 obj-m := dm-dcorr.o
 
-dm-dcorr-objs := src/dm-dcorr.o src/log.o src/superblock.o src/data_crc.o src/read.o src/cache.o src/writeback.o src/parity.o src/sync.o src/metadata.o src/metadata_trail.o src/written.o src/bitmap.o src/stripe_log.o src/gf.o src/new_parity.o
+dm-dcorr-objs := src/dm-dcorr.o src/log.o src/superblock.o src/data_crc.o src/read.o src/cache.o src/writeback.o src/parity.o src/sync.o src/metadata.o src/metadata_trail.o src/written.o src/bitmap.o src/stripe_log.o src/gf.o src/new_parity.o src/rebuild.o
 
 # The tracepoints, src/trace.h, are included by define_trace.h from the include path
 ccflags-y += -I$(src)/src

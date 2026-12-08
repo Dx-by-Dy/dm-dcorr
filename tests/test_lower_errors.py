@@ -1,5 +1,8 @@
 """Failures of the lower device: they fail only the I/O that needs the failed sector.
 
+A data sector that fails to read is rebuilt from the other members of its stripe and its parity, and written in
+place, which clears it in dm-dust (D42); the tests that want its read to fail fail the parity of its stripe too.
+
 dm-dust sits between the driver and the lower device, with 512-byte blocks, so a data sector and a
 metadata sector fail apart. Its blocks are sectors of the lower device. The driver reads and writes the
 metadata in metadata blocks of 4 KiB, so a metadata sector that fails fails its whole block. A block fails reads once
@@ -43,6 +46,7 @@ from harness import (
     metadata_blocks,
     metadata_sector,
     metadata_sectors,
+    parity_sectors,
     pattern,
     physical_sector,
     queue_limit,
@@ -151,10 +155,47 @@ def metadata_block_chunks(chunk):
     return range(first, first + CHUNKS_PER_METADATA_BLOCK)
 
 
+def sector_of(sector):
+    """What the fixture wrote at a logical sector of the area."""
+    return pattern("before", AREA)[sector * 512 :][:512]
+
+
 @pytest.mark.parametrize("index", [0, DATA_SECTORS - 1], ids=["first sector", "last sector"])
-def test_failed_data_sector_fails_only_its_reads(faulty, index):
+def test_a_failed_data_sector_is_rebuilt_and_written_in_place(faulty, index):
+    """The write in place clears the sector in dm-dust, so the next read needs no rebuild."""
     bad = BAD_CHUNK * DATA_SECTORS + index
     faulty.fail(physical_sector(bad, LOWER_MIB * 2048))
+
+    before = device_status()
+    assert faulty.upper.read(bad) == sector_of(bad)
+    status = device_status()
+    assert tuple(status[name] - before[name] for name in ("read_errors", "rebuilt", "rebuild_failed")) == (1, 1, 0)
+    assert faulty.upper.read(0, AREA) == pattern("before", AREA)
+    assert device_status()["read_errors"] == status["read_errors"]
+
+
+def test_a_failed_write_in_place_leaves_the_sector_to_rebuild_again(faulty):
+    """dm-dust fails the first write of the sector too: the read still gets its data, the write counts as an
+    error, and the next read rebuilds it again, whose write clears it."""
+    bad = BAD_CHUNK * DATA_SECTORS + 2
+    faulty.fail(physical_sector(bad, LOWER_MIB * 2048), writes=1)
+
+    before = device_status()
+    assert faulty.upper.read(bad) == sector_of(bad)
+    status = device_status()
+    assert tuple(status[name] - before[name] for name in ("write_errors", "rebuilt", "rebuild_failed")) == (1, 1, 0)
+    assert faulty.upper.read(bad) == sector_of(bad)
+    assert device_status()["rebuilt"] == status["rebuilt"] + 1
+    assert faulty.upper.read(bad) == sector_of(bad)
+    assert device_status()["rebuilt"] == status["rebuilt"] + 1
+
+
+@pytest.mark.parametrize("index", [0, DATA_SECTORS - 1], ids=["first sector", "last sector"])
+def test_failed_data_sector_and_its_parity_fail_only_its_reads(faulty, index):
+    bad = BAD_CHUNK * DATA_SECTORS + index
+    faulty.fail(physical_sector(bad, LOWER_MIB * 2048))
+    for sector in parity_sectors(bad, LOWER_MIB * 2048):
+        faulty.fail(sector)
 
     assert unreadable_sectors(faulty.upper) == [bad]
     assert fails_with_eio(lambda: faulty.upper.read(0, AREA))
@@ -249,7 +290,8 @@ def test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable(faulty, fai
     the block are read and checked against the copy that reads.
 
     The chunk is left as a crash leaves it: the new data with the trailing copy still old, or the old data
-    with the leading copy already new. Then the copy that holds the CRC of the data fails to read, a
+    with the leading copy already new, and the parity of its stripe old, as it is written after the data (D37), so
+    that no read rebuilds the new data from it. Then the copy that holds the CRC of the data fails to read, a
     neighbouring chunk is written, and the block is healed. With the leading copy failed the write back of
     the neighbour fails until then, and its flush with it; with the trailing one failed the neighbour is
     written and its trailing block left. "copies equal" is the positive control, the copies left as the flush
@@ -259,15 +301,19 @@ def test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable(faulty, fai
     old = pattern("before", AREA)[first * 512 :][: DATA_SECTORS * 512]
     new = pattern("after", DATA_SECTORS)
     lead, trail = copies(BAD_CHUNK)
+    parity = parity_sectors(first, LOWER_MIB * 2048)
     lower = BlockDevice(faulty.lower)
     try:
         old_trail = lower.read(trail)
+        old_parity = [lower.read(sector, DATA_SECTORS) for sector in parity]
         flushed_write(faulty.upper, first, new)
         expected = new
         if state != "copies equal":
             lower.write(trail, old_trail)
         if state == "crash before the data":
             lower.write(physical_sector(first, LOWER_MIB * 2048), old)
+            for sector, data in zip(parity, old_parity):
+                lower.write(sector, data)
             expected = old
     finally:
         lower.close()
@@ -429,15 +475,19 @@ def test_a_cache_full_of_failed_chunks_refuses_writes():
 
 def test_a_failed_read_is_counted_and_logged_with_the_device(faulty):
     """read_errors counts it, and the log names the device as dmsetup does, the logical sector and the sector
-    of the lower device."""
+    of the lower device. Each read rebuilds it, which clears it, so each fails it again."""
     bad = BAD_CHUNK * DATA_SECTORS + 3
-    faulty.fail(physical_sector(bad, LOWER_MIB * 2048))
-    errors = device_status()["read_errors"]
-    assert fails_with_eio(lambda: faulty.upper.read(bad))
-    assert device_status()["read_errors"] == errors + 1
     lower = physical_sector(bad, LOWER_MIB * 2048)
+
+    def fail_and_read():
+        faulty.fail(lower)
+        assert faulty.upper.read(bad) == sector_of(bad)
+
+    errors = device_status()["read_errors"]
+    fail_and_read()
+    assert device_status()["read_errors"] == errors + 1
     text = f"dcorr {UPPER_NAME}: read at sector {bad} (lower sector {lower}, 1 sectors) failed on the lower device"
-    assert warned(lambda: fails_with_eio(lambda: faulty.upper.read(bad)), text)
+    assert warned(fail_and_read, text)
 
 
 def test_a_failed_metadata_read_is_counted_in_blocks():
@@ -621,13 +671,13 @@ def test_the_first_error_raises_one_device_mapper_event(faulty):
     """dmsetup wait sees an event at the first error of the table, and none at the errors after it."""
     events = device_events()
     bad = BAD_CHUNK * DATA_SECTORS
-    faulty.fail(physical_sector(bad, LOWER_MIB * 2048))
-    assert fails_with_eio(lambda: faulty.upper.read(bad))
-    assert wait_for_event(after=events), "no event after the first error"
-    assert device_events() == events + 1
-
-    for _ in range(3):
-        assert fails_with_eio(lambda: faulty.upper.read(bad))
+    for attempt in range(4):
+        # Each read rebuilds the sector, which clears it
+        faulty.fail(physical_sector(bad, LOWER_MIB * 2048))
+        assert faulty.upper.read(bad) == sector_of(bad)
+        if attempt == 0:
+            assert wait_for_event(after=events), "no event after the first error"
+            assert device_events() == events + 1
     assert not wait_for_event(after=events + 1, seconds=2), "a later error raised an event"
 
 

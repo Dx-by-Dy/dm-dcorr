@@ -3,12 +3,12 @@
 [Русская версия](docs/ru/README.md)
 
 **A Linux device mapper target that keeps the data of a failing drive readable long enough to move it.** It
-checks every sector it reads against a CRC64 of its own, turns damaged data into a read error instead of wrong
-data, and raises an alarm at the first sign of trouble. It already writes the parity of an error correcting code
-for every stripe; rebuilding damaged data from it is the next big step.
+checks every sector it reads against a CRC64 of its own, rebuilds damaged data from the parity of an error
+correcting code it keeps for every stripe, turns what it cannot rebuild into a read error instead of wrong data, and
+raises an alarm at the first sign of trouble.
 
-> **Status: in development.** Detection works and is tested in depth; correction and performance work are ahead,
-> see [the stages](#status). Do not trust it with data you have no other copy of yet.
+> **Status: in development.** Detection works and is tested in depth; correction is in progress, performance work
+> is ahead, see [the stages](#status). Do not trust it with data you have no other copy of yet.
 
 ## Why
 
@@ -32,20 +32,23 @@ flowchart TD
 
 ## What it gives today
 
-- **Silent damage is caught.** Every sector read is checked against its CRC; a sector that does not match fails
-  with `EIO`, and only that sector. The CRC covers the salt of the device and the place of the sector, so data
-  written to the wrong place, taken from another device or read back as zeros is caught too.
-  [Threat model](docs/en/ARCHITECTURE.md#threat-model)
+- **Silent damage is caught.** Every sector read is checked against its CRC. The CRC covers the salt of the device
+  and the place of the sector, so data written to the wrong place, taken from another device or read back as zeros
+  is caught too. [Threat model](docs/en/ARCHITECTURE.md#threat-model)
+- **Damaged data is rebuilt.** A sector that fails its CRC or its read is rebuilt from the other members of its
+  stripe and its parity, up to m lost at each offset, checked by its CRC, given to the read and written in place; one
+  that cannot be fails with `EIO`, and only that sector. Not yet in a stripe whose parity may be behind its data.
+  [Rebuild](docs/en/ARCHITECTURE.md#rebuild)
 - **A crash leaves old or new data, never a false error.** The CRCs are kept in two copies, written in an order
   that survives a write cut short, so the driver never mistakes an interrupted write for damage.
   [Contract](docs/en/ARCHITECTURE.md#contract-with-the-layer-above)
 - **Lost writes are caught.** A write the drive acknowledged and dropped fails its CRC once the next flush has
-  passed. [Diagram](docs/en/DIAGRAMS.md#lost-writes)
-- **A failing drive keeps working where it can.** A sector that does not read fails only the requests over it; a
-  write that fails stays in RAM and is retried, and flushes fail until it is written.
+  passed, and is rebuilt from the parity. [Diagram](docs/en/DIAGRAMS.md#lost-writes)
+- **A failing drive keeps working where it can.** A sector that does not read is rebuilt, or fails only the requests
+  over it; a write that fails stays in RAM and is retried, and flushes fail until it is written.
   [Errors](docs/en/ARCHITECTURE.md#errors)
-- **Every error is a signal.** `dmsetup status` counts failed reads, writes and flushes and damaged sectors, the
-  first error raises a device mapper event for `dmsetup wait` or `dmeventd`, and the kernel log names the device
+- **Every error is a signal.** `dmsetup status` counts failed reads, writes and flushes, damaged sectors and those
+  rebuilt, the first error raises a device mapper event for `dmsetup wait` or `dmeventd`, and the kernel log names the device
   and the sector. [Interface](docs/en/ARCHITECTURE.md#interface)
 - **An ordinary block device.** Filesystems run on it unchanged: flushes and FUA writes are honoured, discard
   and write zeroes work in chunks of 4 KiB, and about 91% of the drive holds data, with groups of 1 GiB; the rest
@@ -61,7 +64,9 @@ flowchart LR
     written -- no --> zeros["Zeros, without a read of the drive"]
     written -- yes --> lower["Read the drive"] --> check{"Matches its CRC?"}
     check -- yes --> data2["Data"]
-    check -- no --> eio["EIO for that sector, counted, logged, an event if first"]
+    check -- no --> rebuild{"Rebuilt from its stripe?"}
+    rebuild -- yes --> data3["Data, written in place, counted, logged, an event if first"]
+    rebuild -- no --> eio["EIO for that sector, counted, logged, an event if first"]
 ```
 
 More situations, each with the tests that cover it, are in [DIAGRAMS.md](docs/en/DIAGRAMS.md).
@@ -94,7 +99,7 @@ has those of the lower device.
 Watch it:
 
 ```bash
-sudo dmsetup status dcorr              # 35 counters, see Interface
+sudo dmsetup status dcorr              # 43 counters, see Interface
 sudo dmsetup wait dcorr                # returns once an event is raised, as at the first error
 sudo dmsetup remove dcorr
 ```
@@ -103,7 +108,7 @@ sudo dmsetup remove dcorr
 
 | Stage | What | State |
 | --- | --- | --- |
-| Test base | 527 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
+| Test base | 548 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
 | Cache | A write back cache of its own, flushes and FUA | Done |
 | Integrity and format | Groups and superblocks, two copies of the CRCs, the bitmap of written chunks, discard | Done |
 | Device mapper integration | Counters, the event, the table, queue limits, write zeroes; this documentation | Done |

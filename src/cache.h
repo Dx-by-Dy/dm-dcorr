@@ -7,6 +7,7 @@
 
 struct dcorr_ctx;
 struct cache;
+struct lower_read;
 
 /// @brief A read of the lower device in flight, in the tree of reads of the cache
 /// @details
@@ -29,6 +30,7 @@ void cache_write_zeroes(struct cache *cache, struct bio *bio);
 bool cache_read(struct cache *cache, struct bio *bio, struct cache_read_node *lower);
 void cache_read_done(struct cache *cache, struct cache_read_node *lower);
 void cache_queue_settle(struct cache *cache, u64 slot);
+void cache_queue_rebuild(struct cache *cache, struct lower_read *read);
 void cache_flush(struct cache *cache, struct bio *bio);
 void cache_discard(struct cache *cache, struct bio *bio);
 void cache_suspend(struct cache *cache);

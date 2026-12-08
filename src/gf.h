@@ -26,5 +26,7 @@
 void gf_init(void);
 u8 gf_coef(unsigned int parity_columns, unsigned int parity, unsigned int data);
 void gf_mul_add(u8 *dst, const u8 *src, u8 coef, size_t len);
+u8 gf_mul(u8 a, u8 b);
+int gf_invert(u8 *matrix, u8 *inverse, unsigned int n);
 
 #endif

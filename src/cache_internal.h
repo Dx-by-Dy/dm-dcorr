@@ -243,6 +243,9 @@ struct cache
     /// @brief How many of settles are in use
     unsigned int nr_settles __guarded_by(&lock);
 
+    /// @brief Reads with an erasure for the worker to rebuild, struct lower_read by its node rebuild (D42)
+    struct list_head rebuilds __guarded_by(&lock);
+
     /// @brief The lower device has flushed since the table was created, see cache_flush_lower
     /// @details Changed and read only by the worker, or in postsuspend once it is cancelled.
     bool lower_flushed;
@@ -346,6 +349,11 @@ struct cache
 
     /// @brief The reads of the members of each stripe of a stripe operation, for the trace, see struct cache_op_trace
     struct cache_op_trace *op_trace;
+
+    /// @brief Scratch of the rebuild, see cache_rebuild_sector: the m * m coefficients of the parities read in the
+    /// unknown members, and their inverse
+    u8 *rebuild_matrix;
+    u8 *rebuild_inverse;
 
     /// @brief The pool of the parity of new data, NULL until D is first set above 0 (D39), see cache_defer_enable
     /// @details Set once, under new_parity_lock, and read by the worker with smp_load_acquire; see struct
@@ -526,6 +534,9 @@ enum cache_catch_up_mode
 
 int cache_catch_up(struct cache *cache, enum cache_catch_up_mode mode);
 int cache_catch_up_first(struct cache *cache);
+
+// rebuild.c
+void cache_rebuild_reads(struct cache *cache);
 
 // sync.c
 int cache_flush_before_settle(struct cache *cache);

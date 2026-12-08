@@ -1,4 +1,6 @@
 #include <linux/bug.h>
+#include <linux/errno.h>
+#include <linux/minmax.h>
 #include <linux/cache.h>
 #include <linux/string.h>
 
@@ -65,4 +67,68 @@ void gf_mul_add(u8 *dst, const u8 *src, u8 coef, size_t len)
     }
     for (size_t i = 0; i < len; i++)
         dst[i] ^= row[src[i]];
+}
+
+/// @brief The product of two elements of the field
+u8 gf_mul(u8 a, u8 b)
+{
+    return gf_mul_table[a][b];
+}
+
+/// @brief Inverts a square matrix of the field, by Gauss-Jordan elimination
+/// @details
+/// The rebuild (D42) solves for the unknown members of a stripe with as many
+/// parities as unknowns: the matrix of their coefficients, a square submatrix
+/// of the Cauchy matrix of the code, scaled by column, is never singular. The
+/// matrix is overwritten.
+/// @param matrix  n * n elements, row by row
+/// @param inverse Set to its n * n elements
+/// @param n       The order, at most the parity columns
+/// @return 0, or -EINVAL if the matrix is singular
+int gf_invert(u8 *matrix, u8 *inverse, unsigned int n)
+{
+    memset(inverse, 0, n * n);
+    for (unsigned int i = 0; i < n; i++)
+        inverse[i * n + i] = 1;
+
+    for (unsigned int col = 0; col < n; col++)
+    {
+        unsigned int pivot = col;
+        u8 scale;
+
+        while (pivot < n && !matrix[pivot * n + col])
+            pivot++;
+        if (pivot == n)
+            return -EINVAL;
+        if (pivot != col)
+        {
+            for (unsigned int j = 0; j < n; j++)
+            {
+                swap(matrix[pivot * n + j], matrix[col * n + j]);
+                swap(inverse[pivot * n + j], inverse[col * n + j]);
+            }
+        }
+
+        scale = gf_inv_table[matrix[col * n + col]];
+        for (unsigned int j = 0; j < n; j++)
+        {
+            matrix[col * n + j] = gf_mul_table[scale][matrix[col * n + j]];
+            inverse[col * n + j] = gf_mul_table[scale][inverse[col * n + j]];
+        }
+
+        for (unsigned int row = 0; row < n; row++)
+        {
+            u8 factor = matrix[row * n + col];
+
+            if (row == col || !factor)
+                continue;
+            for (unsigned int j = 0; j < n; j++)
+            {
+                matrix[row * n + j] ^= gf_mul_table[factor][matrix[col * n + j]];
+                inverse[row * n + j] ^= gf_mul_table[factor][inverse[col * n + j]];
+            }
+        }
+    }
+
+    return 0;
 }

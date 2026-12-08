@@ -68,9 +68,34 @@ static void lower_read_check(struct lower_read *read)
                             (unsigned long long)layout_data_sector(layout, first_mismatch));
 
         read->status = BLK_STS_IOERR;
-
-        // Entry point for recovery after CRC mismatch
+        read->mismatched = true;
     }
+}
+
+/// @brief Copies the sectors of a read from a chunk into its bio
+/// @param chunk The data of the whole chunk of the read
+void lower_read_fill(struct lower_read *read, const u8 *chunk)
+{
+    unsigned int offset = read->first_sector << SECTOR_SHIFT;
+    struct bvec_iter iter;
+    struct bio_vec bv;
+
+    __bio_for_each_segment(bv, read->bio, iter, read->saved_iter)
+    {
+        memcpy_to_bvec(&bv, chunk + offset);
+        offset += bv.bv_len;
+    }
+}
+
+/// @brief Hands the bio of a read back to device mapper with a status
+/// @details This frees the read, as it lives in the per-bio data of its bio.
+void lower_read_end(struct lower_read *read, blk_status_t status)
+{
+    struct bio *bio = read->bio;
+
+    bio->bi_end_io = read->orig_end_io;
+    bio->bi_status = status;
+    bio_endio(bio);
 }
 
 /// @brief Ends a lower read
@@ -81,15 +106,16 @@ static void lower_read_check(struct lower_read *read)
 /// logged here, as the name of the device cannot be looked up in the completion
 /// of the bio.
 ///
-/// Finally gives back the place of the read among the reads and jobs in
-/// flight, and hands bio back to device mapper with the status of the read.
-/// This frees the read, as it lives in the per-bio data of bio.
+/// Then gives back the place of the read among the reads and jobs in flight.
+/// A read with an erasure, a sector that failed its CRC or a read that failed
+/// on the lower device, goes to the worker, which rebuilds it from the other
+/// members of its stripe and completes it (D42); any other is handed back to
+/// device mapper with its status, see lower_read_end.
 ///
 /// Expected execution context - process, a worker of io_wq.
 static void lower_read_complete(struct work_struct *work)
 {
     struct lower_read *read = container_of(work, struct lower_read, complete_work);
-    struct bio *bio = read->bio;
 
     DCORR_DEBUG("read=%p\n", read);
 
@@ -104,9 +130,10 @@ static void lower_read_complete(struct work_struct *work)
 
     up(&read->dc->in_flight);
 
-    bio->bi_end_io = read->orig_end_io;
-    bio->bi_status = read->status;
-    bio_endio(bio);
+    if (read->read_failed || read->mismatched)
+        cache_queue_rebuild(read->dc->cache, read);
+    else
+        lower_read_end(read, read->status);
 }
 
 /// @brief Submits the bio of a lower read
@@ -192,6 +219,7 @@ void lower_read_init(struct lower_read *read, struct bio *bio, struct dcorr_ctx 
     read->dc = dc;
     read->bio = bio;
     read->read_failed = false;
+    read->mismatched = false;
     read->first_sector = (u8)(read->sector % DCORR_CHUNK_SECTORS);
     read->nr_sectors = bio_sectors(bio);
     read->status = metadata_copy_entries(dc->metadata, read->node.slot, read->md, &read->written);

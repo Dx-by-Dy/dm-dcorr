@@ -1,6 +1,6 @@
 # Driver tests
 
-527 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+548 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,9 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 527 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 486 tests, 1 skipped
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 40 of them skipped
+deploy/vm.sh test                                     # all 548 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 507 tests, 1 skipped
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 41 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 deploy/vm.sh test test_parity.py --trace-dir /tmp/traces   # with the trace of the protocol of each test (D40)
@@ -171,7 +171,7 @@ metadata, happen every time.
 | `test_a_suspend_writes_back` | 1 | `dmsetup suspend` writes back what is dirty; after `resume` it reads back |
 | `test_a_partial_chunk_writes_only_its_sectors` | 1 | Sectors 1 and 5 of a chunk written: the lower device changes only there, and each sector reads with its CRC |
 | `test_a_read_of_a_partly_dirty_chunk` | 1 | One dirty sector comes from the cache, the other seven from the lower device |
-| `test_a_dirty_sector_reads_while_a_clean_one_is_damaged` | 1 | A damaged clean sector fails, the dirty one and the sectors before it read |
+| `test_a_dirty_sector_reads_while_a_clean_one_is_damaged` | 1 | The dirty sector and the sectors before it read at once; the damaged clean one is rebuilt once the dirty one is written back, as only then the parity on the device holds the chunk: `rebuilt` grows by 1 and nothing is dirty after |
 | `test_writes_larger_than_the_cache_go_through` | 1 | `slow`: half as much again as the cache holds, without a flush in between, all read back: 96 MiB through 64 MiB in writes of 1 MiB, on the smallest pools 48 KiB through 32 KiB in writes of 8 KiB. Whether writes wait for free entries depends on the speed of the lower device here |
 | `test_writes_larger_than_the_cache_wait_for_free_entries` | 1 | `slow`: the same over `dm-delay` holding every lower write back 100 ms, as a job is two writes and the jobs of one metadata block go one at a time: no write has waited a quarter of the cache in, writes have waited for free entries at the end, and all reads back |
 | `test_a_write_back_waits_for_a_read_in_flight` | 1 | Data delayed: a read of the chunk waits for its data while the chunk is written and flushed: the read gets the old data without an error, then the new data reads |
@@ -179,16 +179,20 @@ metadata, happen every time.
 | `test_the_write_backs_of_chunks_sharing_a_metadata_block_wait_for_its_metadata` | 1 | Metadata delayed: a sector of the chunk and the whole next chunk, whose entries share the metadata block: after the flush both read |
 | `test_a_read_of_a_clean_sector_waits_for_the_write_back` | 1 | Metadata delayed: a read of sector 5 while sector 1 is written back waits for it, counted in `read_waits`, and reads the old data |
 
-### `test_corruption.py`: damage is detected, and only where it is (48 tests)
+### `test_corruption.py`: damage is detected, and only where it is (56 tests)
 
 Three chunks are written, whose entries share one metadata sector, and the damage is done to the middle one.
 A read accepts a CRC from either copy of the metadata, so damage to metadata is done to both, but where a test
-says one copy.
+says one copy. Damaged data is rebuilt from the other members of its stripe and its parity and written in place
+(D42); a test that wants its read to fail damages the parities of the stripe at the same offset too. The data and its
+CRC put in place together, as a chunk copied or taken from another device, still fail: the value rebuilt fails the
+CRC put there.
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
-| `test_data_corruption_fails_only_that_sector` | 8 | A flipped data bit gives `EIO` for that sector and any read with it; every other sector of the 3 chunks reads correctly |
-| `test_any_bit_of_a_sector_is_covered` | 4 | First and last bytes of a sector, lowest and highest bits |
+| `test_data_corruption_is_rebuilt_and_written_in_place` | 8 | A flipped data bit: the chunk reads right, `crc_mismatches` and `rebuilt` grow by 1, the lower device holds the sector right again, and the next read finds no mismatch |
+| `test_data_corruption_beyond_the_parity_fails_only_that_sector` | 8 | A flipped data bit with the parities of its stripe damaged at its offset: `EIO` for that sector and any read with it; every other sector of the 3 chunks reads correctly |
+| `test_any_bit_of_a_sector_is_covered` | 4 | First and last bytes of a sector, lowest and highest bits: each counted and rebuilt |
 | `test_crc_corruption_fails_only_that_sector` | 8 | A flipped bit in a stored CRC fails only the sector it belongs to |
 | `test_crc_corruption_in_one_copy_is_covered_by_the_other` | 4 | A flipped bit in the CRC of the first or the last sector, in the leading or the trailing copy: all three chunks read |
 | `test_zeroed_metadata_is_detected` | 1 | The scenario of the old `tests.py`, with the entry of the chunk zeroed; the next chunk stays readable |
@@ -197,20 +201,20 @@ says one copy.
 | `test_the_entry_of_a_neighbour_does_not_cover_this_chunk` | 1 | A flipped bit in the entry of the next chunk fails that chunk only |
 | `test_a_sector_whose_copies_differ_is_read_before_it_is_written` | 2 | The CRC of a sector damaged in the leading or the trailing copy, as a crash between the copies leaves them: the chunk is settled once with no mismatch, before the write of that sector, or with the trailing copy damaged already when udev reads it after the resume, and after the flush both copies are equal and the sector reads |
 | `test_only_the_sectors_written_are_read_first` | 1 | Copies that differ in another sector: a write of one sector reads nothing first, and the other sector still reads after the metadata is read again, so its trailing copy was not overwritten |
-| `test_a_sector_matching_neither_copy_is_counted_before_it_is_written` | 1 | Copies that differ and damaged data: the read before the write counts a mismatch, and the write goes on |
-| `test_restoring_the_data_clears_the_error` | 1 | No error state is kept in the driver |
+| `test_a_sector_matching_neither_copy_is_counted_before_it_is_written` | 1 | Copies that differ and damaged data, the parities damaged too so that the read of udev does not rebuild it: the read before the write counts a mismatch, and the write goes on |
+| `test_restoring_the_data_clears_the_error` | 1 | With the parities damaged too: no error state is kept in the driver |
 | `test_rewriting_a_corrupted_sector_clears_the_error` | 1 | A write of that sector gives it a new, correct CRC |
-| `test_write_to_a_neighbour_does_not_hide_corruption` | 1 | A partial write keeps the old CRC of the damaged sector |
-| `test_corruption_is_detected_after_recreating_the_device` | 1 | Detection does not depend on driver state |
+| `test_write_to_a_neighbour_does_not_hide_corruption` | 1 | A partial write keeps the old CRC of the damaged sector, and its write back reads only its own: the next read counts the damaged sector and rebuilds it |
+| `test_corruption_is_detected_after_recreating_the_device` | 1 | With the parities damaged too, so that the read of udev does not rebuild it: detection does not depend on driver state |
 | `test_the_crcs_on_the_device_are_those_of_the_model` | 1 | Both copies of the entries of the three chunks hold `data_crc` of `harness.py`: over the salt from the superblock, the logical sector as `le64`, the data |
 | `test_zeroed_chunk_is_detected` | 1 | The chunk and its entry zeroed in both copies, its bit set: a read error, not zeros |
 | `test_chunk_copied_elsewhere_is_detected` | 1 | The chunk with its entry copied over the next chunk: the copy fails there |
 | `test_sectors_swapped_inside_a_chunk_with_their_crcs_are_detected` | 1 | Sectors 0 and 1 swapped with their CRCs in both copies: both fail, sector 2 reads |
-| `test_a_zeroed_region_with_its_chunks_written_is_detected` | 1 | Region 1 zeroed whole, its leading copy with it, its trailing copy in region 2 left: its three written chunks fail |
-| `test_a_region_shifted_whole_with_its_metadata_is_detected` | 1 | Region 0 copied whole over region 1, where the same chunk was written with other data, as a table off by a region: the chunk fails |
+| `test_a_zeroed_region_with_its_chunks_written_is_rebuilt` | 1 | Region 1 zeroed whole, its leading copy with it, its trailing copy in region 2 left: its three written chunks fail their CRCs and are rebuilt from the other columns, matching the trailing copy: `rebuilt` grows by 24, whoever reads first, udev or the test |
+| `test_a_region_shifted_whole_with_its_metadata_is_rebuilt` | 1 | Region 0 copied whole over region 1, where the same chunk was written with other data, as a table off by a region: the chunk fails its CRCs and is rebuilt, matching the trailing copy left in region 2 |
 | `test_a_chunk_from_another_device_is_detected` | 1 | The same data written in the same place on the device formatted again, then the metadata sectors of the old format put back: the chunk fails. Before that, the new device reads, as a control |
-| `test_every_damaged_sector_of_a_read_is_counted_and_logged` | 1 | Three sectors of the chunk damaged, the chunk read whole: `crc_mismatches` grows by 3, and the log names the device as `dmsetup` does, the logical sector of the read and of its first damaged sector, each with its sector on the lower device |
-| `test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited` | 1 | 80 chunks with a damaged sector each, read one after another: `crc_mismatches` grows by 80, the log has at most 20 lines of them |
+| `test_every_damaged_sector_of_a_read_is_counted_and_logged` | 1 | Three sectors of the chunk damaged, the chunk read whole: `crc_mismatches` and `rebuilt` grow by 3, and the log names the device as `dmsetup` does, the logical sector of the read and of its first damaged sector, each with its sector on the lower device |
+| `test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited` | 1 | 80 chunks with a damaged sector each, read one after another, each rebuilt: `crc_mismatches` and `rebuilt` grow by 80, the log has at most 20 lines of the mismatches and 20 of the rebuilds |
 | `test_a_flood_on_one_device_does_not_hide_the_errors_of_another` | 2 | Two devices: a mismatch on the second is logged with its name, also after a flood of mismatches on the first in the same 5 s |
 
 All but the model test passed before the seed: zeros with zero metadata and a CRC that does not depend on the
@@ -342,14 +346,30 @@ through dm-flakey on 10 + 2 columns, as `test_parity.py` does; each error puts i
 | `test_d_bounds_the_deferred_members_of_a_stripe` | 2 | Two members of a stripe written back together: with D = 2 both deferred and one catch-up; with D = 1 one deferred and the other written back by the stripe operation that catches the stripe up; `rmw_chunks` does not grow |
 | `test_with_the_pool_full_a_write_back_goes_by_read_modify_write` | 1 | `normal_pools`: groups of 64 MiB, D = 1 and a pool of 1 MiB, 128 stripes at m = 2; 200 chunks of one column written back together: 128 deferred, 72 by read-modify-write, counted by `new_parity_full`, then 128 catch-ups, and every stripe matches |
 | `test_a_crash_with_deferred_stripes_has_them_recomputed_at_the_first_resume` | 1 | The lower device copied while A and B wait for their catch-up, with their new data, their old parity and their bits set, then the device removed: the driver on the copy logs 2 stripes dirty and recomputes them at once, with no flush, and both match their new data |
-| `test_an_error_puts_its_group_under_guard_until_the_table_is_replaced` | 1 | A CRC mismatch read in group 1 with D = 1: `guarded_groups` goes to 1, and of a member each of a stripe of group 1 and of group 0 written back, the first goes by read-modify-write, the second is deferred; so again after a suspend and a resume; after a reload of the table with D = 1, `guarded_groups` is 0 and both are deferred; every parity matches |
-| `test_the_deferred_stripes_of_a_group_gone_under_guard_are_caught_up_first` | 1 | `normal_pools`: a thread writes a chunk of group 0 every 50 ms, so the worker always has a dirty entry younger than its age of write back; a member of a stripe of group 1 deferred by age, then a CRC mismatch read in group 1: the stripe is caught up at once, `catch_ups` grows by 1, while the stripes deferred in group 0 wait |
+| `test_an_error_puts_its_group_under_guard_until_the_table_is_replaced` | 1 | A CRC mismatch read in group 1 with D = 1, the chunk rebuilt: `guarded_groups` goes to 1, and of a member each of a stripe of group 1 and of group 0 written back, the first goes by read-modify-write, the second is deferred; so again after a suspend and a resume; after a reload of the table with D = 1, `guarded_groups` is 0 and both are deferred; every parity matches |
+| `test_the_deferred_stripes_of_a_group_gone_under_guard_are_caught_up_first` | 1 | `normal_pools`: a thread writes a chunk of group 0 every 50 ms, so the worker always has a dirty entry younger than its age of write back; a member of a stripe of group 1 deferred by age, then a CRC mismatch read in group 1, the chunk rebuilt: the stripe is caught up at once, `catch_ups` grows by 1, while the stripes deferred in group 0 wait |
 | `test_a_lower_d_has_the_stripes_over_it_caught_up_first` | 1 | `normal_pools`: the same thread; two members of a stripe deferred by age with D = 2, then D lowered to 1: the stripe is caught up at once, `catch_ups` grows by 1, while the stripes of one deferred member wait |
 | `test_a_failed_deferred_write_has_its_stripe_recomputed` | 1 | 10 + 2 columns on dm-flakey: a deferred write back of a member of group 1 fails, and the flush with it: the entry fails and its stripe is marked, recomputed by the resync of the flush without its parity of new data, or still marked on the smallest pools, whose crowded sync fails first; `guarded_groups` is 2, as the failed flush counts on every group; once the writes go through, a flush writes the member back and the stripe matches |
 | `test_a_deferred_member_that_fails_its_crc_when_read_again_has_its_stripe_recomputed` | 1 | The deferred member of B damaged on the lower device, then written again whole: its read fails its CRC, `crc_mismatches` grows by 8 and `guarded_groups` by 1, B is recomputed with the member written and matches |
 | `test_a_member_that_fails_its_crc_at_the_catch_up_leaves_the_stripe_stuck` | 1 | A member of B not deferred damaged before the catch-up of B: `stale_stripes` grows by 1, `deferred_stripes` comes back to 0, B stays marked and its bit set through a flush; once the member is written again, the next flush recomputes B |
 | `test_a_discard_of_a_deferred_member_has_its_stripe_recomputed` | 1 | The deferred member of B discarded before its catch-up: B is recomputed with the member as zeros, not from the parity of new data: `catch_ups` grows by 1, for A alone |
 | `test_a_deferred_member_written_again_once_its_group_is_under_guard_is_taken_out_first` | 1 | While the catch-ups wait, a damaged chunk of group 1 written in part, then the deferred member of B written again: the first fails its CRC and puts group 1 under guard, so the second goes by the stripe operation that catches B up, which takes its old value out of the parity of new data; B matches |
+
+### `test_rebuild.py`: the rebuild at a read (10 tests)
+
+A data member that fails its CRC is rebuilt from the other members of its stripe and its parity, given to the read
+and written in place (D42). The stripes are in group 1, which udev does not read, written whole and flushed; the
+tests damage members on the lower device and read them. The reads of `dm-dust` that fail are in
+`test_lower_errors.py`, the damage of `test_corruption.py` rebuilt there too.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_up_to_m_data_members_lost_at_one_offset_are_rebuilt` | 4 | 3, 5, 10 and 64 columns with m of 1, 2, 3 and 4: m data members damaged at one sector each read right, each rebuilt with the others among the unknowns, `rebuilt` grows by m, and the lower device holds each again |
+| `test_erasures_are_counted_per_sector` | 1 | Two members damaged at sector 1 and two others at sector 5, m = 2: all four read right (D42, point 2) |
+| `test_more_erasures_at_one_offset_than_parities_fail_only_that_sector` | 1 | Three members damaged at sector 2, m = 2: the read of one fails, `rebuild_failed` grows by 1, its other sectors read |
+| `test_a_lost_parity_is_an_erasure_too` | 2 | A data member and the first or the second parity damaged at one sector: the other parity rebuilds the member; `crc_mismatches` grows by 2 |
+| `test_a_chunk_with_new_data_in_the_cache_is_rebuilt_after_its_write_back` | 1 | A damaged sector of a chunk with another sector dirty in the cache: the read waits for its write back, then rebuilds it; the dirty sector reads |
+| `test_a_stripe_whose_parity_is_behind_its_data_is_not_rebuilt` | 1 | `normal_pools`, 10 + 2 columns on dm-flakey: a member written back while the writes of the parities fail, so its stripe is marked and its parity encodes the old data, which the trailing copy of the CRC still accepts until the flush; the member damaged then: the read fails, `rebuild_failed` grows by 1, as a value rebuilt from that parity would be the old data and pass (D42, point 4) |
 
 ### `test_bitmap.py`: the bitmap of written chunks (30 tests)
 
@@ -405,17 +425,19 @@ block of the bitmap, then `linear` again; each test checks on the lower device t
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
-| `test_lost_data_of_a_rewrite_reads_old_until_the_flush_then_fails` | 2 | A whole chunk and one sector: before the flush the old data reads without an error; after it `EIO`, also after the target is created again; the other sectors still read |
-| `test_lost_data_of_a_first_write_fails_at_once` | 1 | A chunk never written: `EIO` before the flush, and after it and a recreation |
+| `test_lost_data_of_a_rewrite_reads_old_until_the_flush_then_is_rebuilt` | 2 | A whole chunk and one sector: before the flush the old data reads without an error; after it the old data fails the CRC, and the new data is rebuilt from the parity, which its write back updated, and written in place: `crc_mismatches` and `rebuilt` grow by the sectors lost, and it reads after the target is created again; the other sectors keep the old data |
+| `test_lost_data_of_a_first_write_is_rebuilt_at_once` | 1 | A chunk never written: its zeros fail the CRC, the new data is rebuilt at once, and reads after a flush and a recreation |
 | `test_a_lost_leading_copy_is_covered_by_the_trailing_one` | 1 | The leading metadata sector dropped: the new data reads before and after the flush and a recreation, the copies differ on the device; the next write back reads the chunk to settle it, with no mismatch, and the copies are equal again |
-| `test_data_lost_with_both_copies_of_its_metadata_passes_as_old` | 1 | The blind spot, pinned: the data and both metadata sectors dropped through the flush: the old data reads without an error. Its control is the rewrite test, which differs only in the trailing copy |
+| `test_data_lost_with_both_copies_of_its_metadata_passes_as_old` | 1 | The blind spot, pinned, in group 1, which udev does not read: the data and both metadata sectors dropped through the flush: the old data reads without an error after the target is created again. A read before that would find the old data failing the CRC the driver holds in RAM, rebuild the new data and write it in place, where the old CRCs on the device fail it afterwards. Its control is the rewrite test, which differs only in the trailing copy |
 | `test_a_lost_copy_of_a_block_of_the_bitmap_is_covered_by_the_other` | 2 | A first write whose leading or trailing copy of the block is dropped: that copy keeps its old generation, and the chunk reads after the target is created again |
-| `test_old_data_put_back_fails_once_the_new_was_read` | 2 | A rewrite flushed, the target created again, the new data read and flushed, then the old data put back in its slot: it fails with both copies written, and with the trailing copy lost, as the read settled the chunk |
+| `test_old_data_put_back_is_found_once_the_new_was_read` | 2 | A rewrite flushed, the target created again, the new data read and flushed, then the old data put back in its slot: it fails its CRC with both copies written, and with the trailing copy lost, as the read settled the chunk, and the new data is rebuilt: `rebuilt` grows by 8 |
 
-### `test_lower_errors.py`: the lower device fails (33 tests)
+### `test_lower_errors.py`: the lower device fails (36 tests)
 
 `dm-dust` with 512-byte blocks fails reads of chosen sectors of the lower device, and writes to them a
-chosen number of times; a write to such a sector clears it. Some tests load `dm-flakey` in its place.
+chosen number of times; a write to such a sector clears it. Some tests load `dm-flakey` in its place. A data
+sector that fails to read is rebuilt from its stripe and written in place, which clears it (D42); a test that wants
+its read to fail fails the parities of the stripe at its offset too.
 The 116 chunks of region 0 are written first, whose entries fill two metadata blocks, the second padded, and the
 second chunk gets the failures. A
 sector of a metadata block that fails fails the whole block, as the driver reads and writes whole blocks, so the
@@ -429,25 +451,27 @@ goes on.
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
-| `test_failed_data_sector_fails_only_its_reads` | 2 | First and last data sector: read one at a time, only that sector fails; a read over all the chunks fails; the first chunk reads correctly |
+| `test_a_failed_data_sector_is_rebuilt_and_written_in_place` | 2 | First and last data sector, read alone: the data reads right, `read_errors` and `rebuilt` grow by 1; the write in place cleared it, so a read of all the chunks fails no read |
+| `test_a_failed_write_in_place_leaves_the_sector_to_rebuild_again` | 1 | The sector fails a write too: the read gets the data, `write_errors` grows by 1; the next read rebuilds it again, and its write clears it, so the third rebuilds nothing |
+| `test_failed_data_sector_and_its_parity_fail_only_its_reads` | 2 | First and last data sector, with the parities of the stripe at its offset: read one at a time, only that sector fails; a read over all the chunks fails; the first chunk reads correctly |
 | `test_failed_metadata_sector_fails_only_the_chunks_of_its_block` | 1 | Metadata dropped from RAM first: the 64 chunks of that metadata block fail, the other 64 read, as the failed read of the area is retried one block at a time |
 | `test_metadata_block_failed_in_one_copy_fails_nothing_and_warns` | 2 | Metadata dropped from RAM first. The leading or the trailing block fails: everything reads, with a warning that the chunk is read with one copy; a write of the chunk warns too and rewrites both copies, equal on the lower device, and after the metadata is read again no warning is left |
 | `test_a_failed_leading_block_is_rebuilt_from_the_trailing_copy` | 2 | On 34 regions of data, so that the area of region 0 is read into one that held another region, with the first chunks of region 1 written too: the last sector of the first or of the last, padded, leading block fails, a write of one chunk there makes the block equal to the trailing one, and every chunk reads back |
-| `test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable` | 4 | A chunk rewritten, then the copy that holds the CRC of its data fails to read, a neighbour is written and the block healed: with the copies equal the chunk reads; with them left as a crash after the data leaves them, the write back of the neighbour fails until the block heals, then both read; as a crash before the data leaves them, the trailing block is left and both read; with the failed copy healed before the neighbour is written, it is read again and both read |
+| `test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable` | 4 | A chunk rewritten, then the copy that holds the CRC of its data fails to read, a neighbour is written and the block healed: with the copies equal the chunk reads; with them left as a crash after the data leaves them, the write back of the neighbour fails until the block heals, then both read; as a crash before the data leaves them, the parity of the stripe old too, as it is written after the data, the trailing block is left and both read; with the failed copy healed before the neighbour is written, it is read again and both read |
 | `test_failed_trailing_write_is_counted_and_warned` | 1 | A sector of the trailing block fails to write once: the write and its flush succeed, `trail_errors` is 1, a read warns about one copy; the next write of the chunk restores the copy |
 | `test_device_works_again_once_the_sector_reads` | 1 | Metadata dropped from RAM first. A failed data sector and a failed sector of a metadata block, then cleared: everything reads back, no error state stays in the driver, an area that failed to read is not kept |
 | `test_write_fails_when_its_metadata_block_does_not_read` | 3 | Metadata dropped from RAM first. A whole chunk, one sector, and a whole neighbouring chunk with its entry in the same block: the write or its flush fails with `EIO`, as the block holds the entries it has to keep; the other chunks read. What the chunk holds after it is open |
 | `test_failed_write_is_reported` | 4 | The data sector, or the sector of the metadata block, of a whole chunk or of one sector fails to write once: the write or its flush fails with `EIO` and `write_errors` grows, the next one succeeds, the other chunks read. The metadata is in RAM, so the write back does not read the block, which `dm-dust` would fail too |
 | `test_writes_fail_while_reads_go_on` | 1 | `dm-flakey` with `error_writes`: whole, partial and crossing writes fail on their flush and stay in the cache, so they read back, and every flush fails; once `dm-linear` is back a flush writes them back and the device takes writes again |
 | `test_a_cache_full_of_failed_chunks_refuses_writes` | 1 | `dm-flakey` with `error_writes` under a device larger than the cache: writes of 1 MiB are taken in until every entry has failed, at most 64 MiB, then refused with `EIO`; what was taken in reads back, and reaches the lower device once `dm-linear` is back |
-| `test_a_failed_read_is_counted_and_logged_with_the_device` | 1 | A failed data sector read alone: `read_errors` grows by 1, and the log names the device as `dmsetup` does, the logical sector and the sector on the lower device |
+| `test_a_failed_read_is_counted_and_logged_with_the_device` | 1 | A failed data sector read alone and rebuilt, failed again before each read: `read_errors` grows by 1, and the log names the device as `dmsetup` does, the logical sector and the sector on the lower device |
 | `test_a_failed_metadata_read_is_counted_in_blocks` | 1 | With groups of 64 MiB, whose regions hold 8 metadata blocks: three metadata blocks of the leading copy fail, metadata dropped from RAM: everything reads, and `metadata_read_errors` grows by a multiple of 3, as each read of the area counts each block; udev reads it a number of times not known |
 | `test_a_failed_flush_is_counted` | 1 | `dm-flakey` with `error_writes` and nothing to write back: the flush from above fails, `flush_errors` grows by 1 and `write_errors` not; with `dm-linear` back the flush succeeds |
 | `test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier` | 2 | A chunk written back by age twice: one barrier with no flush between, and one with a failed flush between, as it made nothing durable |
 | `test_a_chunk_whose_barrier_fails_is_not_written_back` | 1 | `dm-flakey` with `error_writes` before the second write back: its barrier fails, so the entry fails with no write back sent, `write_errors` unchanged; with `dm-linear` back a flush writes it, and it reads back |
 | `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table` | 2 | `dm-flakey` with `error_writes` during a `dmsetup reload` and `resume`, so the suspend of the old table fails to write its bitmap: the new table says it took the bitmap of the old one. `[written]`: a chunk first written and written back before reads its data, and after a flush and recreating the device too. `[discarded]`: a written chunk discarded before reads zeros, its first write back under the new table takes one barrier, and the data reads back after recreating |
 | `test_a_removal_after_a_failed_suspend_says_the_bits_are_lost` | 1 | The same with `dmsetup remove`: the destructor says one block of the bitmap is lost, and the chunk reads zeros under the next table |
-| `test_the_first_error_raises_one_device_mapper_event` | 1 | A failed read: `dmsetup wait` sees one event; three more failed reads raise none |
+| `test_the_first_error_raises_one_device_mapper_event` | 1 | A failed read, rebuilt: `dmsetup wait` sees one event; three more failed reads, each rebuilt, raise none |
 | `test_write_zeroes_is_not_offered_over_a_lower_device_without_it` | 1 | `dm-dust` has no write zeroes, nor then has the driver; `BLKZEROOUT` zeroes with ordinary writes, so after a flush the chunks read from the lower device |
 
 ### `test_metadata.py`: metadata in RAM (8 tests)
@@ -763,7 +787,7 @@ The two copies as the two CRCs:
 | No read before a write back, with the check of the counters taken out of the crash test | Failed, 4 | `test_a_second_crash_after_one_between_the_copies[data]`, the 3 tests of a read before a write in `test_corruption.py`; the `[leading copy]` case passes, as it should: the trailing copy matches there. Before the settle after a read; since, the `[data, not read]` case has the place of `[data]` |
 | No read before a write back, since the settle after a read (2026-11-21) | Failed, 2, on the counter | `test_a_second_crash_after_one_between_the_copies[leading copy]` and `[data, not read]`; `[data]` passes, as the read after the crash settles it |
 | The trailing copy written by the settle without FUA | Failed | `test_a_second_crash_after_one_between_the_copies[data, not read]`, the chunk fails after a crash at entry 1; `[data]` passes, as its settle runs on a replay outside the log and is flushed when the replay is removed |
-| No settle after a read that matched only the leading copy (the code before 2026-11-21, `df18907`) | Failed: the old data put back passes, strict `xfail` in every run before | `test_old_data_put_back_fails_once_the_new_was_read` |
+| No settle after a read that matched only the leading copy (the code before 2026-11-21, `df18907`) | Failed: the old data put back passes, strict `xfail` in every run before | *test_old_data_put_back_fails_once_the_new_was_read*, since replaced by `test_old_data_put_back_is_found_once_the_new_was_read` |
 | The trailing copy takes the whole entry of a chunk, not only the sectors written | Failed | `test_only_the_sectors_written_are_read_first` |
 | A trailing sector takes the CRCs of only the first chunk written back in it | Failed | `test_chunks_of_a_region_cut_between_flushes_read_old_or_new_each`; the tests of one chunk pass |
 
@@ -849,7 +873,7 @@ Lost writes, with `test_lost_writes.py`; all 3 caught:
 | Change | Result | Where |
 | ------ | ------ | ----- |
 | The trailing copy of the metadata is never written | Failed, 3 | Both cases of the rewrite, which then reads old after the flush too, and the lost leading copy |
-| The seed is zero | Failed | `test_lost_data_of_a_first_write_fails_at_once`: zeros below with zero metadata pass |
+| The seed is zero | Failed | *test_lost_data_of_a_first_write_fails_at_once*, since replaced by `test_lost_data_of_a_first_write_is_rebuilt_at_once`: zeros below with zero metadata pass |
 | The second copy of a block of the bitmap is never written | Failed | `[leading]` of the bitmap test: the bit is lost; `[trailing]` passes, as the trailing copy is the second one |
 
 The seed of the CRC of data, with `test_corruption.py`; all 3 caught:
@@ -940,9 +964,9 @@ The lockdep pseudo-locks of `src/waits.h`, each from a fresh boot on 2026-12-01;
 
 | Change | Result | Where |
 | ------ | ------ | ----- |
-| `lower_read_complete`, a work of `io_wq`, waits for a place in flight | Failed, `possible recursive locking` on `dcorr_completion`, `debug_locks` 0 | `test_data_corruption_fails_only_that_sector`; `test_roundtrip` passed, as its reads never reach the lower device |
+| `lower_read_complete`, a work of `io_wq`, waits for a place in flight | Failed, `possible recursive locking` on `dcorr_completion`, `debug_locks` 0 | *test_data_corruption_fails_only_that_sector*, since replaced by `test_data_corruption_beyond_the_parity_fails_only_that_sector`; `test_roundtrip` passed, as its reads never reach the lower device |
 | The worker of the cache waits for a cache with nothing dirty, so for itself | `possible recursive locking` on `dcorr_worker`, `debug_locks` 0, but the run passed | The report came while `deploy/vm.sh test` created the device, before any test, and that part of the kernel log is cleared unread |
-| `metadata_load_held` loads the area itself instead of on the workqueue, so `dcorr_map` waits for its own lower bio | Failed, the warning of `dcorr_submit_bio_wait` in `udev-worker` | `test_data_is_right_after_its_region_was_dropped`; `test_data_corruption_fails_only_that_sector` passed, as the worker had loaded the area |
+| `metadata_load_held` loads the area itself instead of on the workqueue, so `dcorr_map` waits for its own lower bio | Failed, the warning of `dcorr_submit_bio_wait` in `udev-worker` | `test_data_is_right_after_its_region_was_dropped`; *test_data_corruption_fails_only_that_sector* passed, as the worker had loaded the area |
 
 The second row led to the checks of the run outside the tests. With them:
 
@@ -1083,3 +1107,14 @@ VM with `--trace-dir`):
 | A stripe operation takes the neighbours that would go by read-modify-write, the code before | Failed on the ordinary pools, 1 of 2; not caught on the smallest, whose batch has one stripe | `test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write` |
 | A street sent before the bits of its stripes are durable in the log | The test passed; its trace failed, the model refusing the `StartRMW` before the `LogSet` | `tools/tlc.py --trace` on the trace of `test_a_write_back_puts_the_parity_of_its_stripe_on_the_lower_device` |
 | The same, through `deploy/farm.py trace --patch` (run `20261206-160941-trace`) | 2 failed, `test_a_failed_write_of_the_log_keeps_the_write_back_in_ram` on both pools; the 64 others passed and their traces were refused, 61 at a `StartRMW` and 3 at a `StartDefer` | `test_parity.py`, `test_defer.py`, `test_log.py` |
+
+The rebuild at a read, on 2026-12-08 (run `20261208-174415-mutate`): `test_rebuild.py`, `test_corruption.py` and
+`test_lower_errors.py`, 102 tests, on both pools, a patch of `src/rebuild.c` for each break:
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| A value rebuilt is taken without the check of its CRC | 15 of 102 | The tests whose data and CRC disagree for good, the CRC damaged or put there with other data: `test_crc_corruption_fails_only_that_sector`, the zeroed metadata, the chunk copied, swapped or from another device |
+| The sectors rebuilt are not written in place | 19 of 102 | `test_data_corruption_is_rebuilt_and_written_in_place`, the zeroed and the shifted region, `test_a_failed_data_sector_is_rebuilt_and_written_in_place` and the others that read again |
+| A lost parity taken as read | 1 of 102 | `test_a_lost_parity_is_an_erasure_too[0]`; with the second parity lost the first is taken anyway |
+| The data members known added with a coefficient of 1 | 5 of 102 | The tests with two unknowns or more, or with the first parity lost: `test_up_to_m_data_members_lost_at_one_offset_are_rebuilt` for m of 2 to 4, the erasures per sector, the lost parity |
+| A stripe marked for its resync rebuilt | 1 of 102 on the ordinary pools; not caught on the smallest, where the test is skipped | `test_a_stripe_whose_parity_is_behind_its_data_is_not_rebuilt`: the old data rebuilt from the old parity passes the trailing copy |

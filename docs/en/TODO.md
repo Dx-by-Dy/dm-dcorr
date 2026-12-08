@@ -51,7 +51,10 @@ in a run, **From reading** means it was only found in the code.
   old data and only the leading one that of the new. Fix, if the threat model asks for it: a third copy, or ECC.
 - **A lost write passes as the old contents until the flush after its write back.** Confirmed by
   `test_lost_writes.py`, by decision of the threat model: until then the trailing copy holds the old CRC, and the
-  read accepts it; a write lost together with both copies of its metadata passes for ever, which a test pins.
+  read accepts it; after it the old data fails its CRC and the new is rebuilt from the parity, which the write back
+  updated (D42). A write lost together with both copies of its metadata passes for ever, which a test pins; read
+  before the table is replaced, it is rebuilt in place from the CRC the driver holds in RAM, and the old CRCs on the
+  device then fail it.
   Fix, for the correction stage: parity computed from the data in RAM, not from what is read back, would make
   such a stripe disagree, and P+Q can tell which member is wrong, so a scrub could find the chunk and rebuild
   it.
@@ -133,8 +136,8 @@ in a run, **From reading** means it was only found in the code.
 
 ## Correction
 
-The goal of the project; today the driver detects damage and writes the parity of each stripe, but rebuilds
-nothing from it yet.
+The goal of the project; today the driver detects damage, writes the parity of each stripe and rebuilds a damaged
+data member at a read, but not yet in a stripe marked for its resync or with deferred members.
 
 - **The design is settled on paper** in [ECC.md](ECC.md), and partly in the code: an erasure code between chunks, our
   own Reed-Solomon (D38), k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
@@ -150,7 +153,8 @@ nothing from it yet.
   stripes at once (D32, D37), are in the code, and so is deferred parity: up to D members of a stripe written back
   without its parity, the parity of their new data in a pool of its own, the catch-up by a stripe operation, a group
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
-  first (D39). Next: the rebuild at a read, the recovery path below, whose model is checked by the model checker (D42); the stripe cache is postponed until a measurement asks for it.
+  first (D39), and so is the rebuild at a read of a stripe with nothing pending, the recovery path below (D42).
+  Next: the rest of the rebuild; the stripe cache is postponed until a measurement asks for it.
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
   to emit the events of the protocol of D37 and D39, and the model checker to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
@@ -158,10 +162,13 @@ nothing from it yet.
   `model/traces`, written by hand, as its positive control; so are the tracepoints of `src/trace.h`, the fixture
   of the tests, `--trace-dir`, and `deploy/farm.py trace`, which runs the tests of parity with the trace and checks
   each. Left out until their protocols are in the model: the tests marked `untraced`, with discards until K10.
-- **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
-  rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
-  iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`. The rebuild, the
-  write in place and the counters are decided in D42 and checked by the model checker; the retry of the read is not.
+- **Recovery path:** the rebuild at a read is in `src/rebuild.c` (D42): a read with an erasure goes to the worker,
+  which rebuilds it from the other members of its stripe and its parity, writes it in place and counts it in
+  `rebuilt` and `rebuild_failed`. Left: a stripe with deferred members, as extra unknowns, the deferred one from the
+  parity of new data; a stripe marked for its resync, with the strict check of D42, point 4; an erasure met by a
+  stripe operation rebuilt instead of leaving the stripe stuck; the events of the rebuild in the trace (D40). A
+  retry of a failed read is not decided: the bio of a read is ours until `bio_endio`, with its iterator saved in
+  `saved_iter`, so it could be sent again.
 
 ## Kinds of drives
 
@@ -176,8 +183,8 @@ in [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#kinds-of-drives).
   short.
 - **A failing HDD answers a bad sector after seconds of retries of its own.** For the goal of keeping data readable
   long enough to move it, that is slow where parity could rebuild the chunk at once. Fix: read with
-  `REQ_FAILFAST_DEV` and rebuild from parity on a failure, as the option `failfast` of md raid1 and raid10 does, once
-  the rebuild at a read exists.
+  `REQ_FAILFAST_DEV` and rebuild from parity on a failure, as the option `failfast` of md raid1 and raid10 does, now
+  that the rebuild at a read exists (D42).
 - **Drive-managed SMR disks are not named.** They pass for ordinary HDDs, and the metadata blocks and the parity
   regions rewritten in many places are what they do worst: writes may stall for seconds. Fix: a warning in
   `README.md`; they cannot be told apart from the limits.

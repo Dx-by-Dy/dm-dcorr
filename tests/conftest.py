@@ -127,6 +127,8 @@ STATUS_FIELDS = (
     "new_parity_full",
     "deferred_stripes",
     "guarded_groups",
+    "rebuilt",
+    "rebuild_failed",
 )
 
 
@@ -177,7 +179,9 @@ def device_status(name=UPPER_NAME):
     was full;
     deferred_stripes: stripes with deferred members now, an entry of the parity of new data each;
     guarded_groups: groups under guard, where no member is deferred until the table is replaced, as an error was
-    met in each, every group after a failed flush.
+    met in each, every group after a failed flush;
+    rebuilt: sectors of data rebuilt at a read from the other members of their stripe and its parity;
+    rebuild_failed: reads with an erasure that could not be rebuilt, and failed.
     """
     fields = run("dmsetup", "status", name).stdout.split()
     assert fields[2] == "dcorr", fields

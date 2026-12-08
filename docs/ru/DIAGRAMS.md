@@ -140,13 +140,14 @@ flowchart TD
     bit -- да --> register["Встать в дерево чтений, скопировать обе записи из RAM"]
     register --> lower["Прочитать данные с нижнего устройства"]
     lower --> error{"Ошибка снизу?"}
-    error -- да --> eio["BLK_STS_IOERR только для этого bio"]
+    error -- да --> rebuild["Передать чтение воркеру на восстановление"]
     error -- нет --> crc{"Каждый сектор совпадает с ведущим или замыкающим CRC?"}
     crc -- да --> only{"Сектор совпал только с ведущей копией, чанк не записан обратно после flush?"}
     only -- да --> settle["Передать чанк воркеру на согласование"]
     only -- нет --> ok(["Завершить"])
     settle --> ok
-    crc -- нет --> eio
+    crc -- нет --> rebuild
+    rebuild --> ok
     copy --> ok
     zeros --> ok
 ```
@@ -154,12 +155,42 @@ flowchart TD
 Покрыто [`test_cache.py`](../../tests/test_cache.py): `test_a_read_of_a_partly_dirty_chunk`,
 `test_a_dirty_sector_reads_while_a_clean_one_is_damaged`, `test_a_read_of_a_clean_sector_waits_for_the_write_back`;
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_device_of_random_data_reads_zeros_once_formatted`;
-[`test_corruption.py`](../../tests/test_corruption.py): `test_data_corruption_fails_only_that_sector`,
+[`test_corruption.py`](../../tests/test_corruption.py): `test_data_corruption_is_rebuilt_and_written_in_place`,
 `test_crc_corruption_in_one_copy_is_covered_by_the_other`;
 [`test_metadata.py`](../../tests/test_metadata.py): `test_a_read_takes_one_lower_read_when_the_metadata_is_in_ram`;
-[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_failed_data_sector_fails_only_its_reads`;
-[`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_old_data_put_back_fails_once_the_new_was_read`;
-[`test_crash.py`](../../tests/test_crash.py): `test_a_second_crash_after_one_between_the_copies`.
+[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_failed_data_sector_is_rebuilt_and_written_in_place`;
+[`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_old_data_put_back_is_found_once_the_new_was_read`;
+[`test_crash.py`](../../tests/test_crash.py): `test_a_second_crash_after_one_between_the_copies`. Восстановление:
+[Восстановление при чтении](#восстановление-при-чтении).
+
+## Восстановление при чтении
+
+Чтение, чьё нижнее чтение отказало или чей сектор не прошёл CRC: стирание, которое воркер восстанавливает по
+остальным членам полосы и её чётности (D42).
+
+```mermaid
+flowchart TD
+    erasure(["Чтение со стиранием"]) --> worker["Воркер берёт его в начале прохода"]
+    worker --> entry{"У чанка есть элемент в кэше?"}
+    entry -- "да, его обратная запись отказала" --> eio["BLK_STS_IOERR, растёт rebuild_failed"]
+    entry -- да --> later["Оставлено до прохода после его обратной записи"] --> worker
+    entry -- нет --> marked{"Полоса помечена к пересчёту или с отложенными членами?"}
+    marked -- да --> eio
+    marked -- нет --> ready["Дождаться заданий по полосе, записать обратно её грязные элементы чётности"]
+    ready --> reread["Заново прочитать каждый член: секторы чтения, не прошедшие чтение или CRC, — стирания"]
+    reread --> solve{"На каждом смещении потеряно членов данных не больше, чем осталось чётностей?"}
+    solve -- нет --> eio
+    solve -- да --> crc{"Каждое решённое значение принимает одна из копий CRC чанка?"}
+    crc -- нет --> eio
+    crc -- да --> give(["Чтение получает данные; восстановленные секторы пишутся на место, их считает rebuilt"])
+```
+
+Покрыто [`test_rebuild.py`](../../tests/test_rebuild.py) (целиком);
+[`test_corruption.py`](../../tests/test_corruption.py): `test_data_corruption_is_rebuilt_and_written_in_place`,
+`test_data_corruption_beyond_the_parity_fails_only_that_sector`, `test_crc_corruption_fails_only_that_sector`;
+[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_failed_data_sector_is_rebuilt_and_written_in_place`,
+`test_a_failed_write_in_place_leaves_the_sector_to_rebuild_again`;
+[`test_cache.py`](../../tests/test_cache.py): `test_a_dirty_sector_reads_while_a_clean_one_is_damaged`.
 
 ## Элемент кэша
 
@@ -400,7 +431,7 @@ flowchart TD
 ```mermaid
 flowchart LR
     subgraph reads["Чтение не удаётся"]
-        rd["сектор данных"] --> rdo["отказывают только bio над ним"]
+        rd["сектор данных"] --> rdo["восстанавливается по своей полосе и пишется на место; иначе отказывают только bio над ним"]
         rm1["блок метаданных, одна копия"] --> rm1o["берётся из другой копии, с предупреждением; проверяется, прежде чем её перезаписать"]
         rm2["блок метаданных, обе копии"] --> rm2o["отказывают его 64 чанка, чтения и записи"]
     end
@@ -469,16 +500,16 @@ flowchart LR
 flowchart TD
     lost(["Обратная запись, частично потерянная"]) --> what{"Что потеряно?"}
     what -- "данные перезаписи" --> a1["До flush: читаются старые данные, с ними совпадает замыкающая копия"]
-    a1 --> a2["После flush: обе копии хранят новый CRC, чанк отказывает"]
-    what -- "данные первой записи" --> b1["Отказывает сразу: нули внизу не совпадают ни с одной копией, благодаря затравке"]
+    a1 --> a2["После flush: обе копии хранят новый CRC, старые данные его не проходят, новые восстанавливаются по чётности"]
+    what -- "данные первой записи" --> b1["Восстанавливаются сразу: нули внизу не совпадают ни с одной копией, благодаря затравке"]
     what -- "ведущий блок метаданных" --> c1["Его покрывает замыкающая копия, следующая обратная запись согласует"]
-    what -- "замыкающий блок метаданных, или крах до него" --> t1["Старый CRC остаётся, пока чанк не прочитан или не записан обратно; чтение новых данных согласует его, и возвращённые старые данные отказывают"]
+    what -- "замыкающий блок метаданных, или крах до него" --> t1["Старый CRC остаётся, пока чанк не прочитан или не записан обратно; чтение новых данных согласует его, и возвращённые старые данные не проходят CRC и восстанавливаются"]
     what -- "одна копия блока битовой карты" --> d1["Берётся другая копия, более нового поколения"]
-    what -- "данные и обе копии метаданных" --> e1["Старые данные проходят навсегда: слепое пятно, для чётности этапа коррекции"]
+    what -- "данные и обе копии метаданных" --> e1["Старые данные проходят после замены таблицы: слепое пятно, для скрабинга этапа коррекции"]
 ```
 
 Покрыто [`test_lost_writes.py`](../../tests/test_lost_writes.py) (целиком); затравка —
 [`test_corruption.py`](../../tests/test_corruption.py): `test_zeroed_chunk_is_detected`,
 `test_chunk_copied_elsewhere_is_detected`, `test_sectors_swapped_inside_a_chunk_with_their_crcs_are_detected`,
-`test_a_zeroed_region_with_its_chunks_written_is_detected`, `test_a_region_shifted_whole_with_its_metadata_is_detected`,
+`test_a_zeroed_region_with_its_chunks_written_is_rebuilt`, `test_a_region_shifted_whole_with_its_metadata_is_rebuilt`,
 `test_a_chunk_from_another_device_is_detected`.

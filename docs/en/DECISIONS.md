@@ -48,7 +48,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
-| [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; not in the code yet |
+| [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code but for deferred members, stripes to recompute and the rebuild in a stripe operation; point 5 reworded on 2026-12-08 |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1249,11 +1249,11 @@ or not.
    lag behind its data, only if both copies of the CRC agree on it. A stripe operation, a resync or a catch-up, that
    meets an erasure may rebuild it the same way instead of leaving the stripe stuck, and writes it in place before it
    computes the parity.
-5. **The value is given to the read and written in place** by a job of the worker, with no parity and no bit of the
-   log: the parity encodes it already, so a crash or a failed write leaves the member damaged or rebuilt, and the
-   stripe consistent either way. Through an entry of the cache it would be written back by read-modify-write, which
-   would read the damaged data. A failed rebuild gives the read an error, as before. An erasure is an error as any:
-   it is counted, raises the event of the first error and puts the group under guard.
+5. **The value is given to the read and written in place** by a write of the worker of its own, not a job of the cache,
+   with no parity and no bit of the log: the parity encodes it already, so a crash or a failed write leaves the member
+   damaged or rebuilt, and the stripe consistent either way. Through an entry of the cache it would be written back by
+   read-modify-write, which would read the damaged data. A failed rebuild gives the read an error, as before. An erasure
+   is an error as any: it is counted, raises the event of the first error and puts the group under guard.
 6. **A chunk whose metadata is lost in both copies** gives an error until the scrub: its CRCs are lost, so nothing
    would check its rebuild.
 7. **Counters** of `dmsetup status`: `rebuilt`, the sectors rebuilt, and `rebuild_failed`, the reads that could not

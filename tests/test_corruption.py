@@ -3,6 +3,9 @@
 The driver keeps the metadata of the regions it used in RAM, so a test that damages metadata makes it
 read the metadata again, as it would after a suspend. The metadata has two copies, and a read takes a
 CRC from either, so damage to metadata is detected only when it is in both.
+
+Damaged data is rebuilt from the other members of its stripe and its parity, and written in place (D42): a test
+that wants the read of damaged data to fail damages the parity of its stripe at the same offset too.
 """
 
 import errno
@@ -27,6 +30,7 @@ from harness import (
     metadata_offset,
     metadata_sector,
     metadata_sectors,
+    parity_sectors,
     pattern,
     physical_sector,
     run,
@@ -41,6 +45,22 @@ def assert_read_fails(device, sector, count=1):
     with pytest.raises(OSError) as error:
         device.read(sector, count)
     assert error.value.errno == errno.EIO
+
+
+def without_parity(stack, logical):
+    """Damages the parity members of the stripe of a logical sector at its offset, so that damaged data there is
+    not rebuilt and its read fails, as before D42."""
+    for sector in parity_sectors(logical, stack.lower_sectors):
+        stack.lower.flip_bit(sector, byte=200, bit=5)
+
+
+def assert_rebuilt(stack, sector, expected, count=1, damaged=1):
+    """A read gets its data, with the sectors damaged counted as mismatches and rebuilt (D42)."""
+    before = stack.status()
+    assert stack.upper.read(sector, count) == expected
+    status = stack.status()
+    grew = tuple(status[name] - before[name] for name in ("crc_mismatches", "rebuilt", "rebuild_failed"))
+    assert grew == (damaged, damaged, 0), status
 
 
 @pytest.fixture
@@ -62,10 +82,29 @@ def sector_of(data, logical):
     return data[offset : offset + SECTOR_SIZE]
 
 
+def chunk_of(data):
+    """The chunk at FIRST of the three written."""
+    return data[DATA_SECTORS * SECTOR_SIZE :][: DATA_SECTORS * SECTOR_SIZE]
+
+
 @pytest.mark.parametrize("in_chunk", range(DATA_SECTORS))
-def test_data_corruption_fails_only_that_sector(stack, written, in_chunk):
+def test_data_corruption_is_rebuilt_and_written_in_place(stack, written, in_chunk):
+    """The read gets the sector rebuilt from the other members of its stripe and its parity, and the lower device
+    holds it again, so the next read finds nothing to rebuild (D42)."""
+    lower = physical_sector(FIRST + in_chunk, stack.lower_sectors)
+    original = stack.lower.read(lower)
+    stack.lower.flip_bit(lower, byte=100, bit=3)
+
+    assert_rebuilt(stack, FIRST, chunk_of(written), DATA_SECTORS)
+    assert stack.lower.read(lower) == original
+    assert_rebuilt(stack, FIRST, chunk_of(written), DATA_SECTORS, damaged=0)
+
+
+@pytest.mark.parametrize("in_chunk", range(DATA_SECTORS))
+def test_data_corruption_beyond_the_parity_fails_only_that_sector(stack, written, in_chunk):
     bad = FIRST + in_chunk
     stack.lower.flip_bit(physical_sector(bad, stack.lower_sectors), byte=100, bit=3)
+    without_parity(stack, bad)
 
     assert_read_fails(stack.upper, bad)
     assert_read_fails(stack.upper, FIRST, DATA_SECTORS)
@@ -78,7 +117,7 @@ def test_data_corruption_fails_only_that_sector(stack, written, in_chunk):
 def test_any_bit_of_a_sector_is_covered(stack, written, position):
     byte, bit = position
     stack.lower.flip_bit(physical_sector(FIRST, stack.lower_sectors), byte=byte, bit=bit)
-    assert_read_fails(stack.upper, FIRST)
+    assert_rebuilt(stack, FIRST, sector_of(written, FIRST))
 
 
 @pytest.mark.parametrize("in_chunk", range(DATA_SECTORS))
@@ -138,6 +177,7 @@ def test_the_entry_of_a_neighbour_does_not_cover_this_chunk(stack, written):
 def test_restoring_the_data_clears_the_error(stack, written):
     target = physical_sector(FIRST, stack.lower_sectors)
     stack.lower.flip_bit(target)
+    without_parity(stack, FIRST)
     assert_read_fails(stack.upper, FIRST)
     stack.lower.flip_bit(target)
     assert stack.upper.read(FIRST) == sector_of(written, FIRST)
@@ -197,9 +237,13 @@ def test_only_the_sectors_written_are_read_first(stack, written):
 
 
 def test_a_sector_matching_neither_copy_is_counted_before_it_is_written(stack, written):
-    """Damaged data with copies that differ: the read before the write counts it, and the write goes on."""
+    """Damaged data with copies that differ: the read before the write counts it, and the write goes on.
+
+    The parity of its stripe is damaged too, so that the read of udev as the device resumes does not rebuild it.
+    """
     stack.lower.flip_bit(copies(stack, FIRST)[0], byte=metadata_offset(FIRST, stack.lower_sectors), bit=0)
     stack.lower.flip_bit(physical_sector(FIRST, stack.lower_sectors), byte=100, bit=3)
+    without_parity(stack, FIRST)
     stack.drop_metadata()
     before = settle_counts(stack)
     update = pattern("update", 1)
@@ -210,16 +254,19 @@ def test_a_sector_matching_neither_copy_is_counted_before_it_is_written(stack, w
 
 
 def test_write_to_a_neighbour_does_not_hide_corruption(stack, written):
+    """The write back of the neighbour reads its own old sector only, so the damage stays for the read to find."""
     stack.lower.flip_bit(physical_sector(FIRST, stack.lower_sectors))
     update = pattern("neighbour", 1)
     stack.upper.write(FIRST + 1, update)
     stack.upper.flush()
     assert stack.upper.read(FIRST + 1) == update
-    assert_read_fails(stack.upper, FIRST)
+    assert_rebuilt(stack, FIRST, sector_of(written, FIRST))
 
 
 def test_corruption_is_detected_after_recreating_the_device(stack, written):
+    """The parity of its stripe is damaged too, so that the read of udev as the device comes does not rebuild it."""
     stack.lower.flip_bit(physical_sector(FIRST, stack.lower_sectors))
+    without_parity(stack, FIRST)
     stack.recreate_upper()
     assert_read_fails(stack.upper, FIRST)
 
@@ -281,24 +328,32 @@ def test_sectors_swapped_inside_a_chunk_with_their_crcs_are_detected(stack, writ
     assert stack.upper.read(FIRST + 2) == sector_of(written, FIRST + 2)
 
 
-def test_a_zeroed_region_with_its_chunks_written_is_detected(stack):
+def test_a_zeroed_region_with_its_chunks_written_is_rebuilt(stack):
     """A region lost or trimmed whole, its leading metadata with it, while the bitmap says its chunks were written.
 
-    The trailing copy of its metadata, in the next region, is left; the zeros match neither copy."""
+    The trailing copy of its metadata, in the next region, is left; the zeros match neither copy, and the data
+    rebuilt from the other columns matches the trailing one. Each sector is rebuilt once, by whichever read comes
+    first, udev's as the device resumes or the test's."""
     start = data_region_sector(1, stack.lower_sectors)
     data = pattern("region", 3 * DATA_SECTORS)
     stack.upper.write(start, data)
     stack.upper.flush_settled()
+    before = stack.status()
     region = stack.lower_layout.region_start(1)
     stack.lower.write(region, bytes(REGION_SECTORS * SECTOR_SIZE))
     stack.drop_metadata()
-    for chunk_start in range(start, start + 3 * DATA_SECTORS, DATA_SECTORS):
-        assert_read_fails(stack.upper, chunk_start, DATA_SECTORS)
+    assert stack.upper.read(start, 3 * DATA_SECTORS) == data
+    status = stack.status()
+    assert (status["rebuilt"] - before["rebuilt"], status["rebuild_failed"] - before["rebuild_failed"]) == (
+        3 * DATA_SECTORS,
+        0,
+    ), status
 
 
-def test_a_region_shifted_whole_with_its_metadata_is_detected(stack):
+def test_a_region_shifted_whole_with_its_metadata_is_rebuilt(stack):
     """As a table off by a whole region, or a misdirected write of a region: data and leading metadata
-    of region 0 over region 1, where the same chunk was written with other data."""
+    of region 0 over region 1, where the same chunk was written with other data. The data of region 0 matches
+    neither copy at the sectors of region 1, and the data rebuilt matches the trailing copy, left in region 2."""
     index = CHUNK
     starts = [data_region_sector(region, stack.lower_sectors) + index * DATA_SECTORS for region in (0, 1)]
     for start in starts:
@@ -306,9 +361,15 @@ def test_a_region_shifted_whole_with_its_metadata_is_detected(stack):
     stack.upper.flush_settled()
     device = stack.lower_layout
     assert device.trail_region(1) != 0, "the trailing copy of region 1 must stay out of the shift"
+    before = stack.status()
     stack.lower.write(device.region_start(1), stack.lower.read(device.region_start(0), REGION_SECTORS))
     stack.drop_metadata()
-    assert_read_fails(stack.upper, starts[1], DATA_SECTORS)
+    assert stack.upper.read(starts[1], DATA_SECTORS) == pattern(starts[1], DATA_SECTORS)
+    status = stack.status()
+    assert (status["rebuilt"] - before["rebuilt"], status["rebuild_failed"] - before["rebuild_failed"]) == (
+        DATA_SECTORS,
+        0,
+    ), status
 
 
 def reformat(stack):
@@ -343,19 +404,21 @@ def test_a_chunk_from_another_device_is_detected(stack):
 def test_every_damaged_sector_of_a_read_is_counted_and_logged(stack, written):
     """A read checks all its sectors, past the first damaged one: crc_mismatches counts the damaged
     sectors, and the log names the device as dmsetup does, the read and its first damaged sector, each by its
-    logical sector and by the sector of the lower device."""
-    for in_chunk in (1, 4, 6):
-        stack.lower.flip_bit(physical_sector(FIRST + in_chunk, stack.lower_sectors), byte=7, bit=1)
-    mismatches = device_status()["crc_mismatches"]
-    assert_read_fails(stack.upper, FIRST, DATA_SECTORS)
-    assert device_status()["crc_mismatches"] == mismatches + 3
+    logical sector and by the sector of the lower device. Each read rebuilds them, so each damages them again."""
+
+    def damage():
+        for in_chunk in (1, 4, 6):
+            stack.lower.flip_bit(physical_sector(FIRST + in_chunk, stack.lower_sectors), byte=7, bit=1)
+
+    damage()
+    assert_rebuilt(stack, FIRST, chunk_of(written), DATA_SECTORS, damaged=3)
 
     lower = physical_sector(FIRST, stack.lower_sectors)
     text = (
         f"dcorr {UPPER_NAME}: CRC mismatch in 3 of {DATA_SECTORS} sectors read at sector {FIRST} (lower sector "
         f"{lower}), the first at sector {FIRST + 1} (lower sector {lower + 1})"
     )
-    assert warned(lambda: assert_read_fails(stack.upper, FIRST, DATA_SECTORS), text)
+    assert warned(lambda: (damage(), stack.upper.read(FIRST, DATA_SECTORS)), text)
 
 
 # DEFAULT_RATELIMIT_BURST of the kernel: messages of one place in the code in 5 s.
@@ -364,18 +427,23 @@ RATELIMIT_BURST = 10
 
 def test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited(stack):
     chunks = 8 * RATELIMIT_BURST
-    stack.upper.write(0, pattern("flood", chunks * DATA_SECTORS))
+    data = pattern("flood", chunks * DATA_SECTORS)
+    stack.upper.write(0, data)
     stack.upper.flush_settled()
     for chunk in range(chunks):
         stack.lower.flip_bit(physical_sector(chunk * DATA_SECTORS, stack.lower_sectors), byte=0, bit=0)
-    mismatches = device_status()["crc_mismatches"]
+    before = device_status()
 
     with kernel_messages() as messages:
         for chunk in range(chunks):
-            assert_read_fails(stack.upper, chunk * DATA_SECTORS, DATA_SECTORS)
-    assert device_status()["crc_mismatches"] == mismatches + chunks
-    logged = [message for message in messages if "CRC mismatch" in message]
-    assert len(logged) <= 2 * RATELIMIT_BURST, f"{len(logged)} messages for {chunks} damaged reads"
+            offset = chunk * DATA_SECTORS * SECTOR_SIZE
+            assert stack.upper.read(chunk * DATA_SECTORS, DATA_SECTORS) == data[offset : offset + DATA_SECTORS * SECTOR_SIZE]
+    status = device_status()
+    assert status["crc_mismatches"] == before["crc_mismatches"] + chunks
+    assert status["rebuilt"] == before["rebuilt"] + chunks
+    for text in ("CRC mismatch", "rebuilt"):
+        logged = [message for message in messages if text in message]
+        assert len(logged) <= 2 * RATELIMIT_BURST, f"{len(logged)} messages with {text!r} for {chunks} damaged reads"
 
 
 # DEFAULT_RATELIMIT_INTERVAL of the kernel, with a margin: a new interval starts after it.
@@ -391,11 +459,13 @@ def test_a_flood_on_one_device_does_not_hide_the_errors_of_another(stack, other_
     "none" is the positive control: with no flood the mismatch of the second device is logged.
     """
     chunks = 2 * RATELIMIT_BURST
-    stack.upper.write(0, pattern("flood", chunks * DATA_SECTORS))
+    data = pattern("flood", chunks * DATA_SECTORS)
+    stack.upper.write(0, data)
     stack.upper.flush_settled()
     for chunk in range(chunks):
         stack.lower.flip_bit(physical_sector(chunk * DATA_SECTORS, stack.lower_sectors), byte=0, bit=0)
-    other_stack.upper.write(0, pattern("other", DATA_SECTORS))
+    other = pattern("other", DATA_SECTORS)
+    other_stack.upper.write(0, other)
     other_stack.upper.flush_settled()
     other_stack.lower.flip_bit(physical_sector(0, other_stack.lower_sectors), byte=0, bit=0)
 
@@ -403,6 +473,7 @@ def test_a_flood_on_one_device_does_not_hide_the_errors_of_another(stack, other_
     with kernel_messages() as messages:
         if flood != "none":
             for chunk in range(chunks):
-                assert_read_fails(stack.upper, chunk * DATA_SECTORS, DATA_SECTORS)
-        assert_read_fails(other_stack.upper, 0, DATA_SECTORS)
+                offset = chunk * DATA_SECTORS * SECTOR_SIZE
+                assert stack.upper.read(chunk * DATA_SECTORS, DATA_SECTORS) == data[offset : offset + DATA_SECTORS * SECTOR_SIZE]
+        assert other_stack.upper.read(0, DATA_SECTORS) == other
     assert any(f"dcorr {OTHER_NAME}: CRC mismatch" in message for message in messages), messages

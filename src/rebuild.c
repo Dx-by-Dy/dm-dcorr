@@ -1,0 +1,439 @@
+#include <linux/bio.h>
+#include <linux/blkdev.h>
+
+#include "dm-dcorr.h"
+#include "cache_internal.h"
+#include "data_crc.h"
+#include "gf.h"
+#include "log.h"
+#include "metadata.h"
+#include "new_parity.h"
+#include "read.h"
+#include "waits.h"
+#include "written.h"
+
+/*
+ * The rebuild at a read (D42). A read from above whose lower read failed, or
+ * whose sectors failed their CRC, is handed to the worker, which rebuilds it
+ * as a stripe operation: once nothing is in flight on its stripe and no parity
+ * entry of it holds anything, the parity on the device encodes the data on the
+ * device. The worker reads every member of the stripe again, finds the
+ * erasures, the sectors of the range of the read that fail their read or
+ * their CRC, solves the code for those of the chunk read at each offset, and
+ * takes a value only if a copy of the CRC of the chunk accepts it. The read
+ * gets the data, and the sectors rebuilt are written in place, without parity
+ * and without the bit of the log: the parity encodes them already.
+ *
+ * A stripe marked for its resync, whose parity may lag behind its data, or with
+ * deferred members, whose old data the parity encodes, is not rebuilt yet: the
+ * read fails, as a read whose metadata is lost in both copies does.
+ */
+
+/// @brief Whether the worker may rebuild a read now, see cache_rebuild_ready
+enum cache_rebuild_ready
+{
+    /// @brief Nothing in flight on its stripe and no parity entry of it in the cache
+    CACHE_REBUILD_NOW,
+
+    /// @brief Its chunk has an entry in the cache: after the write back of it
+    CACHE_REBUILD_LATER,
+
+    /// @brief Its stripe is marked for its resync or has deferred members, its chunk failed to write back, or a
+    /// write back of parity failed to sync: the read fails
+    CACHE_REBUILD_REFUSED,
+};
+
+/// @brief Hands a read with an erasure to the worker, which rebuilds and completes it
+/// @details Expected execution context - process, lower_read_complete.
+void cache_queue_rebuild(struct cache *cache, struct lower_read *read)
+{
+    spin_lock(&cache->lock);
+    list_add_tail(&read->rebuild, &cache->rebuilds);
+    spin_unlock(&cache->lock);
+    cache_kick(cache);
+}
+
+/// @brief Waits until the stripe of a slot may be rebuilt
+/// @details
+/// As for a stripe operation, see cache_stripes_ready: the worker waits for the
+/// jobs in flight on the stripe, and writes back the dirty parity entries, so
+/// that the parity on the device encodes the data on the device. Only the
+/// worker starts write backs, so this holds until it goes on.
+///
+/// Expected execution context - the worker, may sleep.
+/// @param slot The slot of the chunk read
+static enum cache_rebuild_ready cache_rebuild_ready(struct cache *cache, u64 slot)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    struct new_parity_pool *pool = cache_new_parity(cache);
+    u64 first = layout_member_slot(layout, slot, 0);
+    enum cache_rebuild_ready ready;
+
+    spin_lock(&cache->lock);
+    for (;;)
+    {
+        struct cache_entry *entry;
+        LIST_HEAD(picked);
+        bool dirty = false;
+        bool busy;
+        int r;
+
+        if (cache_stripe_marked(cache, slot) || (pool && new_parity_find(pool, cache_stripe_index(cache, slot))))
+        {
+            ready = CACHE_REBUILD_REFUSED;
+            break;
+        }
+        entry = cache_find(cache, slot);
+        if (entry)
+        {
+            ready = entry->state == CACHE_FAILED ? CACHE_REBUILD_REFUSED : CACHE_REBUILD_LATER;
+            break;
+        }
+
+        busy = cache_stripes_busy(cache, first, first, false);
+        for (unsigned int i = 0; i < cache->parity_columns; i++)
+        {
+            entry = cache_find(cache, cache_parity_slot(cache, slot, i));
+            if (!entry)
+                continue;
+            dirty |= entry->state == CACHE_DIRTY;
+            busy |= entry->state != CACHE_DIRTY;
+        }
+        if (!busy && !dirty)
+        {
+            ready = CACHE_REBUILD_NOW;
+            break;
+        }
+        if (busy)
+        {
+            cache_wait(cache);
+            continue;
+        }
+
+        cache_pick_parity(cache, &picked, true);
+        spin_unlock(&cache->lock);
+        r = cache_write_back_picked_parity(cache, &picked);
+        spin_lock(&cache->lock);
+        if (r)
+        {
+            ready = CACHE_REBUILD_REFUSED;
+            break;
+        }
+    }
+    spin_unlock(&cache->lock);
+
+    return ready;
+}
+
+/// @brief Reads or writes sectors of a chunk on the lower device from or into a page at their place in the chunk
+/// @return 0, or the error of the I/O
+static int cache_rebuild_io(struct cache *cache, u64 slot, struct page *page, unsigned int first,
+                            unsigned int sectors, enum req_op op)
+{
+    struct bio_vec bvec;
+    struct bio bio;
+    int r;
+
+    bio_init(&bio, cache->dc->lower->bdev, &bvec, 1, op);
+    bio.bi_iter.bi_sector = layout_slot_start(&cache->dc->sb.layout, slot) + first;
+    __bio_add_page(&bio, page, sectors << SECTOR_SHIFT, first << SECTOR_SHIFT);
+    r = dcorr_submit_bio_wait(&bio);
+    bio_uninit(&bio);
+
+    return r;
+}
+
+/// @brief Reads a member of the stripe of a read again, into the page of its column
+/// @details
+/// The sectors in range that fail their CRC, or all of them if the read fails
+/// or the metadata of the chunk is lost in both copies, are its erasures. Those
+/// of another member than the one read are errors found now: counted, logged,
+/// and their group goes under guard; those of the member read were counted by
+/// its read.
+/// @param own   Whether it is the member read
+/// @param range The sectors of the read
+/// @param md    Set to the copies of the entry of the chunk
+/// @param lost  Set if the metadata of the chunk is lost in both copies
+/// @return Its erasures, a bit for each sector of the chunk
+static u8 cache_rebuild_member(struct cache *cache, u64 member, struct page *page, bool own, u8 range,
+                               struct metadata_entry md[METADATA_COPIES], bool *lost)
+{
+    struct dcorr_ctx *dc = cache->dc;
+    const struct dcorr_layout *layout = &dc->sb.layout;
+    sector_t sector = layout_crc_sector(layout, member);
+    const u8 *data = page_address(page);
+    unsigned int mismatches = 0;
+    u8 erased = 0;
+    bool written;
+    int r;
+
+    *lost = metadata_copy_entries(dc->metadata, member, md, &written) != BLK_STS_OK;
+    if (*lost)
+        return range;
+
+    r = cache_rebuild_io(cache, member, page, 0, DCORR_CHUNK_SECTORS, REQ_OP_READ);
+    if (r)
+    {
+        if (!own)
+        {
+            atomic64_inc(&cache->stats->read_errors);
+            dcorr_error(dc->ti, layout_slot_group(layout, member));
+            DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "the read of the chunk at lower sector %llu failed, err=%d, read to rebuild a member of its stripe\n",
+                                (unsigned long long)layout_slot_start(layout, member), r);
+        }
+        return range;
+    }
+
+    for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
+    {
+        __le64 crc;
+
+        if (!(range & BIT(i)))
+            continue;
+        crc = data_crc_sector(dc->sb.salt_crc, sector + i, data + (i << SECTOR_SHIFT));
+        if (crc != md[METADATA_LEAD].crc[i] && crc != md[METADATA_TRAIL].crc[i])
+        {
+            erased |= BIT(i);
+            mismatches++;
+        }
+    }
+
+    if (mismatches && !own)
+    {
+        atomic64_add(mismatches, &cache->stats->crc_mismatches);
+        dcorr_error(dc->ti, layout_slot_group(layout, member));
+        DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_STRIPE_MEMBER, "CRC mismatch in %u sectors of the chunk at sector %llu (lower sector %llu), read to rebuild a member of its stripe\n",
+                            mismatches, (unsigned long long)sector,
+                            (unsigned long long)layout_slot_start(layout, member));
+    }
+
+    return erased;
+}
+
+/// @brief Solves the code for the member read at one offset of its chunk, into the page of its column
+/// @details
+/// The unknowns are the data members erased at the offset, the member read
+/// among them; as many parities not erased there are taken, the first ones.
+/// With A the coefficients of the unknowns in those parities and c the row of
+/// the member read in the inverse of A, the member is the sum over the
+/// parities p of c_p times p, plus the sum over the data members d known of
+/// (the sum over p of c_p times the coefficient of d in p) times d: the
+/// parities less the data known, solved for the member. A data member whose
+/// bit in the bitmap of written chunks is clear counts as zeros (D38).
+/// @param pages  The page of each column, read again
+/// @param erased The erasures of each column
+/// @param zero   Whether each column counts as zeros
+/// @param own    The column of the member read
+/// @param i      The offset, a sector of the chunk
+/// @return 0, or -EIO if the erasures at the offset are more than the parities
+static int cache_rebuild_sector(struct cache *cache, struct page *const *pages, const u8 *erased, const bool *zero,
+                                unsigned int own, unsigned int i)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    unsigned int m = layout->parity_columns;
+    unsigned int data_columns = layout->columns - m;
+    unsigned int unknown[DCORR_MAX_COLUMNS];
+    unsigned int parity[DCORR_MAX_COLUMNS];
+    unsigned int n = 0;
+    unsigned int found = 0;
+    unsigned int at = 0;
+    u8 *out = (u8 *)page_address(pages[own]) + (i << SECTOR_SHIFT);
+    u8 *a = cache->rebuild_matrix;
+    u8 *inverse = cache->rebuild_inverse;
+
+    for (unsigned int c = 0; c < data_columns; c++)
+    {
+        if (!(erased[c] & BIT(i)))
+            continue;
+        if (c == own)
+            at = n;
+        unknown[n++] = c;
+    }
+    for (unsigned int p = 0; p < m && found < n; p++)
+    {
+        if (!(erased[data_columns + p] & BIT(i)))
+            parity[found++] = p;
+    }
+    if (found < n)
+        return -EIO;
+
+    for (unsigned int r = 0; r < n; r++)
+    {
+        for (unsigned int u = 0; u < n; u++)
+            a[r * n + u] = gf_coef(m, parity[r], unknown[u]);
+    }
+    if (WARN_ON_ONCE(gf_invert(a, inverse, n)))
+        return -EIO;
+
+    memset(out, 0, SECTOR_SIZE);
+    for (unsigned int r = 0; r < n; r++)
+    {
+        const u8 *p = (const u8 *)page_address(pages[data_columns + parity[r]]) + (i << SECTOR_SHIFT);
+
+        if (!zero[data_columns + parity[r]])
+            gf_mul_add(out, p, inverse[at * n + r], SECTOR_SIZE);
+    }
+    for (unsigned int c = 0; c < data_columns; c++)
+    {
+        u8 coef = 0;
+
+        if ((erased[c] & BIT(i)) || zero[c])
+            continue;
+        for (unsigned int r = 0; r < n; r++)
+            coef ^= gf_mul(inverse[at * n + r], gf_coef(m, parity[r], c));
+        gf_mul_add(out, (const u8 *)page_address(pages[c]) + (i << SECTOR_SHIFT), coef, SECTOR_SIZE);
+    }
+
+    return 0;
+}
+
+/// @brief Rebuilds the sectors of a read that are erasures, gives the read its data and writes them in place
+/// @details
+/// Each member of the stripe is read again, see cache_rebuild_member; one
+/// whose bit in the bitmap of written chunks is clear counts as zeros and is
+/// not read. The sectors of the read that now pass are taken as read, the
+/// others are solved for, see cache_rebuild_sector, and taken only if a copy
+/// of the CRC of the chunk accepts them (D42, point 4). The read gets the
+/// sectors, and those rebuilt are written in place; a failed write is an
+/// error of its own, and leaves the chunk damaged, which the next read
+/// rebuilds again (D42, point 5).
+///
+/// Expected execution context - the worker, may sleep, with its stripe ready, see cache_rebuild_ready.
+/// @param rebuilt Set to the sectors rebuilt
+/// @return BLK_STS_OK, or BLK_STS_IOERR if a sector could not be rebuilt
+static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, unsigned int *rebuilt)
+{
+    struct dcorr_ctx *dc = cache->dc;
+    const struct dcorr_layout *layout = &dc->sb.layout;
+    unsigned int columns = layout->columns;
+    u64 slot = read->node.slot;
+    unsigned int own = layout_slot_column(layout, slot);
+    u8 range = sector_mask(read->first_sector, read->nr_sectors);
+    struct page *const *pages = cache->stripe_pages;
+    struct metadata_entry own_md[METADATA_COPIES];
+    u8 erased[DCORR_MAX_COLUMNS];
+    bool zero[DCORR_MAX_COLUMNS];
+    const u8 *data = page_address(pages[own]);
+    unsigned int first;
+    unsigned int last;
+    int r;
+
+    *rebuilt = 0;
+    if (!written_test(dc->written, slot))
+    {
+        // Discarded since the read was sent: it reads as zeros, as it would now
+        lower_read_fill(read, page_address(ZERO_PAGE(0)));
+        return BLK_STS_OK;
+    }
+
+    if (cache_crowded_flush(cache))
+        return BLK_STS_IOERR;
+
+    for (unsigned int c = 0; c < columns; c++)
+    {
+        u64 member = layout_member_slot(layout, slot, c);
+        struct metadata_entry md[METADATA_COPIES];
+        bool lost;
+
+        erased[c] = 0;
+        zero[c] = !written_test(dc->written, member);
+        if (zero[c])
+            continue;
+        erased[c] = cache_rebuild_member(cache, member, pages[c], c == own, range, c == own ? own_md : md, &lost);
+        // Without its CRCs nothing would check what is rebuilt (D42, point 6)
+        if (c == own && lost)
+            return BLK_STS_IOERR;
+    }
+
+    for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
+    {
+        __le64 crc;
+
+        if (!(erased[own] & BIT(i)))
+            continue;
+        if (cache_rebuild_sector(cache, pages, erased, zero, own, i))
+            return BLK_STS_IOERR;
+        crc = data_crc_sector(dc->sb.salt_crc, layout_crc_sector(layout, slot) + i, data + (i << SECTOR_SHIFT));
+        if (crc != own_md[METADATA_LEAD].crc[i] && crc != own_md[METADATA_TRAIL].crc[i])
+            return BLK_STS_IOERR;
+    }
+
+    lower_read_fill(read, data);
+    if (!erased[own])
+        return BLK_STS_OK;
+
+    *rebuilt = hweight8(erased[own]);
+    first = __ffs(erased[own]);
+    last = __fls(erased[own]);
+    r = cache_rebuild_io(cache, slot, pages[own], first, last - first + 1, REQ_OP_WRITE);
+    if (r)
+    {
+        atomic64_inc(&cache->stats->write_errors);
+        dcorr_error(dc->ti, layout_slot_group(layout, slot));
+        DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_REBUILD_WRITE, "the write in place of %u sectors rebuilt at sector %llu (lower sector %llu) failed, err=%d: they stay damaged on the lower device\n",
+                            *rebuilt, (unsigned long long)read->sector,
+                            (unsigned long long)layout_data_sector(layout, read->sector), r);
+    }
+
+    return BLK_STS_OK;
+}
+
+/// @brief Rebuilds the reads with an erasure that the completions handed to the worker, and completes them
+/// @details
+/// Each waits until its stripe may be rebuilt, see cache_rebuild_ready; one
+/// whose chunk has an entry in the cache goes back to the list, for a pass
+/// after the write back of the entry.
+///
+/// Expected execution context - the worker, may sleep.
+void cache_rebuild_reads(struct cache *cache)
+{
+    struct dcorr_ctx *dc = cache->dc;
+    const struct dcorr_layout *layout = &dc->sb.layout;
+    LIST_HEAD(reads);
+    LIST_HEAD(later);
+
+    spin_lock(&cache->lock);
+    list_splice_init(&cache->rebuilds, &reads);
+    spin_unlock(&cache->lock);
+
+    while (!list_empty(&reads))
+    {
+        struct lower_read *read = list_first_entry(&reads, struct lower_read, rebuild);
+        enum cache_rebuild_ready ready = cache_rebuild_ready(cache, read->node.slot);
+        blk_status_t status = BLK_STS_IOERR;
+        unsigned int rebuilt = 0;
+
+        if (ready == CACHE_REBUILD_LATER)
+        {
+            list_move_tail(&read->rebuild, &later);
+            continue;
+        }
+        list_del_init(&read->rebuild);
+
+        if (ready == CACHE_REBUILD_NOW)
+            status = cache_rebuild(cache, read, &rebuilt);
+        if (status)
+        {
+            atomic64_inc(&cache->stats->rebuild_failed);
+            DCORR_DEV_ERR_LIMIT(dc->ti, DCORR_LIMIT_REBUILD_FAILED, "the read at sector %llu (lower sector %llu, %u sectors) could not be rebuilt from the parity of its stripe%s\n",
+                                (unsigned long long)read->sector,
+                                (unsigned long long)layout_data_sector(layout, read->sector), read->nr_sectors,
+                                ready == CACHE_REBUILD_REFUSED ? ", which may not match its data now" : "");
+        }
+        if (!status && rebuilt)
+        {
+            atomic64_add(rebuilt, &cache->stats->rebuilt);
+            DCORR_DEV_WARN_LIMIT(dc->ti, DCORR_LIMIT_REBUILT, "rebuilt %u sectors of the read at sector %llu (lower sector %llu) from the parity of its stripe, and wrote them in place\n",
+                                 rebuilt, (unsigned long long)read->sector,
+                                 (unsigned long long)layout_data_sector(layout, read->sector));
+        }
+        lower_read_end(read, status);
+    }
+
+    if (!list_empty(&later))
+    {
+        spin_lock(&cache->lock);
+        list_splice(&later, &cache->rebuilds);
+        spin_unlock(&cache->lock);
+    }
+}

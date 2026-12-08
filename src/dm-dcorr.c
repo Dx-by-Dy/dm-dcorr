@@ -685,7 +685,7 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
     {
     case STATUSTYPE_INFO:
         cache_counters(dc->cache, &dirty, &failed, &resync, &deferred);
-        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu %llu %llu %llu %llu %llu %llu %lu %u",
+        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu %llu %llu %llu %llu %llu %llu %lu %u %llu %llu",
                (unsigned long long)atomic64_read(&stats->map_waits),
                (unsigned long long)atomic64_read(&stats->free_waits),
                (unsigned long long)atomic64_read(&stats->busy_waits),
@@ -725,7 +725,9 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
                (unsigned long long)atomic64_read(&stats->catch_ups),
                (unsigned long long)atomic64_read(&stats->new_parity_full),
                deferred,
-               bitmap_weight(dc->guarded, dc->sb.layout.groups));
+               bitmap_weight(dc->guarded, dc->sb.layout.groups),
+               (unsigned long long)atomic64_read(&stats->rebuilt),
+               (unsigned long long)atomic64_read(&stats->rebuild_failed));
         break;
     case STATUSTYPE_TABLE:
     {

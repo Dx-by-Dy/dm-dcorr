@@ -11,8 +11,9 @@ build and run it in [DEPLOY.md](DEPLOY.md).
 
 The driver keeps the data of a degrading drive readable long enough to recover it and move it elsewhere. At the
 first failures of the drive it must tell which data is damaged, and later repair it from redundancy of its own.
-Today it detects damage, with a CRC per sector, and writes the parity of an error correcting code (ECC) for each
-stripe (D38); rebuilding a damaged chunk from it comes later.
+Today it detects damage, with a CRC per sector, writes the parity of an error correcting code (ECC) for each
+stripe (D38), and rebuilds a damaged data member at a read from the other members and the parity (D42); a stripe
+whose parity may be behind its data, marked for its resync or with deferred members, is not rebuilt yet.
 
 Performance is a main criterion, on a par with integrity: a design that is correct but makes large sequential
 I/O much slower than the lower device is not acceptable.
@@ -105,12 +106,12 @@ code does, "Stage" is where the rest is done.
 
 | Threat | How common | Detected by | Handled by | Now | Stage |
 | --- | --- | --- | --- | --- | --- |
-| **A sector fails to read**: a latent sector error, an uncorrectable read | Common: 20 to 63% of SSDs within 4 years; 3.15% of nearline and 1.46% of enterprise HDDs in their first year | An error of the lower device | Only the bio over it fails; later rebuilt by ECC between chunks and written in place | Detected | Correction |
-| **Data damaged silently**: decay, firmware, transfer, bits flipped by a power fault | 0.86% of nearline and 0.065% of enterprise HDDs in 41 months, often in consecutive blocks | CRC per 512-byte sector | As above | Detected | Correction |
+| **A sector fails to read**: a latent sector error, an uncorrectable read | Common: 20 to 63% of SSDs within 4 years; 3.15% of nearline and 1.46% of enterprise HDDs in their first year | An error of the lower device | Rebuilt at the read from the other members of its stripe and its parity, up to m lost at each offset, and written in place; only the bio over it fails if it cannot be | Rebuilt, but in a stripe marked for its resync or with deferred members | Correction |
+| **Data damaged silently**: decay, firmware, transfer, bits flipped by a power fault | 0.86% of nearline and 0.065% of enterprise HDDs in 41 months, often in consecutive blocks | CRC per 512-byte sector | As above | As above | Correction |
 | **A write cut short by a crash**, torn at 512 bytes on some SSDs | 3 of 15 SSDs under power faults | Two copies of the metadata, the leading one durable before the data | Each sector reads its old or its new data | Done, except a crash together with a lost metadata block of the other copy | |
-| **A range reads back as zeros**: discarded by mistake, the mapping of an FTL lost, never written | No field data, only the mechanisms | A nonzero seed; the bitmap of written chunks says the chunk holds data | A read error for a chunk that was written; zeros, without a read, for one that was not | Done | |
-| **A lost write**: acknowledged, even flushed, but not on the medium | 0.04% of nearline and 0.007% of enterprise HDDs in 17 months; 8 of 15 SSDs and 1 of 2 HDDs lost or reordered completed writes at a power fault | Data and metadata are separate writes: once the flush after a write back has passed, both copies hold the new CRC | A read error | Detected after that flush, at once for a first write. Not detected before it, nor when both copies of the metadata are lost with the data | Correction: a scrub against the parity may find the rest |
-| **A misdirected write**: the data lands on another sector | Counted with lost writes; not seen under power faults | The CRC of the sector hit; its own place as a lost write; the logical sector and a salt per device in the seed | A read error | Detected unless the data equals that of the sector hit | |
+| **A range reads back as zeros**: discarded by mistake, the mapping of an FTL lost, never written | No field data, only the mechanisms | A nonzero seed; the bitmap of written chunks says the chunk holds data | Rebuilt, as damaged data, for a chunk that was written; zeros, without a read, for one that was not | Done | |
+| **A lost write**: acknowledged, even flushed, but not on the medium | 0.04% of nearline and 0.007% of enterprise HDDs in 17 months; 8 of 15 SSDs and 1 of 2 HDDs lost or reordered completed writes at a power fault | Data and metadata are separate writes: once the flush after a write back has passed, both copies hold the new CRC | Rebuilt from the parity, which the write back updated; a read error if it cannot be | Detected and rebuilt after that flush, at once for a first write. Not detected before it, nor when both copies of the metadata are lost with the data | Correction: a scrub against the parity may find the rest |
+| **A misdirected write**: the data lands on another sector | Counted with lost writes; not seen under power faults | The CRC of the sector hit; its own place as a lost write; the logical sector and a salt per device in the seed | Rebuilt, as damaged data | Detected unless the data equals that of the sector hit | |
 | **A write fails** | Rare: the drive remaps a bad place first, so an error that reaches the host means its spare is gone or the region is in a bad way | An error of the lower device | The chunk stays in RAM and is retried, every flush fails meanwhile, new writes are refused when such chunks fill the cache, reads go on. No reserved area | Done | |
 | **The drive is near its end** | After the first error 14 to 39 times more likely to fail within 60 days; but over half of failed HDDs gave no warning | Every error and mismatch | Counters in `dmsetup status` and a device mapper event, so that the user moves the data off | Done | |
 
@@ -333,7 +334,9 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
 2. A chunk whose bit is clear completes with zeros, without a read of the lower device or its metadata.
 3. For the others: the read is registered in the tree of reads of the cache, both entries of the chunk are copied
    from the metadata area of its region in RAM, the data is read, and in a worker each sector is checked: it
-   passes if it matches either copy. A mismatch fails the bio with `BLK_STS_IOERR`.
+   passes if it matches either copy. A mismatch, or a failed lower read, hands the read to the worker of the cache,
+   which rebuilds it, see [Rebuild](#rebuild); a chunk whose metadata block reads in neither copy fails at once with
+   `BLK_STS_IOERR`, as nothing would check what is rebuilt.
 4. A sector that matched only the leading copy, of a chunk not written back since the last flush, hands the chunk
    to the worker, which settles it: after a crash between a flush and the trailing copy, or with the trailing write
    lost, the trailing copy holds the CRC of an older version, which the drive could give back later. The worker
@@ -348,7 +351,8 @@ sectors, as the data columns take the first slots of the group, so neighbours st
 has no logical sector, gets a parity entry from the parity pool, in the same tree (D35). Only dirty data is kept; clean data is not cached. The worker and the write
 back are in `src/writeback.c`; the parity of the stripes, its pool, read-modify-write, deferred write backs, stripe
 operations, the catch-up and the resync, in `src/parity.c`; the pool of the parity of new data in
-`src/new_parity.c`; the syncs in `src/sync.c`; the arithmetic of the parity in `src/gf.c`.
+`src/new_parity.c`; the syncs in `src/sync.c`; the rebuild at a read in `src/rebuild.c`; the arithmetic of the parity
+in `src/gf.c`.
 
 The worker writes back the entries older than 1 second, as many as keep at least 55% of the entries free once more
 than half are in use, and all of them for a flush, a FUA write or a suspend. An entry whose write back failed keeps
@@ -417,8 +421,32 @@ message has lowered D, those with more deferred members than D, in the order of 
 The parity pool holds 1024 parity entries of two pages, 8 MiB, beside the 64 MiB of the cache, and never fewer than
 m; writes from above never take one. With none free, the worker writes back the dirty ones, which needs no entry, and
 else waits for the jobs in flight, whose deltas make entries dirty or free them. A crash between the data and its
-parity, and the marks a suspend leaves in RAM, of stuck stripes, are covered by the log of dirty stripes. Nothing
-reads parity yet.
+parity, and the marks a suspend leaves in RAM, of stuck stripes, are covered by the log of dirty stripes. The
+rebuild reads the parity, see [Rebuild](#rebuild).
+
+### Rebuild
+
+A read whose lower bio fails, or with a sector that fails its CRC, has an erasure, and goes to the worker of the
+cache (D42), `src/rebuild.c`, which takes such reads at the start of each pass, after the settles, and rebuilds each
+as a stripe operation. It waits until no job is in flight on the stripe and writes back its dirty parity entries, so
+that the parity on the lower device encodes the data there; only the worker starts write backs, so this holds while
+it goes on. It reads every member of the stripe again, a chunk at a time, into the pages of the stripe operations, a
+member whose bit is clear counting as zeros and not read: the sectors of the range of the read that fail their read
+or their CRC are the erasures of each member, a lost parity among them, and those of the other members are errors
+found now, counted and logged as any. At each offset of the chunk apart, it solves for the member read with as many
+parities not lost there as data members lost there, the first ones, by the inverse of their coefficients in the
+field (`gf_invert`, at most m × m); more data members lost than parities left fail it. A value is taken only if a
+copy of the CRC of the chunk accepts it. The read gets its sectors, those that pass now taken as read, and the
+sectors rebuilt are written in place by the worker, with no parity and no bit of the log: the parity encodes them
+already, so a crash or a failed write leaves the member damaged or rebuilt, and the stripe consistent either way; a
+failed write counts in `write_errors`, and the next read rebuilds again. Only the range of the read is rebuilt; the
+rest of the chunk waits for its own read, or for the scrub.
+
+A read whose chunk has an entry in the cache waits for its write back, at a later pass, as only then does the parity
+on the device hold the chunk; one whose entry failed to write back fails. A stripe marked for its resync, whose parity
+may be behind its data, or with deferred members, whose old data the parity on the device encodes, is not rebuilt
+yet: the read fails, see [TODO](TODO.md#correction). A read that cannot be rebuilt fails with `BLK_STS_IOERR`, counted
+in `rebuild_failed`; the erasure is an error either way, see [Errors](#errors).
 
 ### Log of dirty stripes
 
@@ -544,6 +572,9 @@ Only reads from the lower device and write backs reach the lower device, and the
   one version of a sector and the CRC of another, and fail.
 - New reads of the clean sectors of an entry under write back wait in `dcorr_map`, so the reads of a chunk end. Reads
   of its dirty sectors are copied from the cache.
+- The rebuild reads the members of a stripe and writes the sectors rebuilt in place from the worker, once no job is
+  in flight on the stripe, and no write back starts meanwhile, as only the worker starts them. A read from above of
+  the chunk meanwhile gets the damaged data or the data rebuilt, each checked by its CRC.
 - Jobs whose ranges of metadata blocks overlap go one at a time, as each writes those blocks from the same
   memory: a second one would change it under the first. The jobs in flight are in a tree of ranges that do not
   overlap; a job that overlaps one waits on it, and the end of one places those that waited again, without a
@@ -580,8 +611,8 @@ of the driver goes through `dcorr_submit_bio_wait`, which warns when `current->b
 Nothing on the I/O path allocates memory. The cache, with its pages, the parity pool and 256 write back jobs, the
 bitmaps of stripes to resync and of stuck stripes and the scratch of the sync, 1 MiB per TiB each with 32 columns, the metadata in RAM, with its 32 areas and a scratch area
 where the trailing metadata blocks are built, the bitmap, 32 MiB per TiB, and the log, a block of 4 KiB per group,
-4 MiB per TiB with groups of 1 GiB, and the bitmap of the groups under guard, a bit per group, are allocated when
-the target is created; the pool of the parity of new data,
+4 MiB per TiB with groups of 1 GiB, and the bitmap of the groups under guard, a bit per group, and the scratch of the rebuild, two matrices
+of m × m bytes, are allocated when the target is created; the pool of the parity of new data,
 8 MiB by default, when D is first set above 0, kept until the table goes. A lower read lives in the per-bio data of its bio, with the entries of its
 chunk copied into it; a job holds its two bios. `dcorr_map` and the worker wait for an area to be read, or let go when
 all are in use; the workers of `io_wq` never wait.
@@ -597,11 +628,12 @@ Ordinary load never reaches the limit: 4096 of them are 16 MiB of data.
 
 ## Errors
 
-A failed lower bio or a CRC mismatch fails the read with `BLK_STS_IOERR`. A failed write back fails the flushes
-until the chunk is written. An error is a strong sign that the drive is failing (D22), so each is a signal:
+A failed lower bio or a CRC mismatch of data is rebuilt from its stripe, see [Rebuild](#rebuild), and fails the
+read with `BLK_STS_IOERR` only if it cannot be; either way it is an error, as below. A failed write back fails the
+flushes until the chunk is written. An error is a strong sign that the drive is failing (D22), so each is a signal:
 
 - **Counters** in `dmsetup status`, see [Interface](#interface): failed reads of data, sectors that match neither
-  CRC (a read checks all its sectors), failed write backs, metadata blocks that fail to read, failed
+  CRC (a read checks all its sectors), sectors rebuilt and reads that could not be, failed write backs, metadata blocks that fail to read, failed
   flushes of the lower device; and those of the metadata and the bitmap from before.
 - **A device mapper event** at the first error since the table was created, of any kind counted, from a work
   item; `dmsetup wait` and `dmeventd` see it, and read the counters. Later errors raise none.
@@ -645,7 +677,7 @@ events of the protocol of parity and of the log, each the step of an action of t
 the trace of [D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model). They are in every build and
 off until turned on in tracefs, which the tests do with `--trace-dir`; a field an event does not have is -1.
 
-**`dmsetup status`** prints 41 counters after `<start> <length> dcorr`, in this order. In the driver they are the
+**`dmsetup status`** prints 43 counters after `<start> <length> dcorr`, in this order. In the driver they are the
 fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`, `failed`, `resync_pending` and
 `deferred_stripes`, which are states of the cache, and `guarded_groups`, of the target; `dcorr_status` prints them:
 
@@ -692,6 +724,8 @@ fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`
 | 39 | `new_parity_full` | Chunks written back by read-modify-write with D above 0, as the pool of the parity of new data had no free entry |
 | 40 | `deferred_stripes` | Stripes with deferred members now, an entry of the pool of the parity of new data each |
 | 41 | `guarded_groups` | Groups under guard now, where nothing is deferred until the table is replaced |
+| 42 | `rebuilt` | Sectors of data rebuilt at a read from the other members of their stripe and its parity, and given to the read |
+| 43 | `rebuild_failed` | Reads with an erasure that could not be rebuilt, and failed |
 
 The first error that any of `trail_errors`, `settle_mismatches`, `read_only_blocks`, `single_blocks`,
 `bad_superblocks`, `bitmap_write_errors`, counters 22 to 26 and `log_errors` counts raises a device mapper event, see

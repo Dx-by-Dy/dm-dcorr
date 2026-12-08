@@ -13,7 +13,6 @@ before the catch-up of the other stripes, which the tests read themselves and co
 Python (D38), see LowerView in harness.py.
 """
 
-import errno
 import itertools
 import threading
 import time
@@ -374,10 +373,12 @@ def damage(stack, slot):
     stack.lower.write(stack.lower_layout.slot_sector(slot), pattern("damaged", DATA_SECTORS))
 
 
-def read_fails(stack, slot):
-    with pytest.raises(OSError) as error:
-        stack.upper.read(stack.lower_layout.logical(slot), DATA_SECTORS)
-    assert error.value.errno == errno.EIO, error.value
+def read_rebuilt(stack, slot, data):
+    """A read of a damaged member gets it rebuilt from its stripe; the erasure is an error all the same (D42, point 5),
+    which puts the group under guard."""
+    before = device_status()
+    assert stack.upper.read(stack.lower_layout.logical(slot), DATA_SECTORS) == data
+    assert grew(before, device_status(), "rebuilt") == (DATA_SECTORS,)
 
 
 class Busy:
@@ -432,7 +433,7 @@ def test_an_error_puts_its_group_under_guard_until_the_table_is_replaced(stack):
     assert device_status()["guarded_groups"] == 0
 
     damage(stack, bad)
-    read_fails(stack, bad)
+    read_rebuilt(stack, bad, pattern("bad", DATA_SECTORS))
     assert device_status()["guarded_groups"] == 1
 
     def rewrite(seed):
@@ -505,7 +506,7 @@ def test_the_deferred_stripes_of_a_group_gone_under_guard_are_caught_up_first(st
         chunks = defer_while_busy(stack, stripe, old, [0])
         before = device_status()
         damage(stack, bad)
-        read_fails(stack, bad)
+        read_rebuilt(stack, bad, pattern("bad", DATA_SECTORS))
         wait_for_parity(stack, stripe, chunks)
         status = device_status()
         assert status["guarded_groups"] == 1, status

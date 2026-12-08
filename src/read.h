@@ -28,10 +28,12 @@ struct dcorr_ctx;
 /// Lifecycle:
 ///   1. lower_read_init     — copies the entries of the chunk, sends the bio below
 ///   2. lower_read_submit   — submits it to the lower device
-///   3. lower_read_complete — checks the CRCs, completes the bio
+///   3. lower_read_complete — checks the CRCs, completes the bio, or hands it to
+///      the worker to rebuild, see cache_queue_rebuild, which completes it then
 ///
 /// When the metadata block of the chunk did not read in either copy, the read
-/// fails without any I/O.
+/// fails without any I/O: its CRCs are lost, so nothing would check a rebuild
+/// (D42, point 6).
 struct lower_read
 {
     /// @brief Submits bio to the lower device, see lower_read_submit
@@ -59,8 +61,14 @@ struct lower_read
     /// @brief The read in the tree of reads of the cache, see cache_read
     struct cache_read_node node;
 
+    /// @brief In the reads the worker is to rebuild, see cache_queue_rebuild
+    struct list_head rebuild;
+
     /// @brief bio failed on the lower device
     bool read_failed;
+
+    /// @brief A sector of bio matched neither CRC of its chunk
+    bool mismatched;
 
     /// @brief Index of the first sector of bio in its chunk
     u8 first_sector;
@@ -79,5 +87,7 @@ struct lower_read
 };
 
 void lower_read_init(struct lower_read *read, struct bio *bio, struct dcorr_ctx *dc);
+void lower_read_fill(struct lower_read *read, const u8 *chunk);
+void lower_read_end(struct lower_read *read, blk_status_t status);
 
 #endif

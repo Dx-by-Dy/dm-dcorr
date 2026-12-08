@@ -166,7 +166,8 @@ Covered by [`test_cache.py`](../../tests/test_cache.py): `test_a_read_of_a_partl
 ## The rebuild at a read
 
 A read whose lower read fails, or with a sector that fails its CRC: an erasure, rebuilt by the worker from the other
-members of the stripe and its parity (D42).
+members of the stripe and its parity (D42), the deferred members among the unknowns, or a deferred member from the
+parity of new data.
 
 ```mermaid
 flowchart TD
@@ -174,11 +175,13 @@ flowchart TD
     worker --> entry{"The chunk has an entry in the cache?"}
     entry -- "yes, failed to write back" --> eio["BLK_STS_IOERR, rebuild_failed grows"]
     entry -- yes --> later["Left for a pass after its write back"] --> worker
-    entry -- no --> marked{"The stripe marked for its resync, or with deferred members?"}
+    entry -- no --> marked{"The stripe marked for its resync?"}
     marked -- yes --> eio
     marked -- no --> ready["Wait for the jobs on the stripe, write back its dirty parity entries"]
-    ready --> reread["Read every member again: the sectors of the read that fail their read or their CRC are the erasures"]
-    reread --> solve{"At each offset, no more data members lost than parities left?"}
+    ready --> deferred{"The member read is deferred?"}
+    deferred -- yes --> fromnew["Read the deferred members again, solve from the parity of new data in RAM"] --> crc
+    deferred -- no --> reread["Read every member not deferred again: the sectors of the read that fail their read or their CRC are the erasures"]
+    reread --> solve{"At each offset, no more data members lost or deferred than parities left?"}
     solve -- no --> eio
     solve -- yes --> crc{"A copy of the CRC of the chunk accepts each value solved?"}
     crc -- no --> eio

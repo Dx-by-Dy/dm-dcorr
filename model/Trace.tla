@@ -82,11 +82,11 @@ RebuildFails(d) ==
     /\ UNCHANGED <<diskv, logv, cachev, defv, ctlv, dlim, cntv>>
 
 (* A rebuild refused before it reads, as the driver does until K9c: a      *)
-(* stripe to recompute, one with deferred members, or a chunk whose entry  *)
-(* is in the cache. The read fails.                                        *)
+(* stripe to recompute, or a chunk whose entry is in the cache. The read   *)
+(* fails.                                                                  *)
 RebuildRefused(d) ==
     /\ Up
-    /\ resync[d[1]] \/ Deferred(d[1]) # {} \/ dent[d] # None
+    /\ resync[d[1]] \/ dent[d] # None
     /\ UNCHANGED vars
 
 (* The step of the event l. *)

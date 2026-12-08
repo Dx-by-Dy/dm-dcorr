@@ -1554,7 +1554,7 @@ static bool cache_catch_up_due(struct cache *cache, struct new_parity_pool *pool
         return true;
 
     return mode == CACHE_CATCH_UP_IDLE && list_empty(&cache->dirty) && list_empty(&cache->parity_dirty) &&
-           bio_list_empty(&cache->flushes) && bio_list_empty(&cache->discards);
+           bio_list_empty(&cache->flushes) && bio_list_empty(&cache->discards) && list_empty(&cache->rebuilds);
 }
 
 /// @brief Catches up the stripe of an entry of the pool of the parity of new data and its neighbours after it
@@ -1613,7 +1613,8 @@ static int cache_catch_up_from(struct cache *cache, struct new_parity *entry, en
 ///
 /// With CACHE_CATCH_UP_CROWDED it goes on while half of the pool or more is in
 /// use; with CACHE_CATCH_UP_IDLE also while nothing else waits for the worker:
-/// no dirty entry of data or of parity, no flush and no discard; with
+/// no dirty entry of data or of parity, no flush, no discard and no read to
+/// rebuild, which the next pass serves first, see cache_rebuild_reads; with
 /// CACHE_CATCH_UP_ALL until the pool is empty. A flush does not wait for it.
 ///
 /// Expected execution context - the worker, may sleep.

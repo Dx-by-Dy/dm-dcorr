@@ -13,7 +13,7 @@ The driver keeps the data of a degrading drive readable long enough to recover i
 first failures of the drive it must tell which data is damaged, and later repair it from redundancy of its own.
 Today it detects damage, with a CRC per sector, writes the parity of an error correcting code (ECC) for each
 stripe (D38), and rebuilds a damaged data member at a read from the other members and the parity (D42); a stripe
-whose parity may be behind its data, marked for its resync or with deferred members, is not rebuilt yet.
+whose parity may be behind its data, marked for its resync, is not rebuilt yet.
 
 Performance is a main criterion, on a par with integrity: a design that is correct but makes large sequential
 I/O much slower than the lower device is not acceptable.
@@ -53,7 +53,7 @@ The terms of the project, in the order they build on each other. The source file
 | Strict protection | m − D: the members of a stripe that can be lost and rebuilt, for the data it held before its deferred writes; its new data protected by the parity of new data while RAM lives | What a stripe is sure of while its parity is deferred (D39) |
 | Eventual protection | m, once the stripe is caught up | What a stripe gets back once deferral ends (D39) |
 | Erasure | A data member of a stripe that fails its lower read or its CRC, counted per sector by its offset in the chunk | What the code rebuilds: up to m at each offset (D42) |
-| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation; the value taken only if it passes the CRC of the member | Gives a read its data and writes it in place, without parity; checked by TLC, not in the code yet (D42) |
+| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation; the value taken only if it passes the CRC of the member | Gives a read its data and writes it in place, without parity; checked by TLC (D42) |
 
 **Metadata**
 
@@ -106,7 +106,7 @@ code does, "Stage" is where the rest is done.
 
 | Threat | How common | Detected by | Handled by | Now | Stage |
 | --- | --- | --- | --- | --- | --- |
-| **A sector fails to read**: a latent sector error, an uncorrectable read | Common: 20 to 63% of SSDs within 4 years; 3.15% of nearline and 1.46% of enterprise HDDs in their first year | An error of the lower device | Rebuilt at the read from the other members of its stripe and its parity, up to m lost at each offset, and written in place; only the bio over it fails if it cannot be | Rebuilt, but in a stripe marked for its resync or with deferred members | Correction |
+| **A sector fails to read**: a latent sector error, an uncorrectable read | Common: 20 to 63% of SSDs within 4 years; 3.15% of nearline and 1.46% of enterprise HDDs in their first year | An error of the lower device | Rebuilt at the read from the other members of its stripe and its parity, up to m lost at each offset, and written in place; only the bio over it fails if it cannot be | Rebuilt, but in a stripe marked for its resync | Correction |
 | **Data damaged silently**: decay, firmware, transfer, bits flipped by a power fault | 0.86% of nearline and 0.065% of enterprise HDDs in 41 months, often in consecutive blocks | CRC per 512-byte sector | As above | As above | Correction |
 | **A write cut short by a crash**, torn at 512 bytes on some SSDs | 3 of 15 SSDs under power faults | Two copies of the metadata, the leading one durable before the data | Each sector reads its old or its new data | Done, except a crash together with a lost metadata block of the other copy | |
 | **A range reads back as zeros**: discarded by mistake, the mapping of an FTL lost, never written | No field data, only the mechanisms | A nonzero seed; the bitmap of written chunks says the chunk holds data | Rebuilt, as damaged data, for a chunk that was written; zeros, without a read, for one that was not | Done | |
@@ -404,8 +404,8 @@ goes into the parity of new data of its stripe, and the data is written back in 
 in the log as for any write back; the sync does not clear the bit of a stripe with deferred members. The catch-up is
 a stripe operation whose parity starts from the parity of new data: it reads the members not deferred, not the
 deferred ones, and gives the entry back once the parity is computed. The worker runs it the oldest stripe first,
-with the neighbours after it that have deferred members too: when it has nothing else to do, no dirty entry, flush
-or discard; at once while half of the pool or more is in use; for every stripe at a suspend; never for a flush. A
+with the neighbours after it that have deferred members too: when it has nothing else to do, no dirty entry, flush,
+discard or read to rebuild; at once while half of the pool or more is in use; for every stripe at a suspend; never for a flush. A
 write back that would take a stripe over D goes by the stripe operation that catches it up, a deferred member that
 it writes back read whole and taken out of the parity of new data first. With the pool full, the stripes left go by
 read-modify-write. A deferred write back that fails, or a chunk that fails its read or its CRC, marks its stripe for
@@ -442,10 +442,17 @@ already, so a crash or a failed write leaves the member damaged or rebuilt, and 
 failed write counts in `write_errors`, and the next read rebuilds again. Only the range of the read is rebuilt; the
 rest of the chunk waits for its own read, or for the scrub.
 
+In a stripe with deferred members the parity on the device encodes their old data. A member not deferred is solved
+with the deferred members among its unknowns, which are not read: it is rebuilt while its erasures, the parities lost
+and the deferred members are at most m at each offset, the strict protection m − D. A deferred member is solved from
+the parity of new data, copied into the pages of the parities, with only the other deferred members read and the
+others counting as zeros: it encodes the deferred members alone and is never lost, so a deferred member is rebuilt
+whatever else the stripe lost. A read to rebuild holds back the catch-up of an idle worker, which would otherwise
+take the parity of new data away first.
+
 A read whose chunk has an entry in the cache waits for its write back, at a later pass, as only then does the parity
 on the device hold the chunk; one whose entry failed to write back fails. A stripe marked for its resync, whose parity
-may be behind its data, or with deferred members, whose old data the parity on the device encodes, is not rebuilt
-yet: the read fails, see [TODO](TODO.md#correction). A read that cannot be rebuilt fails with `BLK_STS_IOERR`, counted
+may be behind its data, is not rebuilt yet: the read fails, see [TODO](TODO.md#correction). A read that cannot be rebuilt fails with `BLK_STS_IOERR`, counted
 in `rebuild_failed`; the erasure is an error either way, see [Errors](#errors). For the trace of
 [D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model), the worker emits `Rebuild` once it has
 decided, with the other members it found erased, and `RepairDone` after the write in place.

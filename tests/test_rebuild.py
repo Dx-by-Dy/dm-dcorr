@@ -4,7 +4,8 @@ its parity, given to the read and written in place.
 A read with an erasure goes to the worker, which reads every member of the stripe again once nothing is in flight on
 it, solves the code for the sectors of the read that fail, at each offset in the chunk apart, and takes a value only
 if a copy of the CRC of the chunk accepts it. Up to m members may be lost at each offset, a lost parity counted among
-them. A stripe marked for its resync is not rebuilt yet: its parity may be behind its data.
+them. In a stripe with deferred members a member not deferred has them among its unknowns, and a deferred one is solved
+from the parity of new data. A stripe marked for its resync is not rebuilt yet: its parity may be behind its data.
 
 The stripes are in group 1, which udev does not read when the device comes, so that only the tests read them. The
 members are damaged on the lower device behind the driver; the reads of dm-dust that fail are in test_lower_errors.
@@ -16,7 +17,7 @@ import pytest
 
 from conftest import wait_for_write_back
 from harness import DATA_SECTORS, SECTOR_SIZE, pattern
-from test_defer import write_stripe
+from test_defer import held, write_stripe  # noqa: F401 - held is a fixture
 from test_parity import fail_writes, faulty_stack, write_whole_stripe  # noqa: F401 - faulty_stack is a fixture
 
 # The offset in group 1 of the stripes of the tests
@@ -154,3 +155,49 @@ def test_a_stripe_whose_parity_is_behind_its_data_is_not_rebuilt(faulty_stack):
         read_member(stack, slot)
     assert error.value.errno == errno.EIO
     assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (0, 1)
+
+
+def damage_deferred_stripe(held, columns):
+    """Defers the members in column 0 of A and B, the catch-up of A held and that of B behind it, and damages sector
+    3 of the members of B in columns; returns their slots and the data of the stripes as it is to be. The read that
+    follows goes before the catch-up of B, as the worker serves the reads to rebuild first."""
+    stack, device = held.stack, held.device
+    new = held.defer_both()
+    slots = [device.member_slot(held.b, column) for column in columns]
+    for slot in slots:
+        damage(stack, slot, 3)
+    assert stack.status()["deferred_stripes"] == 2, "the catch-up was not held while the test damaged the members"
+    return slots, new
+
+
+@pytest.mark.parametrize("lost", [1, 2])
+def test_a_member_not_deferred_has_the_deferred_ones_among_its_unknowns(held, lost):
+    """D42, point 3: the parity on the device of a stripe with a deferred member encodes its old data, so a member
+    not deferred is solved with it among the unknowns: alone at m = 2 it is rebuilt, with one more lost at its offset
+    the three unknowns are more than the parities, the strict protection m - D."""
+    stack, device = held.stack, held.device
+    slots, new = damage_deferred_stripe(held, range(1, 1 + lost))
+
+    before = stack.status()
+    if lost == 1:
+        assert read_member(stack, slots[0]) == new[slots[0]]
+        assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (1, 0)
+        assert stack.lower.read(device.slot_sector(slots[0]), DATA_SECTORS) == new[slots[0]], "not in place"
+    else:
+        with pytest.raises(OSError) as error:
+            read_member(stack, slots[0])
+        assert error.value.errno == errno.EIO
+        assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (0, 1)
+
+
+def test_a_deferred_member_is_rebuilt_from_the_parity_of_new_data(held):
+    """D42, point 3: the parity of new data in RAM encodes the deferred members alone, so the deferred member of B is
+    rebuilt from it with two members not deferred lost at its offset too, beyond the strict protection m - D, and
+    written in place."""
+    stack, device = held.stack, held.device
+    slots, new = damage_deferred_stripe(held, range(3))
+
+    before = stack.status()
+    assert read_member(stack, slots[0]) == new[slots[0]]
+    assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (1, 0)
+    assert stack.lower.read(device.slot_sector(slots[0]), DATA_SECTORS) == new[slots[0]], "not in place"

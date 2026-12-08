@@ -1,0 +1,18 @@
+{"e": "Note", "text": "Member 2 deferred and caught up, then member 1 deferred: member 1 damaged is rebuilt from the parity of new data; member 2, not deferred, is not, as member 1 is an unknown of the parity on the device too."}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 1, "group_stripes": 64, "block_stripes": 64}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 2}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartDefer", "dev": "a", "stripe": 0, "m": 2, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 2, "ok": true}
+{"e": "StartOp", "dev": "a", "stripe": 0, "members": []}
+{"e": "OpCompute", "dev": "a", "stripe": 0}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 3, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 3, "ok": true}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "StartDefer", "dev": "a", "stripe": 0, "m": 1, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "Rebuild", "dev": "a", "stripe": 0, "m": 1, "read": true, "ok": true, "members": []}
+{"e": "RepairDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "Rebuild", "dev": "a", "stripe": 0, "m": 2, "read": true, "ok": false, "members": []}

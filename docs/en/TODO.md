@@ -137,7 +137,7 @@ in a run, **From reading** means it was only found in the code.
 ## Correction
 
 The goal of the project; today the driver detects damage, writes the parity of each stripe and rebuilds a damaged
-data member at a read, but not yet in a stripe marked for its resync or with deferred members.
+data member at a read, but not yet in a stripe marked for its resync.
 
 - **The design is settled on paper** in [ECC.md](ECC.md), and partly in the code: an erasure code between chunks, our
   own Reed-Solomon (D38), k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
@@ -164,11 +164,12 @@ data member at a read, but not yet in a stripe marked for its resync or with def
   the trace and checks each. Left out until their protocols are in the model: the tests marked `untraced`, with
   discards until K10.
 - **Recovery path:** the rebuild at a read is in `src/rebuild.c` (D42): a read with an erasure goes to the worker,
-  which rebuilds it from the other members of its stripe and its parity, writes it in place and counts it in
-  `rebuilt` and `rebuild_failed`. Left: a stripe with deferred members, as extra unknowns, the deferred one from the
-  parity of new data; a stripe marked for its resync, with the strict check of D42, point 4; an erasure met by a
-  stripe operation rebuilt instead of leaving the stripe stuck. A retry of a failed read is not decided: the bio of
-  a read is ours until `bio_endio`, with its iterator saved in `saved_iter`, so it could be sent again.
+  which rebuilds it from the other members of its stripe and its parity, writes it in place and counts it in `rebuilt`
+  and `rebuild_failed`; in a stripe with deferred members a member not deferred has them as extra unknowns, and a
+  deferred one is solved from the parity of new data. Left: a stripe marked for its resync, with the strict check of
+  D42, point 4; an erasure met by a stripe operation rebuilt instead of leaving the stripe stuck. A retry of a failed
+  read is not decided: the bio of a read is ours until `bio_endio`, with its iterator saved in `saved_iter`, so it
+  could be sent again.
 
 ## Kinds of drives
 

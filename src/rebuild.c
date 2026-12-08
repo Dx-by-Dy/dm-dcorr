@@ -24,9 +24,15 @@
  * gets the data, and the sectors rebuilt are written in place, without parity
  * and without the bit of the log: the parity encodes them already.
  *
- * A stripe marked for its resync, whose parity may lag behind its data, or with
- * deferred members, whose old data the parity encodes, is not rebuilt yet: the
- * read fails, as a read whose metadata is lost in both copies does.
+ * In a stripe with deferred members (D39) the parity on the device encodes
+ * their old data: a member not deferred is solved with them among the
+ * unknowns, within the strict protection m - D; a deferred one is solved from
+ * the parity of new data in RAM, which encodes the deferred members alone, the
+ * others as zeros, and is never lost (D42, point 3).
+ *
+ * A stripe marked for its resync, whose parity may lag behind its data, is not
+ * rebuilt yet: the read fails, as a read whose metadata is lost in both copies
+ * does.
  *
  * The trace (D40) has Rebuild once the worker decided, with the other members
  * it found erased where it solved, and RepairDone after the write in place.
@@ -44,8 +50,8 @@ enum cache_rebuild_ready
     /// @brief Its chunk has an entry in the cache: after the write back of it
     CACHE_REBUILD_LATER,
 
-    /// @brief Its stripe is marked for its resync or has deferred members, its chunk failed to write back, or a
-    /// write back of parity failed to sync: the read fails
+    /// @brief Its stripe is marked for its resync, its chunk failed to write back, or a write back of parity failed
+    /// to sync: the read fails
     CACHE_REBUILD_REFUSED,
 };
 
@@ -82,7 +88,6 @@ void cache_queue_rebuild(struct cache *cache, struct lower_read *read)
 static enum cache_rebuild_ready cache_rebuild_ready(struct cache *cache, u64 slot)
 {
     const struct dcorr_layout *layout = &cache->dc->sb.layout;
-    struct new_parity_pool *pool = cache_new_parity(cache);
     u64 first = layout_member_slot(layout, slot, 0);
     enum cache_rebuild_ready ready;
 
@@ -95,7 +100,7 @@ static enum cache_rebuild_ready cache_rebuild_ready(struct cache *cache, u64 slo
         bool busy;
         int r;
 
-        if (cache_stripe_marked(cache, slot) || (pool && new_parity_find(pool, cache_stripe_index(cache, slot))))
+        if (cache_stripe_marked(cache, slot))
         {
             ready = CACHE_REBUILD_REFUSED;
             break;
@@ -315,6 +320,13 @@ static int cache_rebuild_sector(struct cache *cache, struct page *const *pages, 
 /// error of its own, and leaves the chunk damaged, which the next read
 /// rebuilds again (D42, point 5).
 ///
+/// In a stripe with deferred members (D42, point 3), a member not deferred is
+/// solved from the parity on the device with the deferred members as unknowns
+/// at every offset, not read; a deferred member from the parity of new data,
+/// copied into the pages of the parity columns, with only the deferred members
+/// read and the others as zeros. Nothing writes back meanwhile, as only the
+/// worker starts write backs, so the entry of the pool stays as it is.
+///
 /// Expected execution context - the worker, may sleep, with its stripe ready, see cache_rebuild_ready.
 /// @param rebuilt Set to the sectors rebuilt
 /// @return BLK_STS_OK, or BLK_STS_IOERR if a sector could not be rebuilt
@@ -326,7 +338,12 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
     u64 slot = read->node.slot;
     unsigned int own = layout_slot_column(layout, slot);
     u8 range = sector_mask(read->first_sector, read->nr_sectors);
+    unsigned int data_columns = columns - layout->parity_columns;
     struct page *const *pages = cache->stripe_pages;
+    struct new_parity_pool *pool = cache_new_parity(cache);
+    struct new_parity *entry = pool ? new_parity_find(pool, cache_stripe_index(cache, slot)) : NULL;
+    u64 deferred = entry ? entry->columns : 0;
+    bool from_new = deferred & BIT_ULL(own);
     struct metadata_entry own_md[METADATA_COPIES];
     u8 erased[DCORR_MAX_COLUMNS];
     bool zero[DCORR_MAX_COLUMNS];
@@ -354,6 +371,18 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
         bool lost;
 
         erased[c] = 0;
+        if (from_new && c >= data_columns)
+        {
+            memcpy_page(pages[c], 0, entry->pages[c - data_columns], 0, DCORR_CHUNK_SECTORS << SECTOR_SHIFT);
+            zero[c] = false;
+            continue;
+        }
+        // Not read: zeros in the parity of new data, or unknowns of the parity on the device
+        if (c < data_columns && from_new != !!(deferred & BIT_ULL(c)))
+        {
+            zero[c] = from_new;
+            continue;
+        }
         zero[c] = !written_test(dc->written, member);
         if (zero[c])
             continue;
@@ -369,6 +398,12 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
     for (unsigned int c = 0; c < columns; c++)
         if (c != own && (erased[c] & erased[own]))
             others |= BIT_ULL(c);
+    if (!from_new)
+    {
+        for (unsigned int c = 0; c < data_columns; c++)
+            if (deferred & BIT_ULL(c))
+                erased[c] = 0xff;
+    }
 
     for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
     {
@@ -393,7 +428,8 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
     if (!erased[own])
         return BLK_STS_OK;
 
-    if (hweight64(others) + 1 > layout->parity_columns)
+    // The parity of new data solves for any deferred members lost; the parity on the device for at most m unknowns
+    if (!from_new && hweight64(others | deferred) + 1 > layout->parity_columns)
         cache_trace_stripe(cache, DCORR_TRACE_OUTSIDE, slot);
     else
         cache_trace_rebuild(cache, slot, true, true, others);

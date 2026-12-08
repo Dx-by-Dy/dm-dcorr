@@ -8,15 +8,16 @@
 (* tools/tlc.py --trace projects the trace of a run on each stripe apart,  *)
 (* the events of the other stripes that touch it kept as the steps below  *)
 (* the model of one stripe has no action for, and writes the projection   *)
-(* as module TraceData: TraceD, the D of the first table, and Trace, the  *)
-(* sequence of events, each a record whose field e names the action and   *)
-(* whose other fields are its parameters and what the driver saw: m the   *)
-(* member, 1 to K data and K + 1 to K + M parity, v the value of a write, *)
-(* the number of the write in the projection, ok whether a read passed    *)
-(* its CRC or a write or flush succeeded, read whether a write back reads *)
-(* first. The state of the device the driver does not see, what a crash   *)
-(* kept, whether a failed write landed, is left to TLC, which follows     *)
-(* every choice.                                                           *)
+(* as module TraceData: TraceD, the D of the first table, and Trace, the   *)
+(* sequence of events, each a record whose field e names the action and    *)
+(* whose other fields are its parameters and what the driver saw: m the    *)
+(* member, 1 to K data and K + 1 to K + M parity, v the value of a write,  *)
+(* the number of the write in the projection, ok whether a read passed its *)
+(* CRC or a write or flush succeeded, read whether a write back reads      *)
+(* first, or a rebuild read the stripe, members the other members a        *)
+(* rebuild found erased. The state of the device the driver does not see,  *)
+(* what a crash kept, whether a failed write landed, is left to TLC, which *)
+(* follows every choice.                                                   *)
 (*                                                                         *)
 (* The pools are not bounded in a projection, which sees one stripe of     *)
 (* them: the configuration makes them larger than any trace needs.        *)
@@ -59,10 +60,34 @@ TraceDamage(s) ==
     /\ UNCHANGED <<crc, bitRam, bitDur, logv, cachev, defv, ctlv, dctl,
                    writes, crashes, failures, dchanges>>
 
+(* What a rebuild found erased: the member read and the other members of *)
+(* the event, which the model must have damaged; it may have more, damaged *)
+(* where the driver did not solve.                                         *)
+Erased(e) == {Slot(e.m)} \cup {Slot(x) : x \in e.members}
+
 FailedRead(s) ==
     /\ l <= Len(Trace)
-    /\ Trace[l].e \in {"RmwRead", "DeferRead", "ParRead", "OpReadDone"}
-    /\ ~Trace[l].ok /\ Slot(Trace[l].m) = s
+    /\ \/ /\ Trace[l].e \in {"RmwRead", "DeferRead", "ParRead", "OpReadDone"}
+          /\ ~Trace[l].ok /\ Slot(Trace[l].m) = s
+       \/ Trace[l].e = "Rebuild" /\ s \in Erased(Trace[l])
+
+(* A rebuild that read the stripe and took no value: when it could, the   *)
+(* model has none either. The read fails, which changes only the guard.    *)
+RebuildFails(d) ==
+    LET st == d[1] IN
+    /\ Worker /\ dent[d] = None /\ job[d] = None
+    /\ op[st] = None /\ ~InFlight(st) /\ NoPar(st)
+    /\ Rebuilt(d) = {}
+    /\ guard' = TRUE
+    /\ UNCHANGED <<diskv, logv, cachev, defv, ctlv, dlim, cntv>>
+
+(* A rebuild refused before it reads, as the driver does until K9c: a      *)
+(* stripe to recompute, one with deferred members, or a chunk whose entry  *)
+(* is in the cache. The read fails.                                        *)
+RebuildRefused(d) ==
+    /\ Up
+    /\ resync[d[1]] \/ Deferred(d[1]) # {} \/ dent[d] # None
+    /\ UNCHANGED vars
 
 (* The step of the event l. *)
 Step ==
@@ -92,6 +117,10 @@ Step ==
       [] e.e = "OpEnd"       -> OpEnd(S)
       [] e.e = "ResyncEmpty" -> ResyncEmpty(S)
       [] e.e = "MarkResync"  -> MarkResync(S)
+      [] e.e = "Rebuild"     -> IF ~e.read THEN ReadAt(Slot(e.m)) = Bad /\ RebuildRefused(Slot(e.m))
+                                ELSE /\ \A s \in Erased(e) : ReadAt(s) = Bad
+                                     /\ IF e.ok THEN Rebuild(Slot(e.m)) ELSE RebuildFails(Slot(e.m))
+      [] e.e = "RepairDone"  -> RepairDone(Slot(e.m)) /\ Fails(e.ok)
       [] e.e = "SyncStart"   -> SyncFlush /\ Fails(e.ok)
       [] e.e = "SyncBits"    -> SyncBits /\ Fails(e.ok)
       [] e.e = "SyncClear"   -> (S \in Clearing) = e.clear /\ SyncClearAs(e.write)

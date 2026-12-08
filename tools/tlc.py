@@ -258,7 +258,8 @@ STRIPE_EVENTS = {
     "StartDefer": ("m", "read"), "DeferRead": ("m", "ok"),
     "StartParity": ("m", "read"), "ParRead": ("m", "ok"), "ParDone": ("m", "ok"),
     "StartOp": ("members",), "OpRead": ("m",), "OpReadDone": ("m", "ok"), "OpCompute": (),
-    "OpWrite": ("m",), "ResyncEmpty": (), "MarkResync": (), "Outside": (),
+    "OpWrite": ("m",), "ResyncEmpty": (), "MarkResync": (),
+    "Rebuild": ("m", "read", "ok", "members"), "RepairDone": ("m", "ok"), "Outside": (),
 }
 LOG_EVENTS = {"LogWrite": ("block",), "LogDone": ("block", "ok")}
 TABLE_EVENTS = {
@@ -492,6 +493,10 @@ INVARIANTS
     DeferWithinD
     DeferTracked
     NewMatches
+    CrcCovers
+    RebuildRight
+    OpDataRight
+    StrictRebuild
     TraceLeft
 """
     return {"TraceData.tla": data, "Trace.cfg": cfg}

@@ -1,0 +1,9 @@
+{"e": "Note", "text": "A rebuild while the parity of the last write back is not written.", "fails": 9}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_stripes": 64, "block_stripes": 64}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 1, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "Rebuild", "dev": "a", "stripe": 0, "m": 1, "read": true, "ok": true, "members": []}

@@ -40,6 +40,8 @@ enum dcorr_trace_stripe
     DCORR_TRACE_OP_WRITE,
     DCORR_TRACE_RESYNC_EMPTY,
     DCORR_TRACE_MARK_RESYNC,
+    DCORR_TRACE_REBUILD,
+    DCORR_TRACE_REPAIR_DONE,
     DCORR_TRACE_OUTSIDE,
 };
 
@@ -66,9 +68,11 @@ enum dcorr_trace_table
 
 /*
  * An event of a stripe: m is its member, 1 to k for data and k + 1 to k + m
- * for parity; read whether a write back reads first; ok whether a read passed
- * its CRC or a write succeeded; members, of StartOp, the bits of the data
- * members the operation writes, bit 0 for member 1.
+ * for parity; read whether a write back reads first, or a rebuild read the
+ * stripe; ok whether a read passed its CRC, a write succeeded or a rebuild
+ * took its value; members, of StartOp, the bits of the data members the
+ * operation writes, and of Rebuild, those of the other members it found
+ * erased, parity included, bit 0 for member 1.
  */
 TRACE_EVENT(dcorr_stripe,
             TP_PROTO(unsigned int dev, enum dcorr_trace_stripe e, u64 stripe, int m, int read, int ok, u64 members),
@@ -92,7 +96,9 @@ TRACE_EVENT(dcorr_stripe,
                                        { DCORR_TRACE_OP_READ_DONE, "OpReadDone" },
                                        { DCORR_TRACE_OP_COMPUTE, "OpCompute" }, { DCORR_TRACE_OP_WRITE, "OpWrite" },
                                        { DCORR_TRACE_RESYNC_EMPTY, "ResyncEmpty" },
-                                       { DCORR_TRACE_MARK_RESYNC, "MarkResync" }, { DCORR_TRACE_OUTSIDE, "Outside" }),
+                                       { DCORR_TRACE_MARK_RESYNC, "MarkResync" },
+                                       { DCORR_TRACE_REBUILD, "Rebuild" },
+                                       { DCORR_TRACE_REPAIR_DONE, "RepairDone" }, { DCORR_TRACE_OUTSIDE, "Outside" }),
                       __entry->dev, (unsigned long long)__entry->stripe, __entry->m, __entry->read, __entry->ok,
                       (unsigned long long)__entry->members));
 

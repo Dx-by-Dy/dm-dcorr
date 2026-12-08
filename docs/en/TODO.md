@@ -160,15 +160,15 @@ data member at a read, but not yet in a stripe marked for its resync or with def
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
   model side is done: `model/Trace.tla`, the projection in `tools/tlc.py --trace`, and the traces of
   `model/traces`, written by hand, as its positive control; so are the tracepoints of `src/trace.h`, the fixture
-  of the tests, `--trace-dir`, and `deploy/farm.py trace`, which runs the tests of parity with the trace and checks
-  each. Left out until their protocols are in the model: the tests marked `untraced`, with discards until K10.
+  of the tests, `--trace-dir`, and `deploy/farm.py trace`, which runs the tests of parity and of the rebuild with
+  the trace and checks each. Left out until their protocols are in the model: the tests marked `untraced`, with
+  discards until K10.
 - **Recovery path:** the rebuild at a read is in `src/rebuild.c` (D42): a read with an erasure goes to the worker,
   which rebuilds it from the other members of its stripe and its parity, writes it in place and counts it in
   `rebuilt` and `rebuild_failed`. Left: a stripe with deferred members, as extra unknowns, the deferred one from the
   parity of new data; a stripe marked for its resync, with the strict check of D42, point 4; an erasure met by a
-  stripe operation rebuilt instead of leaving the stripe stuck; the events of the rebuild in the trace (D40). A
-  retry of a failed read is not decided: the bio of a read is ours until `bio_endio`, with its iterator saved in
-  `saved_iter`, so it could be sent again.
+  stripe operation rebuilt instead of leaving the stripe stuck. A retry of a failed read is not decided: the bio of
+  a read is ours until `bio_endio`, with its iterator saved in `saved_iter`, so it could be sent again.
 
 ## Kinds of drives
 

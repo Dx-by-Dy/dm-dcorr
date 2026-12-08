@@ -27,6 +27,12 @@
  * A stripe marked for its resync, whose parity may lag behind its data, or with
  * deferred members, whose old data the parity encodes, is not rebuilt yet: the
  * read fails, as a read whose metadata is lost in both copies does.
+ *
+ * The trace (D40) has Rebuild once the worker decided, with the other members
+ * it found erased where it solved, and RepairDone after the write in place.
+ * The model counts a member damaged anywhere as an erasure: a rebuild that
+ * passes with more members erased than parities, at different offsets, and
+ * one whose CRCs are lost, are Outside it.
  */
 
 /// @brief Whether the worker may rebuild a read now, see cache_rebuild_ready
@@ -42,6 +48,17 @@ enum cache_rebuild_ready
     /// write back of parity failed to sync: the read fails
     CACHE_REBUILD_REFUSED,
 };
+
+/// @brief Emits the event Rebuild of the member of a slot, if the tracepoint is on
+/// @param read    Whether the worker read the stripe, rather than refused it before
+/// @param ok      Whether it took a value
+/// @param members The bits of the other members it found erased, bit 0 for member 1
+static void cache_trace_rebuild(struct cache *cache, u64 slot, bool read, bool ok, u64 members)
+{
+    if (trace_dcorr_stripe_enabled())
+        trace_dcorr_stripe(cache->dc->trace_id, DCORR_TRACE_REBUILD, cache_stripe_index(cache, slot),
+                           cache_trace_member(cache, slot), read, ok, members);
+}
 
 /// @brief Hands a read with an erasure to the worker, which rebuilds and completes it
 /// @details Expected execution context - process, lower_read_complete.
@@ -314,6 +331,7 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
     u8 erased[DCORR_MAX_COLUMNS];
     bool zero[DCORR_MAX_COLUMNS];
     const u8 *data = page_address(pages[own]);
+    u64 others = 0;
     unsigned int first;
     unsigned int last;
     int r;
@@ -342,8 +360,15 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
         erased[c] = cache_rebuild_member(cache, member, pages[c], c == own, range, c == own ? own_md : md, &lost);
         // Without its CRCs nothing would check what is rebuilt (D42, point 6)
         if (c == own && lost)
+        {
+            cache_trace_stripe(cache, DCORR_TRACE_OUTSIDE, slot);
             return BLK_STS_IOERR;
+        }
     }
+
+    for (unsigned int c = 0; c < columns; c++)
+        if (c != own && (erased[c] & erased[own]))
+            others |= BIT_ULL(c);
 
     for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
     {
@@ -352,20 +377,31 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
         if (!(erased[own] & BIT(i)))
             continue;
         if (cache_rebuild_sector(cache, pages, erased, zero, own, i))
+        {
+            cache_trace_rebuild(cache, slot, true, false, others);
             return BLK_STS_IOERR;
+        }
         crc = data_crc_sector(dc->sb.salt_crc, layout_crc_sector(layout, slot) + i, data + (i << SECTOR_SHIFT));
         if (crc != own_md[METADATA_LEAD].crc[i] && crc != own_md[METADATA_TRAIL].crc[i])
+        {
+            cache_trace_rebuild(cache, slot, true, false, others);
             return BLK_STS_IOERR;
+        }
     }
 
     lower_read_fill(read, data);
     if (!erased[own])
         return BLK_STS_OK;
 
+    if (hweight64(others) + 1 > layout->parity_columns)
+        cache_trace_stripe(cache, DCORR_TRACE_OUTSIDE, slot);
+    else
+        cache_trace_rebuild(cache, slot, true, true, others);
     *rebuilt = hweight8(erased[own]);
     first = __ffs(erased[own]);
     last = __fls(erased[own]);
     r = cache_rebuild_io(cache, slot, pages[own], first, last - first + 1, REQ_OP_WRITE);
+    cache_trace(cache, DCORR_TRACE_REPAIR_DONE, slot, -1, !r);
     if (r)
     {
         atomic64_inc(&cache->stats->write_errors);
@@ -412,6 +448,8 @@ void cache_rebuild_reads(struct cache *cache)
 
         if (ready == CACHE_REBUILD_NOW)
             status = cache_rebuild(cache, read, &rebuilt);
+        else
+            cache_trace_rebuild(cache, read->node.slot, false, false, 0);
         if (status)
         {
             atomic64_inc(&cache->stats->rebuild_failed);

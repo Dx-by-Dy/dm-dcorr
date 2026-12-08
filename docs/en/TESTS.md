@@ -360,7 +360,8 @@ through dm-flakey on 10 + 2 columns, as `test_parity.py` does; each error puts i
 A data member that fails its CRC is rebuilt from the other members of its stripe and its parity, given to the read
 and written in place (D42). The stripes are in group 1, which udev does not read, written whole and flushed; the
 tests damage members on the lower device and read them. The reads of `dm-dust` that fail are in
-`test_lower_errors.py`, the damage of `test_corruption.py` rebuilt there too.
+`test_lower_errors.py`, the damage of `test_corruption.py` rebuilt there too. `deploy/farm.py trace` checks the
+trace of each against the model (D40).
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
@@ -1118,3 +1119,11 @@ The rebuild at a read, on 2026-12-08 (run `20261208-174415-mutate`): `test_rebui
 | A lost parity taken as read | 1 of 102 | `test_a_lost_parity_is_an_erasure_too[0]`; with the second parity lost the first is taken anyway |
 | The data members known added with a coefficient of 1 | 5 of 102 | The tests with two unknowns or more, or with the first parity lost: `test_up_to_m_data_members_lost_at_one_offset_are_rebuilt` for m of 2 to 4, the erasures per sector, the lost parity |
 | A stripe marked for its resync rebuilt | 1 of 102 on the ordinary pools; not caught on the smallest, where the test is skipped | `test_a_stripe_whose_parity_is_behind_its_data_is_not_rebuilt`: the old data rebuilt from the old parity passes the trailing copy |
+
+The trace of the rebuild, on 2026-12-08: `deploy/farm.py trace` on `test_parity.py`, `test_defer.py`, `test_log.py`
+and `test_rebuild.py` (run `20261208-190114-trace`) took every trace, 46 passed and 1 skipped on the ordinary pools,
+39 and 8 on the smallest. With the patch of the stripe marked for its resync rebuilt, its test fails, and the trace of
+a test that fails is not checked; with that test made to pass in the same patch (run `20261208-192112-trace`), its
+trace is refused at its `Rebuild`, which takes a value the trailing copy of the CRC accepts in a stripe to recompute,
+and the 18 others are taken. The traces of `model/traces` of the rebuild are in
+[DEPLOY.md](DEPLOY.md#checking-the-model).

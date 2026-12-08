@@ -48,7 +48,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
-| [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code but for deferred members, stripes to recompute and the rebuild in a stripe operation; point 5 reworded on 2026-12-08 |
+| [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code but for deferred members, stripes to recompute and the rebuild in a stripe operation, its trace checked; point 5 reworded on 2026-12-08 |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1128,7 +1128,8 @@ run of the tests on the farm, or by a command of its own.
    `ParRead`, `DataDone`, `ParDone`, each saying whether the read passed its CRC or the write succeeded), a stripe
    operation (`StartOp` with the members it writes, `OpRead`, `OpReadDone`, `OpCompute`, `OpWrite`), a stripe with
    no data written recomputed by clearing the bits of its parity (`ResyncEmpty`), a stripe marked when a write back
-   is given up before its job (`MarkResync`), the log (`LogSet` of a stripe whose bit is not known on the device,
+   is given up before its job (`MarkResync`), a rebuild at a read and its write in place (`Rebuild`, `RepairDone`,
+   D42), the log (`LogSet` of a stripe whose bit is not known on the device,
    `LogWrite` and `LogDone` of a block, `LogClear` of a stripe by the sync), the sync (`SyncStart` and `SyncBits`
    with the result of their flush and of the write of the bitmap, `SyncClear`, `SyncLog`), `SetD`, `Guard` of a
    group or of all, and at the first resume of a table `Resume`, with k, m, D and the stripes a group and a block of
@@ -1164,8 +1165,8 @@ run of the tests on the farm, or by a command of its own.
 pools, of the cache and of the requests in flight, which the tests check. Discards and write zeroes change the data
 and the bitmap outside the model until K10 brings them in, so the tests that use them are not traced until then. The
 model writes whole chunks: a read of the rest of a chunk written in part, or of a deferred member a stripe operation
-writes again, that fails is the event `Outside`, which ends the check of its stripe there, the trace checked up to it.
-Neither is a test that changes the log on the lower device behind the driver, as some tests of the log do.
+writes again, that fails is the event `Outside`, which ends the check of its stripe there, the trace checked up to it;
+so is a rebuild the model, which counts erasures by member, cannot follow (D42). Neither is a test that changes the log on the lower device behind the driver, as some tests of the log do.
 
 Setting the events of the code against the model found where they differ, on 2026-12-06, and the user chose: the
 model takes what the code does in points 1, 5, 6 and 8 of D37, and the code gives up the stripe operations by choice,
@@ -1194,7 +1195,8 @@ stripe whatever the size of the run; the stripes together can come later if a bu
 tracepoints cost nothing while off, and checking the build that ships leaves no second build to keep. The hand-
 written traces show that the check refuses a write back before the log, a deferral at D = 0 or under guard, a
 read-modify-write that skips its read, a bit cleared before the parity is written, a table that forgets the log and
-a catch-up that reads a deferred member.
+a catch-up that reads a deferred member; since D42, a rebuild with parity pending, a value taken in a stripe to
+recompute, and a rebuild that fails or is refused with no reason.
 
 ## D41. The order of the stages after correction
 
@@ -1278,6 +1280,18 @@ rebuild with parity pending, a deferred member from the parity on the device, de
 value taken without the check of its CRC, or with either copy in a stripe to recompute. OpDataRight finds two
 mutations of D37 and one of D39 before the property they were written for: a member that failed its CRC taken by a
 stripe operation, a read-modify-write during it, and a catch-up that takes the deferred members as zeros.
+
+**Its trace** (D40), on 2026-12-08. A rebuild emits `Rebuild` once the worker has decided: whether it read the stripe
+or refused it before, whether it took a value, and the other members it found erased at the offsets it solved,
+parity included; its write in place emits `RepairDone` with its result. `model/Trace.tla` takes a value rebuilt as
+the step Rebuild of the model, each member found erased damaged in it; a rebuild that read the stripe and took
+nothing only where the model has no value either; a refusal only for a stripe to recompute, one with deferred members,
+or a chunk with an entry in the cache, which the code refuses until the next steps. The model counts a member damaged
+anywhere as an erasure: a value taken with more members erased than parities, at different offsets, and a chunk whose
+CRCs are lost in both copies are `Outside`; a member damaged at another offset, which the model still holds as lost,
+may make it refuse a right trace. Six traces of `model/traces` show the check takes a rebuild, a failed write in
+place and a refusal of a stripe to recompute, and refuses a rebuild with parity pending, a value taken in a stripe to
+recompute, and a rebuild that fails or is refused with no reason.
 
 **Why.** The worker already orders the stripe operations, so the rebuild needs no lock of its own, and it waits
 only for what the stripe has in flight. Per sector, as the CRC is, the stripe rebuilds more than per chunk at no

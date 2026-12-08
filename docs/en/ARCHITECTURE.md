@@ -446,7 +446,9 @@ A read whose chunk has an entry in the cache waits for its write back, at a late
 on the device hold the chunk; one whose entry failed to write back fails. A stripe marked for its resync, whose parity
 may be behind its data, or with deferred members, whose old data the parity on the device encodes, is not rebuilt
 yet: the read fails, see [TODO](TODO.md#correction). A read that cannot be rebuilt fails with `BLK_STS_IOERR`, counted
-in `rebuild_failed`; the erasure is an error either way, see [Errors](#errors).
+in `rebuild_failed`; the erasure is an error either way, see [Errors](#errors). For the trace of
+[D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model), the worker emits `Rebuild` once it has
+decided, with the other members it found erased, and `RepairDone` after the write in place.
 
 ### Log of dirty stripes
 

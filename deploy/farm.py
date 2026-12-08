@@ -72,7 +72,7 @@ UNBUILT = "unbuilt"
 UNSYNCED = object()
 # The tests trace runs by default, those of the protocol of parity and of the log, and how many traces it checks at
 # once, a TLC of one worker each: a trace of a test that touches thousands of stripes would take hours.
-TRACE_TESTS = ("test_parity.py", "test_defer.py", "test_log.py")
+TRACE_TESTS = ("test_parity.py", "test_defer.py", "test_log.py", "test_rebuild.py")
 TRACE_CHECKS = 4
 # The outcome of a test that passed but whose trace the model refuses.
 REFUSED = "refused"

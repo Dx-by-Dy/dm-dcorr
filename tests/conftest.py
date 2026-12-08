@@ -363,7 +363,7 @@ TRACE_FIELDS = {
     "StartParity": ("stripe", "m", "read"), "ParRead": ("stripe", "m", "ok"), "ParDone": ("stripe", "m", "ok"),
     "StartOp": ("stripe", "members"), "OpRead": ("stripe", "m"), "OpReadDone": ("stripe", "m", "ok"),
     "OpCompute": ("stripe",), "OpWrite": ("stripe", "m"), "ResyncEmpty": ("stripe",), "MarkResync": ("stripe",),
-    "Outside": ("stripe",),
+    "Rebuild": ("stripe", "m", "read", "ok", "members"), "RepairDone": ("stripe", "m", "ok"), "Outside": ("stripe",),
     "LogWrite": ("block",), "LogDone": ("block", "ok"),
     "Resume": ("k", "m", "d", "group_stripes", "block_stripes"), "SetD": ("d",), "Guard": ("group",),
     "SyncStart": ("ok",), "SyncBits": ("ok",), "SyncClear": (), "SyncLog": (),

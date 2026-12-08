@@ -183,17 +183,17 @@ deploy/farm.py stop                     # shut every VM of the farm down
   of each test in `logs/MUTANT/POOLS/`, the patches in `patches/`; `summary.txt` has a line per mutant and pools,
   caught or `NOT CAUGHT`, with the tests that did not pass. Such a run keeps no durations and leaves `runs/latest` to
   the last run of the tests. The exit code is 0 when every mutant is caught on some pools.
-- `trace` runs the tests of `test_parity.py`, `test_defer.py` and `test_log.py`, or those given, with `--trace-dir`
-  on both pools, all but those marked `untraced`, and checks the trace of each test that passed against the model of
-  parity ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)). Once a session ends the farm
-  takes its traces to this host, into `traces/POOLS/` of the run, and checks them with `tools/tlc.py --trace` of a
-  copy of `model/` and `tools/tlc.py` taken at the start, four at a time, while the tests go on; a test whose trace
-  the model refuses is `refused`, the output of the checker at the end of its log. A test that touches thousands of
-  stripes would take long to check, a run of the checker per distinct projection, so the other files are traced only when given. With
-  `--patch PATCH` it traces the mutant of the patch instead, the positive control of the check: its tests pass and
-  its traces are refused. The logs are in `runs/DATE-TIME-trace/`; such a run keeps no durations, as the trace slows
-  the tests, and leaves `runs/latest` alone. The exit code is 0 when every test passed, its trace taken by the
-  model, or was skipped.
+- `trace` runs the tests of `test_parity.py`, `test_defer.py`, `test_log.py` and `test_rebuild.py`, or those given,
+  with `--trace-dir` on both pools, all but those marked `untraced`, and checks the trace of each test that passed
+  against the model of parity ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)). Once a
+  session ends the farm takes its traces to this host, into `traces/POOLS/` of the run, and checks them with
+  `tools/tlc.py --trace` of a copy of `model/` and `tools/tlc.py` taken at the start, four at a time, while the tests
+  go on; a test whose trace the model refuses is `refused`, the output of the checker at the end of its log. A test
+  that touches thousands of stripes would take long to check, a run of the checker per distinct projection, so the
+  other files are traced only when given. With `--patch PATCH` it traces the mutant of the patch instead, the positive
+  control of the check: its tests pass and its traces are refused. The logs are in `runs/DATE-TIME-trace/`; such a run
+  keeps no durations, as the trace slows the tests, and leaves `runs/latest` alone. The exit code is 0 when every test
+  passed, its trace taken by the model, or was skipped.
 
 ## Breaking the driver on purpose
 
@@ -293,13 +293,13 @@ A change of the protocol changes the model first, then D37 or D39, then the code
 A trace of the driver ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)) is checked by
 `model/Trace.tla`: `tools/tlc.py --trace` projects it on each stripe it touches, writes each distinct projection as
 a module of its own and has the checker take its events one by one as steps of the model, one run of the checker
-per projection, under a second with tlx; it names the first event no behaviour takes, with its line in the file. The 22 traces of
-`model/traces`, written by hand, are its positive control: the 11 `ok-*` pass and each of the 11 `bad-*` fails at
-the line its first line names, 4 s for the 22 with tlx.
+per projection, under a second with tlx; it names the first event no behaviour takes, with its line in the file. The 28 traces of
+`model/traces`, written by hand, are its positive control: the 13 `ok-*` pass and each of the 15 `bad-*` fails at
+the line its first line names, 9 s for the 28 with tlx.
 
 The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running), and
-`deploy/farm.py trace` checks those of the tests of parity, see [The farm](#the-farm). A trace of a test in the
-development VM:
+`deploy/farm.py trace` checks those of the tests of parity and of the rebuild, see [The farm](#the-farm). A trace of a
+test in the development VM:
 
 ```bash
 deploy/vm.sh test test_parity.py --trace-dir /tmp/traces

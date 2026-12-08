@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the TLA+ model of the protocol of parity (model/, D37) with TLC.
+"""Check the TLA+ model of the protocol of parity (model/, D37) with a model checker, tlx or TLC.
 
     tools/tlc.py [CONFIG...]           check the model with each configuration, all by default
     tools/tlc.py --mutations [NAME...] check that TLC fails on each mutation of model/MUTATIONS
@@ -16,9 +16,11 @@ driver give them. It is projected on each stripe it touches, and model/Trace.tla
 projection: TLC takes its events one by one as steps of the actions of model/Parity.tla, choosing
 what the driver does not see, and the trace passes once some behaviour takes them all.
 
-TLC runs on the host: it is a model checker, not the driver. The jar of TLC is fetched once, at a
-pinned version checked by its SHA-256, into ~/.cache/dcorr-tla, and every run works in a temporary
-directory there, removed after it, so nothing is left in the tree. Java 11 or later is needed.
+The checker runs on the host: it is a model checker, not the driver. tlx, a checker of TLA+ in Rust
+that gives the results of TLC with -tlc, is the default; --checker tlc runs TLC itself, the reference.
+Each is fetched once, at a pinned version checked by its SHA-256, into ~/.cache/dcorr-tla, and every
+run works in a temporary directory there, removed after it, so nothing is left in the tree. tlx needs
+a C compiler, cc, for its native code; TLC needs Java 11 or later.
 """
 
 import argparse
@@ -29,6 +31,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
@@ -38,6 +41,13 @@ VERSION = "1.8.0"
 SHA256 = "71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7"
 URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{VERSION}/tla2tools.jar"
 
+TLX_VERSION = "0.2.1"
+TLX_ARCHIVE = f"tlx-x86_64-unknown-linux-gnu-v{TLX_VERSION}"
+TLX_URL = f"https://github.com/tlaplus-x/tlx/releases/download/v{TLX_VERSION}/{TLX_ARCHIVE}.tar.gz"
+# The archive as SHA256SUMS of the release gives it, and the binary in it.
+TLX_ARCHIVE_SHA256 = "a9b9bed5fa82dd88e197c327d6ac5cf5aeff41eace1dbde646c45b32b4a9e7ce"
+TLX_SHA256 = "874bdab610df32ee947b62e16ce8d718dc12f2d6e4c57ed7f2eb5e51f07d3af9"
+
 # The heap of a TLC run on a projected trace: the default, a quarter of the RAM, grows to 8 GB and takes
 # 15 s for a run of 1 s, and a few runs at once ran this host out of memory.
 TRACE_HEAP = "1g"
@@ -46,6 +56,10 @@ ROOT = Path(__file__).resolve().parent.parent
 MODEL = ROOT / "model"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "dcorr-tla"
 JAR = CACHE / f"tla2tools-{VERSION}.jar"
+TLX = CACHE / f"tlx-{TLX_VERSION}" / "tlx"
+
+# The checker of the runs, set by --checker.
+CHECKER = "tlx"
 
 
 def sha256(path):
@@ -68,9 +82,31 @@ def fetch_jar():
         sys.exit(f"tlc: {JAR} does not match its SHA-256, remove it and run again")
 
 
+def fetch_tlx():
+    if not TLX.exists():
+        CACHE.mkdir(parents=True, exist_ok=True)
+        print(f"==> Fetching tlx {TLX_VERSION}")
+        with tempfile.TemporaryDirectory(prefix="fetch-", dir=CACHE) as tmp:
+            archive = Path(tmp) / "tlx.tar.gz"
+            with urllib.request.urlopen(TLX_URL) as response, open(archive, "wb") as f:
+                shutil.copyfileobj(response, f)
+            if sha256(archive) != TLX_ARCHIVE_SHA256:
+                sys.exit(f"tlc: {TLX_URL} does not match its SHA-256")
+            with tarfile.open(archive) as tar:
+                member = tar.getmember(f"{TLX_ARCHIVE}/tlx")
+                binary = Path(tmp) / "tlx"
+                with tar.extractfile(member) as src, open(binary, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            binary.chmod(0o755)
+            TLX.parent.mkdir(exist_ok=True)
+            binary.rename(TLX)
+    if sha256(TLX) != TLX_SHA256:
+        sys.exit(f"tlc: {TLX} does not match its SHA-256, remove it and run again")
+
+
 def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity.tla", heap=None):
-    """Run TLC on a copy of the model, with files written beside it, the heap of Java bounded by heap if
-    given; return (verdict, its output)."""
+    """Run the checker on a copy of the model, with files written beside it, its memory bounded by heap
+    if given; return (verdict, its output)."""
     # The states of TLC take gigabytes: on the disk, not in /tmp, which may be in RAM.
     (CACHE / "runs").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=CACHE / "runs") as tmp:
@@ -85,9 +121,20 @@ def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity
         if simulate:
             # TLC follows num behaviours in each worker: share them out.
             workers = os.cpu_count() if workers == "auto" else int(workers)
-        command = ["java", "-XX:+UseParallelGC", *([f"-Xmx{heap}"] if heap else []), "-cp", str(JAR), "tlc2.TLC",
-                   "-workers", str(workers), "-metadir", str(Path(tmp) / "states"),
-                   "-config", cfg, spec]
+        # tlx 0.2.1 simulates a behaviour that ends stuttering in a state where a property holds for ever as
+        # one that violates it, as x = 0, 1, 2 for <>[](x = 2) (tlaplus-x/tlx#190): TLC simulates the configurations
+        # with properties.
+        checker = CHECKER
+        if simulate and re.search(r"^PROPERT", (Path(tmp) / cfg).read_text(), re.M):
+            checker = "tlc"
+            fetch_jar()
+        if checker == "tlx":
+            # -tlc: the counts of states and the verdicts of TLC, without the reductions of tlx's own.
+            command = [str(TLX), "check", "-tlc", *(["-maxmem", heap.upper()] if heap else [])]
+        else:
+            command = ["java", "-XX:+UseParallelGC", *([f"-Xmx{heap}"] if heap else []), "-cp", str(JAR),
+                       "tlc2.TLC"]
+        command += ["-workers", str(workers), "-metadir", str(Path(tmp) / "states"), "-config", cfg, spec]
         if simulate:
             command[-1:-1] = ["-simulate", f"num={-(-traces // workers)}", "-depth", str(depth)]
         lines = []
@@ -129,6 +176,10 @@ def traces_of(out):
     return found[-1] if found else "?"
 
 
+def checker_of(out):
+    return "tlx" if out.startswith("tlx version") else "TLC"
+
+
 def tail(out, lines=40):
     return "\n".join(out.splitlines()[-lines:])
 
@@ -141,9 +192,9 @@ def check(configs, workers, traces, depth):
         verdict, out = run_tlc(spec, cfg, workers, traces, depth)
         took = time.monotonic() - start
         if cfg.startswith("Sim") or cfg in SIMULATE:
-            print(f"{cfg}: {verdict}, {traces_of(out)} behaviours to depth {depth}, {took:.0f}s")
+            print(f"{cfg}: {verdict}, {traces_of(out)} behaviours to depth {depth}, {checker_of(out)}, {took:.0f}s")
         else:
-            print(f"{cfg}: {verdict}, {states(out)} distinct states, {took:.0f}s")
+            print(f"{cfg}: {verdict}, {states(out)} distinct states, {checker_of(out)}, {took:.0f}s")
         if verdict != "passed":
             failed += 1
             print(tail(out))
@@ -552,14 +603,18 @@ def main():
                         help="check the traces of model/traces: ok-* pass, bad-* fail where they say")
     parser.add_argument("--simulate", action="store_true",
                         help="simulate the configurations given, as Sim*.cfg, instead of checking them whole")
-    parser.add_argument("--workers", default="auto", help="TLC workers, auto by default")
+    parser.add_argument("--checker", choices=("tlx", "tlc"), default="tlx",
+                        help="the model checker: tlx, by default, or TLC, the reference")
+    parser.add_argument("--workers", default="auto", help="workers of the checker, auto by default")
     parser.add_argument("--behaviours", dest="traces", type=int, default=200000,
                         help="behaviours a simulation follows, 200000 by default")
     parser.add_argument("--depth", type=int, default=300,
                         help="the length of a behaviour of a simulation, 300 by default")
     parser.add_argument("names", nargs="*", help="configurations, names of mutations, or traces")
     args = parser.parse_args()
-    fetch_jar()
+    global CHECKER
+    CHECKER = args.checker
+    fetch_tlx() if CHECKER == "tlx" else fetch_jar()
     if args.simulate:
         SIMULATE.update(args.names)
     if args.trace:

@@ -139,7 +139,8 @@ The driver is built, loaded and tested only in a QEMU VM with a debug kernel (KA
 the host of the developer: `deploy/vm.sh test` runs the tests there, `deploy/vm.sh check` the compiler warnings,
 sparse, the context analysis of Clang and checkpatch. Crashes are replayed from a log of the writes, failing drives are made with `dm-dust` and
 `dm-flakey`, and every new test is shown to fail on a deliberately broken driver. The protocol of parity and of the
-log is checked before its code on a TLA+ model by TLC, which runs on the host (`tools/tlc.py`). See
+log is checked before its code on a TLA+ model by a model checker, tlx or TLC, which runs on the host
+(`tools/tlc.py`). See
 [DEPLOY.md](docs/en/DEPLOY.md) and [TESTS.md](docs/en/TESTS.md).
 
 ## License

@@ -188,8 +188,8 @@ deploy/farm.py stop                     # shut every VM of the farm down
   parity ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)). Once a session ends the farm
   takes its traces to this host, into `traces/POOLS/` of the run, and checks them with `tools/tlc.py --trace` of a
   copy of `model/` and `tools/tlc.py` taken at the start, four at a time, while the tests go on; a test whose trace
-  the model refuses is `refused`, the output of TLC at the end of its log. A test that touches thousands of stripes
-  would take hours to check, a TLC run per distinct projection, so the other files are traced only when given. With
+  the model refuses is `refused`, the output of the checker at the end of its log. A test that touches thousands of
+  stripes would take long to check, a run of the checker per distinct projection, so the other files are traced only when given. With
   `--patch PATCH` it traces the mutant of the patch instead, the positive control of the check: its tests pass and
   its traces are refused. The logs are in `runs/DATE-TIME-trace/`; such a run keeps no durations, as the trace slows
   the tests, and leaves `runs/latest` alone. The exit code is 0 when every test passed, its trace taken by the
@@ -223,61 +223,77 @@ each other is checked by hand.
 
 ## Checking the model
 
-The protocol of parity and of the log has a model in TLA+, `model/Parity.tla`, which TLC checks before the code of
-the protocol is written ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log)), deferred parity with it
-([D39](DECISIONS.md#d39-deferred-parity)). TLC runs on the host: it is
-a model checker in Java, not the driver. `tools/tlc.py` fetches it once, at a pinned version checked by its SHA-256,
-into `~/.cache/dcorr-tla`, and runs each check in a temporary directory there, as its states take gigabytes and
-`/tmp` may be in RAM. It needs Java 11 or later.
+The protocol of parity and of the log has a model in TLA+, `model/Parity.tla`, which a model checker checks before
+the code of the protocol is written ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log)), deferred parity
+with it ([D39](DECISIONS.md#d39-deferred-parity)). The checker runs on the host: it is a model checker, not the
+driver. `tools/tlc.py` runs [tlx](https://github.com/tlaplus-x/tlx), a model checker of TLA+ in Rust, by default, and
+TLC, the model checker of TLA+ in Java, with `--checker tlc`. It fetches each once, at a pinned version checked by
+its SHA-256 (tlx as the archive of its release for Linux x86_64), into `~/.cache/dcorr-tla`, and runs each check in
+a temporary directory there, as its states take gigabytes and `/tmp` may be in RAM. tlx needs a C compiler, `cc`,
+for the native code it makes of the model; TLC needs Java 11 or later.
+
+tlx runs with `-tlc`, which gives the counts of states and the verdicts of TLC. It replaced TLC on 2026-12-08 once,
+on the model of that day, it had given: the distinct states of TLC to the state for every configuration checked
+whole by both, four to five times faster; the violations TLC gives for the 22 mutations; the verdicts of TLC, with
+the line of the first event refused, for the 22 traces of `model/traces` and the 130 traces of the driver of two
+runs of `deploy/farm.py trace`, one of them with a mutant; and in simulation as many mutations caught as TLC. It has
+one fault known: in simulation it takes a behaviour that ends stuttering in a state where a property holds for ever
+for one that violates it ([tlx#190](https://github.com/tlaplus-x/tlx/issues/190)), so `tools/tlc.py` has TLC
+simulate the configurations with properties; whole, tlx checks them right. TLC stays the reference: every
+configuration is checked by TLC once more at the end of the correction stage (see
+[TODO](TODO.md#models-of-the-protocols)).
 
 ```bash
 tools/tlc.py                              # every configuration in model/
 tools/tlc.py M1.cfg                       # one of them
 tools/tlc.py --simulate M2d.cfg           # simulated, as Sim.cfg, for a quicker look at a large one
-tools/tlc.py --mutations                  # TLC must fail on each mutation of model/MUTATIONS
+tools/tlc.py --checker tlc M1.cfg         # by TLC
+tools/tlc.py --mutations                  # the checker must fail on each mutation of model/MUTATIONS
 tools/tlc.py --mutations two-log-writes   # one of them
 tools/tlc.py --traces                     # the traces of model/traces: ok-* pass, bad-* fail where they say
 tools/tlc.py --trace run.ndjson           # a trace of the driver is a behaviour of the model, each stripe apart
 ```
 
-`Sim.cfg` is simulated rather than checked whole: TLC follows random behaviours from the start and checks each,
+`Sim.cfg` is simulated rather than checked whole: the checker follows random behaviours from the start and checks each,
 200,000 of up to 300 steps by default (`--behaviours`, `--depth`). A simulation finds no proof, only no error in what it
 followed; it reaches sizes the whole check cannot, and it found a hole the others did not (D37).
 
 The configurations without `d` keep D = 0, the protocol of D37; those with `d` defer parity. The results of
-2026-12-06, on 12 cores. `M2.cfg`, `M2d.cfg`, `Live.cfg` and `Lived.cfg` take hours whole since the model of D40 lets
-more steps interleave, so they are simulated (`--simulate --behaviours 100000`). Checked whole on 2026-12-06,
-`M2.cfg` passed with 1,284,819,038 distinct states in 2 h; `M2d.cfg` was stopped after 10 h at depth 38, with
-4,817,948,853 distinct states, 644,813,912 still on the queue and 240 GB of states on the disk. The four are checked
-whole at the end of the correction stage (see [TODO](TODO.md#models-of-the-protocols)). A worker of TLC that dies of an exception would leave TLC waiting for it for ever:
-`tools/tlc.py` stops TLC then and reports an error.
+2026-12-08 by tlx on 12 cores, beside the times of TLC of 2026-12-06 and 2026-12-07; those of `S2d.cfg` and
+`Faultsd.cfg` were taken beside another check. Every configuration is checked whole but `Sim.cfg` and `M2d.cfg`:
+since the model of D40 lets more steps interleave, `M2d.cfg` takes hours whole, so it is simulated (`--simulate
+--behaviours 100000`). Checked whole by TLC on 2026-12-06, `M2d.cfg` was stopped after 10 h at depth 38, with
+4,817,948,853 distinct states, 644,813,912 still on the queue and 240 GB of states on the disk; it is checked whole at
+the end of the correction stage (see [TODO](TODO.md#models-of-the-protocols)). `Live.cfg` and `Lived.cfg`, simulated
+until then as TLC would have taken hours, take minutes whole with tlx. A worker of TLC that
+dies of an exception would leave TLC waiting for it for ever: `tools/tlc.py` stops TLC then and reports an error.
 
-| Configuration | What | Distinct states | Time |
-| ------------- | ---- | --------------- | ---- |
-| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 24,319,027 | 2 min |
-| `M2.cfg` | one stripe of 2 + 2, simulated | 100,008 behaviours | 2.5 min |
-| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 381,610,110 | 40 min |
-| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 292,610,154 | 20 min |
-| `Live.cfg` | the liveness of `M1.cfg`, simulated | 100,008 behaviours | 2.5 min |
-| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 100,555,312 | 7 min |
-| `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 2.5 min |
-| `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 886,844,137 | 94 min |
-| `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 590,456,825 | 44 min |
-| `Lived.cfg` | the liveness of `M1d.cfg`, simulated | 100,008 behaviours | 2.5 min |
-| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 17 min |
+| Configuration | What | Distinct states | tlx | TLC |
+| ------------- | ---- | --------------- | --- | --- |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 24,319,027 | 18 s | 2 min |
+| `M2.cfg` | one stripe of 2 + 2 | 1,284,819,038 | 24 min | 2 h |
+| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 381,610,110 | 7 min | 40 min |
+| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 292,610,154 | 4 min | 20 min |
+| `Live.cfg` | the liveness of `M1.cfg` | 48,635,427 | 2.5 min | not run whole since D40 |
+| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 100,555,312 | 1.5 min | 7 min |
+| `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 19 s | 2.5 min |
+| `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 886,844,137 | 24 min | 94 min |
+| `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 590,456,825 | 10 min | 44 min |
+| `Lived.cfg` | the liveness of `M1d.cfg` | 201,100,116 | 10 min | not run whole since D40 |
+| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 2.5 min | 17 min |
 
-Each of the 22 mutations of `model/MUTATIONS` gives the violation it expects, in a few seconds each but
-`recompute-again`, which takes the liveness check, 1.5 min.
+Each of the 22 mutations of `model/MUTATIONS` gives the violation it expects, in 12 s for all of them with tlx; TLC
+takes a few seconds each but `recompute-again`, which takes the liveness check, 1.5 min.
 
 A change of the protocol changes the model first, then D37 or D39, then the code; a new rule gets a mutation in
-`model/MUTATIONS` that breaks it, and TLC must find it.
+`model/MUTATIONS` that breaks it, and the checker must find it.
 
 A trace of the driver ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)) is checked by
 `model/Trace.tla`: `tools/tlc.py --trace` projects it on each stripe it touches, writes each distinct projection as
-a module of its own and has TLC take its events one by one as steps of the model, one TLC run of a few seconds per
-projection; it names the first event no behaviour takes, with its line in the file. The 22 traces of
+a module of its own and has the checker take its events one by one as steps of the model, one run of the checker
+per projection, under a second with tlx; it names the first event no behaviour takes, with its line in the file. The 22 traces of
 `model/traces`, written by hand, are its positive control: the 11 `ok-*` pass and each of the 11 `bad-*` fails at
-the line its first line names, a few seconds each.
+the line its first line names, 8 s for the 22 with tlx.
 
 The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running), and
 `deploy/farm.py trace` checks those of the tests of parity, see [The farm](#the-farm). A trace of a test in the

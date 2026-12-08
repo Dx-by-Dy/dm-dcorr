@@ -94,7 +94,7 @@ The terms of the project, in the order they build on each other. The source file
 | Tree of reads | The reads of the lower device in flight, by slot number | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions |
 | Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device |
 | Event of the first error | A device mapper event raised once per table, at the first error counted | Wakes `dmsetup wait` or `dmeventd`, so that the user moves the data off a failing drive |
-| Trace | The events of the protocol of parity and of the log that a run of the driver gives through its tracepoints, each the step of an action of the TLA+ model, one JSON object a line; projected on each stripe apart (D40) | TLC checks that each projection is a behaviour of the model, so that the code cannot drift from the model unseen |
+| Trace | The events of the protocol of parity and of the log that a run of the driver gives through its tracepoints, each the step of an action of the TLA+ model, one JSON object a line; projected on each stripe apart (D40) | The model checker checks that each projection is a behaviour of the model, so that the code cannot drift from the model unseen |
 
 ## Threat model
 

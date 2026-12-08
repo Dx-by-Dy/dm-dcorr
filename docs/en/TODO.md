@@ -152,7 +152,7 @@ nothing from it yet.
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
   first (D39). Next: the rebuild at a read, the recovery path below; the stripe cache is postponed until a measurement asks for it.
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
-  to emit the events of the protocol of D37 and D39, and TLC to check that the trace of each test of parity is a
+  to emit the events of the protocol of D37 and D39, and the model checker to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
   model side is done: `model/Trace.tla`, the projection in `tools/tlc.py --trace`, and the traces of
   `model/traces`, written by hand, as its positive control; so are the tracepoints of `src/trace.h`, the fixture
@@ -210,23 +210,24 @@ By decision of the user on 2026-12-03, for stage 2.
 
 ## Models of the protocols
 
-- **Only the protocol of parity and of the log has a model.** `model/Parity.tla` (D37, D39) is checked whole by TLC
-  within small bounds, and the traces of the tests of parity against it (D40); the other protocols where the order of
+- **Only the protocol of parity and of the log has a model.** `model/Parity.tla` (D37, D39) is checked whole by the
+  model checker within small bounds, and the traces of the tests of parity against it (D40); the other protocols where the order of
   the writes to the device and a crash meet are checked by tests alone. Their models, each a protocol apart, small
-  enough for TLC to check whole: the rebuild at a read and discard brought into `model/Parity.tla` with them; then a
+  enough to check whole: the rebuild at a read and discard brought into `model/Parity.tla` with them; then a
   model of the copies of the metadata and their CRCs with the sync, a write back over a chunk written since the last
   flush and the trailing copies, the next by risk; the superblock and the resume; the scrub. Each writes down what it
   assumes of its neighbours, as a contract the model of the neighbour must keep as an invariant: `model/Parity.tla`
   assumes that a read checked by its CRCs tells damaged data from good, and that the data is durable once the lower
   device flushed. The layout, the arithmetic of the code and the pools stay with the tests.
-- **Four configurations are only simulated.** Since D40 lets more steps interleave, `M2.cfg`, `M2d.cfg`, `Live.cfg`
-  and `Lived.cfg` take hours whole: `M2.cfg` passed in 2 h, `M2d.cfg` did not end in 10 h (see
-  [DEPLOY](DEPLOY.md#checking-the-model)). They are checked whole once, at the end of the correction stage, when its
-  changes to the model are in (the user's choice of 2026-12-07).
+- **One configuration is only simulated.** Since D40 lets more steps interleave, `M2d.cfg` takes hours whole: TLC did
+  not end it in 10 h (see [DEPLOY](DEPLOY.md#checking-the-model)); the other three simulated until then, `M2.cfg`,
+  `Live.cfg` and `Lived.cfg`, are checked whole by tlx since 2026-12-08. `M2d.cfg` is checked whole once, at the end of
+  the correction stage, when its changes to the model are in (the user's choice of 2026-12-07), and so is every
+  configuration by TLC, the reference (the user's choice of 2026-12-08).
 - **The models are not joined.** Each checks its own protocol against what it assumes of the others, not the device
   as a whole. To join them, an abstract specification of the device, as: after a crash every stripe is consistent
-  or marked, which the models refine, checked by TLC on the smallest constants; and an inductive invariant, `LogCovers`
-  first, checked by TLC or Apalache, for a guarantee at any length of a behaviour, not only to the bound of a check;
+  or marked, which the models refine, checked by the model checker on the smallest constants; and an inductive invariant, `LogCovers`
+  first, checked by the model checker or Apalache, for a guarantee at any length of a behaviour, not only to the bound of a check;
   TLAPS only if ever. After the optimization stage, which may change the protocols (the user's choice of
   2026-12-06).
 

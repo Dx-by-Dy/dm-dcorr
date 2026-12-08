@@ -537,7 +537,7 @@ static int cache_member_mismatches(struct cache *cache, u64 slot, const u8 *data
     int mismatches = 0;
     bool written;
 
-    if (metadata_copy_entries(cache->dc->metadata, slot, md, &written))
+    if (metadata_copy_entries(cache->dc->metadata, slot, md, &written, NULL))
         return -1;
 
     for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)

@@ -48,7 +48,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
-| [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code but for stripes to recompute and the rebuild in a stripe operation, its trace checked; point 5 reworded on 2026-12-08 |
+| [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code but for the rebuild in a stripe operation, its trace checked; point 5 reworded on 2026-12-08 |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1196,8 +1196,8 @@ tracepoints cost nothing while off, and checking the build that ships leaves no 
 written traces show that the check refuses a write back before the log, a deferral at D = 0 or under guard, a
 read-modify-write that skips its read, a bit cleared before the parity is written, a table that forgets the log and
 a catch-up that reads a deferred member; since D42, a rebuild with parity pending, a value taken in a stripe to
-recompute, a rebuild that fails or is refused with no reason, and a member not deferred rebuilt with a deferred one
-taken as read.
+recompute, a rebuild that fails or is refused with no reason, a stripe to recompute refused, and a member not
+deferred rebuilt with a deferred one taken as read.
 
 ## D41. The order of the stages after correction
 
@@ -1249,7 +1249,8 @@ or not.
    m − D (D39). A deferred member is rebuilt from the parity of new data while RAM lives; after a crash only the bit
    of the log is left, and its stripe is recomputed.
 4. **A value rebuilt is taken only if it passes the CRC of the member.** In a stripe to recompute, whose parity may
-   lag behind its data, only if both copies of the CRC agree on it. A stripe operation, a resync or a catch-up, that
+   lag behind its data, only if both copies of the CRC agree on it; with one copy lost, the copy left cannot show that
+   the other agrees, and the read fails until the scrub, as in point 6. A stripe operation, a resync or a catch-up, that
    meets an erasure may rebuild it the same way instead of leaving the stripe stuck, and writes it in place before it
    computes the parity.
 5. **The value is given to the read and written in place** by a write of the worker of its own, not a job of the cache,
@@ -1286,14 +1287,18 @@ stripe operation, a read-modify-write during it, and a catch-up that takes the d
 or refused it before, whether it took a value, and the other members it found erased at the offsets it solved,
 parity included; its write in place emits `RepairDone` with its result. `model/Trace.tla` takes a value rebuilt as
 the step Rebuild of the model, each member found erased damaged in it; a rebuild that read the stripe and took
-nothing only where the model has no value either; a refusal only for a stripe to recompute or a chunk with an entry
-in the cache, which the code refuses until the next steps. The model counts a member damaged
-anywhere as an erasure: a value taken with more members erased than parities, at different offsets, and a chunk whose
-CRCs are lost in both copies are `Outside`; a member damaged at another offset, which the model still holds as lost,
-may make it refuse a right trace. Nine traces of `model/traces` show the check takes a rebuild, a failed write in
-place, a refusal of a stripe to recompute and a deferred member rebuilt from the parity of new data, and refuses a
-rebuild with parity pending, a value taken in a stripe to recompute, a rebuild that fails or is refused with no
-reason, a deferred member refused, and a member not deferred rebuilt with a deferred one taken as read.
+nothing only where the model has no value either; a refusal only for a chunk whose entry in the cache failed to write
+back. The model counts a member damaged anywhere as an erasure, and gives each write a value of its own, which both
+copies of the CRC hold apart until the next sync: a value taken with more members erased than parities, at different
+offsets, a chunk whose CRCs are lost in both copies, a chunk of a stripe to recompute with a copy lost, and a value
+taken in a stripe to recompute from a chunk written back since the last sync, as the same data written again, are
+`Outside`; a member damaged at another offset, which the model still holds as lost,
+may make it refuse a right trace, and so may a value taken in a stripe to recompute at an offset where its parity
+holds while it lags at another. Ten traces of `model/traces` show the check takes a rebuild, a failed write in
+place, a rebuild of a stripe to recompute that takes nothing and a deferred member rebuilt from the parity of new
+data, and refuses a rebuild with parity pending, a value taken in a stripe to recompute, a rebuild that fails or is
+refused with no reason, a stripe to recompute refused, a deferred member refused, and a member not deferred rebuilt
+with a deferred one taken as read.
 
 **Why.** The worker already orders the stripe operations, so the rebuild needs no lock of its own, and it waits
 only for what the stripe has in flight. Per sector, as the CRC is, the stripe rebuilds more than per chunk at no

@@ -1,0 +1,11 @@
+{"e": "Note", "text": "A write of parity fails, so the stripe is to recompute: a rebuild of its member reads the stripe and takes nothing, as the copies of its CRC differ until the next sync."}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_stripes": 64, "block_stripes": 64}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 1, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 3, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 3, "ok": false}
+{"e": "Rebuild", "dev": "a", "stripe": 0, "m": 1, "read": true, "ok": false, "members": []}

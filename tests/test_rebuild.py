@@ -5,7 +5,8 @@ A read with an erasure goes to the worker, which reads every member of the strip
 it, solves the code for the sectors of the read that fail, at each offset in the chunk apart, and takes a value only
 if a copy of the CRC of the chunk accepts it. Up to m members may be lost at each offset, a lost parity counted among
 them. In a stripe with deferred members a member not deferred has them among its unknowns, and a deferred one is solved
-from the parity of new data. A stripe marked for its resync is not rebuilt yet: its parity may be behind its data.
+from the parity of new data. In a stripe marked for its resync, whose parity may be behind its data, a value is taken
+only if both copies of the CRC accept it, and a chunk with a copy lost is not rebuilt.
 
 The stripes are in group 1, which udev does not read when the device comes, so that only the tests read them. The
 members are damaged on the lower device behind the driver; the reads of dm-dust that fail are in test_lower_errors.
@@ -15,9 +16,10 @@ import errno
 
 import pytest
 
-from conftest import wait_for_write_back
-from harness import DATA_SECTORS, SECTOR_SIZE, pattern
+from conftest import device_status, drop_metadata, wait_for_write_back
+from harness import DATA_SECTORS, SECTOR_SIZE, BlockDevice, layout, metadata_sectors, pattern
 from test_defer import held, write_stripe  # noqa: F401 - held is a fixture
+from test_lower_errors import FaultyStack
 from test_parity import fail_writes, faulty_stack, write_whole_stripe  # noqa: F401 - faulty_stack is a fixture
 
 # The offset in group 1 of the stripes of the tests
@@ -128,17 +130,18 @@ def test_a_chunk_with_new_data_in_the_cache_is_rebuilt_after_its_write_back(stac
 # On the smallest pools the metadata areas are crowded, so the worker syncs before it reads the old data, and that
 # sync fails through dm-flakey before any parity is written.
 @pytest.mark.normal_pools
-def test_a_stripe_whose_parity_is_behind_its_data_is_not_rebuilt(faulty_stack):
-    """A member written back while the writes of the parity of its stripe fail: the stripe is marked for its resync,
-    its parity encodes the old data, and until the next flush the trailing copy of the CRC still accepts the old data.
-    A value rebuilt from that parity would be the old data and pass (D42, point 4): the read of the member damaged
-    then fails."""
+@pytest.mark.parametrize("data", ["same", "new"])
+def test_a_stripe_to_recompute_is_rebuilt_only_where_both_copies_of_the_crc_accept(faulty_stack, data):
+    """D42, point 4: a member written back while the writes of the parity of its stripe fail: the stripe is marked
+    for its resync. With new data its parity encodes the old data, which the trailing copy of the CRC still accepts
+    until the next flush: the read of the member damaged fails, as the leading copy does not accept it. With the data
+    it held its parity still encodes it, both copies accept it, and it is rebuilt."""
     stack = faulty_stack
     device = stack.lower_layout
     stripe = device.slot(3 * DATA_SECTORS)
     write_whole_stripe(stack, stripe)
     slot = device.member_slot(stripe, 0)
-    new = pattern("new", DATA_SECTORS)
+    new = pattern(0 if data == "same" else "new", DATA_SECTORS)
 
     fail_writes(stack, *(device.member_slot(stripe, column) for column in range(device.columns - device.parity_columns, device.columns)))
     try:
@@ -151,10 +154,63 @@ def test_a_stripe_whose_parity_is_behind_its_data_is_not_rebuilt(faulty_stack):
     damage(stack, slot, 0)
 
     before = stack.status()
-    with pytest.raises(OSError) as error:
-        read_member(stack, slot)
-    assert error.value.errno == errno.EIO
-    assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (0, 1)
+    if data == "same":
+        assert read_member(stack, slot) == new
+        assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (1, 0)
+        assert stack.lower.read(device.slot_sector(slot), DATA_SECTORS) == new, "not in place"
+    else:
+        with pytest.raises(OSError) as error:
+            read_member(stack, slot)
+        assert error.value.errno == errno.EIO
+        assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (0, 1)
+    assert stack.status()["resync_pending"] == 1
+
+
+@pytest.mark.parametrize("trailing", ["read", "lost"])
+def test_a_stripe_to_recompute_does_not_rebuild_a_chunk_with_a_copy_of_its_crc_lost(trailing):
+    """D42, point 4: the stripe is marked as the writes of its last parity fail in dm-dust, and stays marked through the
+    suspend that has the driver read the metadata again, its trailing copy of the chunk failing to read if lost. The
+    member was written with the data it held, so its parity encodes it: with both copies it is rebuilt, with one the
+    copy left cannot show that the other agrees, and the read fails until the scrub."""
+    stack = FaultyStack()
+    try:
+        sectors = stack.lower_sectors
+        device = layout(sectors)
+        stripe = device.group_slots() + STRIPE
+        data = {}
+        for column in range(device.columns - device.parity_columns):
+            member = device.member_slot(stripe, column)
+            data[member] = pattern(f"marked {column}", DATA_SECTORS)
+            stack.upper.write(device.logical(member), data[member])
+        stack.upper.flush_settled()
+        slot = device.member_slot(stripe, 0)
+        stack.fail(device.slot_sector(device.member_slot(stripe, device.columns - 1)), writes=100)
+
+        stack.upper.write(device.logical(slot), data[slot])
+        wait_for_write_back()
+        assert device_status()["resync_pending"] == 1
+        if trailing == "lost":
+            stack.fail(metadata_sectors(device.logical(slot), sectors)[1], writes=100)
+        drop_metadata()
+        assert device_status()["resync_pending"] == 1, "the resync of the suspend went through"
+        lower = BlockDevice(stack.lower)
+        try:
+            lower.flip_bit(device.slot_sector(slot) + 3, byte=100, bit=3)
+
+            before = device_status()
+            if trailing == "read":
+                assert stack.upper.read(device.logical(slot), DATA_SECTORS) == data[slot]
+                assert grew(before, device_status(), "rebuilt", "rebuild_failed") == (1, 0)
+                assert lower.read(device.slot_sector(slot), DATA_SECTORS) == data[slot], "not in place"
+            else:
+                with pytest.raises(OSError) as error:
+                    stack.upper.read(device.logical(slot), DATA_SECTORS)
+                assert error.value.errno == errno.EIO
+                assert grew(before, device_status(), "rebuilt", "rebuild_failed") == (0, 1)
+        finally:
+            lower.close()
+    finally:
+        stack.remove()
 
 
 def damage_deferred_stripe(held, columns):

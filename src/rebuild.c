@@ -30,15 +30,22 @@
  * the parity of new data in RAM, which encodes the deferred members alone, the
  * others as zeros, and is never lost (D42, point 3).
  *
- * A stripe marked for its resync, whose parity may lag behind its data, is not
- * rebuilt yet: the read fails, as a read whose metadata is lost in both copies
- * does.
+ * In a stripe marked for its resync, whose parity may lag behind its data, a
+ * value is taken only if both copies of the CRC of the chunk accept it: they
+ * differ while a write back of the chunk is not synced, and the trailing one
+ * may then accept the data before it (D42, point 4). With one copy lost the
+ * read fails until the scrub, as one whose metadata is lost in both copies
+ * does: the copy left cannot show that the other agrees.
  *
  * The trace (D40) has Rebuild once the worker decided, with the other members
  * it found erased where it solved, and RepairDone after the write in place.
- * The model counts a member damaged anywhere as an erasure: a rebuild that
- * passes with more members erased than parities, at different offsets, and
- * one whose CRCs are lost, are Outside it.
+ * The model counts a member damaged anywhere as an erasure, and holds one
+ * value for each write, both copies accepting the last two until the next
+ * sync: a rebuild that passes with more members erased than parities, at
+ * different offsets, one whose CRCs are lost, one in a marked stripe with a
+ * copy lost, and one that takes a value in a marked stripe from a chunk
+ * written back since the last sync, as the same data written again, are
+ * Outside it.
  */
 
 /// @brief Whether the worker may rebuild a read now, see cache_rebuild_ready
@@ -50,8 +57,7 @@ enum cache_rebuild_ready
     /// @brief Its chunk has an entry in the cache: after the write back of it
     CACHE_REBUILD_LATER,
 
-    /// @brief Its stripe is marked for its resync, its chunk failed to write back, or a write back of parity failed
-    /// to sync: the read fails
+    /// @brief Its chunk failed to write back: the read fails
     CACHE_REBUILD_REFUSED,
 };
 
@@ -80,8 +86,10 @@ void cache_queue_rebuild(struct cache *cache, struct lower_read *read)
 /// @details
 /// As for a stripe operation, see cache_stripes_ready: the worker waits for the
 /// jobs in flight on the stripe, and writes back the dirty parity entries, so
-/// that the parity on the device encodes the data on the device. Only the
-/// worker starts write backs, so this holds until it goes on.
+/// that the parity on the device encodes the data on the device, unless the
+/// stripe is marked for its resync. Only the worker starts write backs, so this
+/// holds until it goes on. A write back that fails to sync marks the stripes it
+/// gives up, whose parity entries then hold nothing, so the loop goes on.
 ///
 /// Expected execution context - the worker, may sleep.
 /// @param slot The slot of the chunk read
@@ -98,13 +106,7 @@ static enum cache_rebuild_ready cache_rebuild_ready(struct cache *cache, u64 slo
         LIST_HEAD(picked);
         bool dirty = false;
         bool busy;
-        int r;
 
-        if (cache_stripe_marked(cache, slot))
-        {
-            ready = CACHE_REBUILD_REFUSED;
-            break;
-        }
         entry = cache_find(cache, slot);
         if (entry)
         {
@@ -134,13 +136,8 @@ static enum cache_rebuild_ready cache_rebuild_ready(struct cache *cache, u64 slo
 
         cache_pick_parity(cache, &picked, true);
         spin_unlock(&cache->lock);
-        r = cache_write_back_picked_parity(cache, &picked);
+        cache_write_back_picked_parity(cache, &picked);
         spin_lock(&cache->lock);
-        if (r)
-        {
-            ready = CACHE_REBUILD_REFUSED;
-            break;
-        }
     }
     spin_unlock(&cache->lock);
 
@@ -174,11 +171,13 @@ static int cache_rebuild_io(struct cache *cache, u64 slot, struct page *page, un
 /// its read.
 /// @param own   Whether it is the member read
 /// @param range The sectors of the read
-/// @param md    Set to the copies of the entry of the chunk
-/// @param lost  Set if the metadata of the chunk is lost in both copies
+/// @param md     Set to the copies of the entry of the chunk
+/// @param lost   Set if the metadata of the chunk is lost in both copies
+/// @param single  Set if it is lost in one copy, so that both entries of md are the other one
+/// @param written Set if the chunk was written back since the last sync, see metadata_copy_entries
 /// @return Its erasures, a bit for each sector of the chunk
 static u8 cache_rebuild_member(struct cache *cache, u64 member, struct page *page, bool own, u8 range,
-                               struct metadata_entry md[METADATA_COPIES], bool *lost)
+                               struct metadata_entry md[METADATA_COPIES], bool *lost, bool *single, bool *written)
 {
     struct dcorr_ctx *dc = cache->dc;
     const struct dcorr_layout *layout = &dc->sb.layout;
@@ -186,10 +185,9 @@ static u8 cache_rebuild_member(struct cache *cache, u64 member, struct page *pag
     const u8 *data = page_address(page);
     unsigned int mismatches = 0;
     u8 erased = 0;
-    bool written;
     int r;
 
-    *lost = metadata_copy_entries(dc->metadata, member, md, &written) != BLK_STS_OK;
+    *lost = metadata_copy_entries(dc->metadata, member, md, written, single) != BLK_STS_OK;
     if (*lost)
         return range;
 
@@ -315,7 +313,8 @@ static int cache_rebuild_sector(struct cache *cache, struct page *const *pages, 
 /// whose bit in the bitmap of written chunks is clear counts as zeros and is
 /// not read. The sectors of the read that now pass are taken as read, the
 /// others are solved for, see cache_rebuild_sector, and taken only if a copy
-/// of the CRC of the chunk accepts them (D42, point 4). The read gets the
+/// of the CRC of the chunk accepts them, both in a stripe marked for its
+/// resync, which a chunk with a copy lost then fails (D42, point 4). The read gets the
 /// sectors, and those rebuilt are written in place; a failed write is an
 /// error of its own, and leaves the chunk damaged, which the next read
 /// rebuilds again (D42, point 5).
@@ -348,9 +347,12 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
     u8 erased[DCORR_MAX_COLUMNS];
     bool zero[DCORR_MAX_COLUMNS];
     const u8 *data = page_address(pages[own]);
+    bool own_single = false;
+    bool own_written = false;
     u64 others = 0;
     unsigned int first;
     unsigned int last;
+    bool marked;
     int r;
 
     *rebuilt = 0;
@@ -363,11 +365,17 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
 
     if (cache_crowded_flush(cache))
         return BLK_STS_IOERR;
+    // Nothing is in flight on the stripe, so nothing marks it meanwhile
+    spin_lock(&cache->lock);
+    marked = cache_stripe_marked(cache, slot);
+    spin_unlock(&cache->lock);
 
     for (unsigned int c = 0; c < columns; c++)
     {
         u64 member = layout_member_slot(layout, slot, c);
         struct metadata_entry md[METADATA_COPIES];
+        bool written;
+        bool single;
         bool lost;
 
         erased[c] = 0;
@@ -386,13 +394,21 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
         zero[c] = !written_test(dc->written, member);
         if (zero[c])
             continue;
-        erased[c] = cache_rebuild_member(cache, member, pages[c], c == own, range, c == own ? own_md : md, &lost);
+        erased[c] = cache_rebuild_member(cache, member, pages[c], c == own, range, c == own ? own_md : md, &lost,
+                                         c == own ? &own_single : &single, c == own ? &own_written : &written);
         // Without its CRCs nothing would check what is rebuilt (D42, point 6)
         if (c == own && lost)
         {
             cache_trace_stripe(cache, DCORR_TRACE_OUTSIDE, slot);
             return BLK_STS_IOERR;
         }
+    }
+
+    // The copy left cannot show that the lost one agrees, which a marked stripe needs (D42, point 4)
+    if (marked && own_single && erased[own])
+    {
+        cache_trace_stripe(cache, DCORR_TRACE_OUTSIDE, slot);
+        return BLK_STS_IOERR;
     }
 
     for (unsigned int c = 0; c < columns; c++)
@@ -407,6 +423,8 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
 
     for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
     {
+        bool lead;
+        bool trail;
         __le64 crc;
 
         if (!(erased[own] & BIT(i)))
@@ -417,7 +435,10 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
             return BLK_STS_IOERR;
         }
         crc = data_crc_sector(dc->sb.salt_crc, layout_crc_sector(layout, slot) + i, data + (i << SECTOR_SHIFT));
-        if (crc != own_md[METADATA_LEAD].crc[i] && crc != own_md[METADATA_TRAIL].crc[i])
+        lead = crc == own_md[METADATA_LEAD].crc[i];
+        trail = crc == own_md[METADATA_TRAIL].crc[i];
+        // In a marked stripe the trailing copy may accept the data before a write back not synced
+        if (marked ? !(lead && trail) : !(lead || trail))
         {
             cache_trace_rebuild(cache, slot, true, false, others);
             return BLK_STS_IOERR;
@@ -428,8 +449,9 @@ static blk_status_t cache_rebuild(struct cache *cache, struct lower_read *read, 
     if (!erased[own])
         return BLK_STS_OK;
 
-    // The parity of new data solves for any deferred members lost; the parity on the device for at most m unknowns
-    if (!from_new && hweight64(others | deferred) + 1 > layout->parity_columns)
+    // The parity of new data solves for any deferred members lost; the parity on the device for at most m unknowns.
+    // In a marked stripe the model takes no value of a chunk written back since the last sync.
+    if ((!from_new && hweight64(others | deferred) + 1 > layout->parity_columns) || (marked && own_written))
         cache_trace_stripe(cache, DCORR_TRACE_OUTSIDE, slot);
     else
         cache_trace_rebuild(cache, slot, true, true, others);

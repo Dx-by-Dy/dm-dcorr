@@ -222,7 +222,7 @@ void lower_read_init(struct lower_read *read, struct bio *bio, struct dcorr_ctx 
     read->mismatched = false;
     read->first_sector = (u8)(read->sector % DCORR_CHUNK_SECTORS);
     read->nr_sectors = bio_sectors(bio);
-    read->status = metadata_copy_entries(dc->metadata, read->node.slot, read->md, &read->written);
+    read->status = metadata_copy_entries(dc->metadata, read->node.slot, read->md, &read->written, NULL);
     read->saved_iter = bio->bi_iter;
 
     INIT_WORK(&read->submit_work, lower_read_submit_work);

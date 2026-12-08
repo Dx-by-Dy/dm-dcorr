@@ -12,8 +12,8 @@ build and run it in [DEPLOY.md](DEPLOY.md).
 The driver keeps the data of a degrading drive readable long enough to recover it and move it elsewhere. At the
 first failures of the drive it must tell which data is damaged, and later repair it from redundancy of its own.
 Today it detects damage, with a CRC per sector, writes the parity of an error correcting code (ECC) for each
-stripe (D38), and rebuilds a damaged data member at a read from the other members and the parity (D42); a stripe
-whose parity may be behind its data, marked for its resync, is not rebuilt yet.
+stripe (D38), and rebuilds a damaged data member at a read from the other members and the parity (D42), in a stripe
+whose parity may be behind its data, marked for its resync, only if both copies of its CRC accept the value.
 
 Performance is a main criterion, on a par with integrity: a design that is correct but makes large sequential
 I/O much slower than the lower device is not acceptable.
@@ -106,7 +106,7 @@ code does, "Stage" is where the rest is done.
 
 | Threat | How common | Detected by | Handled by | Now | Stage |
 | --- | --- | --- | --- | --- | --- |
-| **A sector fails to read**: a latent sector error, an uncorrectable read | Common: 20 to 63% of SSDs within 4 years; 3.15% of nearline and 1.46% of enterprise HDDs in their first year | An error of the lower device | Rebuilt at the read from the other members of its stripe and its parity, up to m lost at each offset, and written in place; only the bio over it fails if it cannot be | Rebuilt, but in a stripe marked for its resync | Correction |
+| **A sector fails to read**: a latent sector error, an uncorrectable read | Common: 20 to 63% of SSDs within 4 years; 3.15% of nearline and 1.46% of enterprise HDDs in their first year | An error of the lower device | Rebuilt at the read from the other members of its stripe and its parity, up to m lost at each offset, and written in place; only the bio over it fails if it cannot be | Rebuilt; in a stripe marked for its resync only if both copies of its CRC accept it | Correction |
 | **Data damaged silently**: decay, firmware, transfer, bits flipped by a power fault | 0.86% of nearline and 0.065% of enterprise HDDs in 41 months, often in consecutive blocks | CRC per 512-byte sector | As above | As above | Correction |
 | **A write cut short by a crash**, torn at 512 bytes on some SSDs | 3 of 15 SSDs under power faults | Two copies of the metadata, the leading one durable before the data | Each sector reads its old or its new data | Done, except a crash together with a lost metadata block of the other copy | |
 | **A range reads back as zeros**: discarded by mistake, the mapping of an FTL lost, never written | No field data, only the mechanisms | A nonzero seed; the bitmap of written chunks says the chunk holds data | Rebuilt, as damaged data, for a chunk that was written; zeros, without a read, for one that was not | Done | |
@@ -451,8 +451,11 @@ whatever else the stripe lost. A read to rebuild holds back the catch-up of an i
 take the parity of new data away first.
 
 A read whose chunk has an entry in the cache waits for its write back, at a later pass, as only then does the parity
-on the device hold the chunk; one whose entry failed to write back fails. A stripe marked for its resync, whose parity
-may be behind its data, is not rebuilt yet: the read fails, see [TODO](TODO.md#correction). A read that cannot be rebuilt fails with `BLK_STS_IOERR`, counted
+on the device hold the chunk; one whose entry failed to write back fails. In a stripe marked for its resync the parity
+may be behind its data, and the trailing copy of the CRC of a chunk written back since the last sync still accepts the
+data before it: a value is taken only if both copies accept it, and a chunk whose metadata block is lost in one copy
+fails until the scrub, as the copy left cannot show that the other agrees. A write back of parity that fails to sync
+while the worker readies the stripe marks it, and the rebuild goes on so. A read that cannot be rebuilt fails with `BLK_STS_IOERR`, counted
 in `rebuild_failed`; the erasure is an error either way, see [Errors](#errors). For the trace of
 [D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model), the worker emits `Rebuild` once it has
 decided, with the other members it found erased, and `RepairDone` after the write in place.

@@ -51,6 +51,8 @@ The terms of the project, in the order they build on each other. The source file
 | Group under guard | A group where an error was met since the table was created, a bit in a bitmap of the groups in RAM; every group after a failed flush | No member of its stripes is deferred until the table is replaced, and those deferred already are caught up first, so that a drive that began to fail keeps the full protection (D39, point 5) |
 | Strict protection | m − D: the members of a stripe that can be lost and rebuilt, for the data it held before its deferred writes; its new data protected by the parity of new data while RAM lives | What a stripe is sure of while its parity is deferred (D39) |
 | Eventual protection | m, once the stripe is caught up | What a stripe gets back once deferral ends (D39) |
+| Erasure | A data member of a stripe that fails its lower read or its CRC, counted per sector by its offset in the chunk | What the code rebuilds: up to m at each offset (D42) |
+| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation; the value taken only if it passes the CRC of the member | Gives a read its data and writes it in place, without parity; checked by TLC, not in the code yet (D42) |
 
 **Metadata**
 

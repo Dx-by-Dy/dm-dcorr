@@ -48,6 +48,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
+| [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; not in the code yet |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -768,7 +769,8 @@ lower device. For the metadata of parity: two copies as for data, or one, as par
   as the group, the stripe and the index, with the function of data and another number.
 - **Two copies of the metadata of parity slots**, as for data; one copy is left to the optimization stage.
 - **A metadata block lost in both copies**: its chunks lie in one column, so in different stripes, and each is
-  rebuilt as an erasure, then the block is written again.
+  rebuilt as an erasure, then the block is written again; by the scrub, as a read has no CRC left to check the
+  rebuild (D42, point 6).
 - **A parity slot is discarded on the lower device** once its stripe holds no data.
 
 **Why.** The sector of the lower device is unique and needs nothing new to compute, and the same code serves both
@@ -1093,7 +1095,7 @@ The configurations of D37 run with D = 0; five more run with deferral: `M1d.cfg`
 of new data holds one stripe of two, `Faultsd.cfg` and `Lived.cfg`, and `Sim.cfg` simulates D up to 2 of 3 + 2.
 Seven more mutations of `model/MUTATIONS` each break one point above, and TLC finds them.
 Rebuilding a member from the parity of new data is left to the rebuild at a read, which must tell whether a member
-that differs holds new data or old.
+that differs holds new data or old: D42 takes the deferred members as unknowns.
 
 **Why.** The layout gives full stripes almost never, while deferral gains at any layout during the write, and in
 all on narrow stripes, which the user may choose at the format; a stripe cache without a measurement that asks for it
@@ -1217,3 +1219,71 @@ the documentation, which touch no hot path, after the optimization or beside it;
 that none of it is wasted; one that does not can come at any time. The optimization goes by the numbers of the
 baseline, local changes before those of a protocol, which the models and the traces check while they are fresh.
 The format stays version 1 until the release (D30), so its choices cost nothing until then, and are best made once.
+
+## D42. The rebuild at a read
+
+**Why a choice was needed.** The driver keeps the parity of every stripe (D37, D39), but a data member that fails its
+read or its CRC still gives the read an error. To rebuild it, the driver must know when the parity of a stripe can be
+trusted: a parity entry not written back yet, a deferred member, whose old data the parity on the device encodes, a
+stripe to recompute after a crash or a failure. A value rebuilt from a parity that lags behind its data may pass the
+check of D32, as the trailing copy of the CRC still accepts the data before the last write.
+
+**Options.** The rebuild in the completion of the read, or by the worker; the parity trusted only at rest, or tried
+always and checked by the CRC; the rebuilt data written in place through an entry of the cache, or by a job of its
+own; erasures counted per chunk or per sector; a chunk whose metadata is lost in both copies rebuilt without a check,
+or not.
+
+**Chosen**, on 2026-12-07, the choices of the user:
+
+1. **An erasure** is a data member that fails its lower read or its CRC. A read from above with an erasure is
+   handed to the worker, which rebuilds as a stripe operation: nothing else of the stripe in flight and no parity
+   entry of it pending. It reads the other members and the parities it needs, each checked by its CRC, and solves
+   the code.
+2. **Erasures are counted per sector**, by the offset of the sector in the chunk: the code works byte by byte, so up
+   to m members may be lost at each offset, whatever the others.
+3. **Deferred members are unknowns** too, as the parity on the device encodes their old data: a member not deferred
+   is rebuilt while its erasures, the lost parities and the deferred members are at most m, the strict protection
+   m − D (D39). A deferred member is rebuilt from the parity of new data while RAM lives; after a crash only the bit
+   of the log is left, and its stripe is recomputed.
+4. **A value rebuilt is taken only if it passes the CRC of the member.** In a stripe to recompute, whose parity may
+   lag behind its data, only if both copies of the CRC agree on it. A stripe operation, a resync or a catch-up, that
+   meets an erasure may rebuild it the same way instead of leaving the stripe stuck, and writes it in place before it
+   computes the parity.
+5. **The value is given to the read and written in place** by a job of the worker, with no parity and no bit of the
+   log: the parity encodes it already, so a crash or a failed write leaves the member damaged or rebuilt, and the
+   stripe consistent either way. Through an entry of the cache it would be written back by read-modify-write, which
+   would read the damaged data. A failed rebuild gives the read an error, as before. An erasure is an error as any:
+   it is counted, raises the event of the first error and puts the group under guard.
+6. **A chunk whose metadata is lost in both copies** gives an error until the scrub: its CRCs are lost, so nothing
+   would check its rebuild.
+7. **Counters** of `dmsetup status`: `rebuilt`, the sectors rebuilt, and `rebuild_failed`, the reads that could not
+   be.
+
+**What the model checks.** `model/Parity.tla` holds the erasures, the rebuild at a read, its write in place, and the
+rebuild in a stripe operation, and the values each copy of the CRC of a data member accepts: the last written,
+and the one durable at the last sync until the next sync ends. The code is abstract: a parity read with the data
+of the other members gives the value it encodes for the member if it encodes the data read of each of them, a wrong
+value otherwise, which no CRC accepts. The model checker checks, besides the properties of D37 and D39:
+
+- **CrcCovers**: the copies of the CRC of a member accept its data;
+- **RebuildRight**: a value rebuilt at a read, which it writes in place, is the data of the member;
+- **OpDataRight**: a stripe operation computes parity from the data of each member it does not take from the cache,
+  read, rebuilt or from the parity of new data;
+- **StrictRebuild**: a lost data member of a stripe with nothing but deferred writes pending is rebuilt while its
+  erasures, its lost parities and its deferred members are at most M, and a deferred one always.
+
+Every configuration checks them; `R2d.cfg`, one stripe of 2 + 2 with D up to 1, two members damaged and a crash,
+checks two unknowns. Five more mutations of `model/MUTATIONS` each break one point above, and the model checker finds them: a
+rebuild with parity pending, a deferred member from the parity on the device, deferred members taken as read, and a
+value taken without the check of its CRC, or with either copy in a stripe to recompute. OpDataRight finds two
+mutations of D37 and one of D39 before the property they were written for: a member that failed its CRC taken by a
+stripe operation, a read-modify-write during it, and a catch-up that takes the deferred members as zeros.
+
+**Why.** The worker already orders the stripe operations, so the rebuild needs no lock of its own, and it waits
+only for what the stripe has in flight. Per sector, as the CRC is, the stripe rebuilds more than per chunk at no
+cost. The write in place needs no log, as it changes no parity. In a stripe to recompute the check of D32 is not enough,
+as the trailing copy accepts the data before the last write: TLC finds a wrong value taken unless both copies
+agree. A stripe operation that rebuilt a member without writing it in place left it damaged: the next
+read-modify-write met it again and marked the stripe to recompute, without end, and the simulation of `Live.cfg`
+found the loop (Settles). In steps: the stripes without deferred members at a read, then the deferred ones, a stripe to recompute and the
+stripe operations.

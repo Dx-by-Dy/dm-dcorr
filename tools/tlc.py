@@ -184,12 +184,12 @@ def tail(out, lines=40):
     return "\n".join(out.splitlines()[-lines:])
 
 
-def check(configs, workers, traces, depth):
+def check(configs, workers, traces, depth, memory=None):
     spec = (MODEL / "Parity.tla").read_text()
     failed = 0
     for cfg in configs:
         start = time.monotonic()
-        verdict, out = run_tlc(spec, cfg, workers, traces, depth)
+        verdict, out = run_tlc(spec, cfg, workers, traces, depth, heap=memory)
         took = time.monotonic() - start
         if cfg.startswith("Sim") or cfg in SIMULATE:
             print(f"{cfg}: {verdict}, {traces_of(out)} behaviours to depth {depth}, {checker_of(out)}, {took:.0f}s")
@@ -606,6 +606,8 @@ def main():
     parser.add_argument("--checker", choices=("tlx", "tlc"), default="tlx",
                         help="the model checker: tlx, by default, or TLC, the reference")
     parser.add_argument("--workers", default="auto", help="workers of the checker, auto by default")
+    parser.add_argument("--memory", help="memory of the checker, as 24g: -maxmem of tlx, half of the RAM by default, "
+                        "or -Xmx of TLC, a quarter")
     parser.add_argument("--behaviours", dest="traces", type=int, default=200000,
                         help="behaviours a simulation follows, 200000 by default")
     parser.add_argument("--depth", type=int, default=300,
@@ -627,7 +629,7 @@ def main():
         bad = check_mutations(args.names, args.workers)
     else:
         configs = args.names or sorted(p.name for p in MODEL.glob("*.cfg"))
-        bad = check(configs, args.workers, args.traces, args.depth)
+        bad = check(configs, args.workers, args.traces, args.depth, args.memory)
     print("==> PASSED" if bad == 0 else "==> FAILED")
     sys.exit(1 if bad else 0)
 

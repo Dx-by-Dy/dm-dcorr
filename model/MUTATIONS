@@ -1,5 +1,5 @@
-Mutations of Parity.tla, each a break of one rule of the protocol (D37) or of deferred parity, and what TLC must
-find on it:
+Mutations of Parity.tla, each a break of one rule of the protocol (D37), of deferred parity or of the rebuild, and what the model
+checker must find on it:
 the positive control of the model. `tools/tlc.py --mutations` checks them all.
 
 ## clear-before-parity M1.cfg LogCovers
@@ -83,7 +83,7 @@ Read-modify-write takes old data that failed its CRC for its delta.
             /\ pent' = DropPar(st, job')
 >>>
 
-## unverified-member M1.cfg NoBadInParity
+## unverified-member M1.cfg OpDataRight
 A stripe operation computes the parity from a member that failed its CRC.
 <<<
        ELSE IF r = Bad
@@ -109,7 +109,7 @@ A failed write back of data keeps the parity entries as if the device held the o
           /\ UNCHANGED <<bitRam, stuck, rmwOnly, resync, pent>>
 >>>
 
-## rmw-during-recompute M1.cfg NoGarbage
+## rmw-during-recompute M1.cfg OpDataRight
 A read-modify-write runs while a stripe operation recomputes the parity of its stripe, and its delta lands on the
 whole parity, which does not hold the old data it was built on.
 <<<
@@ -186,7 +186,7 @@ The sync clears the bit of a stripe whose parity is deferred.
                   /\ TRUE
 >>>
 
-## catch-up-without-new-data M1d.cfg AtRestConsistent
+## catch-up-without-new-data M1d.cfg OpDataRight
 The catch-up takes the deferred members as zeros instead of from the parity of their new data.
 <<<
                             ELSE IF i \in Deferred(st) THEN nent[st][i]
@@ -245,4 +245,53 @@ and the bitmap, which records a parity only in the volatile cache of the device.
     /\ Worker /\ job[p] # None /\ job[p].kind = "par" /\ ~job[p].sent
 ===
     /\ Up /\ job[p] # None /\ job[p].kind = "par" /\ ~job[p].sent
+>>>
+
+## rebuild-with-pending-parity M1.cfg RebuildRight
+A rebuild at a read does not wait for the parity entries of the stripe: the parity on the device still encodes the
+data before the last write back, which the trailing copy of the CRC still accepts.
+<<<
+    /\ op[st] = None /\ ~InFlight(st) /\ NoPar(st) /\ PlaceFree
+    /\ Rebuilt(d) # {}
+===
+    /\ op[st] = None /\ ~InFlight(st) /\ PlaceFree
+    /\ Rebuilt(d) # {}
+>>>
+
+## rebuild-deferred-from-parity M1d.cfg StrictRebuild
+A deferred member is rebuilt from the parity on the device, which encodes its data before the deferred write: the
+rebuild gives the old data, not the data of the member.
+<<<
+    IF d[2] \in Deferred(st) THEN {FromNew(d)}
+===
+    IF FALSE THEN {FromNew(d)}
+>>>
+
+## deferred-not-erased R2d.cfg StrictRebuild
+The rebuild of a member takes the deferred members as read, though the parity on the device encodes their old
+data: no value passes the CRC, and a stripe within its strict protection fails to rebuild.
+<<<
+        U == LostData(st) \cup Deferred(st)
+        q == CHOOSE x \in Q : TRUE IN
+===
+        U == LostData(st)
+        q == CHOOSE x \in Q : TRUE IN
+>>>
+
+## rebuild-unchecked M1.cfg RebuildRight
+A value rebuilt is taken without the check of the CRC of the member: a stripe to recompute after a crash gives a
+wrong one.
+<<<
+Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r})
+===
+Accept(d, r) == TRUE
+>>>
+
+## rebuild-ambiguous-crc M1.cfg RebuildRight
+In a stripe to recompute, a value rebuilt is taken when either copy of the CRC accepts it: the parity may lag behind
+the last write, and the trailing copy accepts the data before it.
+<<<
+Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r})
+===
+Accept(d, r) == r \in crc[d]
 >>>

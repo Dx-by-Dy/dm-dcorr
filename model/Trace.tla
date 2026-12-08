@@ -56,7 +56,7 @@ TraceDamage(s) ==
     /\ vol' = [vol EXCEPT ![s] = None]
     /\ bad' = [bad EXCEPT ![s] = TRUE]
     /\ damages' = damages + 1
-    /\ UNCHANGED <<bitRam, bitDur, logv, cachev, defv, ctlv, dctl,
+    /\ UNCHANGED <<crc, bitRam, bitDur, logv, cachev, defv, ctlv, dctl,
                    writes, crashes, failures, dchanges>>
 
 FailedRead(s) ==

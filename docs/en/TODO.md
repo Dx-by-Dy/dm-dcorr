@@ -63,8 +63,8 @@ in a run, **From reading** means it was only found in the code.
 
 - **A metadata block failed in both copies fails 64 chunks.** By design of the layout (D34): a metadata block
   holds the entries of 64 chunks, so when neither copy reads, the reads of all of them fail, and so do the write
-  backs, which need the other entries. Fix: the rebuild at a read of the correction stage, as the 64 chunks lie in
-  one column (D33).
+  backs, which need the other entries. Fix: the scrub of the correction stage rebuilds them, as the 64 chunks lie in
+  one column (D33); not the rebuild at a read, which has no CRC left to check it (D42).
 - **The trailing copy of the metadata of a region lies in the next region.** By decision (D10, D31): about 4 MiB
   from the leading copy in a group of 1 GiB, so a burst of errors longer than a region can take both copies of a
   metadata block, and with them 64 chunks. An idea of the user on 2026-12-01, to think over: put the trailing copy
@@ -150,7 +150,7 @@ nothing from it yet.
   stripes at once (D32, D37), are in the code, and so is deferred parity: up to D members of a stripe written back
   without its parity, the parity of their new data in a pool of its own, the catch-up by a stripe operation, a group
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
-  first (D39). Next: the rebuild at a read, the recovery path below; the stripe cache is postponed until a measurement asks for it.
+  first (D39). Next: the rebuild at a read, the recovery path below, whose model is checked by the model checker (D42); the stripe cache is postponed until a measurement asks for it.
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
   to emit the events of the protocol of D37 and D39, and the model checker to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
@@ -160,7 +160,8 @@ nothing from it yet.
   each. Left out until their protocols are in the model: the tests marked `untraced`, with discards until K10.
 - **Recovery path:** the entry point is marked in `lower_read_check`. It needs a retry of the read,
   rewriting the fixed data, and counters. The clone of a chunk is ours until `bio_endio`, with its
-  iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`.
+  iterator saved in `saved_iter`, so a read can be submitted again from `lower_read_complete`. The rebuild, the
+  write in place and the counters are decided in D42 and checked by the model checker; the retry of the read is not.
 
 ## Kinds of drives
 
@@ -213,7 +214,7 @@ By decision of the user on 2026-12-03, for stage 2.
 - **Only the protocol of parity and of the log has a model.** `model/Parity.tla` (D37, D39) is checked whole by the
   model checker within small bounds, and the traces of the tests of parity against it (D40); the other protocols where the order of
   the writes to the device and a crash meet are checked by tests alone. Their models, each a protocol apart, small
-  enough to check whole: the rebuild at a read and discard brought into `model/Parity.tla` with them; then a
+  enough to check whole: discard brought into `model/Parity.tla` with it, as the rebuild at a read is (D42); then a
   model of the copies of the metadata and their CRCs with the sync, a write back over a chunk written since the last
   flush and the trailing copies, the next by risk; the superblock and the resume; the scrub. Each writes down what it
   assumes of its neighbours, as a contract the model of the neighbour must keep as an invariant: `model/Parity.tla`

@@ -915,8 +915,8 @@ or in order with the sets.
 7. **A stripe that cannot be recomputed**, as a member not in the cache fails its CRC and cannot be rebuilt from
    the parity on the device (D42, point 4), writes its data back without parity, keeps its bit set, and is tried
    again after one of its members is written. A write back without parity taken while the stripe was stuck goes on
-   if another ends and unsticks it first: the stripe stays marked, and its resync recomputes it. A reconstruct-write chosen for
-   speed that meets such a member falls back to read-modify-write.
+   if another ends and unsticks it first: the stripe stays marked, and its resync recomputes it. A reconstruct-write
+   chosen for speed that meets such a member falls back to read-modify-write.
 8. **The sync**, after the flush of the lower device and the first copies of the bitmap of written chunks (see
    [Flushes](ARCHITECTURE.md#flushes)), clears the bits of the stripes that wait for nothing: nothing to recompute,
    no parity entry, no stripe operation and no dirty data entry. Clearing the bit of a stripe about to be written back
@@ -1195,8 +1195,9 @@ too. A write back of data without parity is taken while its stripe is stuck, but
 without parity may end and unstick the stripe before its street is sent, found on 2026-12-09 with two members of a
 stuck stripe written again: `StartPlain` wanted the stripe stuck. Its start cannot come with the kind either, as a
 sync may come before the street, which the model lets only a write back of parity wait across. The user chose that
-the model take what the code does: `StartPlain` wants the stripe marked, which it stays until its resync. `LogSet` is emitted only for a bit newly set: a bit set before reaches the device with its block, in the model
-a write of the log for another stripe. The blocks of the log go group by group, as the driver numbers them, and
+the model take what the code does: `StartPlain` wants the stripe marked, which it stays until its resync. `LogSet`
+is emitted only for a bit newly set: a bit set before reaches the device with its block, in the model a write of the
+log for another stripe. The blocks of the log go group by group, as the driver numbers them, and
 the projection finds the block of a stripe the same way. A driver that sends a street before the bits of its
 stripes are durable passes its tests, and the check of the trace refuses its first `StartRMW`.
 

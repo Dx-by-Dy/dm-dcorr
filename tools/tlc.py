@@ -24,6 +24,7 @@ a C compiler, cc, for its native code; TLC needs Java 11 or later.
 """
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -60,6 +61,9 @@ TLX = CACHE / f"tlx-{TLX_VERSION}" / "tlx"
 
 # The checker of the runs, set by --checker.
 CHECKER = "tlx"
+
+# The projections of a trace checked at once, set by --jobs: each is a run of the checker of one worker.
+JOBS = os.cpu_count()
 
 
 def sha256(path):
@@ -104,9 +108,9 @@ def fetch_tlx():
         sys.exit(f"tlc: {TLX} does not match its SHA-256, remove it and run again")
 
 
-def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity.tla", heap=None):
+def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity.tla", heap=None, interp=False):
     """Run the checker on a copy of the model, with files written beside it, its memory bounded by heap
-    if given; return (verdict, its output)."""
+    if given, tlx interpreting the model rather than compiling it if interp; return (verdict, its output)."""
     # The states of TLC take gigabytes: on the disk, not in /tmp, which may be in RAM.
     (CACHE / "runs").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=CACHE / "runs") as tmp:
@@ -130,7 +134,8 @@ def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity
             fetch_jar()
         if checker == "tlx":
             # -tlc: the counts of states and the verdicts of TLC, without the reductions of tlx's own.
-            command = [str(TLX), "check", "-tlc", *(["-maxmem", heap.upper()] if heap else [])]
+            command = [str(TLX), "check", "-tlc", *(["-interp"] if interp else []),
+                       *(["-maxmem", heap.upper()] if heap else [])]
         else:
             command = ["java", "-XX:+UseParallelGC", *([f"-Xmx{heap}"] if heap else []), "-cp", str(JAR),
                        "tlc2.TLC"]
@@ -504,10 +509,11 @@ INVARIANTS
 
 def check_projection(k, m, d, events):
     """Run TLC on one projected trace; return (None, out) if it passed, or (the index of the first
-    event the model refused, or a broken invariant, out)."""
+    event the model refused, or a broken invariant, out). tlx interprets the model: a projection has a
+    thousand states or so, and compiling the model took twice as long as checking it."""
     spec = (MODEL / "Parity.tla").read_text()
     verdict, out = run_tlc(spec, "Trace.cfg", 1, files=trace_files(k, m, d, events), spec="Trace.tla",
-                           heap=TRACE_HEAP)
+                           heap=TRACE_HEAP, interp=True)
     if verdict == "TraceLeft":
         return None, out
     if verdict in ("passed", "deadlock"):
@@ -517,23 +523,39 @@ def check_projection(k, m, d, events):
 
 
 def check_trace(path, verbose=True):
-    """Check every stripe of a trace; return the raw line of the first event refused, or 0 if it
-    passed. A trace that cannot be read or projected raises TraceError."""
+    """Check every stripe of a trace, JOBS distinct projections at once; return the raw line of the first
+    event refused, or 0 if it passed. A trace that cannot be read or projected raises TraceError."""
     events = read_trace(path)
     stripes = sorted({ev["stripe"] for _, ev in events if ev["e"] in STRIPE_EVENTS})
     seen = {}
-    first_bad = 0
+    notes = {}
+    projections = {}
     for stripe in stripes:
         k, m, d, projected, outside = project(events, stripe)
         if outside:
-            print(f"    stripe {stripe}: outside the model from line {outside}, checked up to it")
+            notes[stripe] = f"    stripe {stripe}: outside the model from line {outside}, checked up to it"
         key = json.dumps([k, m, d, [ev for _, ev in projected]])
         if key in seen:
             continue
         seen[key] = stripe
+        projections[stripe] = (k, m, d, projected)
+
+    def check_one(stripe):
         start = time.monotonic()
-        result, out = check_projection(k, m, d, projected)
-        took = time.monotonic() - start
+        result, out = check_projection(*projections[stripe])
+        return result, out, time.monotonic() - start
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
+        checked = dict(zip(projections, pool.map(check_one, projections)))
+
+    first_bad = 0
+    for stripe in stripes:
+        if stripe in notes:
+            print(notes[stripe])
+        if stripe not in checked:
+            continue
+        result, out, took = checked[stripe]
+        projected = projections[stripe][3]
         if result is None:
             if verbose:
                 print(f"    stripe {stripe}: {len(projected)} events passed, {took:.0f}s")
@@ -611,6 +633,8 @@ def main():
     parser.add_argument("--checker", choices=("tlx", "tlc"), default="tlx",
                         help="the model checker: tlx, by default, or TLC, the reference")
     parser.add_argument("--workers", default="auto", help="workers of the checker, auto by default")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count(),
+                        help="projections of a trace checked at once, the cores of this host by default")
     parser.add_argument("--memory", help="memory of the checker, as 24g: -maxmem of tlx, half of the RAM by default, "
                         "or -Xmx of TLC, a quarter")
     parser.add_argument("--behaviours", dest="traces", type=int, default=200000,
@@ -619,8 +643,9 @@ def main():
                         help="the length of a behaviour of a simulation, 300 by default")
     parser.add_argument("names", nargs="*", help="configurations, names of mutations, or traces")
     args = parser.parse_args()
-    global CHECKER
+    global CHECKER, JOBS
     CHECKER = args.checker
+    JOBS = max(1, args.jobs)
     fetch_tlx() if CHECKER == "tlx" else fetch_jar()
     if args.simulate:
         SIMULATE.update(args.names)

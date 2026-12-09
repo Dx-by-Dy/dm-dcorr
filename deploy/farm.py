@@ -8,12 +8,14 @@ known first: a long test alone, short ones of a file together in one session. Th
 log of each test are kept apart, and a hang or a lost VM resets that VM and the run goes on. mutate runs the tests
 on mutants of the snapshot, each with a patch applied, the positive controls of the tests. trace runs the tests of
 parity with the trace of the protocol and checks each trace against the model on this host with tools/tlc.py (D40).
+--keep leaves the VMs running at the end, and --reuse takes such VMs as they are, with lockdep still on, instead of
+booting them again: the driver is still built afresh, but lockdep at the end is then not that of a fresh boot.
 See docs/en/DEPLOY.md.
 
     deploy/farm.py setup                  # copy the image of the development VM to every host
-    deploy/farm.py run [-p POOLS] [-m EXPR] [--failed] [TESTS...]
-    deploy/farm.py mutate [-p POOLS] [-m EXPR] PATCHES... [-t TESTS...]
-    deploy/farm.py trace [-p POOLS] [-m EXPR] [--patch PATCH] [TESTS...]
+    deploy/farm.py run [-p POOLS] [-m EXPR] [--failed] [--keep] [--reuse] [TESTS...]
+    deploy/farm.py mutate [-p POOLS] [-m EXPR] [--keep] [--reuse] PATCHES... [-t TESTS...]
+    deploy/farm.py trace [-p POOLS] [-m EXPR] [--patch PATCH] [--keep] [--reuse] [TESTS...]
     deploy/farm.py stop                   # shut every VM of the farm down
 """
 
@@ -71,9 +73,11 @@ UNBUILT = "unbuilt"
 # No tree copied into the VM since it booted.
 UNSYNCED = object()
 # The tests trace runs by default, those of the protocol of parity and of the log, and how many traces it checks at
-# once, a TLC of one worker each: a trace of a test that touches thousands of stripes would take hours.
+# once, each with its share of the cores of this host for the projections it checks at once, a checker of one worker
+# each: a trace of a test that touches hundreds of stripes took ten minutes one projection at a time.
 TRACE_TESTS = ("test_parity.py", "test_defer.py", "test_log.py", "test_rebuild.py")
 TRACE_CHECKS = 4
+TRACE_JOBS = max(1, (os.cpu_count() or 1) // TRACE_CHECKS)
 # The outcome of a test that passed but whose trace the model refuses.
 REFUSED = "refused"
 TRACE_FILE_MARK = "dcorr-farm-trace "
@@ -168,6 +172,8 @@ class Vm:
     log: object = None
     alive: bool = True
     refusals: int = 0
+    # Taken as it was left running, not booted by this run.
+    reused: bool = False
 
     @property
     def name(self):
@@ -219,9 +225,14 @@ class Vm:
         self.step("reinit", "--no-sync", *(["-s"] if pool == "smallest" else []))
         self.pool, self.mutation = pool, mutation
 
-    def boot(self, pool):
-        """Boots the VM afresh, copies the snapshot of the tree into it and builds the driver."""
-        self.step("reset")
+    def boot(self, pool, reuse=False):
+        """Boots the VM afresh, or with reuse takes it as it is if it is running with lockdep on, copies the snapshot
+        of the tree into it and builds the driver."""
+        if reuse and self.lockdep_on():
+            self.note("running with lockdep on: reused, not booted again")
+            self.reused = True
+        else:
+            self.step("reset")
         self.synced = UNSYNCED
         self.build(pool)
 
@@ -452,7 +463,7 @@ class Run:
     def worker(self, vm, pool):
         vm.log = open(self.directory / "vms" / f"{vm.name.replace('/', '-')}.log", "w")
         try:
-            vm.boot(pool)
+            vm.boot(pool, self.arguments.reuse)
         except RuntimeError as error:
             vm.note(str(error))
             print(f"{now()} {vm.name}: could not boot, see {vm.log.name}", flush=True)
@@ -678,7 +689,8 @@ class Run:
         for vm in self.vms:
             if vm.alive:
                 state = "on" if vm.lockdep_on() else "OFF"
-                lines.append(f"  {vm.name}: lockdep {state}")
+                reused = ", reused: not booted by this run" if vm.reused else ""
+                lines.append(f"  {vm.name}: lockdep {state}{reused}")
         return "\nAt the end, since the last boot of each VM:\n" + "\n".join(lines) + "\n"
 
     def mark_latest(self):
@@ -878,7 +890,8 @@ class Trace(Run):
         the test, refused if the model refuses the trace."""
         try:
             started = time.monotonic()
-            done = subprocess.run([sys.executable, str(self.checker / "tools" / "tlc.py"), "--trace", str(path)],
+            done = subprocess.run([sys.executable, str(self.checker / "tools" / "tlc.py"), "--trace",
+                                   f"--jobs={TRACE_JOBS}", str(path)],
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
             output = done.stdout + done.stderr
             seconds = time.monotonic() - started
@@ -987,12 +1000,16 @@ def main():
     run_parser.add_argument("-m", default="", help="a pytest marker expression, as: not slow")
     run_parser.add_argument("--failed", action="store_true", help="run again what did not pass in the last run")
     run_parser.add_argument("--keep", action="store_true", help="leave the VMs running at the end")
+    run_parser.add_argument("--reuse", action="store_true",
+                            help="take the VMs left running with lockdep on as they are, without booting them again")
     run_parser.add_argument("tests", nargs="*", help="pytest node ids or files, as in tests/")
     mutate_parser = commands.add_parser("mutate", help="run the tests on mutants of the tree, a patch applied to each")
     mutate_parser.add_argument("-p", "--pools", default=",".join(POOLS),
                                help="the pools to test on, a list of ordinary and smallest (default both)")
     mutate_parser.add_argument("-m", default="", help="a pytest marker expression, as: not slow")
     mutate_parser.add_argument("--keep", action="store_true", help="leave the VMs running at the end")
+    mutate_parser.add_argument("--reuse", action="store_true",
+                               help="take the VMs left running with lockdep on as they are, without booting them again")
     mutate_parser.add_argument("patches", nargs="+",
                                help="patches for patch -p1 at the top of the tree, or directories of *.patch")
     mutate_parser.add_argument("-t", "--tests", nargs="+", action="extend", default=[],
@@ -1004,6 +1021,8 @@ def main():
     trace_parser.add_argument("--patch", help="a patch for patch -p1 at the top of the tree: trace its mutant instead, "
                               "as a positive control of the check")
     trace_parser.add_argument("--keep", action="store_true", help="leave the VMs running at the end")
+    trace_parser.add_argument("--reuse", action="store_true",
+                              help="take the VMs left running with lockdep on as they are, without booting them again")
     trace_parser.add_argument("tests", nargs="*",
                               help=f"pytest node ids or files, as in tests/ (default {' '.join(TRACE_TESTS)})")
     commands.add_parser("stop", help="shut every VM of the farm down")

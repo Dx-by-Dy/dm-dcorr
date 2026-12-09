@@ -138,6 +138,8 @@ deploy/farm.py run -p smallest test_parity.py
 deploy/farm.py run --failed             # again what did not pass in the last run
 deploy/farm.py mutate DIR -t test_log.py  # test_log.py on a mutant of the tree for each patch in DIR
 deploy/farm.py trace                    # the tests of parity, each trace checked against the model (D40)
+deploy/farm.py run --keep test_log.py   # leave the VMs running at the end, for the next run
+deploy/farm.py run --reuse --keep test_log.py  # take them as they are, without booting them again
 deploy/farm.py stop                     # shut every VM of the farm down
 ```
 
@@ -174,6 +176,12 @@ deploy/farm.py stop                     # shut every VM of the farm down
   pass, the slowest tests and the state of lockdep at the end on each VM.
 - At the end the VMs shut down (`--keep` leaves them running). The exit code is 0 when every test passed or was
   skipped.
+- A run costs about 3 minutes before its first test, most of it the boot, and half a minute to shut down. For a series
+  of runs, `--keep` leaves the VMs running and `--reuse` takes each VM still running with lockdep on as it is, without
+  booting it again: it still gets the tree and builds the driver, which takes about 80 seconds; a VM that is not
+  running, or whose lockdep is off, boots as without it. Lockdep at the end of such a run is not that of a fresh
+  boot, and `summary.txt` says so of each VM reused, so the runs that check lockdep, before a commit and the full ones,
+  boot afresh; `deploy/farm.py stop` ends the series. On 2026-12-09, `trace` took 346 s booting and 255 s reusing.
 - `mutate` runs the tests on mutants, the positive controls: for each patch a copy of the snapshot of the tree with
   the patch applied by `patch -p1`, the mutant named as the patch without `.patch`; a directory gives its `*.patch`. A
   patch that does not apply stops it before any VM boots. Every VM boots once and builds the snapshot, the tests are
@@ -187,10 +195,11 @@ deploy/farm.py stop                     # shut every VM of the farm down
   with `--trace-dir` on both pools, all but those marked `untraced`, and checks the trace of each test that passed
   against the model of parity ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)). Once a
   session ends the farm takes its traces to this host, into `traces/POOLS/` of the run, and checks them with
-  `tools/tlc.py --trace` of a copy of `model/` and `tools/tlc.py` taken at the start, four at a time, while the tests
-  go on; a test whose trace the model refuses is `refused`, the output of the checker at the end of its log. A test
-  that touches thousands of stripes would take long to check, a run of the checker per distinct projection, so the
-  other files are traced only when given. With `--patch PATCH` it traces the mutant of the patch instead, the positive
+  `tools/tlc.py --trace` of a copy of `model/` and `tools/tlc.py` taken at the start, four at a time, each with a
+  quarter of the cores of this host for its projections (`--jobs`), while the tests go on; a test whose trace the
+  model refuses is `refused`, the output of the checker at the end of its log. A test that touches thousands of
+  stripes would take long to check, a run of the checker per distinct projection, so the other files are traced only
+  when given. With `--patch PATCH` it traces the mutant of the patch instead, the positive
   control of the check: its tests pass and its traces are refused. The logs are in `runs/DATE-TIME-trace/`; such a run
   keeps no durations, as the trace slows the tests, and leaves `runs/latest` alone. The exit code is 0 when every test
   passed, its trace taken by the model, or was skipped.
@@ -298,9 +307,12 @@ A change of the protocol changes the model first, then D37 or D39, then the code
 A trace of the driver ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)) is checked by
 `model/Trace.tla`: `tools/tlc.py --trace` projects it on each stripe it touches, writes each distinct projection as
 a module of its own and has the checker take its events one by one as steps of the model, one run of the checker
-per projection, under a second with tlx; it names the first event no behaviour takes, with its line in the file. The 38 traces of
-`model/traces`, written by hand, are its positive control: the 18 `ok-*` pass and each of the 20 `bad-*` fails at
-the line its first line names, 9 s for the 38 with tlx.
+per projection; it names the first event no behaviour takes, with its line in the file. tlx interprets the model
+there (`-interp`): a projection has a thousand states or so, and compiling the model took twice as long as checking
+it, under a second interpreted. The projections of a trace are checked at once, as many as the cores of this host
+(`--jobs`): a trace of the farm with 300 distinct projections took 45 s instead of 715 s one at a time. The 38 traces
+of `model/traces`, written by hand, are its positive control: the 18 `ok-*` pass and each of the 20 `bad-*` fails at
+the line its first line names, 6 s for the 38 with tlx.
 
 The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running), and
 `deploy/farm.py trace` checks those of the tests of parity and of the rebuild, see [The farm](#the-farm). A trace of a

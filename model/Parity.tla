@@ -423,9 +423,13 @@ DataDone(d) ==
 
 (* A stripe that cannot be recomputed writes its data back without parity: *)
 (* its parity is of no use until a member is rewritten, and its bit stays.  *)
+(* So may a stripe marked but no longer stuck: the driver takes the kind of *)
+(* a write back while the stripe is stuck, and another member written back  *)
+(* without parity may end and unstick it before this one is sent; the       *)
+(* stripe stays marked, and its resync recomputes its parity later.         *)
 StartPlain(d) ==
     LET st == d[1] IN
-    /\ Worker /\ stuck[st] /\ dent[d] # None /\ ~dent[d].wb /\ job[d] = None
+    /\ Worker /\ resync[st] /\ dent[d] # None /\ ~dent[d].wb /\ job[d] = None
     /\ op[st] = None /\ logKnown[st] /\ PlaceFree
     /\ dent' = [dent EXCEPT ![d].wb = TRUE]
     /\ job' = [job EXCEPT ![d] = [kind |-> "plain", phase |-> "write",

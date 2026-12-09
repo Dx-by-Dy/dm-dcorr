@@ -914,7 +914,8 @@ or in order with the sets.
    as by a discard, and nothing is written.
 7. **A stripe that cannot be recomputed**, as a member not in the cache fails its CRC and cannot be rebuilt from
    the parity on the device (D42, point 4), writes its data back without parity, keeps its bit set, and is tried
-   again after one of its members is written. A reconstruct-write chosen for
+   again after one of its members is written. A write back without parity taken while the stripe was stuck goes on
+   if another ends and unsticks it first: the stripe stays marked, and its resync recomputes it. A reconstruct-write chosen for
    speed that meets such a member falls back to read-modify-write.
 8. **The sync**, after the flush of the lower device and the first copies of the bitmap of written chunks (see
    [Flushes](ARCHITECTURE.md#flushes)), clears the bits of the stripes that wait for nothing: nothing to recompute,
@@ -1190,7 +1191,11 @@ parity entry whose write back has not started, and refused the next column writt
 member was deferred before: the model defers nothing under guard. A write back of parity emits its start as its
 entry is taken, under the lock, as from then the deltas of new writes wait in its pending page: the step
 `StartParity` takes what the entry holds then; its read comes with its first job, or fails at its end, given up
-too. `LogSet` is emitted only for a bit newly set: a bit set before reaches the device with its block, in the model
+too. A write back of data without parity is taken while its stripe is stuck, but another member written back
+without parity may end and unstick the stripe before its street is sent, found on 2026-12-09 with two members of a
+stuck stripe written again: `StartPlain` wanted the stripe stuck. Its start cannot come with the kind either, as a
+sync may come before the street, which the model lets only a write back of parity wait across. The user chose that
+the model take what the code does: `StartPlain` wants the stripe marked, which it stays until its resync. `LogSet` is emitted only for a bit newly set: a bit set before reaches the device with its block, in the model
 a write of the log for another stripe. The blocks of the log go group by group, as the driver numbers them, and
 the projection finds the block of a stripe the same way. A driver that sends a street before the bits of its
 stripes are durable passes its tests, and the check of the trace refuses its first `StartRMW`.

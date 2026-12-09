@@ -1,0 +1,37 @@
+{"e": "Note", "text": "As ok-op-rebuild-fails, then members 2 and 3 of the stuck stripe written again: the kinds of both write backs without parity are taken while it is stuck, the first ends and unsticks it, then the second starts, in the marked stripe."}
+{"e": "Resume", "dev": "a", "k": 3, "m": 2, "d": 1, "group_stripes": 64, "block_stripes": 64}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 2}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartDefer", "dev": "a", "stripe": 0, "m": 2, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 2, "ok": true}
+{"e": "StartOp", "dev": "a", "stripe": 0, "members": []}
+{"e": "OpCompute", "dev": "a", "stripe": 0}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 4, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 4, "ok": true}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 5, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 5, "ok": true}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 3}
+{"e": "StartDefer", "dev": "a", "stripe": 0, "m": 3, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 3, "ok": true}
+{"e": "StartOp", "dev": "a", "stripe": 0, "members": []}
+{"e": "OpRead", "dev": "a", "stripe": 0, "m": 2}
+{"e": "OpReadDone", "dev": "a", "stripe": 0, "m": 2, "read": false, "ok": true, "members": []}
+{"e": "OpCompute", "dev": "a", "stripe": 0}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 4, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 4, "ok": true}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 5, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 5, "ok": true}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "StartDefer", "dev": "a", "stripe": 0, "m": 1, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "StartOp", "dev": "a", "stripe": 0, "members": []}
+{"e": "OpRead", "dev": "a", "stripe": 0, "m": 2}
+{"e": "OpReadDone", "dev": "a", "stripe": 0, "m": 2, "read": true, "ok": false, "members": [3]}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 2}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 3}
+{"e": "StartPlain", "dev": "a", "stripe": 0, "m": 2}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 2, "ok": true}
+{"e": "StartPlain", "dev": "a", "stripe": 0, "m": 3}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 3, "ok": true}

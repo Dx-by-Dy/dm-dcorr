@@ -595,7 +595,8 @@ def test_members_that_fail_their_crc_at_the_catch_up_beyond_m_minus_d_leave_the_
     """D39, point 7, D37, point 7, and D42, point 4: two members of B not deferred are damaged before the catch-up of
     B, which fails their CRCs; with the deferred member they are three unknowns, more than the parities, so the first
     is not rebuilt (one alone is, see test_rebuild): B is stuck, its parity of new data dropped, its bit kept; once
-    both are written again, each with a flush, the flush after the second recomputes B."""
+    both are written again, the next flush recomputes B. Both are written back without parity, the second taken so
+    while B is stuck, and the first may end and unstick B before the second is sent."""
     stack, device = held.stack, held.device
     before = device_status()
     new = held.defer_both()
@@ -612,12 +613,10 @@ def test_members_that_fail_their_crc_at_the_catch_up_beyond_m_minus_d_leave_the_
     stack.upper.flush_settled()
     assert LowerView(stack.lower, device).dirty(held.b), "the bit of a stuck stripe was cleared"
 
-    # One at a time: the first lets the resync of its flush try once more, which cannot rebuild the second, as the
-    # parity on the device encodes the old data of the member deferred
     for slot in slots:
         new[slot] = pattern(f"written again {slot}", DATA_SECTORS)
         write_member(stack, slot, new[slot])
-        stack.upper.flush_settled()
+    stack.upper.flush_settled()
     status = device_status()
     assert status["resync_pending"] == 0, status
     LowerView(stack.lower, device).check_stripe(held.b)

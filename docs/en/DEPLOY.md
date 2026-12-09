@@ -270,19 +270,24 @@ would have taken hours, take minutes whole with tlx; the check of the liveness o
 of a RAM of 32 GB that tlx takes by default, so it runs with `--memory 24g` and takes 26 GB. A worker of TLC that dies
 of an exception would leave TLC waiting for it for ever: `tools/tlc.py` stops TLC then and reports an error.
 
+On 2026-12-09 `StartPlain` was let start in a stripe marked but no longer stuck (D40): `M1.cfg`, `M1d.cfg`,
+`Live.cfg` and `R2d.cfg`, which take less than 5 minutes, were checked whole again and their rows are of that model;
+the others were simulated, 200,000 behaviours each (100,000 for `M2d.cfg`), all passed, and their rows are of the
+model before, until the model changes again in K10.
+
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 41,123,534 | 44 s |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 45,103,563 | 48 s |
 | `M2.cfg` | one stripe of 2 + 2 | 1,908,801,415 | 63 min |
 | `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 621,108,819 | 17 min |
 | `Faults.cfg` | `M1.cfg` with two crashes and two failures | 664,128,684 | 11 min |
-| `Live.cfg` | the liveness of `M1.cfg` | 82,242,895 | 4.5 min |
-| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 171,651,401 | 3.5 min |
+| `Live.cfg` | the liveness of `M1.cfg` | 90,202,953 | 4 min |
+| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 187,058,067 | 3.5 min |
 | `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 23 s |
 | `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 1,445,083,801 | 42 min |
 | `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 1,343,226,828 | 23 min |
 | `Lived.cfg` | the liveness of `M1d.cfg` | 343,286,110 | 21 min |
-| `R2d.cfg` | one stripe of 2 + 2 with D up to 1, two members damaged and a crash | 10,890,138 | 15 s |
+| `R2d.cfg` | one stripe of 2 + 2 with D up to 1, two members damaged and a crash | 11,136,646 | 15 s |
 | `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 3 min |
 
 Each of the 27 mutations of `model/MUTATIONS` gives the violation it expects, in 23 s for all of them with tlx.
@@ -293,9 +298,9 @@ A change of the protocol changes the model first, then D37 or D39, then the code
 A trace of the driver ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)) is checked by
 `model/Trace.tla`: `tools/tlc.py --trace` projects it on each stripe it touches, writes each distinct projection as
 a module of its own and has the checker take its events one by one as steps of the model, one run of the checker
-per projection, under a second with tlx; it names the first event no behaviour takes, with its line in the file. The 37 traces of
-`model/traces`, written by hand, are its positive control: the 17 `ok-*` pass and each of the 20 `bad-*` fails at
-the line its first line names, 13 s for the 37 with tlx.
+per projection, under a second with tlx; it names the first event no behaviour takes, with its line in the file. The 38 traces of
+`model/traces`, written by hand, are its positive control: the 18 `ok-*` pass and each of the 20 `bad-*` fails at
+the line its first line names, 9 s for the 38 with tlx.
 
 The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running), and
 `deploy/farm.py trace` checks those of the tests of parity and of the rebuild, see [The farm](#the-farm). A trace of a

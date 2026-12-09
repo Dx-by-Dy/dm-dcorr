@@ -257,7 +257,7 @@ STRIPE_EVENTS = {
     "StartRMW": ("m", "read"), "RmwRead": ("m", "ok"), "DataDone": ("m", "ok"), "StartPlain": ("m",),
     "StartDefer": ("m", "read"), "DeferRead": ("m", "ok"),
     "StartParity": ("m", "read"), "ParRead": ("m", "ok"), "ParDone": ("m", "ok"),
-    "StartOp": ("members",), "OpRead": ("m",), "OpReadDone": ("m", "ok"), "OpCompute": (),
+    "StartOp": ("members",), "OpRead": ("m",), "OpReadDone": ("m", "read", "ok", "members"), "OpCompute": (),
     "OpWrite": ("m",), "ResyncEmpty": (), "MarkResync": (),
     "Rebuild": ("m", "read", "ok", "members"), "RepairDone": ("m", "ok"), "Outside": (),
 }

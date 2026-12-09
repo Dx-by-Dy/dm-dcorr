@@ -15,9 +15,9 @@
 (* the number of the write in the projection, ok whether a read passed its *)
 (* CRC or a write or flush succeeded, read whether a write back reads      *)
 (* first, or a rebuild read the stripe, members the other members a        *)
-(* rebuild found erased. The state of the device the driver does not see,  *)
-(* what a crash kept, whether a failed write landed, is left to TLC, which *)
-(* follows every choice.                                                   *)
+(* rebuild found erased, at Rebuild and at OpReadDone. The state of the    *)
+(* device the driver does not see, what a crash kept, whether a failed     *)
+(* write landed, is left to TLC, which follows every choice.               *)
 (*                                                                         *)
 (* The pools are not bounded in a projection, which sees one stripe of     *)
 (* them: the configuration makes them larger than any trace needs.        *)
@@ -70,6 +70,7 @@ FailedRead(s) ==
     /\ \/ /\ Trace[l].e \in {"RmwRead", "DeferRead", "ParRead", "OpReadDone"}
           /\ ~Trace[l].ok /\ Slot(Trace[l].m) = s
        \/ Trace[l].e = "Rebuild" /\ s \in Erased(Trace[l])
+       \/ Trace[l].e = "OpReadDone" /\ Trace[l].read /\ s \in Erased(Trace[l])
 
 (* A rebuild that read the stripe and took no value: when it could, the   *)
 (* model has none either. The read fails, which changes only the guard.    *)
@@ -86,6 +87,16 @@ RebuildFails(d) ==
 RebuildRefused(d) ==
     /\ Up /\ dent[d] # None
     /\ UNCHANGED vars
+
+(* The read of a member by a stripe operation: one that failed and that   *)
+(* the operation rebuilt from the stripe, the members found erased damaged *)
+(* in the model, as the step that writes it in place, or that it could not *)
+(* rebuild, only where the model has no value either.                      *)
+OpReadDoneAs(d, e) ==
+    IF ~e.read THEN Reads(d, e.ok) /\ OpReadDone(d) /\ job'[d] = None
+    ELSE /\ \A s \in Erased(e) : ReadAt(s) = Bad
+         /\ IF e.ok THEN OpReadDone(d) /\ job'[d] # None
+            ELSE Rebuilt(d) = {} /\ OpReadDone(d)
 
 (* The step of the event l. *)
 Step ==
@@ -109,7 +120,7 @@ Step ==
       [] e.e = "ParDone"     -> ParDone(Slot(e.m)) /\ Fails(e.ok)
       [] e.e = "StartOp"     -> StartOp(S, {Slot(m) : m \in e.members})
       [] e.e = "OpRead"      -> OpRead(Slot(e.m))
-      [] e.e = "OpReadDone"  -> Reads(Slot(e.m), e.ok) /\ OpReadDone(Slot(e.m))
+      [] e.e = "OpReadDone"  -> OpReadDoneAs(Slot(e.m), e)
       [] e.e = "OpCompute"   -> OpCompute(S)
       [] e.e = "OpWrite"     -> OpWrite(Slot(e.m))
       [] e.e = "OpEnd"       -> OpEnd(S)

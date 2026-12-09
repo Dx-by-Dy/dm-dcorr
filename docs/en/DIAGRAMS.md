@@ -167,7 +167,9 @@ Covered by [`test_cache.py`](../../tests/test_cache.py): `test_a_read_of_a_partl
 
 A read whose lower read fails, or with a sector that fails its CRC: an erasure, rebuilt by the worker from the other
 members of the stripe and its parity (D42), the deferred members among the unknowns, or a deferred member from the
-parity of new data; in a stripe marked for its resync only a value both copies of the CRC accept.
+parity of new data; in a stripe marked for its resync only a value both copies of the CRC accept. A resync or a
+catch-up rebuilds a member not deferred it reads the same way, from the step that reads every member not deferred
+again on, before it computes the parity; one it cannot rebuild leaves the stripe stale instead of the error.
 
 ```mermaid
 flowchart TD

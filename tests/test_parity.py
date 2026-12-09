@@ -25,21 +25,26 @@ from conftest import (
     Stack,
     device_status,
     dmsetup_remove,
+    drop_metadata,
     make_lower,
     wait_for_write_back,
 )
 from harness import (
+    CHUNKS_PER_METADATA_SECTOR,
     CHUNK_SIZE,
     DATA_SECTORS,
     POOLS,
     SECTOR_SIZE,
     GROUP_SECTORS,
+    BlockDevice,
     LowerView,
     format_device,
     layout,
     pattern,
     run,
+    stripe_parity,
 )
+from test_lower_errors import FaultyStack
 
 # CACHE_STRIPE_BATCH in src/cache_internal.h
 STRIPE_BATCH = 128
@@ -504,3 +509,53 @@ def test_a_stripe_discarded_whole_has_its_parity_cleared_not_written(make_stack)
     assert [view.written(slot) for slot in parity] == [False, False]
     assert [bytes(stack.lower.read(device.slot_sector(slot), DATA_SECTORS)) for slot in parity] == old
     view.check(slots)
+
+
+def test_a_stripe_operation_does_not_write_the_parity_of_a_stripe_marked_at_a_column_before():
+    """D40: a stripe operation gives back unwritten the parity of a stripe marked before the streets of a parity
+    column, as the model drops a parity entry whose write back has not started. On dm-dust, a stripe S of group 1,
+    which udev does not read, is marked as the writes of its last parity fail, and stays marked through a suspend.
+    Then the leading copy of the metadata block of its first parity fails to read, and the parity of the next stripe
+    in that block does not match the trailing copy: the block may not be written from RAM, so the resync of the flush
+    gives up the street of the first parity in the worker, which marks S again before the street of the last parity,
+    which keeps the parity it had though its writes go through again. A write that fails on the device could end
+    after the next street is sent, which the model takes too."""
+    stack = FaultyStack()
+    lower = BlockDevice(stack.lower)
+    try:
+        device = layout(stack.lower_sectors)
+        stripe = device.group_slots() + 10
+        data_columns = device.columns - device.parity_columns
+        first, last = device.member_slot(stripe, data_columns), device.member_slot(stripe, device.columns - 1)
+        neighbour = device.member_slot(stripe + 1, data_columns)
+        region, index = divmod(first, device.region_chunks)
+        lead = device.lead_area_start(region) + index // CHUNKS_PER_METADATA_SECTOR
+        assert divmod(neighbour, device.region_chunks) == (region, index + 1)
+        assert (index + 1) // CHUNKS_PER_METADATA_SECTOR == index // CHUNKS_PER_METADATA_SECTOR
+
+        old = [pattern(f"op {column}", DATA_SECTORS) for column in range(data_columns)]
+        for column in range(data_columns):
+            stack.upper.write(device.logical(device.member_slot(stripe, column)), old[column])
+        stack.upper.write(device.logical(device.member_slot(stripe + 1, 0)), pattern("next", DATA_SECTORS))
+        stack.upper.flush_settled()
+
+        # dm-dust fails each sector of a bio apart, so every sector of the chunk
+        for sector in range(DATA_SECTORS):
+            stack.fail(device.slot_sector(last) + sector, writes=100)
+        stack.upper.write(device.logical(device.member_slot(stripe, 0)), pattern("new", DATA_SECTORS))
+        wait_for_write_back()
+        assert device_status()["resync_pending"] == 1
+        stack.fail(lead, writes=100)
+        lower.flip_bit(device.slot_sector(neighbour) + 2, byte=100, bit=3)
+        drop_metadata()
+        assert device_status()["resync_pending"] == 1, "the resync of the suspend went through"
+
+        for sector in range(DATA_SECTORS):
+            stack.message("removebadblock", device.slot_sector(last) + sector)
+        stack.upper.flush_settled()
+        assert device_status()["resync_pending"] == 1
+        parity = bytes(lower.read(device.slot_sector(last), DATA_SECTORS))
+        assert parity == stripe_parity(old, device.parity_columns)[-1], "the last parity was written"
+    finally:
+        lower.close()
+        stack.remove()

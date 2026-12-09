@@ -48,7 +48,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
-| [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code but for the rebuild in a stripe operation, its trace checked; point 5 reworded on 2026-12-08 |
+| [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code, its trace checked; point 5 reworded on 2026-12-08 |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -912,8 +912,9 @@ or in order with the sets.
    new data may hold it already, and a stripe operation of the stripe is given up with it. A stripe to recompute
    whose data members all have their bit clear has zeros for its parity: the bits of its parity slots are cleared,
    as by a discard, and nothing is written.
-7. **A stripe that cannot be recomputed**, as a member not in the cache fails its CRC, writes its data back without
-   parity, keeps its bit set, and is tried again after one of its members is written. A reconstruct-write chosen for
+7. **A stripe that cannot be recomputed**, as a member not in the cache fails its CRC and cannot be rebuilt from
+   the parity on the device (D42, point 4), writes its data back without parity, keeps its bit set, and is tried
+   again after one of its members is written. A reconstruct-write chosen for
    speed that meets such a member falls back to read-modify-write.
 8. **The sync**, after the flush of the lower device and the first copies of the bitmap of written chunks (see
    [Flushes](ARCHITECTURE.md#flushes)), clears the bits of the stripes that wait for nothing: nothing to recompute,
@@ -1180,7 +1181,12 @@ sets the event that starts it; a batch given back after a failed read emits the 
 A write back given up before its first job is `MarkResync` only if it marked its stripe or wrote for a stripe
 operation: a stripe marked already has no step to take. A stripe operation emits its start, its reads and its
 compute once its parity is computed, as its reads may come before the bit; one cut short by a failed sync emits
-nothing. A deferred write back whose read fails emits it before the error puts the group under guard, as the
+nothing. A member it rebuilt (D42) is its `OpReadDone` with the other members its rebuild found erased, then its
+`RepairDone`; one it could not rebuild, its `OpReadDone` that failed with them. It emits the start of the write back
+of its parity of a column under the lock before the streets of that column, and gives back unwritten the parity of
+a stripe marked meanwhile, by a failed write of its data or of its parity in a column before: the model drops a
+parity entry whose write back has not started, and refused the next column written after a failed one, found on
+2026-12-08 with the writes of the first parity failing in dm-dust; the user chose that the code do as the model. A deferred write back whose read fails emits it before the error puts the group under guard, as the
 member was deferred before: the model defers nothing under guard. A write back of parity emits its start as its
 entry is taken, under the lock, as from then the deltas of new writes wait in its pending page: the step
 `StartParity` takes what the entry holds then; its read comes with its first job, or fails at its end, given up
@@ -1197,7 +1203,8 @@ written traces show that the check refuses a write back before the log, a deferr
 read-modify-write that skips its read, a bit cleared before the parity is written, a table that forgets the log and
 a catch-up that reads a deferred member; since D42, a rebuild with parity pending, a value taken in a stripe to
 recompute, a rebuild that fails or is refused with no reason, a stripe to recompute refused, and a member not
-deferred rebuilt with a deferred one taken as read.
+deferred rebuilt with a deferred one taken as read; since the rebuild in a stripe operation, a catch-up that does
+not rebuild a member it could, and the parity of a stripe operation started after a column before it failed.
 
 ## D41. The order of the stages after correction
 
@@ -1288,17 +1295,22 @@ or refused it before, whether it took a value, and the other members it found er
 parity included; its write in place emits `RepairDone` with its result. `model/Trace.tla` takes a value rebuilt as
 the step Rebuild of the model, each member found erased damaged in it; a rebuild that read the stripe and took
 nothing only where the model has no value either; a refusal only for a chunk whose entry in the cache failed to write
-back. The model counts a member damaged anywhere as an erasure, and gives each write a value of its own, which both
+back. A stripe operation, on 2026-12-08, has its rebuild in `OpReadDone`, with whether it read the stripe, whether it
+took a value and the members found erased, then `RepairDone`: a value taken is the step OpReadDone of the model that
+rebuilds, each member found erased damaged in it, and none taken only where the model has no value either. The model
+counts a member damaged anywhere as an erasure, and gives each write a value of its own, which both
 copies of the CRC hold apart until the next sync: a value taken with more members erased than parities, at different
 offsets, a chunk whose CRCs are lost in both copies, a chunk of a stripe to recompute with a copy lost, and a value
-taken in a stripe to recompute from a chunk written back since the last sync, as the same data written again, are
-`Outside`; a member damaged at another offset, which the model still holds as lost,
+taken in a stripe to recompute while a data member was written back since the last sync, as the same data written
+again, are `Outside`, and so is a rebuild of the member a stripe operation writes back, which the model does not read; a member damaged at another offset, which the model still holds as lost,
 may make it refuse a right trace, and so may a value taken in a stripe to recompute at an offset where its parity
-holds while it lags at another. Ten traces of `model/traces` show the check takes a rebuild, a failed write in
-place, a rebuild of a stripe to recompute that takes nothing and a deferred member rebuilt from the parity of new
-data, and refuses a rebuild with parity pending, a value taken in a stripe to recompute, a rebuild that fails or is
-refused with no reason, a stripe to recompute refused, a deferred member refused, and a member not deferred rebuilt
-with a deferred one taken as read.
+holds while it lags at another. Fifteen traces of `model/traces` show the check takes a rebuild, a failed write in
+place, a rebuild of a stripe to recompute that takes nothing, a deferred member rebuilt from the parity of new
+data, a member rebuilt by a catch-up and one it cannot rebuild, and the parity of a stripe operation started before
+a column before it fails, and refuses a rebuild with parity pending, a value taken in a stripe to recompute, a
+rebuild that fails or is refused with no reason, a stripe to recompute refused, a deferred member refused, a member
+not deferred rebuilt with a deferred one taken as read, a catch-up that does not rebuild a member it could, and the
+parity of a stripe operation started after a column before it failed.
 
 **Why.** The worker already orders the stripe operations, so the rebuild needs no lock of its own, and it waits
 only for what the stripe has in flight. Per sector, as the CRC is, the stripe rebuilds more than per chunk at no

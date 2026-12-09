@@ -6,7 +6,8 @@ it, solves the code for the sectors of the read that fail, at each offset in the
 if a copy of the CRC of the chunk accepts it. Up to m members may be lost at each offset, a lost parity counted among
 them. In a stripe with deferred members a member not deferred has them among its unknowns, and a deferred one is solved
 from the parity of new data. In a stripe marked for its resync, whose parity may be behind its data, a value is taken
-only if both copies of the CRC accept it, and a chunk with a copy lost is not rebuilt.
+only if both copies of the CRC accept it, and a chunk with a copy lost is not rebuilt. A stripe operation, a resync
+or a catch-up, rebuilds a member it reads the same way, and writes it in place before it computes the parity.
 
 The stripes are in group 1, which udev does not read when the device comes, so that only the tests read them. The
 members are damaged on the lower device behind the driver; the reads of dm-dust that fail are in test_lower_errors.
@@ -17,8 +18,8 @@ import errno
 import pytest
 
 from conftest import device_status, drop_metadata, wait_for_write_back
-from harness import DATA_SECTORS, SECTOR_SIZE, BlockDevice, layout, metadata_sectors, pattern
-from test_defer import held, write_stripe  # noqa: F401 - held is a fixture
+from harness import DATA_SECTORS, SECTOR_SIZE, BlockDevice, LowerView, layout, metadata_sectors, pattern
+from test_defer import held, parity_of, parity_on_device, wait_for_catch_up, write_stripe  # noqa: F401 - a fixture
 from test_lower_errors import FaultyStack
 from test_parity import fail_writes, faulty_stack, write_whole_stripe  # noqa: F401 - faulty_stack is a fixture
 
@@ -127,6 +128,26 @@ def test_a_chunk_with_new_data_in_the_cache_is_rebuilt_after_its_write_back(stac
     assert read_member(stack, slot, 7, 1) == new
 
 
+def marked_stripe(stack, data):
+    """Writes a stripe whole, then its member in column 0 again while the writes of its parity fail, with the data it
+    held or new data: the stripe is marked for its resync. Returns the stripe, the member and its data."""
+    device = stack.lower_layout
+    stripe = device.slot(3 * DATA_SECTORS)
+    write_whole_stripe(stack, stripe)
+    slot = device.member_slot(stripe, 0)
+    new = pattern(0 if data == "same" else "new", DATA_SECTORS)
+
+    data_columns = device.columns - device.parity_columns
+    fail_writes(stack, *(device.member_slot(stripe, column) for column in range(data_columns, device.columns)))
+    try:
+        stack.upper.write(device.logical(slot), new)
+        wait_for_write_back()
+    finally:
+        fail_writes(stack)
+    assert stack.status()["resync_pending"] == 1
+    return stripe, slot, new
+
+
 # On the smallest pools the metadata areas are crowded, so the worker syncs before it reads the old data, and that
 # sync fails through dm-flakey before any parity is written.
 @pytest.mark.normal_pools
@@ -138,18 +159,7 @@ def test_a_stripe_to_recompute_is_rebuilt_only_where_both_copies_of_the_crc_acce
     it held its parity still encodes it, both copies accept it, and it is rebuilt."""
     stack = faulty_stack
     device = stack.lower_layout
-    stripe = device.slot(3 * DATA_SECTORS)
-    write_whole_stripe(stack, stripe)
-    slot = device.member_slot(stripe, 0)
-    new = pattern(0 if data == "same" else "new", DATA_SECTORS)
-
-    fail_writes(stack, *(device.member_slot(stripe, column) for column in range(device.columns - device.parity_columns, device.columns)))
-    try:
-        stack.upper.write(device.logical(slot), new)
-        wait_for_write_back()
-    finally:
-        fail_writes(stack)
-    assert stack.status()["resync_pending"] == 1
+    stripe, slot, new = marked_stripe(stack, data)
     assert stack.lower.read(device.slot_sector(slot), DATA_SECTORS) == new
     damage(stack, slot, 0)
 
@@ -164,6 +174,32 @@ def test_a_stripe_to_recompute_is_rebuilt_only_where_both_copies_of_the_crc_acce
         assert error.value.errno == errno.EIO
         assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (0, 1)
     assert stack.status()["resync_pending"] == 1
+
+
+# On the normal pools only, as above.
+@pytest.mark.normal_pools
+@pytest.mark.parametrize("data", ["same", "new"])
+def test_a_resync_rebuilds_a_member_only_where_both_copies_of_the_crc_accept(faulty_stack, data):
+    """D42, point 4: the stripe is marked as above, and the resync of the next flush reads the member damaged. With
+    the data it held its parity still encodes it, both copies accept it: it is rebuilt, written in place, and the
+    stripe recomputed. With new data the value solved is the old data, which only the trailing copy accepts: the
+    parity is left stale, and the stripe stays marked."""
+    stack = faulty_stack
+    device = stack.lower_layout
+    stripe, slot, new = marked_stripe(stack, data)
+    damage(stack, slot, 0)
+
+    before = stack.status()
+    stack.upper.flush_settled()
+    status = stack.status()
+    if data == "same":
+        assert grew(before, status, "rebuilt", "stale_stripes") == (1, 0), status
+        assert status["resync_pending"] == 0, status
+        assert stack.lower.read(device.slot_sector(slot), DATA_SECTORS) == new, "not in place"
+        LowerView(stack.lower, device).check_stripe(stripe)
+    else:
+        assert grew(before, status, "rebuilt", "stale_stripes") == (0, 1), status
+        assert status["resync_pending"] == 1, status
 
 
 @pytest.mark.parametrize("trailing", ["read", "lost"])
@@ -257,3 +293,19 @@ def test_a_deferred_member_is_rebuilt_from_the_parity_of_new_data(held):
     assert read_member(stack, slots[0]) == new[slots[0]]
     assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (1, 0)
     assert stack.lower.read(device.slot_sector(slots[0]), DATA_SECTORS) == new[slots[0]], "not in place"
+
+
+def test_a_catch_up_rebuilds_a_member_not_deferred_and_writes_it_in_place(held):
+    """D42, point 4: the catch-up of B reads its members not deferred, and one fails its CRC: it is solved from the
+    parity on the device with the deferred member among the unknowns, within the strict protection m - D, written in
+    place before the parity is computed, and B is caught up, not stuck. Beyond m - D it is stuck, see test_defer."""
+    stack, device = held.stack, held.device
+    before = stack.status()
+    slots, new = damage_deferred_stripe(held, [1])
+
+    status = wait_for_catch_up()
+    assert grew(before, status, "catch_ups", "rebuilt", "stale_stripes") == (2, 1, 0), status
+    assert stack.lower.read(device.slot_sector(slots[0]), DATA_SECTORS) == new[slots[0]], "not in place"
+    stack.upper.flush_settled()
+    assert stack.status()["resync_pending"] == 0
+    assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)

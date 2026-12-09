@@ -69,10 +69,11 @@ enum dcorr_trace_table
 /*
  * An event of a stripe: m is its member, 1 to k for data and k + 1 to k + m
  * for parity; read whether a write back reads first, or a rebuild read the
- * stripe; ok whether a read passed its CRC, a write succeeded or a rebuild
- * took its value; members, of StartOp, the bits of the data members the
- * operation writes, and of Rebuild, those of the other members it found
- * erased, parity included, bit 0 for member 1.
+ * stripe, as at Rebuild and at OpReadDone of a member that failed its read;
+ * ok whether a read passed its CRC, a write succeeded or a rebuild took its
+ * value; members, of StartOp, the bits of the data members the operation
+ * writes, and of Rebuild and OpReadDone, those of the other members the
+ * rebuild found erased, parity included, bit 0 for member 1.
  */
 TRACE_EVENT(dcorr_stripe,
             TP_PROTO(unsigned int dev, enum dcorr_trace_stripe e, u64 stripe, int m, int read, int ok, u64 members),

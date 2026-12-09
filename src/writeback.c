@@ -189,7 +189,8 @@ void cache_trace_start(struct cache *cache, struct cache_entry *const *entries, 
 /// From then on the deltas of new writes of data wait in its pending page, so
 /// its start is the step StartParity of the model, which takes what the entry
 /// holds (D40); its read, if it reads, is emitted with its first job or where
-/// it fails. The bit of its stripe is in the log already, set before the write
+/// it fails. The parity a stripe operation computed starts before the streets
+/// of its column, see cache_write_back_op. The bit of its stripe is in the log already, set before the write
 /// of data whose delta it holds, and stays until the entry is written.
 void cache_trace_parity_taken(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock)
 {

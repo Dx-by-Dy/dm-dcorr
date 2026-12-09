@@ -43,7 +43,7 @@ The terms of the project, in the order they build on each other. The source file
 | Stripe cache | The policies of D35 over the cache: a stripe whose data members are all dirty is written with parity computed in RAM, a partial one by read-modify-write or reconstruct-write, whichever reads less, written back by bands | Brings down the cost of a write to a wide stripe; postponed until a measurement asks for it (D35, D39) |
 | Stripe operation | Computing the whole parity of a stripe from its data members, those dirty in the cache from there and the others read and checked by their CRCs, with nothing else of the stripe in flight | The resync of a stripe marked after a failure, a CRC mismatch or a discard, its members read from the device only; the catch-up of deferred parity (D37, D39) |
 | Code | Reed-Solomon over GF(2⁸) with the polynomial 0x11d, the parity rows a Cauchy matrix scaled so that the first is all ones; byte b of parity i is the sum of its coefficients times byte b of the data, a chunk never written counting as zeros | Any m members lost of a stripe can be rebuilt, and one of them by XOR (D38) |
-| Stale stripe | A stripe whose parity on the lower device does not match its data, as a member failed its CRC or its read in a stripe operation, or a write back of parity failed | Counted, and marked for its resync; becomes stuck (D37, point 7) |
+| Stale stripe | A stripe whose parity on the lower device does not match its data, as a member failed its CRC or its read in a stripe operation and could not be rebuilt, or a write back of parity failed | Counted, and marked for its resync; becomes stuck (D37, point 7) |
 | Stuck stripe | A stripe marked for its resync, or caught up and marked then, that a stripe operation found stale, a bit in a second bitmap of the stripes in RAM | Its data is written back without parity, and no stripe operation tries it again until a write back of one of its members succeeds or a discard clears one (D37, point 7) |
 | Resync | Recomputing the parity of a stripe by a stripe operation, for the stripes marked in a bitmap in RAM: the dirty stripes at the first resume of a table, as after a crash; those after a failure, a CRC mismatch of the old data or the old parity, or a discard, which no delta can follow | Brings the parity back to its data; at once after the first resume, at the next write back of a member of a marked stripe and at each flush or suspend (D32, D37) |
 | Deferred parity | A write back of a data member that leaves the parity of its stripe to a later stripe operation, the bit of the stripe kept set in the log; at most D members of a stripe, D from 0 to m set at run time, 0 in a group after its first error | A write of one chunk costs one lower write instead of 1 + m reads and 1 + m writes (D39) |
@@ -53,7 +53,7 @@ The terms of the project, in the order they build on each other. The source file
 | Strict protection | m − D: the members of a stripe that can be lost and rebuilt, for the data it held before its deferred writes; its new data protected by the parity of new data while RAM lives | What a stripe is sure of while its parity is deferred (D39) |
 | Eventual protection | m, once the stripe is caught up | What a stripe gets back once deferral ends (D39) |
 | Erasure | A data member of a stripe that fails its lower read or its CRC, counted per sector by its offset in the chunk | What the code rebuilds: up to m at each offset (D42) |
-| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation; the value taken only if it passes the CRC of the member | Gives a read its data and writes it in place, without parity; checked by TLC (D42) |
+| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation, or by a resync or a catch-up for a member it reads; the value taken only if it passes the CRC of the member | Gives a read or a stripe operation its data and writes it in place, without parity; checked by TLC (D42) |
 
 **Metadata**
 
@@ -389,9 +389,13 @@ jobs of a stripe operation. A flush or a suspend, once its data and parity entri
 stripes left, in order, in batches as above, by a stripe operation that writes the parity only; a stripe whose data
 members all have their bit clear, as after a discard of all of them, has zeros for its parity, so the bits of its
 parity slots are cleared as by a discard and no parity is written. So a flush leaves marked only the stripes marked
-during it and those stuck. A member that fails its read or its CRC in a stripe operation leaves its stripe stale,
-marked and stuck, in a second bitmap: its parity is not computed, its data is written back without it, and no stripe
-operation tries it again until a write back of one of its members succeeds or a discard clears one (D37, point 7).
+during it and those stuck. A member that fails its read or its CRC in a stripe operation is rebuilt from the parity
+on the device and written in place before the parity is computed, see [Rebuild](#rebuild); one that cannot be leaves
+its stripe stale, marked and stuck, in a second bitmap: its parity is not computed, its data is written back without
+it, and no stripe operation tries it again until a write back of one of its members succeeds or a discard clears one
+(D37, point 7). Before the streets of each parity column, a stripe operation gives back unwritten the parity entries
+of a stripe marked meanwhile, by a failed write of its data or of its parity in a column before, as the model drops
+a parity entry whose write back has not started (D40).
 A stripe operation does not take the members dirty in the cache; the stripe cache would (D35), postponed by D39.
 
 **Deferred parity** ([D39](DECISIONS.md#d39-deferred-parity)). With D above 0, a batch whose stripes may each take
@@ -459,6 +463,17 @@ while the worker readies the stripe marks it, and the rebuild goes on so. A read
 in `rebuild_failed`; the erasure is an error either way, see [Errors](#errors). For the trace of
 [D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model), the worker emits `Rebuild` once it has
 decided, with the other members it found erased, and `RepairDone` after the write in place.
+
+A stripe operation, a resync or a catch-up, rebuilds the same way a data member it reads that fails its read or its
+CRC (D42, point 4): the stripe has nothing in flight, and no parity entry of it holds anything, as a marked stripe
+drops what they hold and a stripe with deferred members takes no delta. Once the column read has gone into the
+parity of the other stripes of the batch, the member is read again with its stripe into the pages of the stripe
+operations, its erasures solved, checked and written in place, and it goes into the parity; for the member the
+operation writes back, only the sectors it takes from the device, so each run of the sectors rebuilt is written apart,
+the sectors between them, which it takes from the cache, not checked. Its sectors count in `rebuilt`. One that cannot be
+rebuilt leaves its stripe stale, as before (D37, point 7), and so does a deferred member written again that fails,
+as its old data must leave the parity of new data. The trace has the rebuild in `OpReadDone`, with the other members
+found erased, then `RepairDone`.
 
 ### Log of dirty stripes
 
@@ -723,7 +738,7 @@ fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`
 | 26 | `flush_errors` | Flushes of the lower device that failed |
 | 27 | `streets` | Streets of data written back: write back jobs sent, those of parity not counted |
 | 28 | `stripe_ops` | Stripes whose parity a stripe operation computed and put into parity entries: the resync of stripes marked after a failure or a discard, and the catch-up |
-| 29 | `stale_stripes` | Stripes left stale: a member failed its CRC or its read in a stripe operation, or a write back of parity failed or was given up |
+| 29 | `stale_stripes` | Stripes left stale: a member failed its CRC or its read in a stripe operation and could not be rebuilt, or a write back of parity failed or was given up |
 | 30 | `rmw_chunks` | Chunks of data written back by read-modify-write |
 | 31 | `rmw_parity` | Parity entries written back by read-modify-write of the old parity |
 | 32 | `parity_waits` | Times the worker waited for the parity pool |
@@ -736,7 +751,7 @@ fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`
 | 39 | `new_parity_full` | Chunks written back by read-modify-write with D above 0, as the pool of the parity of new data had no free entry |
 | 40 | `deferred_stripes` | Stripes with deferred members now, an entry of the pool of the parity of new data each |
 | 41 | `guarded_groups` | Groups under guard now, where nothing is deferred until the table is replaced |
-| 42 | `rebuilt` | Sectors of data rebuilt at a read from the other members of their stripe and its parity, and given to the read |
+| 42 | `rebuilt` | Sectors of data rebuilt from the other members of their stripe and its parity, at a read, given to it, or in a stripe operation |
 | 43 | `rebuild_failed` | Reads with an erasure that could not be rebuilt, and failed |
 
 The first error that any of `trail_errors`, `settle_mismatches`, `read_only_blocks`, `single_blocks`,

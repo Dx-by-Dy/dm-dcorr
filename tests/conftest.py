@@ -164,7 +164,7 @@ def device_status(name=UPPER_NAME):
     stripe_ops: stripes whose parity a stripe operation computed, the resync of stripes marked after a failure or a
     discard;
     stale_stripes: stripes whose parity was left not matching their data, as a member failed its CRC or its read in a
-    stripe operation, or a write back of parity failed;
+    stripe operation and could not be rebuilt, or a write back of parity failed;
     rmw_chunks: chunks of data written back by read-modify-write;
     rmw_parity: parity entries written back by read-modify-write;
     parity_waits: times the worker waited for the pool of parity entries;
@@ -180,7 +180,8 @@ def device_status(name=UPPER_NAME):
     deferred_stripes: stripes with deferred members now, an entry of the parity of new data each;
     guarded_groups: groups under guard, where no member is deferred until the table is replaced, as an error was
     met in each, every group after a failed flush;
-    rebuilt: sectors of data rebuilt at a read from the other members of their stripe and its parity;
+    rebuilt: sectors of data rebuilt from the other members of their stripe and its parity, at a read or in a stripe
+    operation;
     rebuild_failed: reads with an erasure that could not be rebuilt, and failed.
     """
     fields = run("dmsetup", "status", name).stdout.split()
@@ -361,7 +362,8 @@ TRACE_FIELDS = {
     "StartRMW": ("stripe", "m", "read"), "RmwRead": ("stripe", "m", "ok"), "DataDone": ("stripe", "m", "ok"),
     "StartPlain": ("stripe", "m"), "StartDefer": ("stripe", "m", "read"), "DeferRead": ("stripe", "m", "ok"),
     "StartParity": ("stripe", "m", "read"), "ParRead": ("stripe", "m", "ok"), "ParDone": ("stripe", "m", "ok"),
-    "StartOp": ("stripe", "members"), "OpRead": ("stripe", "m"), "OpReadDone": ("stripe", "m", "ok"),
+    "StartOp": ("stripe", "members"), "OpRead": ("stripe", "m"),
+    "OpReadDone": ("stripe", "m", "read", "ok", "members"),
     "OpCompute": ("stripe",), "OpWrite": ("stripe", "m"), "ResyncEmpty": ("stripe",), "MarkResync": ("stripe",),
     "Rebuild": ("stripe", "m", "read", "ok", "members"), "RepairDone": ("stripe", "m", "ok"), "Outside": ("stripe",),
     "LogWrite": ("block",), "LogDone": ("block", "ok"),

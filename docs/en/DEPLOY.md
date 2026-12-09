@@ -293,9 +293,9 @@ A change of the protocol changes the model first, then D37 or D39, then the code
 A trace of the driver ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)) is checked by
 `model/Trace.tla`: `tools/tlc.py --trace` projects it on each stripe it touches, writes each distinct projection as
 a module of its own and has the checker take its events one by one as steps of the model, one run of the checker
-per projection, under a second with tlx; it names the first event no behaviour takes, with its line in the file. The 32 traces of
-`model/traces`, written by hand, are its positive control: the 14 `ok-*` pass and each of the 18 `bad-*` fails at
-the line its first line names, 8 s for the 32 with tlx.
+per projection, under a second with tlx; it names the first event no behaviour takes, with its line in the file. The 37 traces of
+`model/traces`, written by hand, are its positive control: the 17 `ok-*` pass and each of the 20 `bad-*` fails at
+the line its first line names, 13 s for the 37 with tlx.
 
 The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running), and
 `deploy/farm.py trace` checks those of the tests of parity and of the rebuild, see [The farm](#the-farm). A trace of a

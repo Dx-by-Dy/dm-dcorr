@@ -1,0 +1,18 @@
+{"e": "Note", "text": "A stripe marked as its first parity fails, recomputed: the first parity fails again after the write back of the second has started, which goes on."}
+{"e": "Resume", "dev": "a", "k": 2, "m": 2, "d": 0, "group_stripes": 64, "block_stripes": 64}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 1, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 3, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 3, "ok": false}
+{"e": "StartOp", "dev": "a", "stripe": 0, "members": []}
+{"e": "OpRead", "dev": "a", "stripe": 0, "m": 1}
+{"e": "OpReadDone", "dev": "a", "stripe": 0, "m": 1, "read": false, "ok": true, "members": []}
+{"e": "OpCompute", "dev": "a", "stripe": 0}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 3, "read": false}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 4, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 3, "ok": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 4, "ok": true}

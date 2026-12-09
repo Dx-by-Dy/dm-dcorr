@@ -35,6 +35,9 @@
 /// @brief Most stripes one stripe operation computes, so the chunks it reads of a column at once
 #define CACHE_STRIPE_BATCH CACHE_STREET_CHUNKS
 
+/// @brief Most data columns of one stripe a stripe operation rebuilds that the trace follows, see struct cache_op_trace
+#define CACHE_OP_REBUILDS 2
+
 /// @brief Most pages the leading metadata blocks of a street lie on, so the segments of its metadata bio
 #define CACHE_STREET_META_PAGES                                                                     \
     (DIV_ROUND_UP((CACHE_STREET_CHUNKS / DCORR_CHUNKS_PER_METADATA_BLOCK + 1) * DCORR_METADATA_BLOCK_SECTORS * \
@@ -149,11 +152,22 @@ struct cache_op_trace
     /// @brief The data columns read that passed their CRCs, bit c for column c, in the order of the columns
     u64 read;
 
-    /// @brief The data column whose read failed, after those, or -1
+    /// @brief The data columns among those whose read failed, rebuilt and written in place (D42, point 4)
+    u64 rebuilt;
+
+    /// @brief Those of the columns rebuilt whose write in place failed
+    u64 unrepaired;
+
+    /// @brief The other members the rebuild of each column rebuilt found erased, in the order of the columns, then
+    /// those of the rebuild of the column bad, see struct cache_rebuild_result
+    u64 others[CACHE_OP_REBUILDS + 1];
+
+    /// @brief The data column whose read failed and could not be rebuilt, after those, or -1
     int bad;
 
-    /// @brief The read that failed is of the member the operation writes back, which the model has not: the rest of
-    /// a chunk written back in part, or a deferred member written again
+    /// @brief The model cannot follow the stripe: a read that failed of the member the operation writes back, which
+    /// the model has not, the rest of a chunk written back in part or a deferred member written again; more columns
+    /// rebuilt than CACHE_OP_REBUILDS; or a rebuild the model cannot follow, see struct cache_rebuild_result
     bool outside;
 };
 
@@ -536,6 +550,26 @@ int cache_catch_up(struct cache *cache, enum cache_catch_up_mode mode);
 int cache_catch_up_first(struct cache *cache);
 
 // rebuild.c
+
+/// @brief What the rebuild of a chunk did, see cache_rebuild_chunk
+struct cache_rebuild_result
+{
+    /// @brief The sectors solved for and taken, a bit for each sector of the chunk
+    u8 rebuilt;
+
+    /// @brief The other members found erased where it solved, parity included, bit c for column c
+    u64 others;
+
+    /// @brief Whether the model cannot follow it, so that its stripe is Outside in the trace (D42): a value taken
+    /// with more members erased than parities, or in a marked stripe while a data member was written back since
+    /// the last sync; or a failure for the CRCs of the chunk lost, in both copies, or in one in a marked stripe
+    bool outside;
+
+    /// @brief Whether the sectors rebuilt were written in place
+    bool repaired;
+};
+
+int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, struct cache_rebuild_result *result);
 void cache_rebuild_reads(struct cache *cache);
 
 // sync.c
@@ -556,6 +590,18 @@ static inline void cache_trace(struct cache *cache, enum dcorr_trace_stripe e, u
     if (trace_dcorr_stripe_enabled())
         trace_dcorr_stripe(cache->dc->trace_id, e, cache_stripe_index(cache, slot), cache_trace_member(cache, slot),
                            read, ok, 0);
+}
+
+/// @brief Emits an event of the member of a slot with the other members a rebuild found erased, if the tracepoint is on
+/// @param read    Whether a rebuild read the stripe
+/// @param ok      Whether it took a value
+/// @param members The other members found erased, bit c for column c, which is bit 0 for member 1
+static inline void cache_trace_erased(struct cache *cache, enum dcorr_trace_stripe e, u64 slot, bool read, bool ok,
+                                      u64 members)
+{
+    if (trace_dcorr_stripe_enabled())
+        trace_dcorr_stripe(cache->dc->trace_id, e, cache_stripe_index(cache, slot), cache_trace_member(cache, slot),
+                           read, ok, members);
 }
 
 /// @brief Emits an event of the stripe of a slot, of no member, if the tracepoint is on

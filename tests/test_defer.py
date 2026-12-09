@@ -591,26 +591,33 @@ def test_a_deferred_member_that_fails_its_crc_when_read_again_has_its_stripe_rec
     assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)
 
 
-def test_a_member_that_fails_its_crc_at_the_catch_up_leaves_the_stripe_stuck(held):
-    """D39, point 7, and D37, point 7: a member of B not deferred is damaged before the catch-up of B, which fails
-    its CRC: B is stuck, its parity of new data dropped, its bit kept; once that member is written again, the next
-    flush recomputes B."""
+def test_members_that_fail_their_crc_at_the_catch_up_beyond_m_minus_d_leave_the_stripe_stuck(held):
+    """D39, point 7, D37, point 7, and D42, point 4: two members of B not deferred are damaged before the catch-up of
+    B, which fails their CRCs; with the deferred member they are three unknowns, more than the parities, so the first
+    is not rebuilt (one alone is, see test_rebuild): B is stuck, its parity of new data dropped, its bit kept; once
+    both are written again, each with a flush, the flush after the second recomputes B."""
     stack, device = held.stack, held.device
     before = device_status()
     new = held.defer_both()
-    slot = device.member_slot(held.b, 2)
-    damage(stack, slot)
-    assert device_status()["deferred_stripes"] == 2, "the catch-up was not held while the test damaged the member"
+    slots = [device.member_slot(held.b, column) for column in (2, 3)]
+    for slot in slots:
+        damage(stack, slot)
+    assert device_status()["deferred_stripes"] == 2, "the catch-up was not held while the test damaged the members"
 
+    # The first fails its CRC at its read, the second at the read of the stripe to rebuild the first
     status = wait_for_catch_up()
-    assert grew(before, status, "catch_ups", "crc_mismatches", "stale_stripes") == (1, DATA_SECTORS, 1), status
+    assert grew(before, status, "catch_ups", "crc_mismatches", "rebuilt", "stale_stripes") == (
+        1, 2 * DATA_SECTORS, 0, 1), status
     assert status["resync_pending"] == 1, status
     stack.upper.flush_settled()
     assert LowerView(stack.lower, device).dirty(held.b), "the bit of a stuck stripe was cleared"
 
-    new[slot] = pattern("written again", DATA_SECTORS)
-    write_member(stack, slot, new[slot])
-    stack.upper.flush_settled()
+    # One at a time: the first lets the resync of its flush try once more, which cannot rebuild the second, as the
+    # parity on the device encodes the old data of the member deferred
+    for slot in slots:
+        new[slot] = pattern(f"written again {slot}", DATA_SECTORS)
+        write_member(stack, slot, new[slot])
+        stack.upper.flush_settled()
     status = device_status()
     assert status["resync_pending"] == 0, status
     LowerView(stack.lower, device).check_stripe(held.b)

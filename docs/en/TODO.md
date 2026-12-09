@@ -137,7 +137,7 @@ in a run, **From reading** means it was only found in the code.
 ## Correction
 
 The goal of the project; today the driver detects damage, writes the parity of each stripe and rebuilds a damaged
-data member at a read, but not yet in a stripe operation.
+data member at a read and in a stripe operation.
 
 - **The design is settled on paper** in [ECC.md](ECC.md), and partly in the code: an erasure code between chunks, our
   own Reed-Solomon (D38), k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
@@ -167,8 +167,9 @@ data member at a read, but not yet in a stripe operation.
   which rebuilds it from the other members of its stripe and its parity, writes it in place and counts it in `rebuilt`
   and `rebuild_failed`; in a stripe with deferred members a member not deferred has them as extra unknowns, and a
   deferred one is solved from the parity of new data; in a stripe marked for its resync a value is taken only if both
-  copies of its CRC accept it, D42, point 4, and a chunk with a copy lost fails until the scrub. Left: an erasure met
-  by a stripe operation rebuilt instead of leaving the stripe stuck. A retry of a failed
+  copies of its CRC accept it, D42, point 4, and a chunk with a copy lost fails until the scrub; a resync or a
+  catch-up rebuilds a member it reads the same way, and writes it in place before it computes the parity, leaving the
+  stripe stuck only if it cannot. A retry of a failed
   read is not decided: the bio of a read is ours until `bio_endio`, with its iterator saved in `saved_iter`, so it
   could be sent again.
 

@@ -8,8 +8,8 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 ## Measuring
 
 - **Benchmarks are not formalized.** `benchmarks.py` has hardcoded devices, test sets commented in and out by
-  hand, and needs `pandas` and `matplotlib`. Numbers need a non-debug kernel. Done in the baseline stage, before
-  anything here is changed.
+  hand, and needs `pandas` and `matplotlib`. Numbers need a non-debug kernel. Done right after correction, for a first
+  baseline (D41), and run again in the baseline stage, before anything here is changed.
 - **Defaults are constants.** 64 MiB of cache per device, write back from 50% used down to 45%, an age of 1 s, 32
   metadata areas (4 MiB), 1024 parity entries (8 MiB), 4096 lower reads and jobs in flight, 256 write back jobs (D7, D11). The metadata areas are a count, so
   the data they cover follows R: 124 MiB in groups of 1 GiB, 14.5 MiB in groups of 16 MiB. Fix: tune them on the
@@ -146,6 +146,18 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 
 ## Parity
 
+- **A sequential write never fills a stripe.** By the layout (D31): the members of a stripe lie a column apart, 32 MiB
+  in a group of 1 GiB with 32 columns, more than the cache gathers, so each chunk goes by read-modify-write. Counted,
+  not measured: at 30 + 2 a rewrite moves 6 times its data, a first write about 5 times, so an HDD of 200 MB/s would
+  write 35 MB/s at best; Schroeder FAST'10 deems such codes impractical inside a disk for this. Fix, to be measured in
+  the correction stage, before the scrub, as it may change the path of the write back: groups of 32 MiB, whose members
+  lie about 1 MiB apart, so that the deltas of a whole group gather in the parity pool: about 1.2 times the data at a
+  first write, a little over 2 at a rewrite. If that is not enough, the stripe cache of D35 with them, which computes
+  the parity of a full stripe in RAM without reading the old data: about 1.1 times. The price of small groups: the
+  header of 1 MiB for each, 3% of the space; a damaged range that takes at most m members of a stripe is at most m
+  columns, about 2 MiB instead of 64 at m = 2; small random writes gain nothing.
+- **The code is computed byte by byte through a table** (`gf_mul_add`). Fix: vector instructions, as the RAID 6 library
+  of the kernel has for its own code, if they fit our coefficients (D38), with the table where there are none.
 - **Every flush writes the parity entries back.** By decision of the user on 2026-12-03, for now: the protocol of
   D37 needs it only for the log, and the deltas of many flushes could gather in one read-modify-write of each parity.
   Fix: leave the parity entries to age and to the pressure on their pool, once the log covers them.
@@ -179,5 +191,14 @@ baseline on both kinds. How the driver learns the kind of a drive is in [TODO.md
 - **A stripe operation always takes the same path.** A delta costs 1 + m reads, a read of the whole stripe k − 1:
   the delta is the better one on an HDD nearly always, a read of the stripe may be on an SSD when many members of
   it are dirty. Fix: choose by a count, as md raid5 does between rmw and rcw, with the kind of drive in it.
+- **The members of a stripe may be written together.** On an SSD what is written together may land in one page or
+  superpage and be lost with it ([RESEARCH.md](RESEARCH.md#what-follows-for-this-driver-1), point 12). The parity
+  follows its data by age, or when its pool runs short, but at a flush right after it. No paper read gives how far
+  apart they must be, the drive may move them later, and whether it helps cannot be measured on an ordinary drive,
+  only how far apart they are written, which the correction stage counts. By decision of the user on 2026-12-10, moved
+  here from that stage, as neither the format nor the protocol depends on it. Fix: first, no parity written at every
+  flush, see [Parity](#parity), which sets them apart by itself; then, if it is still needed, a scheduler that keeps
+  the members of a stripe apart; filler written between them, which wears the drive, for a few critical places if at
+  all.
 - **Discards go down whatever the drive.** They help the FTL of an SSD and cost a request on an HDD for nothing,
   unless it is a thin device. Fix: send them down only where the lower device gains from them.

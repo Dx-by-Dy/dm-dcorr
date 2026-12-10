@@ -680,11 +680,11 @@ flushes until the chunk is written. An error is a strong sign that the drive is 
   item; `dmsetup wait` and `dmeventd` see it, and read the counters. Later errors raise none.
 - **The guard of the group** where the error lies, every group for a failed flush: no deferred parity there until
   the table is replaced, see [Deferred parity](#parity) and `guarded_groups`.
-- **A line in the kernel log**, naming the device as `dmsetup` does and the logical sector, never the physical
-  one; every message that I/O can repeat is rate limited, 10 in 5 s for each place in the code of each
-  device, so that a failing device neither floods the log nor hides the errors of another. The messages of a
-  device are printed from process context, as the name is looked up under a mutex of device mapper: a failed
-  read is logged by `lower_read_complete`, not by the completion of its bio.
+- **A line in the kernel log**, naming the device as `dmsetup` does, the logical sector of a chunk of data and its
+  sector of the lower device, so that the place is found without the driver too; every message that I/O can repeat is
+  rate limited, 10 in 5 s for each place in the code of each device, so that a failing device neither floods the log
+  nor hides the errors of another. The messages of a device are printed from process context, as the name is looked up
+  under a mutex of device mapper: a failed read is logged by `lower_read_complete`, not by the completion of its bio.
 
 ## Interface
 

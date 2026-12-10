@@ -1234,7 +1234,16 @@ the tuning for the kinds of drives and the choices of the format, CRC, proportio
 log, the copies of the metadata of parity, taken together; then the models of the protocols joined; the other
 requirements, the status in words, `dcorrsetup status`, IMA, a daemon for SMART, a new UUID for a copy, the site of
 the documentation, which touch no hot path, after the optimization or beside it; then the release. On 2026-12-10 the
-user made the refactoring the last step of correction, with its documentation and its full run, not a stage of its own.
+user made the refactoring the last step of correction, with its documentation and its full run, not a stage of its own,
+and moved the site of the documentation into correction too, published once the stage is merged into `main`. The same
+day the user put what is needed around the driver, the installation, the device after a reboot, the move of a
+filesystem in use and the way back, the warning of a failing drive, the daemon for SMART with it, into a stage of its
+own after the optimization, the last before the release; the root filesystem on the driver comes after the release. A
+first baseline comes right after correction, its benchmarks run again at the baseline. But what a write costs in bytes
+below is counted inside correction, before the scrub: a write in a row is reckoned to move 5 to 6 times its data at 30
++ 2 in groups of 1 GiB, and if the stripe cache (D35) is needed, the steps after it are to be written over its path.
+The members of a stripe written apart in time, a step of correction until then, went to the optimization, as neither
+the format nor the protocol depends on it.
 
 **Why.** A requirement that changes what is hot or what is on the device comes before the optimization of it, so
 that none of it is wasted; one that does not can come at any time. The optimization goes by the numbers of the

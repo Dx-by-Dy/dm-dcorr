@@ -43,9 +43,6 @@ in a run, **From reading** means it was only found in the code.
 - **The device cannot grow.** By decision on 2026-11-15: the size of the lower device must be the one it was
   formatted for. Fix: a feature of its own, adding groups of the same size, as `xfs_growfs` does, rewriting
   every superblock and one trailing copy of the bitmap.
-- **A parity slot has no CRC defined.** By decision on 2026-11-16: the CRC of a data sector takes its logical
-  sector, which a slot of a parity column does not have. Fix: chosen in D33, the salt and the sector of the lower
-  device, to be written with the parity in the correction stage.
 - **A crash together with a lost metadata block of the other copy fails the chunks that were in flight.** By
   decision: between the write back of a chunk and the flush after it, only the trailing copy has the CRC of the
   old data and only the leading one that of the new. Fix, if the threat model asks for it: a third copy, or ECC.
@@ -102,9 +99,6 @@ in a run, **From reading** means it was only found in the code.
 - **Nothing is measured by IMA.** By decision on 2026-11-16: `STATUSTYPE_IMA` gives nothing, so a table of the
   driver is measured without its fields. Fix, if IMA is used: the keys and values of the target, as other
   targets give them.
-- **Nothing tells the user in person of a failing drive.** By decision (D22): the driver counts the errors and
-  raises a device mapper event at the first one, but something has to wait for it. An idea of the user, to think
-  over: a daemon that reads SMART and the counters of the driver and warns.
 - **`dmsetup status` gives the counters as 43 bare numbers.** Their meaning is only their place in the line,
   described in [the interface](ARCHITECTURE.md#interface). An idea of the user on 2026-11-17: a command of
   `dcorrsetup`, as `dcorrsetup status NAME`, that reads the status of the device and prints each counter with
@@ -208,7 +202,7 @@ in [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#kinds-of-drives).
 
 ## Documentation
 
-By decision of the user on 2026-12-03, for stage 2.
+By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026-12-10 in the correction stage (D41).
 
 - **Numbers repeated in the documents are checked by hand.** The counters (in `README.md`, `ARCHITECTURE.md` and
   `conftest.py`), the tests of each section of `TESTS.md` and of a run, the skips on the smallest pools: a step that
@@ -221,11 +215,32 @@ By decision of the user on 2026-12-03, for stage 2.
   matching rows of tables, and of matching paragraphs, and names those found in one language only.
 - **`TESTS.md` grows with the history of the breakages**, about 930 lines. Fix, if it reads better: the tables of
   "Do the tests catch bugs?" in a document of their own, `TESTS.md` keeping the tests as they are.
-- **No site of the documentation.** Fix: MkDocs with the theme Material, or Zensical, its successor, whichever is
-  alive then, or another generator from Markdown, published on GitHub Pages by an action: `mkdocs-static-i18n` for
-  the pairs of `docs/en` and `docs/ru`, `pymdownx.superfences` for the mermaid diagrams, `mkdocs build --strict` with
-  the other checks. Two traps: the anchors are written for the slugs of GitHub, with Cyrillic, `⁸` and double
-  hyphens, which MkDocs builds otherwise by default, so the site needs a slugify of the same scheme and
+- **The functional requirements are scattered over the documents.** What the driver can do, for whom and within which
+  limits is in `README.md`, `ARCHITECTURE.md`, `DECISIONS.md` and here, so nobody sees the whole, nor which
+  requirement has no test. Fix, by decision of the user on 2026-12-10, in the correction stage, before the site: one
+  list of them, each with its state and its limits, and the rest of the documentation hung on it: from a requirement to
+  its mechanisms, with their diagrams and decisions, and from them to the checks, the invariants and the mutations of
+  the model and the tests, and to the functions of the driver; `tools/check-docs.py` names what hangs on nothing.
+- **The messages and the failures have no reference.** A user who finds a line of the driver in the kernel log cannot
+  look up whether the data is whole and what to do, and the threat model names each failure alone, not two at once.
+  Fix, with the site: a page of the messages, checked against `src/`, and a table of the failures: what breaks, how it is
+  detected, what the user sees, what becomes of the data, which test; with it, how data can be lost all the same.
+- **The commands in the documents are not run.** They go out of date unseen. Fix, with the site: a test runs those of
+  the quick start in the VM and compares their output; the guides as they are written.
+- **Claims from outside are not always next to their source.** Fix, with the site: where the documents say why the
+  driver is needed or why a decision was made, a link to the source through [RESEARCH.md](RESEARCH.md), which keeps
+  each once.
+- **No site of the documentation.** Fix: the Markdown of `docs/` stays the only source, read on GitHub as now; a
+  script, `tools/build-site.py`, makes the pages of the site from it outside the tree: the long documents cut into a
+  page per decision or mechanism, the decisions, tests, mutations, invariants and functions named in the text turned
+  into links, a reference of the tests, the mutations and the invariants made from the code and the model, the
+  functions linked to their lines at the commit the site is built from, and on each page where it is mentioned. The
+  site shows its own structure, from a requirement to the code, on a page of its own and on each page its place there.
+  A generator gives the look, the search and the menu: Zensical, the successor of Material for MkDocs, after a trial,
+  else Starlight; the two languages as two sites with a switch between them. Nothing generated is committed. An action
+  publishes it on GitHub Pages from `main`, once correction is merged there, as until then `main` holds the driver
+  without parity; before that it is built locally. Two traps: the anchors are written for the slugs of GitHub, with
+  Cyrillic, `⁸` and double hyphens, which a generator may build otherwise, so the site needs the same scheme and
   `tools/check-docs.py` a check that both agree; and the links out of `docs/`, to `README.md` and to the tests, need
   to become links to the repository on the site.
 
@@ -256,6 +271,98 @@ By decision of the user on 2026-12-03, for stage 2.
 
 Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 
+## Testing
+
+Where the tests fall short of what is usual for block drivers of the kernel, by decision of the user on 2026-12-10. What
+the tests we have leave out is in [TESTS.md](TESTS.md#what-is-not-tested-yet).
+
+- **Data races are not looked for.** KASAN finds memory used wrongly and lockdep locks taken wrongly, neither a field
+  read without the lock that another CPU writes. Fix: KCSAN, in a debug kernel of its own, as it does not go together with
+  KASAN, and the tests run on it, the load first; each report either fixed or annotated with its reason.
+- **Nobody knows which code the tests run.** A branch of an error that no test reaches looks like one that passes.
+  Fix: gcov of the kernel for the driver, the lines and branches never run gone through by hand: a test, or the reason why
+  there is none in `TESTS.md`. No threshold to reach.
+- **A crash is replayed only in the order the writes completed.** `dm-log-writes` logs them so, but between two flushes a
+  drive may keep any of the writes not FUA, whatever their order. The model has this, the tests do not. Fix: in
+  `tests/logwrites.py`, replay the log up to a flush, then a chosen or random part of the writes after it, the FUA ones
+  as they must be; with a broken order in the driver that only this finds as the positive control.
+- **xfstests is not run on the driver.** The tests of filesystems are a file that survives a remount, on ext4 and XFS,
+  and the crashes of ext4. Fix: xfstests on ext4 and XFS over the driver, and the same over the lower device alone, as
+  only the difference counts.
+- **blktests is not run on the driver.** Fix: its group `block`, which takes a device of device mapper, and `dm` as far as
+  it applies, compared with the lower device alone.
+- **The driver has run on x86-64 only.** ARM orders memory accesses more weakly, so a barrier missing in the driver may
+  never show here; the format is little endian by its types, checked by sparse. Fix, after the release: the tests in
+  an emulated ARM VM, slow, or on an ARM machine.
+- **No developer of the kernel has reviewed the code.** Tests do not replace it. Fix, after the release: send it to
+  the list of device mapper for a review, whether or not it is ever to be merged.
+
+## Around the driver
+
+What a user of a home drive needs beside the driver itself. By decision of the user on 2026-12-10, after the
+optimization and before the release (D41), but the root filesystem, after it; from reading, at `5ed93cb`.
+
+- **`dcorrsetup format` overwrites a filesystem without asking.** It refuses a device in use and one that holds a
+  valid superblock of ours, but looks for nothing else, so an ext4 not mounted is lost without `--force`. Fix: look
+  for the signatures of others with libblkid, name what was found, and refuse without `--force`.
+- **The device is gone after a reboot.** It exists only once someone gives `dmsetup` its table again. Fix: a file of
+  the devices, by the UUID of their format, and a unit or a generator of systemd that creates them before `fstab`
+  mounts what is on them, and removes them after it is unmounted.
+- **The root filesystem cannot lie on the driver.** By decision of the user on 2026-12-10, not in 1.0.0, which is for
+  the data of the user: a `/home` of its own, a second or an external drive. The root needs the driver and `dcorrsetup` in
+  the initramfs, of dracut and of initramfs-tools; a module that does not build for a new kernel would leave a system that
+  does not boot; `/boot` and the EFI partition stay outside, as no boot loader knows the format; and most of what it
+  holds can be installed again. But where `/home` lies on the root filesystem, the data of the user is left out with
+  it. Fix: for 1.0.0, a tested guide to move `/home` from the root filesystem to a partition of its own on the driver; the
+  root itself after the release, once the driver has run on real drives and the data can be read without the module.
+- **The driver is installed by hand.** `make` and `insmod`, again after each update of the kernel. Fix: DKMS, signing
+  the module for Secure Boot described, a file `LICENSE`, a man page of `dcorrsetup`, a package for one distribution at
+  least.
+- **A filesystem in use cannot be put on the driver.** The format takes the start of each group, room for the metadata
+  and for the parity, so the device on top is smaller than the lower one and every chunk lies elsewhere. Fix, in two
+  steps: a tested guide for a move through another drive: copy, format, copy back; then a command of `dcorrsetup` that
+  converts in place, with nothing mounted: the filesystem shrunk first to the capacity of the device on top, where it
+  can be, as ext4 and btrfs, hardly XFS; then the groups from the last to the first, as each chunk moves
+  towards the end of the device or stays, its CRCs and the parity computed on the way. It must go on after a crash
+  at any point, so it keeps its progress on the device and a copy of what it overwrites, as source and target overlap in
+  the first groups; and stop at a sector that does not read, with the data still whole. A backup is asked for either way:
+  damage from before the conversion gets a CRC that matches it.
+- **There is no way back from the driver.** A user who no longer wants it has to copy the data to another drive, format
+  and copy it back. Fix, by decision of the user on 2026-12-10: a command of `dcorrsetup` that converts in place to the
+  filesystem alone, with the device removed: the groups from the first to the last, as each chunk moves towards the
+  start of the device or stays; each chunk checked by its CRCs and rebuilt if damaged before it moves, one never written
+  or discarded written as zeros; the filesystem may be grown then to the whole lower device. It goes on after a crash as the
+  conversion to the driver does, with its progress where the move has not come yet, as it overwrites the superblock of
+  group 0 first. It checks the whole device before it changes anything, and refuses if a chunk cannot be rebuilt, or the
+  drive has begun to fail: then the data is to be copied to another drive. It shares the reading of the format in
+  userspace with the commands that check a device and copy its data out, below.
+- **Nothing tells the user in person of a failing drive.** By decision (D22): the driver counts the errors and
+  raises a device mapper event at the first one, but something has to wait for it, and the counters start again with
+  each table. Fix: a service that waits for the event, warns the user and keeps the history of the counters across
+  tables; then, an idea of the user, SMART read beside them.
+- **Nothing says what to do once a drive begins to fail.** Fix: a guide: what the message means, what to do first, how
+  to move the data off, what is lost if a file fails to read; its steps run by a test.
+- **The data cannot be read without the module.** If it does not build for a new kernel, or the drive is moved to
+  another computer, the data waits for it. Fix: commands of `dcorrsetup` that check a device and copy its data out,
+  rebuilding what is damaged, in userspace; a second implementation of the format, to check the first against.
+- **Nobody starts the scrub.** Once there is one, it runs when it is asked to. Fix: a timer of systemd, with a limit of
+  its load.
+- **The kernels supported are those it was tried on**, 7.1 and 7.2. Fix: a list of the versions supported, the driver
+  built on each by an action, and the tests run on each before a release.
+- **Headers damaged at random are not tested.** The tests damage chosen fields and whole blocks. Fix: a fuzzer of the
+  superblock, the bitmaps and the log, with CRCs made valid too, for the driver and `dcorrsetup`: nothing on a drive
+  may crash the kernel.
+- **It has never run on a real drive for long, nor its tests on an ordinary kernel.** The VM only imitates the cache of a
+  drive, and the debug kernel changes the timing. Fix: the tests on a kernel without debugging; a long run on an HDD and on
+  an SSD, with the power cut under load and the data checked after it.
+- **Nothing holds the format of a release to the next one.** Fix: images written by 1.0.0, small ones with each kind of
+  state, after a clean suspend and after a crash, which every later version must read.
+- **The format has no specification of its own.** It is in `src/dcorr-format.h` and in
+  [On-disk format](ARCHITECTURE.md#on-disk-format), among how the driver works. Fix, once the format stands still: a
+  document from which a reader of the format can be written without the sources of the driver.
+- **Nobody new has read the documentation.** Fix: before the release, someone who does not know the driver reads it and
+  answers 5 to 10 questions, such as what reads after a crash at a given step; what they get wrong is written again.
+
 ## Stages
 
 A functional requirement that changes the format, a protocol or a hot path comes before the numbers, the others
@@ -265,24 +372,37 @@ may come after the optimization (D41); the format stays version 1 until the rele
    against deadlocks (Clang context analysis, lockdep annotations on the waits lockdep cannot see, a debug build with
    the smallest pools under stress); the metadata in blocks of 4 KiB and lower devices with 4 KiB logical blocks; the
    layout of stripes; the cache keyed by the physical slot; a TLA+ model of the protocol of parity, of the stripe
-   cache and of the log of dirty stripes; parity at write back; the log and the resync after a crash; the stripe
-   cache (D35), replaced by deferred parity (D39); the rebuild at a read; discard with parity; the scrub; the members
-   of a stripe written apart in time; the models of the other protocols, see
-   [Models of the protocols](#models-of-the-protocols), and every configuration of the models checked whole; at its
-   end, the refactoring of the structure of the code, as parity has settled: the worker, the long functions
-   (`cache_write_back_parity`, `cache_write_back_rmw`, `cache_worker`, `dcorr_ctr`), `src/cache.c`; the new
-   requirements go into these places.
-2. **The requirements that change the format, a protocol or a hot path.** Growth; the functions turned off where
-   the stack has them; the kinds of drives told apart, with a place for their policies; a choice on the metadata
-   of the sector of NVMe and SAS drives for the CRCs, if only no; the repair of a superblock.
-3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
-   through the driver against the lower device: on the debug kernel KASAN and kmemleak hold freed bios back, 100
-   to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a clone per 4 KiB.
+   cache and of the log of dirty stripes; parity at write back; the log and the resync after a crash; the stripe cache
+   (D35), replaced by deferred parity (D39); the rebuild at a read; discard with parity; what a write costs in bytes
+   below, counted, and on it the size of a group and the stripe cache with it or not, see
+   [Parity](TODO_OPTIMIZATION.md#parity); the scrub; the models of the other protocols, see [Models of the
+   protocols](#models-of-the-protocols), and every configuration of the models checked whole; KCSAN, the coverage of
+   the code, crashes with the writes reordered, xfstests and blktests, see [Testing](#testing); the refactoring of the
+   structure of the code, as parity has settled: the worker, the long functions (`cache_write_back_parity`,
+   `cache_write_back_rmw`, `cache_worker`, `dcorr_ctr`), `src/cache.c`; the new requirements go into these places;
+   with its full run, xfstests and blktests again; at its end, the site of the documentation, see
+   [Documentation](#documentation), published once the stage is merged.
+2. **The requirements that change the format, a protocol or a hot path.** First the benchmarks written and a first
+   baseline, to know where the driver stands: no thresholds yet and nothing tuned by it. Then growth; the functions
+   turned off where the stack has them; the kinds of drives told apart, with a place for their policies; a choice on
+   the metadata of the sector of NVMe and SAS drives for the CRCs, if only no; the repair of a superblock.
+3. **Baseline.** The benchmarks of the first baseline again, on what stage 2 left, and the budget of the cost set; on
+   a non-debug kernel, with the memory a load takes through the driver against the lower device: on the debug kernel
+   KASAN and kmemleak hold freed bios back, 100 to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a
+   clone per 4 KiB.
 4. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline, local changes
-   before those of a protocol; the tuning for the kinds of drives; the choices of the format taken together: the
-   CRC, the proportions of the metadata, the unit of the log, the copies of the metadata of parity.
+   before those of a protocol; the tuning for the kinds of drives; the choices of the format taken together: the CRC,
+   the proportions of the metadata, the unit of the log, the copies of the metadata of parity; and what a driver does
+   with a flag of the superblock it does not know, go on, read only or refuse, as all flags must be 0 now and the
+   conversion in place and later versions need some.
 5. **The models joined**, as their protocols have settled, see [Models of the protocols](#models-of-the-protocols).
 6. **The other functional requirements**, which touch no hot path, after the optimization or beside it: the status
-   in words and `dcorrsetup status`, IMA, a daemon for SMART, a new UUID for a copy, the checks of the documentation
-   and its site.
-7. **Release 1.0.0.**
+   in words and `dcorrsetup status`, IMA, a new UUID for a copy, the checks of the documentation.
+7. **Around the driver.** What a user needs beside it, see [Around the driver](#around-the-driver): the format that
+   asks before it overwrites, the device after a reboot, the installation, the move of a filesystem in use and the way
+   back, the guide to move `/home` off the root filesystem, the warning of a failing drive and the guide for it; then
+   reading without the module, the timer of the scrub, the kernels supported, the fuzzer, real drives, the images of
+   the format and its specification, a new reader of the documentation.
+8. **Release 1.0.0.**
+9. **After the release.** The root filesystem on the driver, see [Around the driver](#around-the-driver); a review by the
+   developers of device mapper, then the tests on ARM, see [Testing](#testing).

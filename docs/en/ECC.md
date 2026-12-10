@@ -214,7 +214,8 @@ the parity of their new data kept in RAM until the catch-up ([D39](DECISIONS.md#
 
 - **The members of a stripe apart in time**: a scheduler that keeps apart not only writes that overlap on the
   device but the members of one stripe in time, so that an SSD is less likely to put them in one page or
-  superpage.
+  superpage. Moved from the correction stage to the optimization on 2026-12-10, see
+  [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#kinds-of-drives).
 - **An idea for the most critical places**: to make sure two writes land in different superpages, write a large
   amount of filler between them and wait. Costly; for a few places only, if at all.
 

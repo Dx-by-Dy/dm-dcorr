@@ -37,7 +37,8 @@ flowchart TD
   is caught too. [Threat model](docs/en/ARCHITECTURE.md#threat-model)
 - **Damaged data is rebuilt.** A sector that fails its CRC or its read is rebuilt from the other members of its
   stripe and its parity, up to m lost at each offset, checked by its CRC, given to the read and written in place; one
-  that cannot be fails with `EIO`, and only that sector. Not yet in a stripe whose parity may be behind its data.
+  that cannot be fails with `EIO`, and only that sector. In a stripe whose parity may be behind its data, only a value
+  both copies of its CRC accept is taken.
   [Rebuild](docs/en/ARCHITECTURE.md#rebuild)
 - **A crash leaves old or new data, never a false error.** The CRCs are kept in two copies, written in an order
   that survives a write cut short, so the driver never mistakes an interrupted write for damage.
@@ -117,6 +118,7 @@ sudo dmsetup remove dcorr
 | Functional requirements | The rest of them | Planned |
 | Baseline | Benchmarks on a non-debug kernel | Planned |
 | Optimization | What was left simple for correctness first | Planned |
+| Around the driver | Installation, the device after a reboot, moving a filesystem in use, warnings of a failing drive | Planned |
 | Release | 1.0.0 | Planned |
 
 Performance has not been measured on this version yet; the numbers of the first version, which had no cache, are
@@ -134,7 +136,6 @@ in [its documentation](docs/ru/archive/full_docs.pdf), in Russian. The details o
 | [RESEARCH.md](docs/en/RESEARCH.md) | The reading behind it: how drives fail, how other targets do it |
 | [TESTS.md](docs/en/TESTS.md) | What the tests check, and how they were shown to catch bugs |
 | [DEPLOY.md](docs/en/DEPLOY.md) | The development VM, where the driver is built, loaded and tested |
-| [DEMO.md](DEMO.md) | Commands to show the driver in the VM: setup, status, a damaged sector |
 | [TODO.md](docs/en/TODO.md) | What is not done yet, and the stages |
 | [TODO_OPTIMIZATION.md](docs/en/TODO_OPTIMIZATION.md) | What was left simple, to be measured and improved |
 

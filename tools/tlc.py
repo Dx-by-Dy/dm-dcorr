@@ -139,7 +139,10 @@ def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity
         else:
             command = ["java", "-XX:+UseParallelGC", *([f"-Xmx{heap}"] if heap else []), "-cp", str(JAR),
                        "tlc2.TLC"]
-        command += ["-workers", str(workers), "-metadir", str(Path(tmp) / "states"), "-config", cfg, spec]
+        # No checkpoints, every 30 minutes by default: nothing here recovers from one, and one of a billion states
+        # takes 100 GB and stops the search for 6 minutes.
+        command += ["-workers", str(workers), "-metadir", str(Path(tmp) / "states"), "-checkpoint", "0",
+                    "-config", cfg, spec]
         if simulate:
             command[-1:-1] = ["-simulate", f"num={-(-traces // workers)}", "-depth", str(depth)]
         lines = []
@@ -487,6 +490,7 @@ def trace_files(k, m, d, events):
     None = None
     Bad = Bad
     Garbage = Garbage
+    Tomb = Tomb
     s1 = s1
 INIT TraceInit
 NEXT TraceNext
@@ -505,6 +509,7 @@ INVARIANTS
     RebuildRight
     OpDataRight
     StrictRebuild
+    DiscardRebuild
     TraceLeft
 """
     return {"TraceData.tla": data, "Trace.cfg": cfg}

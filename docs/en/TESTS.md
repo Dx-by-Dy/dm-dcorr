@@ -658,6 +658,12 @@ Of parity: a failed read, of a member, of old data or of old parity, as the fail
 same path; the resync of a suspend; the batches of a resync cut by the pool; and the parity after the load of `test_fio.py` and `test_stress.py`, which the tests there do not
 check.
 
+Of the traces (D40): since the model has the rebuild with a discarded member (D44) and the driver not yet, it refuses
+those of `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again`,
+`test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written` and
+`test_a_discard_has_a_stuck_stripe_tried_again`, at the `OpReadDone` of a damaged member that the driver does not rebuild:
+8 of the 166 traces of the runs `20261210-132757-trace` and `20261210-135715-trace`, checked again; it takes the others.
+
 A lower read lives in the per-bio data of its bio, so `bio_endio` frees it, and it must be the last thing
 `lower_read_complete` does. KASAN does not report a read of it right after `bio_endio`, for a reason not found
 yet, so nothing here guards this. `kmemleak` and `/sys/kernel/slab/<cache>/shrink` show that they are freed.

@@ -1,0 +1,45 @@
+{"e": "Note", "text": "A crash after the sync that makes a discard durable and before the resync: the resync of the next table meets another member damaged, and rebuilds it with the data below of the one discarded, by its tombstone."}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_stripes": 64, "block_stripes": 64}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 2}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 1, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 2, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 2, "ok": true}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 3, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 3, "ok": true}
+{"e": "SyncStart", "dev": "a", "ok": true}
+{"e": "SyncBits", "dev": "a", "ok": true}
+{"e": "LogClear", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "SyncClear", "dev": "a"}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "SyncLog", "dev": "a"}
+{"e": "DiscardReq", "dev": "a", "stripe": 0, "m": 1}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "Discard", "dev": "a", "stripe": 0, "m": 1}
+{"e": "SyncStart", "dev": "a", "ok": true}
+{"e": "SyncBits", "dev": "a", "ok": true}
+{"e": "SyncClear", "dev": "a"}
+{"e": "Crash"}
+{"e": "Resume", "dev": "b", "k": 2, "m": 1, "d": 0, "group_stripes": 64, "block_stripes": 64}
+{"e": "Loaded", "dev": "b", "stripe": 0}
+{"e": "StartOp", "dev": "b", "stripe": 0, "members": []}
+{"e": "OpRead", "dev": "b", "stripe": 0, "m": 2}
+{"e": "OpReadDone", "dev": "b", "stripe": 0, "m": 2, "read": true, "ok": true, "members": []}
+{"e": "RepairDone", "dev": "b", "stripe": 0, "m": 2, "ok": true}
+{"e": "OpCompute", "dev": "b", "stripe": 0}
+{"e": "StartParity", "dev": "b", "stripe": 0, "m": 3, "read": false}
+{"e": "ParDone", "dev": "b", "stripe": 0, "m": 3, "ok": true}
+{"e": "SyncStart", "dev": "b", "ok": true}
+{"e": "SyncBits", "dev": "b", "ok": true}
+{"e": "LogClear", "dev": "b", "stripe": 0}
+{"e": "LogWrite", "dev": "b", "block": 0}
+{"e": "SyncClear", "dev": "b"}
+{"e": "LogDone", "dev": "b", "block": 0, "ok": true}
+{"e": "SyncLog", "dev": "b"}

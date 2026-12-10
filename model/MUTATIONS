@@ -1,5 +1,5 @@
-Mutations of Parity.tla, each a break of one rule of the protocol (D37), of deferred parity or of the rebuild, and what the model
-checker must find on it:
+Mutations of Parity.tla, each a break of one rule of the protocol (D37), of deferred parity, of the rebuild or of discard,
+and what the model checker must find on it:
 the positive control of the model. `tools/tlc.py --mutations` checks them all.
 
 ## clear-before-parity M1.cfg LogCovers
@@ -97,13 +97,11 @@ A failed write back of data keeps the parity entries as if the device held the o
           /\ dent' = [dent EXCEPT ![d].wb = FALSE]
           /\ resync' = [resync EXCEPT ![st] = TRUE]
           /\ pent' = DropPar(st, job')
-          /\ nent' = [nent EXCEPT ![st] = None]
           /\ failures' = failures + 1
           /\ guard' = TRUE
           /\ UNCHANGED <<bitRam, stuck, rmwOnly>>
 ===
           /\ dent' = [dent EXCEPT ![d].wb = FALSE]
-          /\ nent' = [nent EXCEPT ![st] = None]
           /\ failures' = failures + 1
           /\ guard' = TRUE
           /\ UNCHANGED <<bitRam, stuck, rmwOnly, resync, pent>>
@@ -189,9 +187,9 @@ The sync clears the bit of a stripe whose parity is deferred.
 ## catch-up-without-new-data M1d.cfg OpDataRight
 The catch-up takes the deferred members as zeros instead of from the parity of their new data.
 <<<
-                            ELSE IF i \in Deferred(st) THEN nent[st][i]
+                            ELSE IF i \in Deferred(st) /\ ~resync[st] THEN nent[st][i]
 ===
-                            ELSE IF i \in Deferred(st) THEN Zero
+                            ELSE IF i \in Deferred(st) /\ ~resync[st] THEN Zero
 >>>
 
 ## rewrite-keeps-new-data M1d.cfg NewMatches
@@ -272,10 +270,12 @@ The rebuild of a member takes the deferred members as read, though the parity on
 data: no value passes the CRC, and a stripe within its strict protection fails to rebuild.
 <<<
         U == LostData(st) \cup Deferred(st)
-        q == CHOOSE x \in Q : TRUE IN
+        C == Cleared(st) \ U
+        zeros ==
 ===
         U == LostData(st)
-        q == CHOOSE x \in Q : TRUE IN
+        C == Cleared(st) \ U
+        zeros ==
 >>>
 
 ## rebuild-unchecked M1.cfg RebuildRight
@@ -308,12 +308,12 @@ the old data of the member, which reads as zeros now.
             /\ pent' = DropPar(st, job)
 >>>
 <<<
-       ELSE UNCHANGED <<bitRam, resync, stuck, pent, nent>>
-    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+       ELSE UNCHANGED <<bitRam, resync, stuck, pent, held>>
+    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
 ===
-       ELSE UNCHANGED <<bitRam, resync, stuck, pent, nent>>
+       ELSE UNCHANGED <<bitRam, resync, stuck, pent, held>>
     /\ UNCHANGED resync
-    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
 >>>
 
 ## discard-before-log M1.cfg LogCovers
@@ -326,15 +326,61 @@ durable before the stripe is recomputed, and a crash leaves a parity of the old 
     /\ disc' = disc \ {d}
 >>>
 
-## discard-keeps-new-data M1d.cfg OpDataRight
-A discard of a deferred member keeps the parity of the new data of its stripe: the resync takes the member from it
-instead of zeros.
+## resync-from-new-data M1d.cfg OpDataRight
+The resync of a stripe takes its deferred members from the parity of new data, kept until then for a rebuild: one
+discarded since is computed with its old data instead of zeros.
 <<<
-            /\ nent' = [nent EXCEPT ![st] = None]
-       ELSE UNCHANGED <<bitRam, resync, stuck, pent, nent>>
+                            ELSE IF i \in Deferred(st) /\ ~resync[st] THEN nent[st][i]
 ===
-            /\ UNCHANGED nent
-       ELSE UNCHANGED <<bitRam, resync, stuck, pent, nent>>
+                            ELSE IF i \in Deferred(st) THEN nent[st][i]
+>>>
+
+## discard-drops-new-data M1d.cfg DiscardRebuild
+A discard gives up the parity of the new data of its stripe: a deferred member lost before the resync, whose data
+nothing else encodes, is not rebuilt.
+<<<
+       ELSE UNCHANGED <<bitRam, resync, stuck, pent, held>>
+    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
+===
+       ELSE UNCHANGED <<bitRam, resync, stuck, pent, held>>
+    /\ nent' = IF bitRam[d] THEN [nent EXCEPT ![st] = None] ELSE nent
+    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+>>>
+
+## discarded-not-unknown R2d.cfg DiscardRebuild
+The rebuild never takes the members cleared as unknowns: with the data below of the one discarded damaged too, the
+parities suffice for both, and the member lost is not rebuilt.
+<<<
+         \cup (IF resync[st] THEN Solve(U \cup C, zeros) \cup Solve(U, below) ELSE {})
+===
+         \cup (IF resync[st] THEN Solve(U, below) ELSE {})
+>>>
+
+## discarded-not-read M1.cfg DiscardRebuild
+The rebuild never takes the data below of a member discarded: with one parity the member lost is not rebuilt, though
+its stripe met nothing but the discard.
+<<<
+         \cup (IF resync[st] THEN Solve(U \cup C, zeros) \cup Solve(U, below) ELSE {})
+===
+         \cup (IF resync[st] THEN Solve(U \cup C, zeros) ELSE {})
+>>>
+
+## no-tombstone M1.cfg DiscardRebuild
+The sync that makes the clear of a discard durable zeroes the copies of the CRC of the member though its stripe is not
+recomputed: nothing tells any more that the parity encodes the data below.
+<<<
+                         ELSE IF crc[d] = {} \/ (clean /\ Zeroable(d[1])) THEN {}
+===
+                         ELSE IF TRUE THEN {}
+>>>
+
+## tombstone-dropped-early M1.cfg DiscardRebuild
+The sync replaces the tombstone by zeros once the parity of the stripe is computed, not yet written: a crash leaves the
+old parity, and nothing tells that it encodes the data below.
+<<<
+Recomputed(st) == ~resync[st] /\ op[st] = None /\ NoPar(st)
+===
+Recomputed(st) == ~resync[st]
 >>>
 
 ## discard-zeroes-crc M1.cfg CrcCovers
@@ -347,12 +393,12 @@ before that sync leaves the bit set on the device and the old data, which no cop
             /\ crc' = [crc EXCEPT ![d] = {}]
 >>>
 <<<
-    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
                    dctl, cntv>>
 
 (* A discard whose write
 ===
-    /\ UNCHANGED <<dur, vol, bad, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+    /\ UNCHANGED <<dur, vol, bad, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
                    dctl, cntv>>
     /\ ~bitRam[d] => UNCHANGED crc
 

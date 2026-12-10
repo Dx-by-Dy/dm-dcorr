@@ -153,12 +153,11 @@ data member at a read and in a stripe operation.
   damaged, the parity on the device encodes the data of X from before until the resync, but X, its bit clear, counts
   as zeros (D42, D43), so the value solved for Y fails its CRC, and the resync leaves the stripe stuck: Y is lost
   though the parity holds it. Only a deferred X is an unknown, as the parity of new data kept until the resync tells
-  (D43). Fix, the idea of the user on 2026-12-10, in a marked stripe, the CRC of Y deciding each time: solve with the
-  discarded members among the unknowns, if the parities suffice for them and the erasures; if not, read the discarded
-  members, whose data stays below, and whose CRCs stay until the sync that makes the clear durable, and take as known
-  those their CRCs accept. The data below of a member deferred before its discard is what the parity of new data
-  encodes, not the parity on the device, so there it helps only another deferred member. The model first: it gives the
-  parity of new data up as it marks a stripe, so a rebuild with it there is `Outside` now.
+  (D43). Fix, chosen in [D44](DECISIONS.md#d44-the-rebuild-with-a-discarded-member) and in the model: in a marked stripe,
+  the CRC of Y deciding each time, the members cleared tried as zeros, among the unknowns, and with their data below; and a
+  tombstone in place of the zeroed CRCs of X while its stripe is not recomputed. Next: the tries in the driver, then the
+  tombstone. Until then the model refuses the traces of the three tests that get a stuck stripe this way, see
+  [TESTS.md](TESTS.md#what-is-not-tested-yet).
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
   to emit the events of the protocol of D37 and D39, and the model checker to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
@@ -255,11 +254,13 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   neighbours, as a contract the model of the neighbour must keep as an invariant: `model/Parity.tla` assumes that a
   read checked by its CRCs tells damaged data from good, and that the data is durable once the lower device flushed.
   The layout, the arithmetic of the code and the pools stay with the tests.
-- **One configuration is only simulated.** Since D40 lets more steps interleave, `M2d.cfg` takes hours whole: TLC did
+- **Two configurations are only simulated.** Since D40 lets more steps interleave, `M2d.cfg` takes hours whole: TLC did
   not end it in 10 h (see [DEPLOY](DEPLOY.md#checking-the-model)); the other three simulated until then, `M2.cfg`,
   `Live.cfg` and `Lived.cfg`, are checked whole by tlx since 2026-12-08. `M2d.cfg` is checked whole once, at the end of
   the correction stage, when its changes to the model are in (the user's choice of 2026-12-07), and so is every
-  configuration by TLC, the reference (the user's choice of 2026-12-08).
+  configuration by TLC, the reference (the user's choice of 2026-12-08). Since D44 `Lived.cfg` does not fit in the
+  memory of the host of the checks, 32 GB: it is simulated until a host with more memory checks it whole (the user's
+  choice of 2026-12-11).
 - **The models are not joined.** Each checks its own protocol against what it assumes of the others, not the device
   as a whole. To join them, an abstract specification of the device, as: after a crash every stripe is consistent
   or marked, which the models refine, checked by the model checker on the smallest constants; and an inductive invariant, `LogCovers`

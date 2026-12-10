@@ -63,6 +63,7 @@ The terms of the project, in the order they build on each other. The source file
 | Salt | 16 random bytes in the superblock | Makes the CRCs of one device differ from those of another |
 | Seed | Where the CRC of a sector starts: the CRC of the salt and of the logical sector | Data in the wrong place, from another device, or zeros with zeroed metadata fail their CRC |
 | Entry | The 8 CRCs of a chunk, 64 bytes | The metadata of one chunk |
+| Tombstone | A value of an entry that matches no data, for a chunk discarded whose stripe is not recomputed yet; chosen (D44), not in the code yet | Tells that the parity may still encode the data below of the chunk, to rebuild another member with it; the old data passes no read, as with zeros (D26) |
 | Metadata block | 4 KiB of one copy of a metadata area: the entries of 64 neighbouring slots of a region, 8 sectors of 512 bytes | The unit in which metadata is read and written, so that a lower device with logical blocks of 4 KiB takes it |
 | Metadata area | The metadata blocks of one region, in one copy: 16 at most, the last one padded | Read whole into RAM the first time the region is used |
 | Leading copy | The copy of the metadata of a region right before its slots | Gets the CRC of new data before the data is written |

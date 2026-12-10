@@ -32,7 +32,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D23](#d23-the-limits-of-the-lower-device-and-write-zeroes) | 2026-11-16 | The limits of the lower device, and write zeroes | In force; supersedes the write zeroes of D20; its refusal of 4 KiB logical blocks superseded by D34 |
 | [D24](#d24-the-probe-starts-from-the-largest-size-of-a-group) | 2026-11-30 | The probe of group 1 starts from the largest size of a group | In force |
 | [D25](#d25-one-device-of-the-driver-per-format) | 2026-11-30 | One device of the driver per format, by the UUID of its superblock | In force |
-| [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force |
+| [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force; a tombstone instead of zeros while the stripe is not recomputed chosen by D44, not in the code yet |
 | [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
 | [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force; the stages after correction ordered by D41 |
 | [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | In force for the choice at the format and the parity written with each write back; its stripe cache moved to correction by D35 |
@@ -50,6 +50,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
 | [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code, its trace checked; point 5 reworded on 2026-12-08 |
 | [D43](#d43-discard-and-write-zeroes-with-parity) | 2026-12-09 | Discard and write zeroes with parity: the bit of the stripe in the log before the clear of a member written, the stripe marked for its resync | Checked by TLC; in the code, its trace checked |
+| [D44](#d44-the-rebuild-with-a-discarded-member) | 2026-12-10 | The rebuild with a discarded member: until the resync, the members cleared tried as zeros, as unknowns and with their data below; a tombstone in the entry of one whose clear is durable before its stripe is recomputed | Checked by the model checker; not in the code yet |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1368,30 +1369,33 @@ as the last point of D33 said, or not.
    chosen on 2026-12-10, as a large `fstrim` would otherwise repeat the failing write for every region after it, and
    what it cleared before stays cleared. A discard over chunks never written, as a `fstrim` of free space, writes
    nothing.
-3. **The stripe is marked for its resync**, as by point 6 of D37: its parity entries drop what they hold, its parity
-   of new data is given up (D39), and its resync takes the member as zeros; a stuck stripe is tried again. A stripe
-   whose data members are all clear gets the bits of its parity slots cleared, and nothing written. The bit of the log
-   is cleared by the sync after the resync, as for any stripe (point 8 of D37); a sync leaves it while a discard of a
-   member written waits for the worker, which takes the discards before anything else.
+3. **The stripe is marked for its resync**, as by point 6 of D37: its parity entries drop what they hold, and its
+   resync takes the member as zeros, and none from the parity of new data (D39), which is kept until then for a
+   rebuild (D44); a stuck stripe is tried again. A stripe whose data members are all clear gets the bits of its parity
+   slots cleared, and nothing written. The bit of the log is cleared by the sync after the resync, as for any stripe
+   (point 8 of D37); a sync leaves it while a discard of a member written waits for the worker, which takes the
+   discards before anything else.
 4. **The copies of the CRC of the member stay** until the sync that makes the clear durable zeroes them (D26): a crash
    before it keeps the old data, its bit set on the device and its stripe in the log.
-5. **A member whose bit is clear is known as zeros** at a rebuild, not an erasure (D42).
+5. **A member whose bit is clear is known as zeros** at a rebuild, not an erasure (D42); in a stripe to recompute D44
+   has it tried otherwise too.
 6. **The parity slots of a stripe with no data are not discarded** on the lower device: the last point of D33 goes to
    [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md). The discards of data are not passed down either (D20), a discard of
    parity would be safe only after the sync that made the clear of its bits durable, and the gain is a trim of
    m/(k + m) of the space of stripes discarded whole.
 
 **What the model checks.** `model/Parity.tla` holds a discard from above of a whole chunk, waiting for the worker and
-counted among the writes (`DiscardReq`); its step in the worker (`Discard`), which needs the bit of the stripe known on
-the device for a member written; and a discard that fails with its write of the log (`DiscardFails`). A sync zeroes
-the copies of the CRC of a member whose bit is clear (`Synced`), and `CrcCovers` holds for the members whose bit is
-set, as the others read as zeros unchecked. Every configuration checks discards among its writes, with the properties
-of D37, D39 and D42. Four more mutations of `model/MUTATIONS` each break one point above, and the model checker finds
-them: a discard that does not mark its stripe (AtRestConsistent), one that clears before the bit of its stripe is on
-the device, the hole above (LogCovers), one that keeps the parity of new data (OpDataRight), and the copies of the
-CRC zeroed at the discard, not at the sync (CrcCovers). A delta kept in a parity entry at the discard is no mutation:
-a marked stripe writes back no parity entry, and its resync replaces them all, so the model checker finds nothing,
-which it showed.
+counted among the writes (`DiscardReq`); its step in the worker (`Discard`), which needs the bit of the stripe known
+on the device for a member written; and a discard that fails with its write of the log (`DiscardFails`). A sync zeroes
+the copies of the CRC of a member whose bit is clear (`Synced`), or since D44 leaves a tombstone there, and
+`CrcCovers` holds for the members whose bit is set, as the others read as zeros unchecked. Every configuration checks
+discards among its writes, with the properties of D37, D39 and D42. Four more mutations of `model/MUTATIONS` each
+break one point above, and the model checker finds them: a discard that does not mark its stripe (AtRestConsistent),
+one that clears before the bit of its stripe is on the device, the hole above (LogCovers), one that keeps the parity
+of new data for the resync (OpDataRight; since D44 it is the resync that takes it), and the copies of the CRC zeroed
+at the discard, not at the sync (CrcCovers). A delta kept in a parity entry at the discard is no mutation: a marked
+stripe writes back no parity entry, and its resync replaces them all, so the model checker finds nothing, which it
+showed.
 
 **The trace** (D40), since 2026-12-10. The worker emits `DiscardReq` for each chunk written before it sets the log, and
 `Discard` under the hold of the lock that drops the entry of the chunk, clears its bit and marks its stripe, one step
@@ -1404,13 +1408,71 @@ reading the code against the model, are not steps of `model/Parity.tla`; the cho
 - **A write of the log is of a block**, so it may fail for the bit of one stripe while that of another stripe of the
   discard is on the device already, and the driver gives both up. `model/Trace.tla` has a step for it that asks only
   for a failed write of the log: it takes the request away and changes nothing else.
-- **The parity of new data is kept until the resync.** The model gives it up as it marks the stripe; the driver, whose
-  resync does not take the deferred members from it either, still reads in it which members were deferred: their data
-  from before is what the parity on the device encodes, so a damaged member not deferred is rebuilt with them among the
-  unknowns, also once one of them is discarded. The model has no value there, so any rebuild in a marked stripe whose
-  parity of new data is kept is `Outside`. To give it up in the driver too would lose that member.
+- **The parity of new data is kept until the resync.** The model gave it up as it marked the stripe, until D44; the
+  driver, whose resync does not take the deferred members from it either, still reads in it which members were
+  deferred: their data from before is what the parity on the device encodes, so a damaged member not deferred is
+  rebuilt with them among the unknowns, also once one of them is discarded. The model had no value there, so any
+  rebuild in a marked stripe whose parity of new data is kept is `Outside`, until the driver follows D44. To give it
+  up in the driver too would lose that member.
 
 **Why.** (a) is the order the protocol has already: the log covers every stripe whose parity may not match its data,
 so LogCovers holds again, at the cost of one write of a block of the log with FUA for a discard of chunks written,
 which covers the stripes of the block at once. (b) would put a rule of the stripes into the writes of the bitmap,
 which are per block of the bitmap while a stripe spans several; (c) leaves a write hole open for a common operation.
+
+## D44. The rebuild with a discarded member
+
+**Why a choice was needed.** A discard clears a member X, which reads as zeros from then on, but until the resync the
+parity on the device encodes its old data (D43). A rebuild of another member Y of that stripe counted X as zeros: the
+value failed the CRC of Y, and the resync, which reads every member and so is the first to meet a latent error, left the
+stripe stuck. Y was lost though everything to rebuild it was on the device: a discard is not passed down (D20), so the
+old data of X stays below until X is written again. And D26 zeroes the CRCs of X at the sync that makes the clear
+durable, which may come before the resync: a barrier, a sync of crowded areas, as during a large `fstrim`, or a crash
+after either. A flush from above recomputes first.
+
+**Options.** For X: zeros, as before; an unknown of the code; its data below, checked by its CRC, or not. For its CRCs
+once the clear is durable: zeros, as D26 has it; kept while the stripe holds other data; or a value of their own.
+
+**Chosen**, on 2026-12-10, from two ideas of the user, to use the old data of X, and not to zero its CRCs while it is
+of use:
+
+1. **Only in a stripe marked for its resync**, for each sector, a rebuild of Y tries in order: the members cleared as
+   zeros; all of them among the unknowns, if the parities suffice for them, the erasures and the deferred members; and
+   with their data below, those whose entry tells that they were written, the rest as zeros. No subsets of the members
+   cleared are tried.
+2. **The CRC of Y decides**, both copies of it, as in any stripe to recompute (D42, point 4): a try with the wrong
+   data of X gives a value they reject. So the data of X needs no check of its own, only a sign that X was written:
+   never written, its slot holds anything while the parity encodes zeros.
+3. **The entry of X tells**: until the clear is durable its CRCs accept the data below. The sync that makes the clear
+   durable puts a **tombstone** there, a value that matches no data, as the zeros of D26, if the parity of the stripe on
+   the device may still encode the data of X; and zeros if the parity recomputed is durable, or if the stripe has no
+   data left to rebuild. Computed is not enough: a crash before the parity is written leaves the old one.
+4. **After the resync the tombstone is replaced by zeros**, by a later sync. One that stays is safe: at worst a later
+   rebuild in that stripe, marked again, takes data for X that the parity no longer encodes, and fails.
+5. **The parity of new data** is kept until the resync, as the driver does since D39, but for a rebuild alone: it tells
+   the deferred members, unknowns for the parity on the device, and gives a deferred Y, the deferred members cleared
+   since among the unknowns, which its m parities always suffice for. The resync reads every member that has its bit.
+6. **A discarded member that fails to read is no error**: nobody can ask for its data any more, so it is not counted,
+   and puts no group under guard.
+
+**Its limits.** The parity on the device must have caught up with the data at the discard, as a discard drops the
+deltas in the parity entries of its stripe; after a crash nothing tells the deferred members; and with more members
+cleared than the parities suffice for, a tombstone left from a resync before, or the data below of X damaged, fails
+the rebuild.
+
+**What the model checks.** In `model/Parity.tla` the copies of a CRC may hold the tombstone, and the sync leaves it or
+zeros; the rebuild has the three tries; the parity of new data stays in a marked stripe. **DiscardRebuild**: in a
+stripe that met nothing but discards since it was at rest, or had only deferred writes pending, a lost member whose
+copies of the CRC agree is rebuilt, also after a sync or a crash, within the limits above. Every configuration checks
+it, with RebuildRight and OpDataRight as before, which say that no try gives wrong data; `R2d.cfg` has three writes
+now, as the second try needs. Five new mutations break a point each, and the model checker finds them: the members
+cleared never unknowns, or never read below, no tombstone, a tombstone replaced once the parity is computed and not
+yet written, and the parity of new data given up at a discard; a sixth, a resync that takes the deferred members from
+it, replaces that of D43 which kept it. Four traces of `model/traces` show that the check takes a rebuild with a
+discarded member before and after the sync and after a crash, and one of a deferred member in a marked stripe, and
+refuses one that takes nothing.
+
+**Why.** To keep the CRCs of X would bring back what D26 closed: old data with no error where zeros were promised,
+once a block of the bitmap is lost in both copies. And after the resync the parity encodes zeros for X, so its old
+data rebuilds nothing: what matters is not whether the stripe holds other data but whether it has been recomputed. The
+tombstone keeps both, survives a crash, and costs one more write of metadata only where a sync came before the resync.

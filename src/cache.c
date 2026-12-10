@@ -529,63 +529,48 @@ static void cache_drop_range(struct cache *cache, u64 first, u64 end, const unsi
     }
 }
 
-/// @brief Clears the bits of chunks of one region, and marks those that were set for the next sync to zero
+/// @brief Clears the bits of chunks of one region in the bitmap of written chunks; the lock must be held
 /// @details
-/// The bits are cleared a block of the bitmap at a time under the lock, so
-/// that a read sees a chunk either as it was or as zeros. The chunks whose bit
-/// was set get their entries zeroed in both copies of the metadata by the next
-/// sync, see metadata_zero; chunks never written are left, their entries
-/// match no data already. The reads of the lower device in flight on the
-/// chunks are waited for first, as they may still be about to copy the entries
-/// of their chunk. If too many areas are busy, the worker syncs first, see
-/// cache_crowded_flush; if that fails, the chunks are not marked, and a read
-/// of them in a range read only later may return their old data.
+/// All under one hold of the lock, so that a read sees a chunk either as it was
+/// or as zeros; a region lies in two blocks of the bitmap at most.
+/// @param slot    The slot number of the first chunk
+/// @param nr      Number of chunks, all of one region
+/// @param cleared Bit i is set for the chunk i of the region if its bit was set; its other bits are left
+/// @return Whether a bit was set
+static bool cache_clear_bits(struct cache *cache, u64 slot, u64 nr, unsigned long *cleared) __must_hold(&cache->lock)
+{
+    unsigned int index = layout_slot_index(&cache->dc->sb.layout, slot);
+    bool any = false;
+    u64 done;
+
+    for (u64 i = 0; i < nr; i += done)
+        any |= written_clear(cache->dc->written, slot + i, nr - i, &done, cleared, index + i);
+    if (any)
+        cache->clears++;
+
+    return any;
+}
+
+/// @brief Marks the entries of chunks of one region whose bits were cleared for the next sync to zero
+/// @details
+/// The next sync zeroes them in both copies of the metadata, see metadata_zero;
+/// chunks never written are left, their entries match no data already. The
+/// reads of the lower device in flight on the chunks are waited for first, as
+/// they may still be about to copy the entries of their chunk. If too many areas
+/// are busy, the worker syncs first, see cache_crowded_flush; if that fails, the
+/// chunks are not marked, and a read of them in a range read only later may
+/// return their old data.
 ///
-/// A discard marks the stripes of the chunks it cleared for their resync, and
-/// lets those stuck be tried again; the resync of a stripe whose data members
-/// are all clear clears its parity slots without marking, see
-/// cache_resync_marked.
-///
-/// Expected execution context - the worker, with no write back in flight.
-/// @param slot  The slot number of the first chunk
-/// @param nr    Number of chunks, all of one region
-/// @param mark  Whether the stripes of the chunks cleared are marked for their resync
-/// @param sync  Set to the error of a sync of crowded areas, after which no more chunks are marked
-void cache_clear_region(struct cache *cache, u64 slot, u64 nr, bool mark, int *sync)
+/// Expected execution context - the worker, with no write back in flight; may sleep.
+/// @param slot    The slot number of the first chunk
+/// @param nr      Number of chunks, all of one region
+/// @param cleared The chunks whose bit was set, see cache_clear_bits
+/// @param sync    Set to the error of a sync of crowded areas, after which no more chunks are marked
+static void cache_zero_cleared(struct cache *cache, u64 slot, u64 nr, const unsigned long *cleared, int *sync)
 {
     struct metadata_cache *metadata = cache->dc->metadata;
-    struct written_map *written = cache->dc->written;
-    unsigned int index = layout_slot_index(&cache->dc->sb.layout, slot);
-    DECLARE_BITMAP(cleared, DCORR_MAX_REGION_CHUNKS);
     struct metadata_area *area;
-    bool any = false;
 
-    bitmap_zero(cleared, DCORR_MAX_REGION_CHUNKS);
-    for (u64 i = 0; i < nr;)
-    {
-        u64 done;
-
-        spin_lock(&cache->lock);
-        if (written_clear(written, slot + i, nr - i, &done, cleared, index + i))
-        {
-            cache->clears++;
-            any = true;
-        }
-        spin_unlock(&cache->lock);
-        i += done;
-    }
-    if (!any)
-        return;
-
-    // A delta built on zeros would not match the parity of the old data: the stripes are recomputed instead
-    spin_lock(&cache->lock);
-    for (unsigned int bit = find_next_bit(cleared, DCORR_MAX_REGION_CHUNKS, index); mark && bit < index + nr;
-         bit = find_next_bit(cleared, DCORR_MAX_REGION_CHUNKS, bit + 1))
-    {
-        cache_mark_resync(cache, slot - index + bit);
-        __clear_bit(cache_stripe_index(cache, slot - index + bit), cache->stuck);
-    }
-    spin_unlock(&cache->lock);
     if (*sync)
         return;
 
@@ -602,6 +587,28 @@ void cache_clear_region(struct cache *cache, u64 slot, u64 nr, bool mark, int *s
     area = metadata_get(metadata, slot);
     metadata_zero(metadata, area, cleared);
     metadata_put(metadata, area);
+}
+
+/// @brief Clears the bits of the parity slots of stripes with no data, and has the next sync zero their entries
+/// @details
+/// See cache_clear_bits and cache_zero_cleared. The stripes are not marked, as
+/// zeros are their parity, see cache_resync_marked.
+///
+/// Expected execution context - the worker, with no write back in flight; may sleep.
+/// @param slot The slot number of the first parity slot
+/// @param nr   Number of slots, all of one region
+/// @param sync See cache_zero_cleared
+void cache_clear_parity(struct cache *cache, u64 slot, u64 nr, int *sync)
+{
+    DECLARE_BITMAP(cleared, DCORR_MAX_REGION_CHUNKS);
+    bool any;
+
+    bitmap_zero(cleared, DCORR_MAX_REGION_CHUNKS);
+    spin_lock(&cache->lock);
+    any = cache_clear_bits(cache, slot, nr, cleared);
+    spin_unlock(&cache->lock);
+    if (any)
+        cache_zero_cleared(cache, slot, nr, cleared, sync);
 }
 
 /// @brief Emits an event of each chunk written of a discard, if the tracepoint is on
@@ -629,26 +636,30 @@ static void cache_trace_discard(struct cache *cache, enum dcorr_trace_stripe e, 
 /// comes between the log and the clear, which marks the stripes, and a sync
 /// leaves the bits of marked stripes. Chunks never written need no log.
 ///
-/// The trace (D40) has the request of each chunk written before the log, and
-/// its step, Discard, as its entry is dropped, under the same hold of the lock:
-/// a write that comes after it stays in the cache, though the bit is cleared and
-/// the stripe marked under holds after it. The worker takes no other step
-/// between them.
+/// The entries are dropped, the bits cleared and the stripes marked for their
+/// resync, those stuck to be tried again, under one hold of the lock: a read
+/// between the first two would find neither the entry nor the bit clear, and
+/// return the data below, older than that of the entry. The trace (D40) has the
+/// request of each chunk written before the log, and its step, Discard, under
+/// that hold.
 ///
 /// Expected execution context - the worker, with no write back in flight; may sleep.
 /// @param cache The cache of the device
 /// @param slot  The slot number of the first chunk
 /// @param nr    Number of chunks
-/// @param sync  See cache_clear_region
+/// @param sync  See cache_zero_cleared
 /// @return 0, or the error of the write of the log, with nothing dropped nor cleared
 static int cache_discard_part(struct cache *cache, u64 slot, unsigned int nr, int *sync)
 {
     DECLARE_BITMAP(found, DCORR_MAX_REGION_CHUNKS);
+    DECLARE_BITMAP(cleared, DCORR_MAX_REGION_CHUNKS);
+    unsigned int i;
     bool any;
     bool wake;
     int r;
 
     bitmap_zero(found, DCORR_MAX_REGION_CHUNKS);
+    bitmap_zero(cleared, DCORR_MAX_REGION_CHUNKS);
     spin_lock(&cache->lock);
     any = written_find(cache->dc->written, slot, nr, found);
     cache_trace_discard(cache, DCORR_TRACE_DISCARD_REQ, slot, nr, found);
@@ -665,6 +676,15 @@ static int cache_discard_part(struct cache *cache, u64 slot, unsigned int nr, in
 
     spin_lock(&cache->lock);
     cache_drop_range(cache, slot, slot + nr, found);
+    // No write back is in flight, so the bits set are still those found
+    if (any)
+        cache_clear_bits(cache, slot, nr, cleared);
+    // A delta built on zeros would not match the parity of the old data: the stripes are recomputed instead
+    for_each_set_bit(i, found, nr)
+    {
+        cache_mark_resync(cache, slot + i);
+        __clear_bit(cache_stripe_index(cache, slot + i), cache->stuck);
+    }
     cache_trace_discard(cache, DCORR_TRACE_DISCARD, slot, nr, found);
     wake = !list_empty(&cache->free);
     cache_event(cache);
@@ -673,7 +693,7 @@ static int cache_discard_part(struct cache *cache, u64 slot, unsigned int nr, in
         dcorr_events_wake(&cache->events);
 
     if (any)
-        cache_clear_region(cache, slot, nr, true, sync);
+        cache_zero_cleared(cache, slot, nr, cleared, sync);
     return 0;
 }
 
@@ -684,10 +704,10 @@ static int cache_discard_part(struct cache *cache, u64 slot, unsigned int nr, in
 /// Waits for the write backs in flight first, so that no entry is under write
 /// back and no bit is set meanwhile. For the whole chunks of each discard, a
 /// region at a time, the stripes of those written are set in the log, the
-/// entries dropped and the bits cleared, see cache_discard_part and
-/// cache_clear_region: the slots of a range of chunks run in order only within
-/// a group. A discard whose write of the log fails stops there and fails: the
-/// rest of its range keeps its data, and what was cleared before stays so.
+/// entries dropped and the bits cleared, see cache_discard_part: the slots of a
+/// range of chunks run in order only within a group. A discard whose write of
+/// the log fails stops there and fails: the rest of its range keeps its data,
+/// and what was cleared before stays so.
 /// A cleared bit reaches the device with the next sync, and
 /// the entries of the chunk are zeroed then, so a discard is durable once a
 /// flush from above that follows it completes; until then the chunk may hold

@@ -63,12 +63,6 @@ in a run, **From reading** means it was only found in the code.
   cache. Correct, only slower. Fix, if it matters: device mapper has no flag for a target that zeroes by itself.
 - **A discard is not durable until the next flush.** By decision on 2026-11-16, as for writes: the cleared bits
   reach the device with the next sync, so after a crash before it the chunks may hold their old data.
-
-- **A read during a discard may return data older than the last write.** From reading, at `77863db`: the worker drops
-  the entry of a chunk and clears its bit under two holds of the lock (`cache_discard_part`, `cache_clear_region`), so
-  a read between them finds neither the new data in the cache nor the bit clear, and reads the data below, from before
-  the last write. Only until the discard completes. Fix: drop the entries, clear the bits and mark the stripes under
-  one hold.
 - **A metadata block failed in both copies fails 64 chunks.** By design of the layout (D34): a metadata block
   holds the entries of 64 chunks, so when neither copy reads, the reads of all of them fail, and so do the write
   backs, which need the other entries. Fix: the scrub of the correction stage rebuilds them, as the 64 chunks lie in

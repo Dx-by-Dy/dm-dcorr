@@ -1,6 +1,6 @@
 # Driver tests
 
-564 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+567 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,9 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 564 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 517 tests, 1 skipped
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 43 of them skipped
+deploy/vm.sh test                                     # all 567 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 526 tests, 1 of them skipped
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 46 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 deploy/vm.sh test test_parity.py --trace-dir /tmp/traces   # with the trace of the protocol of each test (D40)
@@ -282,7 +282,7 @@ a failed sector failed one chunk.
 | `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable` | 1 | On the test disk, the data of a street is queued only after the FUA write of its leading metadata block has completed, its flush included; the log of `dm-log-writes` cannot show it, as it logs FUA writes at once and others at the next flush |
 | `test_streets_sharing_a_metadata_block_go_one_at_a_time` | 2 | On the test disk, chunks 0 and 16 of region 0 and of region 1, which starts at slot 116, two streets with their entries in different sectors of one metadata block: the second FUA write of the block is queued only after the data of the first street has completed |
 
-### `test_parity.py`: the parity of the stripes (21 tests)
+### `test_parity.py`: the parity of the stripes (22 tests)
 
 A write back of data goes by read-modify-write, and a stripe marked for its resync by a stripe operation (D37, D38).
 Once a flush has made everything durable, the tests read from the lower device the data members of each stripe
@@ -299,6 +299,7 @@ parity. The counters tell which way each stripe went.
 | `test_a_street_longer_than_a_batch_goes_in_batches` | 1 | With groups of 64 MiB, a street of 300 chunks in one region: 300 stripes, in batches of 128, or of what the parity pool holds with the smallest pools |
 | `test_the_parity_of_other_columns_and_redundancy` | 4 | c + m of 3 + 1, a plain XOR, 5 + 2, 10 + 3 and 64 + 4: a run in group 0, a member of stripe 0 in each other data column and a run in the last group |
 | `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written` | 1 | A sector of a member changed on the lower device, another member discarded, which marks the stripe, then a third written: the stripe operation finds the bad member, the data is written back and reads back, and the stripe does not match its parity; the member written lets the resync of the flush try once more, so `stale_stripes` grows by 2, `crc_mismatches` grows and `resync_pending` is 1. Then a flush with nothing written tries nothing; another member written goes without parity and gives one more try; the bad member rewritten whole lets the flush recompute the stripe (D37, point 7) |
+| `test_a_discard_has_a_stuck_stripe_tried_again` | 1 | A stripe stuck for a damaged member, after the discard of another: a flush tries nothing; the damaged member discarded, the next flush recomputes the stripe with zeros for it, and its parity is that of the member left (D43, point 3) |
 | `test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write` | 1 | A member of one stripe discarded, which marks it, and a member of the next one changed on the lower device, then column 0 of both written in one write: the marked stripe goes by a stripe operation alone and the other by read-modify-write, which does not read the bad member, so `stripe_ops` and `rmw_chunks` grow by 1, `stale_stripes` and `crc_mismatches` by 0, and `resync_pending` is 0. On the smallest pools a batch has one stripe anyway |
 | `test_a_failed_write_of_parity_has_its_stripe_recomputed_at_a_flush` | 1 | `normal_pools`: dm-flakey fails the writes to a parity slot, and with them the flushes of the lower device: a rewrite of one sector, its flush fails, `write_errors` grows and `resync_pending` is 1; once the writes go through, the next flush recomputes the stripe, and it matches (D37, point 6) |
 | `test_a_failed_write_of_data_drops_its_delta` | 1 | dm-flakey fails the writes to a data member: a rewrite of one sector fails to write back, `failed` is 1; once the writes go through, the next flush writes it back, `failed` and `resync_pending` are 0, the sector reads back and the stripe matches, the delta counted once (D37, points 3 and 6) |
@@ -406,7 +407,7 @@ Groups of 16 MiB, one block of the bitmap each, on 48 MiB of random data, three 
 | `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write` | 1 | Over `dm-dust` failing one write of the leading copy: the flush fails, the error is counted, no copy has the bit; the next flush writes both, and the chunk reads after the target is created again |
 | `test_a_second_copy_that_fails_to_write_is_counted` | 1 | Over `dm-dust` failing one write of the trailing copy: the flush succeeds, the error is counted, the leading copy has the bit, the chunk reads after the target is created again |
 
-### `test_discard.py`: discard and write zeroes through the bitmap (19 tests)
+### `test_discard.py`: discard and write zeroes through the bitmap (21 tests)
 
 Five chunks written and flushed; the discards start in the chunk before the middle one, or at it, and the
 write zeroes go from sector 3 of the chunk before it to sector 5 of the chunk after it.
@@ -430,6 +431,7 @@ write zeroes go from sector 3 of the chunk before it to sector 5 of the chunk af
 | `test_write_zeroes_over_data_in_the_cache` | 1 | Five dirty chunks: the whole chunks drop their data, the ends are zeroed in the cache; the same after a flush and the target created again |
 | `test_blkdiscard_z_zeroes_through_write_zeroes` | 1 | `blkdiscard -z` of the range: zeros, and the whole chunks read without a lower read, which ordinary writes of zeros would not give |
 | `test_write_zeroes_inside_one_chunk_zeroes_only_its_sectors` | 1 | Sectors 2 to 4 of a chunk: only they read as zeros, before and after the target is created again |
+| `test_a_read_during_a_discard_never_returns_data_older_than_the_last_write` | 2 | `normal_pools`: 30 regions written and flushed, then each written again and cleared, by a discard or a write zeroes, with the newer data still in the cache and 4 threads reading the region: every chunk read is the newer data or zeros, never the older data below |
 
 ### `test_lost_writes.py`: writes acknowledged and lost (9 tests)
 
@@ -1230,3 +1232,17 @@ pools with their traces refused at `Discard`; with no mark, and the end of
 `test_a_discard_has_its_stripe_recomputed_at_the_next_write_back` left out so that it passes (run
 `20261210-111353-trace`), its trace is refused at `StartRMW` on both; with the rebuild above not `Outside` (run
 `20261210-111837-trace`), its traces are refused at `Rebuild` and at `OpReadDone` on both.
+
+The read during a discard, on 2026-12-10: on the driver before the fix, which cleared the bits under a hold of the lock
+after the one that dropped the entries, both cases of
+`test_a_read_during_a_discard_never_returns_data_older_than_the_last_write` failed in each of 13 runs, the last 5 of them
+with 60 regions, the older data read in 5 to 12 of them. Then `test_discard.py`, `test_parity.py`, `test_log.py` and
+`test_bitmap.py`, 83 tests, on both pools, a patch of `src/cache.c` for each break (run `20261210-133143-mutate`):
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| The lock released between the drop of the entries and the clear of the bits | 2 of 83 on the ordinary pools; not caught on the smallest, where the test is skipped | Both cases of `test_a_read_during_a_discard_never_returns_data_older_than_the_last_write` |
+| A discard does not mark its stripes for the resync | 10 of 83 | 5 of `test_parity.py`, 4 of `test_log.py`, `test_a_discard_of_chunks_never_written_reads_no_metadata` |
+| The entries of the chunks cleared not marked for the sync to zero | 3 of 83 | Both cases of `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`, `test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk` |
+| A clear not counted in the generation of clears | 1 of 83 on the ordinary pools; not caught on the smallest, where the test is skipped | `test_a_write_after_a_discard_is_written_whole_after_a_barrier` |
+| A stuck stripe left stuck by a discard | None of 83; 1 of 33 with the test written for it, `test_parity.py` and `test_log.py` (run `20261210-135117-mutate`) | `test_a_discard_has_a_stuck_stripe_tried_again` |

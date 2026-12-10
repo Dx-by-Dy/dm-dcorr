@@ -1621,7 +1621,7 @@ static u64 cache_next_resync(struct cache *cache, u64 index, u64 stripes) __must
 /// neighbours of one region and one metadata block, all of one kind. A stripe
 /// whose data members all have their bit clear in the bitmap of written chunks
 /// has zeros for its parity, as after a discard of all of them: its parity
-/// slots get their bits cleared as by a discard, see cache_clear_region, which
+/// slots get their bits cleared as by a discard, see cache_clear_parity, which
 /// writes nothing but metadata, once no write back is in flight, and its
 /// parity of new data, if a discard left one, is given back. The others go
 /// by a stripe operation with no chunk of the cache, which reads their data
@@ -1688,7 +1688,7 @@ int cache_resync_marked(struct cache *cache)
         // The clear changes the metadata in RAM, which no job may be writing meanwhile, as for a discard
         cache_wait_until(cache, !cache_peek_writing(cache));
         for (unsigned int i = 0; i < cache->parity_columns && !r; i++)
-            cache_clear_region(cache, cache_parity_slot(cache, first, i), n, false, &r);
+            cache_clear_parity(cache, cache_parity_slot(cache, first, i), n, &r);
         if (r)
             break;
         spin_lock(&cache->lock);

@@ -395,8 +395,7 @@ sequenceDiagram
         alt the log failed to write
             W-->>Up: error, nothing dropped nor cleared from there on
         else
-            W->>W: drop the entries of its whole chunks, clear their bits, count a clear
-            W->>W: mark their stripes for the resync
+            W->>W: in one hold of the lock - drop the entries of its whole chunks, clear their bits, count a clear, mark their stripes for the resync
             W->>W: mark the chunks whose bit was set in the area of their region, pinned
             W-->>Up: complete - nothing but the log written below
         end
@@ -438,7 +437,8 @@ flowchart TD
 Covered by [`test_discard.py`](../../tests/test_discard.py): `test_the_device_offers_discard_in_chunks_and_write_zeroes`,
 `test_write_zeroes_reads_zeros_and_keeps_the_neighbours`, `test_write_zeroes_survives_recreating_the_device`,
 `test_write_zeroes_over_data_in_the_cache`, `test_blkdiscard_z_zeroes_through_write_zeroes`,
-`test_write_zeroes_inside_one_chunk_zeroes_only_its_sectors`; [`test_lower_errors.py`](../../tests/test_lower_errors.py):
+`test_write_zeroes_inside_one_chunk_zeroes_only_its_sectors`,
+`test_a_read_during_a_discard_never_returns_data_older_than_the_last_write`; [`test_lower_errors.py`](../../tests/test_lower_errors.py):
 `test_write_zeroes_is_not_offered_over_a_lower_device_without_it`.
 
 ## Failures of the lower device

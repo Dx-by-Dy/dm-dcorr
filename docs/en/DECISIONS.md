@@ -1384,8 +1384,9 @@ a marked stripe writes back no parity entry, and its resync replaces them all, s
 which it showed.
 
 **The trace** (D40), since 2026-12-10. The worker emits `DiscardReq` for each chunk written before it sets the log, and
-`Discard` as it drops the entry of the chunk, under the same hold of the lock: a write from above after that hold
-stays in the cache, and the bit is cleared and the stripe marked before the worker takes any other step. A chunk never
+`Discard` under the hold of the lock that drops the entry of the chunk, clears its bit and marks its stripe, one step
+as in the model: at first the bit was cleared under a hold after it, and a read between the two returned the data
+below, older than the last write, which no trace shows, as a read that needs no rebuild has no event. A chunk never
 written with an entry in the cache has both at once, one without an entry none, so a `fstrim` of free space emits
 nothing. `DiscardFails` is for each chunk written of the part whose write of the log failed. Two places, found from
 reading the code against the model, are not steps of `model/Parity.tla`; the choices of the user:

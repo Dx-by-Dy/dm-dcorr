@@ -570,14 +570,18 @@ chunks written in the log of dirty stripes, drops the entries of the whole chunk
 clears their bits, and completes the bio; the partial chunks at the ends are left as they are. The worker does it,
 not `dcorr_map`, as a sync writes the blocks of the bitmap from RAM and no bit may change under it.
 
+The entries of the chunks of a region are dropped, their bits cleared and their stripes marked for the resync in one
+hold of the lock of the cache, so a read meanwhile returns the data of the last write or zeros: between two holds it
+would find neither the entry nor the bit clear, and return the data below, older than the last write.
+
 The log comes first ([D43](DECISIONS.md#d43-discard-and-write-zeroes-with-parity), point 2): a sync may make the clear
 durable before the stripe is recomputed, as that of crowded areas or of a first write back after the discard, and
 after a crash only the log tells that the parity encodes the old data of a member that reads as zeros. One write of
 the log covers the chunks of a region, two where their stripes lie in two blocks of it; only the stripes of chunks
 written are set, and a discard over chunks never written writes nothing. If the write of the log fails, the discard
 stops there and fails with an I/O error: the chunks from there on keep their data, in the cache too, and those
-cleared before stay cleared. In the trace a discard of a chunk is `DiscardReq` before the log, then `Discard` as its
-entry is dropped, or `DiscardFails`.
+cleared before stay cleared. In the trace a discard of a chunk is `DiscardReq` before the log, then `Discard` in
+that hold, or `DiscardFails`.
 
 The cleared bits reach the device with the next sync, so after a crash before it the chunks may hold their old
 data. Until then the bit of such a chunk is still set on the device, so its first write back, which does not

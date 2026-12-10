@@ -10,6 +10,7 @@ are cleared as by a discard, and its partial chunks written as zeros through the
 
 import hashlib
 import os
+import threading
 
 import pytest
 
@@ -17,6 +18,8 @@ from harness import (
     DATA_SECTORS,
     METADATA_ENTRY_SIZE,
     QUIET_SECTOR,
+    REGION_CHUNKS,
+    REGION_DATA_SECTORS,
     SECTOR_SIZE,
     BlockDevice,
     metadata_offset,
@@ -32,6 +35,9 @@ CHUNK = 5
 FIRST = CHUNK * DATA_SECTORS
 ZEROS = bytes(DATA_SECTORS * SECTOR_SIZE)
 MOUNTPOINT = "/mnt/dcorr_discard"
+# The test of reads during a discard: how many threads read, and how many regions are cleared, one at a time.
+READERS = 4
+CLEARED_REGIONS = 30
 
 
 def lower_writes(stack):
@@ -319,3 +325,70 @@ def test_write_zeroes_inside_one_chunk_zeroes_only_its_sectors(stack, written):
     stack.upper.flush()
     stack.recreate_upper()
     assert stack.upper.read(WRITTEN_START, 5 * DATA_SECTORS) == expected
+
+
+class ChunkReader(threading.Thread):
+    """Reads chunks from a sector on over and over until stopped, and keeps those read as neither `new` nor zeros."""
+
+    def __init__(self, device, sector, new):
+        super().__init__(daemon=True)
+        self.device = device
+        self.sector = sector
+        self.new = new
+        self.started = threading.Event()
+        self.stopping = threading.Event()
+        self.wrong = {}
+        self.error = None
+
+    def run(self):
+        try:
+            while not self.stopping.is_set():
+                data = self.device.read(self.sector, len(self.new) // SECTOR_SIZE)
+                self.started.set()
+                if data == self.new:  # compared whole first, to be back in the driver soon
+                    continue
+                for offset in range(0, len(self.new), len(ZEROS)):
+                    chunk = data[offset : offset + len(ZEROS)]
+                    if chunk not in (self.new[offset : offset + len(ZEROS)], ZEROS):
+                        self.wrong[offset // len(ZEROS)] = chunk[:16]
+        except OSError as error:  # reported by the test thread
+            self.error = error
+        finally:
+            self.started.set()
+
+
+# On the smallest pools the newer data is written back before the discard comes.
+@pytest.mark.normal_pools
+@pytest.mark.parametrize("clear", ["discard", "zeroout"])
+def test_a_read_during_a_discard_never_returns_data_older_than_the_last_write(stack, clear):
+    """Old data on the lower device, newer in the cache: a read while the chunks are cleared returns the newer or
+    zeros. The driver drops the entries and clears the bits under one hold of the lock: between two, a reader
+    waiting for the lock would find neither the entry nor the bit clear, and read the old data below. A read of a
+    whole region takes the lock once for each chunk, so that a reader is often waiting for it. One clear may miss
+    it, so a region after another is cleared."""
+    old = pattern("old", REGION_DATA_SECTORS)
+    new = pattern("new", REGION_DATA_SECTORS)
+    for region in range(CLEARED_REGIONS):
+        stack.upper.write(region * REGION_DATA_SECTORS, old)
+    stack.upper.flush_settled()
+
+    wrong = {}
+    for region in range(CLEARED_REGIONS):
+        start = region * REGION_DATA_SECTORS
+        stack.upper.write(start, new)
+        readers = [ChunkReader(stack.upper, start, new) for _ in range(READERS)]
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.started.wait()
+        assert stack.status()["dirty"] == REGION_CHUNKS
+        getattr(stack.upper, clear)(start, REGION_DATA_SECTORS)
+        for reader in readers:
+            reader.stopping.set()
+        for reader in readers:
+            reader.join()
+            assert reader.error is None
+            if reader.wrong:
+                wrong.setdefault(region, {}).update(reader.wrong)
+        assert stack.upper.read(start, REGION_DATA_SECTORS) == bytes(len(new))
+    assert not wrong, f"older data read in {len(wrong)} of {CLEARED_REGIONS} regions"

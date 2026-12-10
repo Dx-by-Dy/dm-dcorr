@@ -248,7 +248,7 @@ struct cache
     /// @brief The value of clears the last sync made durable, see cache_prepare_metadata
     u64 synced_clears;
 
-    /// @brief The worker waits for the reads in flight on chunks a discard cleared, see cache_clear_region
+    /// @brief The worker waits for the reads in flight on chunks a discard cleared, see cache_zero_cleared
     bool discard_waits __guarded_by(&lock);
 
     /// @brief Slot numbers of chunks that reads found settled in the leading copy only, for the worker to settle
@@ -501,7 +501,7 @@ static inline void cache_schedule(struct cache *cache)
 // cache.c
 struct cache_entry *cache_find(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 void cache_insert(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
-void cache_clear_region(struct cache *cache, u64 slot, u64 nr, bool mark, int *sync);
+void cache_clear_parity(struct cache *cache, u64 slot, u64 nr, int *sync);
 bool cache_reads_on(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 void cache_retry_failed(struct cache *cache);
 void cache_discard_bios(struct cache *cache, struct bio_list *discards);

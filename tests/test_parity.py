@@ -221,6 +221,35 @@ def test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_w
     LowerView(stack.lower, stack.lower_layout).check({damaged})
 
 
+def test_a_discard_has_a_stuck_stripe_tried_again(stack):
+    """D43, point 3: a stripe stuck for a damaged member is recomputed at the flush after that member is discarded,
+    as it is zeros then and no longer read."""
+    device = stack.lower_layout
+    stripe = device.slot(0)
+    damaged = device.member_slot(stripe, 1)
+    kept = device.member_slot(stripe, 2)
+    discarded = device.member_slot(stripe, 3)
+    for slot in (damaged, kept, discarded):
+        write(stack, logical_of(device, slot), pattern(f"member {slot}", DATA_SECTORS))
+    flushed(stack)
+
+    sector = device.slot_sector(damaged) + 2
+    stack.lower.write(sector, bytes(stack.lower.read(sector))[::-1])
+    stack.upper.discard(logical_of(device, discarded), DATA_SECTORS)
+    flushed(stack)
+    before = device_status()
+    assert before["resync_pending"] == 1, before
+    flushed(stack)
+    assert grew(before, device_status(), "stale_stripes", "stripe_ops") == (0, 0), "the stripe is not stuck"
+
+    stack.upper.discard(logical_of(device, damaged), DATA_SECTORS)
+    flushed(stack)
+    status = device_status()
+    assert grew(before, status, "stale_stripes", "stripe_ops") == (0, 1), status
+    assert status["resync_pending"] == 0, status
+    LowerView(stack.lower, stack.lower_layout).check({kept})
+
+
 def test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write(stack):
     """A batch holds stripes that go one way only (D40): the neighbour of a stripe marked for its resync, written back
     with it, goes by read-modify-write, which reads none of its other members, not by the stripe operation of the

@@ -393,9 +393,15 @@ sequenceDiagram
     else
         Map->>W: поставить в очередь
         W->>W: ждать обратных записей в полёте
-        W->>W: сбросить элементы его целых чанков, очистить их биты, учесть очистку
-        W->>W: пометить чанки, чей бит был установлен, в области их региона, закреплённой
-        W-->>Up: завершить - внизу ничего не записано
+        W->>Low: полосы записанных чанков установлены в журнале, FUA, с ожиданием
+        alt журнал не записался
+            W-->>Up: ошибка, с этого места ничего не сброшено и не очищено
+        else
+            W->>W: сбросить элементы его целых чанков, очистить их биты, учесть очистку
+            W->>W: пометить их полосы к пересчёту
+            W->>W: пометить чанки, чей бит был установлен, в области их региона, закреплённой
+            W-->>Up: завершить - внизу записан только журнал
+        end
     end
     Note over Low: на устройстве бит всё ещё установлен до следующей синхронизации
     Up->>Map: flush
@@ -410,7 +416,10 @@ sequenceDiagram
 ```
 
 Покрыто [`test_discard.py`](../../tests/test_discard.py) (целиком); [`test_crash.py`](../../tests/test_crash.py):
-`test_a_discard_cut_anywhere_reads_old_or_zeros`, `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new`;
+`test_a_discard_cut_anywhere_reads_old_or_zeros`, `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new`,
+`test_a_stripe_with_a_member_discarded_is_dirty_until_its_parity_follows`; [`test_log.py`](../../tests/test_log.py):
+`test_a_discard_logs_the_stripes_of_the_members_written_alone`,
+`test_a_discard_whose_write_of_the_log_fails_clears_nothing_more`;
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_discard_touching_a_read_only_block_fails_whole`,
 `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`.
 
@@ -423,7 +432,7 @@ flowchart TD
     offered -- да --> ro{"Затрагивает диапазон только для чтения?"}
     ro -- да --> fail["отклонено"]
     ro -- нет --> ends["неполные чанки 4 и 7: нули пишутся в их элементы, как запись"]
-    ends --> whole["целые чанки 5 и 6: к воркеру как discard, элементы сброшены, биты очищены"]
+    ends --> whole["целые чанки 5 и 6: к воркеру как discard, полосы установлены в журнале, элементы сброшены, биты очищены"]
     whole --> done["завершено; нули читаются из кэша и без чтения снизу"]
     done --> durable["долговечно после следующего flush, как запись"]
 ```

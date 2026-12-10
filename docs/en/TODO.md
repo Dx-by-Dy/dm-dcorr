@@ -64,6 +64,11 @@ in a run, **From reading** means it was only found in the code.
 - **A discard is not durable until the next flush.** By decision on 2026-11-16, as for writes: the cleared bits
   reach the device with the next sync, so after a crash before it the chunks may hold their old data.
 
+- **A read during a discard may return data older than the last write.** From reading, at `77863db`: the worker drops
+  the entry of a chunk and clears its bit under two holds of the lock (`cache_discard_part`, `cache_clear_region`), so
+  a read between them finds neither the new data in the cache nor the bit clear, and reads the data below, from before
+  the last write. Only until the discard completes. Fix: drop the entries, clear the bits and mark the stripes under
+  one hold.
 - **A metadata block failed in both copies fails 64 chunks.** By design of the layout (D34): a metadata block
   holds the entries of 64 chunks, so when neither copy reads, the reads of all of them fail, and so do the write
   backs, which need the other entries. Fix: the scrub of the correction stage rebuilds them, as the 64 chunks lie in
@@ -106,7 +111,7 @@ in a run, **From reading** means it was only found in the code.
 - **Nothing tells the user in person of a failing drive.** By decision (D22): the driver counts the errors and
   raises a device mapper event at the first one, but something has to wait for it. An idea of the user, to think
   over: a daemon that reads SMART and the counters of the driver and warns.
-- **`dmsetup status` gives the counters as 41 bare numbers.** Their meaning is only their place in the line,
+- **`dmsetup status` gives the counters as 43 bare numbers.** Their meaning is only their place in the line,
   described in [the interface](ARCHITECTURE.md#interface). An idea of the user on 2026-11-17: a command of
   `dcorrsetup`, as `dcorrsetup status NAME`, that reads the status of the device and prints each counter with
   its name, grouped (waits, cache, metadata, bitmap, errors), the errors that are not zero first. Until then
@@ -155,14 +160,25 @@ data member at a read and in a stripe operation.
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
   first (D39), and so is the rebuild at a read of a stripe with nothing pending, the recovery path below (D42).
   Next: the rest of the rebuild; the stripe cache is postponed until a measurement asks for it.
+- **A rebuild takes a discarded member as zeros while the parity still encodes its old data.** Confirmed by
+  `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again`: with a member X discarded and another, Y,
+  damaged, the parity on the device encodes the data of X from before until the resync, but X, its bit clear, counts
+  as zeros (D42, D43), so the value solved for Y fails its CRC, and the resync leaves the stripe stuck: Y is lost
+  though the parity holds it. Only a deferred X is an unknown, as the parity of new data kept until the resync tells
+  (D43). Fix, the idea of the user on 2026-12-10, in a marked stripe, the CRC of Y deciding each time: solve with the
+  discarded members among the unknowns, if the parities suffice for them and the erasures; if not, read the discarded
+  members, whose data stays below, and whose CRCs stay until the sync that makes the clear durable, and take as known
+  those their CRCs accept. The data below of a member deferred before its discard is what the parity of new data
+  encodes, not the parity on the device, so there it helps only another deferred member. The model first: it gives the
+  parity of new data up as it marks a stripe, so a rebuild with it there is `Outside` now.
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
   to emit the events of the protocol of D37 and D39, and the model checker to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
   model side is done: `model/Trace.tla`, the projection in `tools/tlc.py --trace`, and the traces of
   `model/traces`, written by hand, as its positive control; so are the tracepoints of `src/trace.h`, the fixture
   of the tests, `--trace-dir`, and `deploy/farm.py trace`, which runs the tests of parity and of the rebuild with
-  the trace and checks each. Left out: the tests marked `untraced`, those with discards until the driver
-  emits their events in K10, as the model has them since D43.
+  the trace and checks each. Left out: the tests marked `untraced`, which change the log on the lower
+  device behind the driver.
 - **Recovery path:** the rebuild at a read is in `src/rebuild.c` (D42): a read with an erasure goes to the worker,
   which rebuilds it from the other members of its stripe and its parity, writes it in place and counts it in `rebuilt`
   and `rebuild_failed`; in a stripe with deferred members a member not deferred has them as extra unknowns, and a

@@ -623,7 +623,6 @@ def test_members_that_fail_their_crc_at_the_catch_up_beyond_m_minus_d_leave_the_
     assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)
 
 
-@pytest.mark.untraced("a discard, outside the model of parity until K10")
 def test_a_discard_of_a_deferred_member_has_its_stripe_recomputed(held):
     """D39, point 7, and D37: a discard of the member of B deferred while its catch-up waits marks B; the stripe
     operation that recomputes it takes the member as zeros, not from the parity of new data: A alone is caught up."""

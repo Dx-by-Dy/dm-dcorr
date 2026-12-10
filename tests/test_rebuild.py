@@ -13,7 +13,9 @@ The stripes are in group 1, which udev does not read when the device comes, so t
 members are damaged on the lower device behind the driver; the reads of dm-dust that fail are in test_lower_errors.
 """
 
+import concurrent.futures
 import errno
+import time
 
 import pytest
 
@@ -293,6 +295,37 @@ def test_a_deferred_member_is_rebuilt_from_the_parity_of_new_data(held):
     assert read_member(stack, slots[0]) == new[slots[0]]
     assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (1, 0)
     assert stack.lower.read(device.slot_sector(slots[0]), DATA_SECTORS) == new[slots[0]], "not in place"
+
+
+@pytest.mark.parametrize("by", ["read", "resync"])
+def test_a_member_is_rebuilt_once_a_deferred_one_of_its_stripe_is_discarded(held, by):
+    """The deferred member of B is discarded while its catch-up waits, and another member is damaged: the parity on
+    the device still encodes the data of the discarded one from before it was deferred, which the parity of new data,
+    kept until the resync, tells. So the damaged one is solved with it among the unknowns, by a read that comes before
+    the resync or by the resync itself, and B gets the parity of its data with zeros for the discarded one. The model
+    gave the parity of new data up at the discard, so the trace has Outside there."""
+    stack, device = held.stack, held.device
+    before = stack.status()
+    slots, new = damage_deferred_stripe(held, [1])
+    gone = device.member_slot(held.b, 0)
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        # The worker waits in the catch-up of A, then takes the discard and, in the same pass, the read to rebuild
+        discard = pool.submit(stack.upper.discard, device.logical(gone), DATA_SECTORS)
+        while stack.status()["discards"] == before["discards"]:
+            time.sleep(0.01)
+        if by == "read":
+            assert read_member(stack, slots[0]) == new[slots[0]]
+        discard.result()
+    new[gone] = bytes(DATA_SECTORS * SECTOR_SIZE)
+
+    wait_for_catch_up()
+    stack.upper.flush_settled()
+    status = stack.status()
+    assert grew(before, status, "rebuilt", "rebuild_failed", "stale_stripes") == (1, 0, 0), status
+    assert status["resync_pending"] == 0, status
+    assert stack.lower.read(device.slot_sector(slots[0]), DATA_SECTORS) == new[slots[0]], "not in place"
+    assert read_member(stack, gone) == new[gone]
+    assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)
 
 
 def test_a_catch_up_rebuilds_a_member_not_deferred_and_writes_it_in_place(held):

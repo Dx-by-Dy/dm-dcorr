@@ -1,0 +1,41 @@
+{"e": "Note", "text": "The bit of the stripe is on the device, and the write of its block for another stripe of the same discard fails: both are given up."}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_stripes": 64, "block_stripes": 64}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 2}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 1, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 2, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 2, "ok": true}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 3, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 3, "ok": true}
+{"e": "SyncStart", "dev": "a", "ok": true}
+{"e": "SyncBits", "dev": "a", "ok": true}
+{"e": "LogClear", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "SyncClear", "dev": "a"}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "SyncLog", "dev": "a"}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 2}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 2, "read": true}
+{"e": "RmwRead", "dev": "a", "stripe": 0, "m": 2, "ok": true}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 2, "ok": true}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 3, "read": true}
+{"e": "ParRead", "dev": "a", "stripe": 0, "m": 3, "ok": true}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 3, "ok": true}
+{"e": "DiscardReq", "dev": "a", "stripe": 0, "m": 1}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": false}
+{"e": "DiscardFails", "dev": "a", "stripe": 0, "m": 1}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 1, "read": true}
+{"e": "RmwRead", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 3, "read": true}
+{"e": "ParRead", "dev": "a", "stripe": 0, "m": 3, "ok": true}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 3, "ok": true}

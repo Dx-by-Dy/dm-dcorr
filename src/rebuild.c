@@ -49,7 +49,9 @@
  * members erased than parities, at different offsets, one whose CRCs are lost,
  * one in a marked stripe with a copy lost, and one that takes a value in a
  * marked stripe while a data member was written back since the last sync, as
- * the same data written again, are Outside it.
+ * the same data written again, are Outside it. So is any in a marked stripe
+ * whose parity of new data is still kept, which the model gave up as it marked
+ * the stripe, as after a discard of a deferred member (D43).
  */
 
 /// @brief Whether the worker may rebuild a read now, see cache_rebuild_ready
@@ -351,7 +353,9 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
     unsigned int last;
     int r;
 
-    *result = (struct cache_rebuild_result){};
+    // The model gives the parity of new data of a stripe up as it is marked; here it is kept until the resync, and
+    // tells the members whose old data the parity on the device encodes
+    *result = (struct cache_rebuild_result){.outside = marked && entry};
 
     for (unsigned int c = 0; c < columns; c++)
     {
@@ -430,8 +434,8 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
     // The parity of new data solves for any deferred members lost; the parity on the device for at most m unknowns.
     // In a marked stripe the model takes no value while a data member was written back since the last sync, as the
     // same data written again has a value of its own there.
-    result->outside = (!from_new && hweight64(result->others | deferred) + 1 > layout->parity_columns) ||
-                      (marked && written_any);
+    result->outside |= (!from_new && hweight64(result->others | deferred) + 1 > layout->parity_columns) ||
+                       (marked && written_any);
     result->rebuilt = erased[own];
     // Each run of the sectors rebuilt apart: those between, outside the range, may not have been read
     r = 0;

@@ -264,7 +264,8 @@ STRIPE_EVENTS = {
     "StartParity": ("m", "read"), "ParRead": ("m", "ok"), "ParDone": ("m", "ok"),
     "StartOp": ("members",), "OpRead": ("m",), "OpReadDone": ("m", "read", "ok", "members"), "OpCompute": (),
     "OpWrite": ("m",), "ResyncEmpty": (), "MarkResync": (),
-    "Rebuild": ("m", "read", "ok", "members"), "RepairDone": ("m", "ok"), "Outside": (),
+    "Rebuild": ("m", "read", "ok", "members"), "RepairDone": ("m", "ok"),
+    "DiscardReq": ("m",), "Discard": ("m",), "DiscardFails": ("m",), "Outside": (),
 }
 LOG_EVENTS = {"LogWrite": ("block",), "LogDone": ("block", "ok")}
 TABLE_EVENTS = {
@@ -466,6 +467,7 @@ def trace_files(k, m, d, events):
             "Trace == <<\n    " + ",\n    ".join(f"[{r}]" for r in records) + "\n>>\n"
             "====\n")
     writes = sum(ev["e"] == "Write" for _, ev in events)
+    discards = sum(ev["e"] == "DiscardReq" for _, ev in events)
     big = len(events) + 1
     cfg = f"""CONSTANTS
     K = {k}
@@ -477,7 +479,7 @@ def trace_files(k, m, d, events):
     Places = {big}
     DeferMax = {m}
     NewEntries = {big * m}
-    MaxWrites = {writes}
+    MaxWrites = {writes + discards}
     MaxCrashes = {big}
     MaxFailures = {big}
     MaxDamage = {big}

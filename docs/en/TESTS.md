@@ -1,6 +1,6 @@
 # Driver tests
 
-562 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+564 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,7 +9,7 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 562 tests
+deploy/vm.sh test                                     # all 564 tests
 deploy/vm.sh test -m "not slow"                       # the fast ones: 517 tests, 1 skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 43 of them skipped
 deploy/vm.sh test -k corruption                       # by name
@@ -120,8 +120,8 @@ During the run `kernel.hung_task_timeout_secs` is lowered to 30.
 
 **Markers.** `slow` takes more than a few seconds. `known_hang` hangs the guest and runs only on request.
 A `-m` given to pytest replaces the default one, so `-m known_hang` runs those. `untraced`, with its reason, does what
-the trace does not show, so `deploy/farm.py trace` leaves it out (D40): 9 tests that use discards, until the driver
-emits their events in K10, and 2 that change the log on the lower device behind the driver.
+the trace does not show, so `deploy/farm.py trace` leaves it out (D40): 2 tests that change the log on the lower device
+behind the driver.
 
 **Known bugs.** A test for a known bug is a strict `xfail`, with the title of its `TODO.md` item as the
 reason: when the bug is fixed the test fails until the mark is removed. A bug that hangs the guest
@@ -359,7 +359,7 @@ through dm-flakey on 10 + 2 columns, as `test_parity.py` does; each error puts i
 | `test_a_discard_of_a_deferred_member_has_its_stripe_recomputed` | 1 | The deferred member of B discarded before its catch-up: B is recomputed with the member as zeros, not from the parity of new data: `catch_ups` grows by 1, for A alone |
 | `test_a_deferred_member_written_again_once_its_group_is_under_guard_is_taken_out_first` | 1 | While the catch-ups wait, a damaged chunk of group 1 written in part, then the deferred member of B written again: the first fails its CRC and puts group 1 under guard, so the second goes by the stripe operation that catches B up, which takes its old value out of the parity of new data; B matches |
 
-### `test_rebuild.py`: the rebuild at a read and in a stripe operation (19 tests)
+### `test_rebuild.py`: the rebuild at a read and in a stripe operation (21 tests)
 
 A data member that fails its CRC is rebuilt from the other members of its stripe and its parity, given to the read and
 written in place (D42). The stripes are in group 1, which udev does not read, written whole and flushed; the tests
@@ -382,6 +382,7 @@ model (D40).
 | `test_a_stripe_to_recompute_does_not_rebuild_a_chunk_with_a_copy_of_its_crc_lost` | 2 | The driver on dm-dust, a stripe of group 1 written whole and flushed; a member written again with the data it held while the writes of the last parity fail, so the stripe is marked, and stays so through the suspend that has the driver read the metadata again, the reads of the trailing copy of the member failing if lost; then the member damaged at sector 3. With both copies it reads right and is written in place; with one the read fails, `rebuild_failed` grows by 1, as the copy left cannot show that the other agrees (D42, point 4) |
 | `test_a_member_not_deferred_has_the_deferred_ones_among_its_unknowns` | 2 | The stripe B of `test_defer.py` with its member in column 0 deferred, its catch-up held behind that of A, and the member in column 1 damaged at sector 3, alone or with the member in column 2: the read waits for no catch-up; alone it reads right, `rebuilt` grows by 1 and the lower device holds it again; with the other, three unknowns for m = 2, the read fails and `rebuild_failed` grows by 1 (D42, point 3) |
 | `test_a_deferred_member_is_rebuilt_from_the_parity_of_new_data` | 1 | The same stripe with the deferred member and the members in columns 1 and 2 damaged at sector 3: the deferred one reads right, from the parity of new data, and is written in place, beyond the strict protection m − D |
+| `test_a_member_is_rebuilt_once_a_deferred_one_of_its_stripe_is_discarded` | 2 | The same stripe, its member in column 1 damaged and its deferred member discarded while the catch-up waits: the damaged one is rebuilt with the discarded one among the unknowns, by a read before the resync and by the resync itself, and written in place; nothing is stuck, and the parity is that of the data with zeros for the discarded member (D43) |
 | `test_a_catch_up_rebuilds_a_member_not_deferred_and_writes_it_in_place` | 1 | The same stripe with the member in column 1 damaged at sector 3, then no read: the catch-up of B reads it, solves it with the deferred member among the unknowns, within m − D, and writes it in place before it computes the parity; `catch_ups` grows by 2, `rebuilt` by 1, `stale_stripes` by 0, the lower device holds the member again, and after a flush nothing is marked and the parity of B is that of its new data (D42, point 4) |
 
 ### `test_bitmap.py`: the bitmap of written chunks (30 tests)
@@ -1211,3 +1212,21 @@ stripe is clear in the log and its parity behind.
 
 Not covered: a region whose stripes lie in two blocks of the log, which the small groups of the tests do not have, and
 a failed write of the log under a write zeroes, as `dm-dust` has none.
+
+The trace of a discard (D43), on 2026-12-10: `test_parity.py`, `test_defer.py`, `test_log.py` and `test_rebuild.py`, 71
+tests, on both pools, a patch for each break (run `20261210-110020-mutate`), each caught by the same tests on both:
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| A discard does not mark its stripes for the resync | 12 of 71 | The tests with a discard: 5 of `test_parity.py`, 4 of `test_log.py`, 1 of `test_defer.py`, and both cases of `test_a_member_is_rebuilt_once_a_deferred_one_of_its_stripe_is_discarded` |
+| The parity of new data ignored by a rebuild in a marked stripe, as the model gives it up | 2 of 71 | Both cases of `test_a_member_is_rebuilt_once_a_deferred_one_of_its_stripe_is_discarded` |
+
+The traces of the four files (run `20261210-105552-trace`): 68 passed and 1 skipped on the ordinary pools; 57 passed, 1
+refused and 11 skipped on the smallest. The one refused, the discard whose write of the log fails, met a divergence
+older than the discard: the set of the next write back had written the block again, and the model still asked the sync
+to. Since then a write of the log that succeeds ends that in the model (D37, point 1), which takes the 126 traces of the
+run, checked again. Of the mutants, with no bit set in the log (run `20261210-110851-trace`) 6 tests pass on each of the
+pools with their traces refused at `Discard`; with no mark, and the end of
+`test_a_discard_has_its_stripe_recomputed_at_the_next_write_back` left out so that it passes (run
+`20261210-111353-trace`), its trace is refused at `StartRMW` on both; with the rebuild above not `Outside` (run
+`20261210-111837-trace`), its traces are refused at `Rebuild` and at `OpReadDone` on both.

@@ -88,6 +88,15 @@ RebuildRefused(d) ==
     /\ Up /\ dent[d] # None
     /\ UNCHANGED vars
 
+(* A discard given up as the write of the log failed: its request goes, and *)
+(* nothing else changes. The write is of a block: the bit of this stripe   *)
+(* may be on the device already, and that of another stripe of the discard *)
+(* fail, so unlike DiscardFails this does not ask for a bit not known.     *)
+DiscardGivenUp(d) ==
+    /\ Worker /\ d \in disc /\ logStale /\ logIO = <<>>
+    /\ disc' = disc \ {d}
+    /\ UNCHANGED <<diskv, logv, cachev, defv, syncPhase, mode, crashLeft, dctl, cntv>>
+
 (* The read of a member by a stripe operation: one that failed and that   *)
 (* the operation rebuilt from the stripe, the members found erased damaged *)
 (* in the model, as the step that writes it in place, or that it could not *)
@@ -130,6 +139,9 @@ Step ==
                                 ELSE /\ \A s \in Erased(e) : ReadAt(s) = Bad
                                      /\ IF e.ok THEN Rebuild(Slot(e.m)) ELSE RebuildFails(Slot(e.m))
       [] e.e = "RepairDone"  -> RepairDone(Slot(e.m)) /\ Fails(e.ok)
+      [] e.e = "DiscardReq"  -> DiscardReq(Slot(e.m))
+      [] e.e = "Discard"     -> Discard(Slot(e.m))
+      [] e.e = "DiscardFails" -> DiscardGivenUp(Slot(e.m))
       [] e.e = "SyncStart"   -> SyncFlush /\ Fails(e.ok)
       [] e.e = "SyncBits"    -> SyncBits /\ Fails(e.ok)
       [] e.e = "SyncClear"   -> (S \in Clearing) = e.clear /\ SyncClearAs(e.write)

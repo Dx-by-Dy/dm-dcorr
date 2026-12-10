@@ -49,7 +49,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
 | [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code, its trace checked; point 5 reworded on 2026-12-08 |
-| [D43](#d43-discard-and-write-zeroes-with-parity) | 2026-12-09 | Discard and write zeroes with parity: the bit of the stripe in the log before the clear of a member written, the stripe marked for its resync | Checked by TLC; in the code, its trace to come |
+| [D43](#d43-discard-and-write-zeroes-with-parity) | 2026-12-09 | Discard and write zeroes with parity: the bit of the stripe in the log before the clear of a member written, the stripe marked for its resync | Checked by TLC; in the code, its trace checked |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1137,7 +1137,7 @@ run of the tests on the farm, or by a command of its own.
    operation (`StartOp` with the members it writes, `OpRead`, `OpReadDone`, `OpCompute`, `OpWrite`), a stripe with
    no data written recomputed by clearing the bits of its parity (`ResyncEmpty`), a stripe marked when a write back
    is given up before its job (`MarkResync`), a rebuild at a read and its write in place (`Rebuild`, `RepairDone`,
-   D42), the log (`LogSet` of a stripe whose bit is not known on the device,
+   D42), a discard of a chunk (`DiscardReq`, `Discard`, `DiscardFails`, D43), the log (`LogSet` of a stripe whose bit is not known on the device,
    `LogWrite` and `LogDone` of a block, `LogClear` of a stripe by the sync), the sync (`SyncStart` and `SyncBits`
    with the result of their flush and of the write of the bitmap, `SyncClear`, `SyncLog`), `SetD`, `Guard` of a
    group or of all, and at the first resume of a table `Resume`, with k, m, D and the stripes a group and a block of
@@ -1170,9 +1170,7 @@ run of the tests on the farm, or by a command of its own.
    `bad-*` breaks one rule and fails at the line it names, the positive control of the check.
 
 **What it does not check.** Each stripe apart, it misses what only the stripes together show: the bounds of the
-pools, of the cache and of the requests in flight, which the tests check. Discards and write zeroes are in the
-model since D43, but the driver emits no events of them yet, so the tests that use them are not traced until it does,
-in K10. The model writes whole chunks: a read of the rest of a chunk written in part, or of a deferred member a stripe operation
+pools, of the cache and of the requests in flight, which the tests check. The model writes whole chunks: a read of the rest of a chunk written in part, or of a deferred member a stripe operation
 writes again, that fails is the event `Outside`, which ends the check of its stripe there, the trace checked up to it;
 so is a rebuild the model, which counts erasures by member, cannot follow (D42). Neither is a test that changes the log on the lower device behind the driver, as some tests of the log do.
 
@@ -1384,6 +1382,22 @@ the device, the hole above (LogCovers), one that keeps the parity of new data (O
 CRC zeroed at the discard, not at the sync (CrcCovers). A delta kept in a parity entry at the discard is no mutation:
 a marked stripe writes back no parity entry, and its resync replaces them all, so the model checker finds nothing,
 which it showed.
+
+**The trace** (D40), since 2026-12-10. The worker emits `DiscardReq` for each chunk written before it sets the log, and
+`Discard` as it drops the entry of the chunk, under the same hold of the lock: a write from above after that hold
+stays in the cache, and the bit is cleared and the stripe marked before the worker takes any other step. A chunk never
+written with an entry in the cache has both at once, one without an entry none, so a `fstrim` of free space emits
+nothing. `DiscardFails` is for each chunk written of the part whose write of the log failed. Two places, found from
+reading the code against the model, are not steps of `model/Parity.tla`; the choices of the user:
+
+- **A write of the log is of a block**, so it may fail for the bit of one stripe while that of another stripe of the
+  discard is on the device already, and the driver gives both up. `model/Trace.tla` has a step for it that asks only
+  for a failed write of the log: it takes the request away and changes nothing else.
+- **The parity of new data is kept until the resync.** The model gives it up as it marks the stripe; the driver, whose
+  resync does not take the deferred members from it either, still reads in it which members were deferred: their data
+  from before is what the parity on the device encodes, so a damaged member not deferred is rebuilt with them among the
+  unknowns, also once one of them is discarded. The model has no value there, so any rebuild in a marked stripe whose
+  parity of new data is kept is `Outside`. To give it up in the driver too would lose that member.
 
 **Why.** (a) is the order the protocol has already: the log covers every stripe whose parity may not match its data,
 so LogCovers holds again, at the cost of one write of a block of the log with FUA for a discard of chunks written,

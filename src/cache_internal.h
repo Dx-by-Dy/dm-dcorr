@@ -562,7 +562,8 @@ struct cache_rebuild_result
 
     /// @brief Whether the model cannot follow it, so that its stripe is Outside in the trace (D42): a value taken
     /// with more members erased than parities, or in a marked stripe while a data member was written back since
-    /// the last sync; or a failure for the CRCs of the chunk lost, in both copies, or in one in a marked stripe
+    /// the last sync; or a failure for the CRCs of the chunk lost, in both copies, or in one in a marked stripe; or
+    /// either in a marked stripe whose parity of new data is still kept
     bool outside;
 
     /// @brief Whether the sectors rebuilt were written in place

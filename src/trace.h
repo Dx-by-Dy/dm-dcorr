@@ -42,6 +42,9 @@ enum dcorr_trace_stripe
     DCORR_TRACE_MARK_RESYNC,
     DCORR_TRACE_REBUILD,
     DCORR_TRACE_REPAIR_DONE,
+    DCORR_TRACE_DISCARD_REQ,
+    DCORR_TRACE_DISCARD,
+    DCORR_TRACE_DISCARD_FAILS,
     DCORR_TRACE_OUTSIDE,
 };
 
@@ -99,7 +102,10 @@ TRACE_EVENT(dcorr_stripe,
                                        { DCORR_TRACE_RESYNC_EMPTY, "ResyncEmpty" },
                                        { DCORR_TRACE_MARK_RESYNC, "MarkResync" },
                                        { DCORR_TRACE_REBUILD, "Rebuild" },
-                                       { DCORR_TRACE_REPAIR_DONE, "RepairDone" }, { DCORR_TRACE_OUTSIDE, "Outside" }),
+                                       { DCORR_TRACE_REPAIR_DONE, "RepairDone" },
+                                       { DCORR_TRACE_DISCARD_REQ, "DiscardReq" }, { DCORR_TRACE_DISCARD, "Discard" },
+                                       { DCORR_TRACE_DISCARD_FAILS, "DiscardFails" },
+                                       { DCORR_TRACE_OUTSIDE, "Outside" }),
                       __entry->dev, (unsigned long long)__entry->stripe, __entry->m, __entry->read, __entry->ok,
                       (unsigned long long)__entry->members));
 

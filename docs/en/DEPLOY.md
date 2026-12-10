@@ -310,9 +310,9 @@ a module of its own and has the checker take its events one by one as steps of t
 per projection; it names the first event no behaviour takes, with its line in the file. tlx interprets the model
 there (`-interp`): a projection has a thousand states or so, and compiling the model took twice as long as checking
 it, under a second interpreted. The projections of a trace are checked at once, as many as the cores of this host
-(`--jobs`): a trace of the farm with 300 distinct projections took 45 s instead of 715 s one at a time. The 40 traces
-of `model/traces`, written by hand, are its positive control: the 19 `ok-*` pass and each of the 21 `bad-*` fails at
-the line its first line names, 6 s for the 40 with tlx.
+(`--jobs`): a trace of the farm with 300 distinct projections took 45 s instead of 715 s one at a time. The 47 traces
+of `model/traces`, written by hand, are its positive control: the 23 `ok-*` pass and each of the 24 `bad-*` fails at
+the line its first line names, 7 s for the 47 with tlx.
 
 The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running), and
 `deploy/farm.py trace` checks those of the tests of parity and of the rebuild, see [The farm](#the-farm). A trace of a
@@ -324,7 +324,5 @@ mkdir -p /tmp/traces && deploy/vm.sh ssh 'sudo tar -C /tmp/traces -cf - .' | tar
 tools/tlc.py --trace /tmp/traces/*.ndjson
 ```
 
-The tests marked `untraced` are left out by `deploy/farm.py trace`: those that use discards or write zeroes, until
-the driver emits their events in K10, as their trace is refused where it does not show a stripe marked by a
-discard; and those that change the log on the lower device behind the driver, as their trace is refused at the resume
-that finds it.
+The tests marked `untraced` are left out by `deploy/farm.py trace`: those that change the log on the lower device
+behind the driver, as their trace is refused at the resume that finds it.

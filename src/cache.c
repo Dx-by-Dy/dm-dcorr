@@ -494,8 +494,13 @@ static struct cache_entry *cache_find_from(struct cache *cache, u64 slot) __must
 }
 
 /// @brief Drops the entries of the slots [first, end), their data not yet written back; the lock must be held
-/// @details No entry may be under write back. A failed entry is dropped too: its data is discarded.
-static void cache_drop_range(struct cache *cache, u64 first, u64 end) __must_hold(&cache->lock)
+/// @details
+/// No entry may be under write back. A failed entry is dropped too: its data is
+/// discarded. The trace has the discard of a chunk never written here whole, its
+/// request and its step, as its stripe needs no log.
+/// @param found The chunks written, bit i for the slot first + i, see written_find
+static void cache_drop_range(struct cache *cache, u64 first, u64 end, const unsigned long *found)
+    __must_hold(&cache->lock)
 {
     struct cache_entry *entry = cache_find_from(cache, first);
 
@@ -504,6 +509,11 @@ static void cache_drop_range(struct cache *cache, u64 first, u64 end) __must_hol
         struct rb_node *next = rb_next(&entry->node);
 
         WARN_ON_ONCE(entry->state == CACHE_WRITING);
+        if (!test_bit(entry->slot - first, found))
+        {
+            cache_trace(cache, DCORR_TRACE_DISCARD_REQ, entry->slot, -1, -1);
+            cache_trace(cache, DCORR_TRACE_DISCARD, entry->slot, -1, -1);
+        }
         if (entry->state == CACHE_FAILED)
             cache->nr_failed--;
         else
@@ -594,6 +604,21 @@ void cache_clear_region(struct cache *cache, u64 slot, u64 nr, bool mark, int *s
     metadata_put(metadata, area);
 }
 
+/// @brief Emits an event of each chunk written of a discard, if the tracepoint is on
+/// @param slot  The slot number of the first chunk
+/// @param nr    Number of chunks
+/// @param found The chunks written, see written_find
+static void cache_trace_discard(struct cache *cache, enum dcorr_trace_stripe e, u64 slot, unsigned int nr,
+                                const unsigned long *found)
+{
+    unsigned int i;
+
+    if (!trace_dcorr_stripe_enabled())
+        return;
+    for_each_set_bit(i, found, nr)
+        cache_trace(cache, e, slot + i, -1, -1);
+}
+
 /// @brief Carries out a discard of chunks of one region whose stripes share a block of the log
 /// @details
 /// The bits of the stripes of the chunks written are set in the log of dirty
@@ -603,6 +628,12 @@ void cache_clear_region(struct cache *cache, u64 slot, u64 nr, bool mark, int *s
 /// crash only the log tells that their parity encodes the old data. No sync
 /// comes between the log and the clear, which marks the stripes, and a sync
 /// leaves the bits of marked stripes. Chunks never written need no log.
+///
+/// The trace (D40) has the request of each chunk written before the log, and
+/// its step, Discard, as its entry is dropped, under the same hold of the lock:
+/// a write that comes after it stays in the cache, though the bit is cleared and
+/// the stripe marked under holds after it. The worker takes no other step
+/// between them.
 ///
 /// Expected execution context - the worker, with no write back in flight; may sleep.
 /// @param cache The cache of the device
@@ -620,16 +651,21 @@ static int cache_discard_part(struct cache *cache, u64 slot, unsigned int nr, in
     bitmap_zero(found, DCORR_MAX_REGION_CHUNKS);
     spin_lock(&cache->lock);
     any = written_find(cache->dc->written, slot, nr, found);
+    cache_trace_discard(cache, DCORR_TRACE_DISCARD_REQ, slot, nr, found);
     spin_unlock(&cache->lock);
     if (any)
     {
         r = stripe_log_set(cache->dc->log, cache_stripe_index(cache, slot), nr, found);
         if (r)
+        {
+            cache_trace_discard(cache, DCORR_TRACE_DISCARD_FAILS, slot, nr, found);
             return r;
+        }
     }
 
     spin_lock(&cache->lock);
-    cache_drop_range(cache, slot, slot + nr);
+    cache_drop_range(cache, slot, slot + nr, found);
+    cache_trace_discard(cache, DCORR_TRACE_DISCARD, slot, nr, found);
     wake = !list_empty(&cache->free);
     cache_event(cache);
     spin_unlock(&cache->lock);

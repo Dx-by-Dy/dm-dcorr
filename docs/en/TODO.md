@@ -268,21 +268,21 @@ may come after the optimization (D41); the format stays version 1 until the rele
    cache and of the log of dirty stripes; parity at write back; the log and the resync after a crash; the stripe
    cache (D35), replaced by deferred parity (D39); the rebuild at a read; discard with parity; the scrub; the members
    of a stripe written apart in time; the models of the other protocols, see
-   [Models of the protocols](#models-of-the-protocols); at its end, every configuration of the models checked whole.
-2. **Refactoring.** The structure of the code once parity has settled: the worker, the long functions
+   [Models of the protocols](#models-of-the-protocols), and every configuration of the models checked whole; at its
+   end, the refactoring of the structure of the code, as parity has settled: the worker, the long functions
    (`cache_write_back_parity`, `cache_write_back_rmw`, `cache_worker`, `dcorr_ctr`), `src/cache.c`; the new
    requirements go into these places.
-3. **The requirements that change the format, a protocol or a hot path.** Growth; the functions turned off where
+2. **The requirements that change the format, a protocol or a hot path.** Growth; the functions turned off where
    the stack has them; the kinds of drives told apart, with a place for their policies; a choice on the metadata
    of the sector of NVMe and SAS drives for the CRCs, if only no; the repair of a superblock.
-4. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
+3. **Baseline.** Formalize the benchmarks and take numbers on a non-debug kernel, with the memory a load takes
    through the driver against the lower device: on the debug kernel KASAN and kmemleak hold freed bios back, 100
    to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a clone per 4 KiB.
-5. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline, local changes
+4. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline, local changes
    before those of a protocol; the tuning for the kinds of drives; the choices of the format taken together: the
    CRC, the proportions of the metadata, the unit of the log, the copies of the metadata of parity.
-6. **The models joined**, as their protocols have settled, see [Models of the protocols](#models-of-the-protocols).
-7. **The other functional requirements**, which touch no hot path, after the optimization or beside it: the status
+5. **The models joined**, as their protocols have settled, see [Models of the protocols](#models-of-the-protocols).
+6. **The other functional requirements**, which touch no hot path, after the optimization or beside it: the status
    in words and `dcorrsetup status`, IMA, a daemon for SMART, a new UUID for a copy, the checks of the documentation
    and its site.
-8. **Release 1.0.0.**
+7. **Release 1.0.0.**

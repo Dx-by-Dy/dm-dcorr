@@ -1233,7 +1233,8 @@ sector of NVMe and SAS drives for the CRCs, the repair of a superblock; then the
 the tuning for the kinds of drives and the choices of the format, CRC, proportions of the metadata, the unit of the
 log, the copies of the metadata of parity, taken together; then the models of the protocols joined; the other
 requirements, the status in words, `dcorrsetup status`, IMA, a daemon for SMART, a new UUID for a copy, the site of
-the documentation, which touch no hot path, after the optimization or beside it; then the release.
+the documentation, which touch no hot path, after the optimization or beside it; then the release. On 2026-12-10 the
+user made the refactoring the last step of correction, with its documentation and its full run, not a stage of its own.
 
 **Why.** A requirement that changes what is hot or what is on the device comes before the optimization of it, so
 that none of it is wasted; one that does not can come at any time. The optimization goes by the numbers of the

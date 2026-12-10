@@ -346,13 +346,16 @@ SetLog(st) ==
     /\ logIO' = Append(logIO, logRam')
     /\ UNCHANGED <<diskv, logDur, logKnown, logStale, cachev, defv, ctlv, dctl, cntv>>
 
-(* The device completes the writes of the log in any order. *)
+(* The device completes the writes of the log in any order. One that       *)
+(* succeeds with the bits as they are in RAM ends what a failed one left:  *)
+(* the device holds that log, and no sync has to write it again.           *)
 LogDone(i) ==
     /\ Up /\ i \in 1..Len(logIO)
     /\ logIO' = SubSeq(logIO, 1, i - 1) \o SubSeq(logIO, i + 1, Len(logIO))
     /\ \/ /\ logDur' = logIO[i]
           /\ logKnown' = [st \in Stripes |-> logKnown[st] \/ (logIO[i][st] /\ logRam[st])]
-          /\ UNCHANGED <<logStale, failures, guard>>
+          /\ logStale' = (logStale /\ logIO[i] # logRam)
+          /\ UNCHANGED <<failures, guard>>
        \/ /\ CanFail
           /\ logDur' \in {logDur, logIO[i]}
           /\ logStale' = TRUE
@@ -1028,6 +1031,10 @@ StrictRebuild ==
 
 (* The worker trusts a bit of the log only once it is on the device. *)
 LogKnownDurable == Up => \A st \in Stripes : logKnown[st] => logDur[st]
+
+(* With no write of the log in flight and none failed since, the device    *)
+(* holds the log of RAM, so a sync that clears nothing need not write it.  *)
+LogFresh == Up /\ logIO = <<>> /\ ~logStale => logDur = logRam
 
 (* Every write back ends, and the device settles once the environment *)
 (* stops: no deadlock, no write back left behind, no bit left set.     *)

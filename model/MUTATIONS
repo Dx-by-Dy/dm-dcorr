@@ -358,3 +358,13 @@ before that sync leaves the bit set on the device and the old data, which no cop
 
 (* A discard whose write
 >>>
+
+## log-failure-forgotten M1.cfg LogFresh
+A failed write of the log is not remembered: the device may hold another log than RAM, and no sync writes it again.
+<<<
+          /\ logDur' \in {logDur, logIO[i]}
+          /\ logStale' = TRUE
+===
+          /\ logDur' \in {logDur, logIO[i]}
+          /\ UNCHANGED logStale
+>>>

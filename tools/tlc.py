@@ -495,6 +495,7 @@ INVARIANTS
     NoGarbage
     NoBadInParity
     LogKnownDurable
+    LogFresh
     DeferWithinD
     DeferTracked
     NewMatches

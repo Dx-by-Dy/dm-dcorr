@@ -885,7 +885,9 @@ or in order with the sets.
    worker sets the bit in RAM, writes its block with FUA and waits for it. A block of the log has one write at a
    time: a set waits for the write of a clear, and the sync waits for its own write. Each change writes the leading
    copy with FUA, which the write back waits for, then the trailing copy, and the next change of the block waits for
-   both, so a crash leaves the old log or the new one. A block whose write failed is written again by the next sync.
+   both, so a crash leaves the old log or the new one. A block whose write failed is written again by the next sync,
+   unless a set has written it since: at first by the next sync whatever came between, until a trace of 2026-12-10
+   showed that the code does not write it twice.
    Only the writes wait for the bit: the old data of a read-modify-write, a member deferred already and the members a
    stripe operation reads may be read before it.
 2. **Parity entries.** A parity entry holds the delta of its parity, the changes of its data members multiplied by
@@ -950,6 +952,8 @@ above come between them; writes from above, crashes, failures and damage are bou
 - **NoGarbage**: no parity is ever updated by a delta it does not belong to;
 - **NoBadInParity**: parity only from data that passed its CRC;
 - **LogKnownDurable**: the worker relies on a bit of the log only once it is on the device;
+- **LogFresh**, since 2026-12-10: with no write of the log in flight and none failed since the last that succeeded, the
+  device holds the log of RAM;
 - no deadlock, and under the fairness of the worker and of the device every write back ends and the device settles,
   every entry written back and every bit of the log clear but those of stripes that cannot be recomputed.
 

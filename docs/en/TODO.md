@@ -155,14 +155,20 @@ data member at a read and in a stripe operation.
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
   first (D39), and so is the rebuild at a read of a stripe with nothing pending, the recovery path below (D42).
   Next: the rest of the rebuild; the stripe cache is postponed until a measurement asks for it.
+- **A discard of a member written does not set the bit of its stripe in the log of dirty stripes.** Found on
+  2026-12-09 when discards were brought into the model (D43): the driver marks the stripe for its resync, but a sync
+  before the resync, as the crowded flush of the discard itself, makes the clear durable, and after a crash the
+  stripe, whose bit is clear in the log, keeps a parity of the old data of a member that reads as zeros: its
+  protection is lost silently until the scrub. Fix, chosen in D43, point 2: the worker sets the bit of the stripe and
+  waits for its write before it clears, as before a write back.
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
   to emit the events of the protocol of D37 and D39, and the model checker to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
   model side is done: `model/Trace.tla`, the projection in `tools/tlc.py --trace`, and the traces of
   `model/traces`, written by hand, as its positive control; so are the tracepoints of `src/trace.h`, the fixture
   of the tests, `--trace-dir`, and `deploy/farm.py trace`, which runs the tests of parity and of the rebuild with
-  the trace and checks each. Left out until their protocols are in the model: the tests marked `untraced`, with
-  discards until K10.
+  the trace and checks each. Left out: the tests marked `untraced`, those with discards until the driver
+  emits their events in K10, as the model has them since D43.
 - **Recovery path:** the rebuild at a read is in `src/rebuild.c` (D42): a read with an erasure goes to the worker,
   which rebuilds it from the other members of its stripe and its parity, writes it in place and counts it in `rebuilt`
   and `rebuild_failed`; in a stripe with deferred members a member not deferred has them as extra unknowns, and a
@@ -221,15 +227,15 @@ By decision of the user on 2026-12-03, for stage 2.
 
 ## Models of the protocols
 
-- **Only the protocol of parity and of the log has a model.** `model/Parity.tla` (D37, D39) is checked whole by the
-  model checker within small bounds, and the traces of the tests of parity against it (D40); the other protocols where the order of
-  the writes to the device and a crash meet are checked by tests alone. Their models, each a protocol apart, small
-  enough to check whole: discard brought into `model/Parity.tla` with it, as the rebuild at a read is (D42); then a
-  model of the copies of the metadata and their CRCs with the sync, a write back over a chunk written since the last
-  flush and the trailing copies, the next by risk; the superblock and the resume; the scrub. Each writes down what it
-  assumes of its neighbours, as a contract the model of the neighbour must keep as an invariant: `model/Parity.tla`
-  assumes that a read checked by its CRCs tells damaged data from good, and that the data is durable once the lower
-  device flushed. The layout, the arithmetic of the code and the pools stay with the tests.
+- **Only the protocol of parity and of the log has a model.** `model/Parity.tla` (D37, D39, with the rebuild at a read
+  of D42 and discard of D43) is checked whole by the model checker within small bounds, and the traces of the tests of
+  parity against it (D40); the other protocols where the order of the writes to the device and a crash meet are
+  checked by tests alone. Their models, each a protocol apart, small enough to check whole: a model of the copies of
+  the metadata and their CRCs with the sync, a write back over a chunk written since the last flush and the trailing
+  copies, the next by risk; the superblock and the resume; the scrub. Each writes down what it assumes of its
+  neighbours, as a contract the model of the neighbour must keep as an invariant: `model/Parity.tla` assumes that a
+  read checked by its CRCs tells damaged data from good, and that the data is durable once the lower device flushed.
+  The layout, the arithmetic of the code and the pools stay with the tests.
 - **One configuration is only simulated.** Since D40 lets more steps interleave, `M2d.cfg` takes hours whole: TLC did
   not end it in 10 h (see [DEPLOY](DEPLOY.md#checking-the-model)); the other three simulated until then, `M2.cfg`,
   `Live.cfg` and `Lived.cfg`, are checked whole by tlx since 2026-12-08. `M2d.cfg` is checked whole once, at the end of

@@ -269,8 +269,8 @@ tools/tlc.py --trace run.ndjson           # a trace of the driver is a behaviour
 200,000 of up to 300 steps by default (`--behaviours`, `--depth`). A simulation finds no proof, only no error in what it
 followed; it reaches sizes the whole check cannot, and it found a hole the others did not (D37).
 
-The configurations without `d` keep D = 0, the protocol of D37; those with `d` defer parity. The results of 2026-12-08
-by tlx on 12 cores, on the model of D42. Every configuration is checked whole but `Sim.cfg` and `M2d.cfg`: since the
+The configurations without `d` keep D = 0, the protocol of D37; those with `d` defer parity. The results of 2026-12-09
+by tlx on 12 cores, on the model of D43. Every configuration is checked whole but `Sim.cfg` and `M2d.cfg`: since the
 model of D40 lets more steps interleave, `M2d.cfg` takes hours whole, so it is simulated (`--simulate --behaviours
 100000`). Checked whole by TLC on 2026-12-06, `M2d.cfg` was stopped after 10 h at depth 38, with 4,817,948,853 distinct
 states, 644,813,912 still on the queue and 240 GB of states on the disk; it is checked whole at the end of the
@@ -279,27 +279,22 @@ would have taken hours, take minutes whole with tlx; the check of the liveness o
 of a RAM of 32 GB that tlx takes by default, so it runs with `--memory 24g` and takes 26 GB. A worker of TLC that dies
 of an exception would leave TLC waiting for it for ever: `tools/tlc.py` stops TLC then and reports an error.
 
-On 2026-12-09 `StartPlain` was let start in a stripe marked but no longer stuck (D40): `M1.cfg`, `M1d.cfg`,
-`Live.cfg` and `R2d.cfg`, which take less than 5 minutes, were checked whole again and their rows are of that model;
-the others were simulated, 200,000 behaviours each (100,000 for `M2d.cfg`), all passed, and their rows are of the
-model before, until the model changes again in K10.
-
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 45,103,563 | 48 s |
-| `M2.cfg` | one stripe of 2 + 2 | 1,908,801,415 | 63 min |
-| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 621,108,819 | 17 min |
-| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 664,128,684 | 11 min |
-| `Live.cfg` | the liveness of `M1.cfg` | 90,202,953 | 4 min |
-| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 187,058,067 | 3.5 min |
-| `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 23 s |
-| `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 1,445,083,801 | 42 min |
-| `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 1,343,226,828 | 23 min |
-| `Lived.cfg` | the liveness of `M1d.cfg` | 343,286,110 | 21 min |
-| `R2d.cfg` | one stripe of 2 + 2 with D up to 1, two members damaged and a crash | 11,136,646 | 15 s |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 48,032,133 | 47 s |
+| `M2.cfg` | one stripe of 2 + 2 | 2,098,133,180 | 93 min |
+| `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 722,849,883 | 24 min |
+| `Faults.cfg` | `M1.cfg` with two crashes and two failures | 664,856,754 | 11 min |
+| `Live.cfg` | the liveness of `M1.cfg` | 96,052,039 | 4.5 min |
+| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 198,963,201 | 3.5 min |
+| `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 1 min |
+| `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 1,651,317,973 | 87 min |
+| `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 1,340,791,478 | 23 min |
+| `Lived.cfg` | the liveness of `M1d.cfg` | 397,877,494 | 23 min |
+| `R2d.cfg` | one stripe of 2 + 2 with D up to 1, two members damaged and a crash | 11,030,320 | 14 s |
 | `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 3 min |
 
-Each of the 27 mutations of `model/MUTATIONS` gives the violation it expects, in 23 s for all of them with tlx.
+Each of the 31 mutations of `model/MUTATIONS` gives the violation it expects, in 33 s for all of them with tlx.
 
 A change of the protocol changes the model first, then D37 or D39, then the code; a new rule gets a mutation in
 `model/MUTATIONS` that breaks it, and the checker must find it.
@@ -325,6 +320,6 @@ tools/tlc.py --trace /tmp/traces/*.ndjson
 ```
 
 The tests marked `untraced` are left out by `deploy/farm.py trace`: those that use discards or write zeroes, until
-K10 brings them into the model, as their trace is refused where the model does not know of a stripe marked by a
+the driver emits their events in K10, as their trace is refused where it does not show a stripe marked by a
 discard; and those that change the log on the lower device behind the driver, as their trace is refused at the resume
 that finds it.

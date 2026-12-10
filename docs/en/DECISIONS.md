@@ -39,7 +39,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D30](#d30-the-format-stays-version-1-until-the-release) | 2026-12-01 | The format stays version 1 until the release, 1.0.0 | In force |
 | [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | In force for the layout, c and m per device; the bands as units of the stripe cache and of the scrub to come |
 | [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | In force |
-| [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | In force but the discard of a parity slot |
+| [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | In force but the discard of a parity slot, moved to optimization by D43 |
 | [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force |
 | [D35](#d35-the-cache-keyed-by-the-physical-slot-and-the-stripe-cache-in-the-correction-stage) | 2026-12-01 | The cache keyed by the physical slot, and the stripe cache in the correction stage | In force for the key of the cache and parity entries of a delta or of a whole parity, in a pool of their own; the stripe cache postponed by D39 |
 | [D36](#d36-tools-against-deadlocks) | 2026-12-01 | Tools against deadlocks | In force; the TLA+ model is that of D37 |
@@ -49,6 +49,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
 | [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code, its trace checked; point 5 reworded on 2026-12-08 |
+| [D43](#d43-discard-and-write-zeroes-with-parity) | 2026-12-09 | Discard and write zeroes with parity: the bit of the stripe in the log before the clear of a member written, the stripe marked for its resync | Checked by TLC; not in the code yet |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -771,7 +772,8 @@ lower device. For the metadata of parity: two copies as for data, or one, as par
 - **A metadata block lost in both copies**: its chunks lie in one column, so in different stripes, and each is
   rebuilt as an erasure, then the block is written again; by the scrub, as a read has no CRC left to check the
   rebuild (D42, point 6).
-- **A parity slot is discarded on the lower device** once its stripe holds no data.
+- **A parity slot is discarded on the lower device** once its stripe holds no data. Not done: moved to the
+  optimization stage by [D43](#d43-discard-and-write-zeroes-with-parity), point 6, on 2026-12-09.
 
 **Why.** The sector of the lower device is unique and needs nothing new to compute, and the same code serves both
 kinds of slot. Two copies keep the metadata code as it is; the saving of one copy is a question of numbers.
@@ -1164,9 +1166,9 @@ run of the tests on the farm, or by a command of its own.
    `bad-*` breaks one rule and fails at the line it names, the positive control of the check.
 
 **What it does not check.** Each stripe apart, it misses what only the stripes together show: the bounds of the
-pools, of the cache and of the requests in flight, which the tests check. Discards and write zeroes change the data
-and the bitmap outside the model until K10 brings them in, so the tests that use them are not traced until then. The
-model writes whole chunks: a read of the rest of a chunk written in part, or of a deferred member a stripe operation
+pools, of the cache and of the requests in flight, which the tests check. Discards and write zeroes are in the
+model since D43, but the driver emits no events of them yet, so the tests that use them are not traced until it does,
+in K10. The model writes whole chunks: a read of the rest of a chunk written in part, or of a deferred member a stripe operation
 writes again, that fails is the event `Outside`, which ends the check of its stripe there, the trace checked up to it;
 so is a rebuild the model, which counts erasures by member, cannot follow (D42). Neither is a test that changes the log on the lower device behind the driver, as some tests of the log do.
 
@@ -1326,3 +1328,58 @@ agree. A stripe operation that rebuilt a member without writing it in place left
 read-modify-write met it again and marked the stripe to recompute, without end, and the simulation of `Live.cfg`
 found the loop (Settles). In steps: the stripes without deferred members at a read, then the deferred ones, a stripe to recompute and the
 stripe operations.
+
+## D43. Discard and write zeroes with parity
+
+**Why a choice was needed.** A discard, and the whole chunks of a write zeroes, clear the bits of their chunks in the
+bitmap of written chunks, and the next sync zeroes their metadata (D20, D26): a member cleared reads as zeros, while
+the parity of its stripe encodes its old data. The driver marks the stripe for its resync, but the model left
+discards out (D40), and set against it on 2026-12-09 the driver showed a hole: the discard marks the stripe without
+setting its bit in the log of dirty stripes. A sync before the resync, the crowded flush of the discard itself or that
+of a first write back after it, makes the clear durable; a crash then leaves a stripe whose bit is clear in the log
+and whose parity encodes the old data of a member that reads as zeros. Nothing recomputes it: the stripe has lost its
+protection silently, a rebuild of another member fails its CRC, until the scrub.
+
+**Options.** For the hole: (a) the bit of the stripe set in the log before the clear, as before a write back; (b) the
+sync not writing the clear of a member of a marked stripe until the bit of the stripe is on the device; (c) a limit
+until the scrub, LogCovers weakened. For the parity slots of a stripe with no data left: discarded on the lower device,
+as the last point of D33 said, or not.
+
+**Chosen**, on 2026-12-09, the choices of the user:
+
+1. **The worker carries discards out**, as D20 says, once no write back is in flight and no stripe operation is under
+   way: it drops the entries of their chunks, their data not written back. A write zeroes is a discard of its whole
+   chunks, and its partial ends are writes.
+2. **The log first.** For a chunk whose bit is set, the worker first sets the bit of its stripe in the log of dirty
+   stripes and waits for its write, as point 1 of D37 for a write back; only then it clears the bit of the chunk. If
+   the write of the log fails, the discard fails with an I/O error, and clears nothing of that stripe. A discard over
+   chunks never written, as a `fstrim` of free space, writes nothing.
+3. **The stripe is marked for its resync**, as by point 6 of D37: its parity entries drop what they hold, its parity
+   of new data is given up (D39), and its resync takes the member as zeros; a stuck stripe is tried again. A stripe
+   whose data members are all clear gets the bits of its parity slots cleared, and nothing written. The bit of the log
+   is cleared by the sync after the resync, as for any stripe (point 8 of D37); a sync leaves it while a discard of a
+   member written waits for the worker, which takes the discards before anything else.
+4. **The copies of the CRC of the member stay** until the sync that makes the clear durable zeroes them (D26): a crash
+   before it keeps the old data, its bit set on the device and its stripe in the log.
+5. **A member whose bit is clear is known as zeros** at a rebuild, not an erasure (D42).
+6. **The parity slots of a stripe with no data are not discarded** on the lower device: the last point of D33 goes to
+   [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md). The discards of data are not passed down either (D20), a discard of
+   parity would be safe only after the sync that made the clear of its bits durable, and the gain is a trim of
+   m/(k + m) of the space of stripes discarded whole.
+
+**What the model checks.** `model/Parity.tla` holds a discard from above of a whole chunk, waiting for the worker and
+counted among the writes (`DiscardReq`); its step in the worker (`Discard`), which needs the bit of the stripe known on
+the device for a member written; and a discard that fails with its write of the log (`DiscardFails`). A sync zeroes
+the copies of the CRC of a member whose bit is clear (`Synced`), and `CrcCovers` holds for the members whose bit is
+set, as the others read as zeros unchecked. Every configuration checks discards among its writes, with the properties
+of D37, D39 and D42. Four more mutations of `model/MUTATIONS` each break one point above, and the model checker finds
+them: a discard that does not mark its stripe (AtRestConsistent), one that clears before the bit of its stripe is on
+the device, the hole above (LogCovers), one that keeps the parity of new data (OpDataRight), and the copies of the
+CRC zeroed at the discard, not at the sync (CrcCovers). A delta kept in a parity entry at the discard is no mutation:
+a marked stripe writes back no parity entry, and its resync replaces them all, so the model checker finds nothing,
+which it showed.
+
+**Why.** (a) is the order the protocol has already: the log covers every stripe whose parity may not match its data,
+so LogCovers holds again, at the cost of one write of a block of the log with FUA for a discard of chunks written,
+which covers the stripes of the block at once. (b) would put a rule of the stripes into the writes of the bitmap,
+which are per block of the bitmap while a stripe spans several; (c) leaves a write hole open for a common operation.

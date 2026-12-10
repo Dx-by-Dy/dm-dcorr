@@ -33,6 +33,13 @@
 (* trailing copy hold, here the set crc. The model checks that a value     *)
 (* taken is the data of the member, and that a stripe rebuilds within its  *)
 (* strict protection.                                                      *)
+(*                                                                         *)
+(* Discard (K10, D43): a discard or a write zeroes of a whole chunk waits  *)
+(* for the worker, which drops its entry and clears its bit; a member      *)
+(* written before has the bit of its stripe set in the log first, as a     *)
+(* write back does, and its stripe marked for its resync, as no delta can  *)
+(* follow it. The cleared member reads as zeros; the bit reaches the       *)
+(* device with the next sync, which zeroes the copies of its CRC then.     *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
@@ -115,6 +122,7 @@ VARIABLES
     syncPhase,  \* "idle", "bits", "clear", "log"
     mode,       \* "up", "crashing", "down"
     crashLeft,  \* the slots whose fate in a crash is not chosen yet
+    disc,       \* the data slots whose discard waits for the worker
     dlim,       \* D as the user set it
     guard,      \* an error was seen since the last resume: D is 0
     writes, crashes, failures, damages, dchanges
@@ -123,7 +131,7 @@ diskv == <<dur, vol, bad, crc, bitRam, bitDur>>
 logv == <<logRam, logDur, logKnown, logIO, logStale>>
 cachev == <<dent, pent, job, op, resync, stuck, rmwOnly>>
 defv == <<nent, dcap>>
-ctlv == <<syncPhase, mode, crashLeft>>
+ctlv == <<syncPhase, mode, crashLeft, disc>>
 dctl == <<dlim, guard>>
 cntv == <<writes, crashes, failures, damages, dchanges>>
 vars == <<diskv, logv, cachev, defv, ctlv, dctl, cntv>>
@@ -166,7 +174,7 @@ Deferred(st) == IF nent[st] = None THEN {} ELSE {i \in DataIdx : nent[st][i] # N
 NewFree == NewEntries - M * Cardinality({st \in Stripes : nent[st] # None})
 
 Clearable(st) == /\ logRam[st] /\ ~resync[st] /\ op[st] = None /\ NoPar(st)
-                  /\ \A d \in DataOf(st) : dent[d] = None
+                  /\ \A d \in DataOf(st) : dent[d] = None /\ ~(d \in disc /\ bitRam[d])
                   /\ nent[st] = None
 
 (* The rebuild. A slot whose bit is clear reads as zeros without a read.   *)
@@ -215,7 +223,7 @@ Init ==
     /\ dur = [s \in Slots |-> IF IsData(s) THEN Zero ELSE ZeroVec]
     /\ vol = [s \in Slots |-> None]
     /\ bad = [s \in Slots |-> FALSE]
-    /\ crc = [d \in DataSlots |-> {Zero}]
+    /\ crc = [d \in DataSlots |-> {}]
     /\ bitRam = [s \in Slots |-> FALSE]
     /\ bitDur = [s \in Slots |-> FALSE]
     /\ logRam = [st \in Stripes |-> FALSE]
@@ -235,6 +243,7 @@ Init ==
     /\ syncPhase = "idle"
     /\ mode = "up"
     /\ crashLeft = {}
+    /\ disc = {}
     /\ dlim \in 0..DeferMax
     /\ guard = FALSE
     /\ writes = 0 /\ crashes = 0 /\ failures = 0 /\ damages = 0 /\ dchanges = 0
@@ -274,7 +283,7 @@ Crash ==
     /\ mode' = "crashing"
     /\ crashLeft' = Slots
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<diskv, logRam, logKnown, logIO, logStale, cachev, defv, syncPhase, dctl,
+    /\ UNCHANGED <<diskv, logRam, logKnown, logIO, logStale, cachev, defv, syncPhase, disc, dctl,
                    writes, failures, damages, dchanges>>
 
 (* Whether the job of a slot is on its way to the device: a job of parity *)
@@ -295,7 +304,7 @@ CrashSlot ==
                  THEN [crc EXCEPT ![s] = @ \cup {job[s].val}] ELSE crc
        /\ crashLeft' = crashLeft \ {s}
        /\ mode' = IF crashLeft' = {} THEN "down" ELSE "crashing"
-    /\ UNCHANGED <<vol, bitRam, bitDur, logv, cachev, defv, syncPhase, dctl, cntv>>
+    /\ UNCHANGED <<vol, bitRam, bitDur, logv, cachev, defv, syncPhase, disc, dctl, cntv>>
 
 (* The next resume: RAM starts again from the device, and the stripes *)
 (* whose bit is set in the log are recomputed.                         *)
@@ -318,17 +327,19 @@ Recover ==
     /\ nent' = [st \in Stripes |-> None]
     /\ dcap' = [st \in Stripes |-> DeferMax]
     /\ syncPhase' = "idle"
+    /\ disc' = {}
     /\ guard' = FALSE
     /\ UNCHANGED <<dur, bad, crc, bitDur, logDur, crashLeft, dlim, cntv>>
 
 -----------------------------------------------------------------------------
 (* The log of dirty stripes. *)
 
-(* Before the first write to a clean stripe, its bit is set and the block *)
-(* written with FUA; one write of the log at a time. Reads may come first. *)
+(* Before the first write to a clean stripe, or a discard of a member     *)
+(* written, its bit is set and the block written with FUA; one write of  *)
+(* the log at a time. Reads may come first.                               *)
 SetLog(st) ==
     /\ Worker /\ ~logKnown[st] /\ logIO = <<>>
-    /\ \/ \E d \in DataOf(st) : dent[d] # None
+    /\ \/ \E d \in DataOf(st) : dent[d] # None \/ (d \in disc /\ bitRam[d])
        \/ \E p \in ParOf(st) : pent[p] # None
        \/ op[st] # None
     /\ logRam' = [logRam EXCEPT ![st] = TRUE]
@@ -736,6 +747,51 @@ MarkResync(st) ==
                    writes, crashes, damages, dchanges>>
 
 -----------------------------------------------------------------------------
+(* Discard and write zeroes (D43), of whole chunks: the partial ends of a  *)
+(* write zeroes are writes. A discard from above waits for the worker; one *)
+(* racing with a write of its chunk may land in either order (D20).       *)
+DiscardReq(d) ==
+    /\ Up /\ writes < MaxWrites /\ d \notin disc
+    /\ disc' = disc \cup {d}
+    /\ writes' = writes + 1
+    /\ UNCHANGED <<diskv, logv, cachev, defv, syncPhase, mode, crashLeft, dctl,
+                   crashes, failures, damages, dchanges>>
+
+(* The worker carries a discard out once no write back is in flight and no *)
+(* stripe operation under way: it drops the entry of the chunk, its data   *)
+(* not written back. A member written before has the bit of its stripe on  *)
+(* the device first, as the bitmap of written chunks may reach the device  *)
+(* with the clear before the stripe is recomputed; then its bit is         *)
+(* cleared, and its stripe marked for its resync, which takes it as zeros: *)
+(* the parity entries of the stripe drop what they hold and the parity of  *)
+(* its new data is given up, as no delta follows a discard, and a stuck    *)
+(* stripe may be tried again. The copies of its CRC stay until the sync    *)
+(* that makes the clear durable: a crash before keeps the old data.        *)
+Discard(d) ==
+    LET st == d[1] IN
+    /\ Worker /\ d \in disc
+    /\ \A s \in Slots : job[s] = None
+    /\ \A x \in Stripes : op[x] = None
+    /\ bitRam[d] => logKnown[st]
+    /\ disc' = disc \ {d}
+    /\ dent' = [dent EXCEPT ![d] = None]
+    /\ IF bitRam[d]
+       THEN /\ bitRam' = [bitRam EXCEPT ![d] = FALSE]
+            /\ resync' = [resync EXCEPT ![st] = TRUE]
+            /\ stuck' = [stuck EXCEPT ![st] = FALSE]
+            /\ pent' = DropPar(st, job)
+            /\ nent' = [nent EXCEPT ![st] = None]
+       ELSE UNCHANGED <<bitRam, resync, stuck, pent, nent>>
+    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+                   dctl, cntv>>
+
+(* A discard whose write of the log failed fails, and clears nothing. *)
+DiscardFails(d) ==
+    /\ Worker /\ d \in disc /\ bitRam[d] /\ ~logKnown[d[1]] /\ logStale /\ logIO = <<>>
+    /\ disc' = disc \ {d}
+    /\ UNCHANGED <<diskv, logv, cachev, defv, syncPhase, mode, crashLeft, dctl, cntv>>
+
+-----------------------------------------------------------------------------
 (* The sync: it waits until nothing is in flight, a stripe operation may   *)
 (* be under way between its reads and its writes, flushes the lower device, *)
 (* writes the bitmap of written chunks, then clears the bits of the log of  *)
@@ -763,7 +819,7 @@ SyncFlush ==
           /\ failures' = failures + 1
           /\ guard' = TRUE
           /\ UNCHANGED <<dur, vol, syncPhase>>
-    /\ UNCHANGED <<bad, crc, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, dlim,
+    /\ UNCHANGED <<bad, crc, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, disc, dlim,
                    writes, crashes, damages, dchanges>>
 
 SyncStart == SyncDue /\ SyncFlush
@@ -780,7 +836,7 @@ SyncBits ==
           /\ syncPhase' = "idle"
           /\ failures' = failures + 1
           /\ guard' = TRUE
-    /\ UNCHANGED <<dur, vol, bad, crc, bitRam, logv, cachev, defv, mode, crashLeft, dlim,
+    /\ UNCHANGED <<dur, vol, bad, crc, bitRam, logv, cachev, defv, mode, crashLeft, disc, dlim,
                    writes, crashes, damages, dchanges>>
 
 (* The log is written if a bit was cleared or its last write failed;       *)
@@ -788,8 +844,11 @@ SyncBits ==
 Clearing == {st \in Stripes : Clearable(st)}
 
 (* A sync that ends has written the trailing copies of the metadata after  *)
-(* its flush: both copies of the CRC of a slot then hold its durable data. *)
-Synced == [d \in DataSlots |-> {dur[d]}]
+(* its flush: both copies of the CRC of a slot then hold its durable data, *)
+(* and those of a slot whose bit is clear hold zeros, which no data       *)
+(* matches: as the format leaves them, or as the sync zeroes them once it  *)
+(* has made the clear of a discard durable (D26).                          *)
+Synced == [d \in DataSlots |-> IF bitRam[d] THEN {dur[d]} ELSE {}]
 
 SyncClearAs(write) ==
     LET C == Clearing IN
@@ -805,7 +864,7 @@ SyncClearAs(write) ==
             /\ logStale' = FALSE
             /\ syncPhase' = "log"
             /\ UNCHANGED <<logDur, crc>>
-    /\ UNCHANGED <<dur, vol, bad, bitRam, bitDur, cachev, defv, mode, crashLeft, dctl, cntv>>
+    /\ UNCHANGED <<dur, vol, bad, bitRam, bitDur, cachev, defv, mode, crashLeft, disc, dctl, cntv>>
 
 SyncClear == SyncClearAs(Clearing # {} \/ logStale)
 
@@ -813,13 +872,13 @@ SyncLog ==
     /\ Up /\ syncPhase = "log" /\ logIO = <<>>
     /\ syncPhase' = "idle"
     /\ crc' = Synced
-    /\ UNCHANGED <<dur, vol, bad, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, dctl, cntv>>
+    /\ UNCHANGED <<dur, vol, bad, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, disc, dctl, cntv>>
 
 -----------------------------------------------------------------------------
 (* Nothing left to do: every entry written back, every parity durable and *)
 (* caught up, every bit of the log clear but those of stuck stripes.     *)
 Quiet ==
-    /\ Up /\ syncPhase = "idle" /\ logIO = <<>> /\ ~logStale
+    /\ Up /\ syncPhase = "idle" /\ logIO = <<>> /\ ~logStale /\ disc = {}
     /\ \A s \in Slots : job[s] = None /\ vol[s] = None
     /\ \A d \in DataSlots : dent[d] = None
     /\ \A p \in ParSlots : pent[p] = None
@@ -834,6 +893,7 @@ Done == Quiet /\ UNCHANGED vars
 
 Env ==
     \/ \E d \in DataSlots, v \in Values : Write(d, v)
+    \/ \E d \in DataSlots : DiscardReq(d)
     \/ \E s \in Slots : Damage(s)
     \/ \E n \in 0..DeferMax : SetD(n)
     \/ Crash
@@ -846,6 +906,7 @@ Sys ==
                            \/ OpRead(d) \/ OpReadDone(d) \/ OpWrite(d)
                            \/ StartDefer(d) \/ DeferRead(d)
                            \/ Rebuild(d) \/ RepairDone(d)
+                           \/ Discard(d) \/ DiscardFails(d)
     \/ \E p \in ParSlots : StartParity(p) \/ ParSend(p) \/ ParRead(p) \/ ParDone(p)
     \/ \E st \in Stripes : (\E D \in SUBSET DataOf(st) : StartOp(st, D))
                            \/ OpCompute(st) \/ OpEnd(st) \/ ResyncEmpty(st) \/ MarkResync(st)
@@ -864,6 +925,7 @@ Fairness ==
          /\ WF_vars(StartRMW(d)) /\ WF_vars(RmwRead(d)) /\ WF_vars(DataDone(d))
          /\ WF_vars(StartPlain(d)) /\ WF_vars(OpRead(d)) /\ WF_vars(OpReadDone(d))
          /\ WF_vars(OpWrite(d)) /\ WF_vars(DeferRead(d)) /\ WF_vars(RepairDone(d))
+         /\ WF_vars(Discard(d))
     /\ \A p \in ParSlots :
          /\ WF_vars(StartParity(p)) /\ WF_vars(ParSend(p))
          /\ WF_vars(ParRead(p)) /\ WF_vars(ParDone(p))
@@ -934,8 +996,8 @@ NewMatches ==
 Want(d) == IF bitRam[d] THEN View(d) ELSE Zero
 
 (* The copies of the CRC of a member accept its data, but while a write to *)
-(* it is in flight.                                                        *)
-CrcCovers == Up => \A d \in DataSlots : job[d] = None => View(d) \in crc[d]
+(* it is in flight; a member whose bit is clear reads as zeros unchecked.  *)
+CrcCovers == Up => \A d \in DataSlots : job[d] = None /\ bitRam[d] => View(d) \in crc[d]
 
 (* A value rebuilt at a read, which it writes in place, is the data of   *)
 (* the member.                                                             *)

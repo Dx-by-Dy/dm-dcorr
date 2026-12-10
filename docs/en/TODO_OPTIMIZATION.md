@@ -105,6 +105,15 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   worker reads the area of each region with a cleared bit that is not in RAM, waiting for it, and the sync writes
   the zeroed sectors of each area one request after another; a large `fstrim` of data once written is slowed by
   it. Fix: read the areas and write the sectors with several requests in flight.
+- **A discard of written chunks recomputes their stripes.** By decision (D43): it writes the log of dirty stripes
+  with FUA before it clears, as a write back does, and each stripe it touched is resynced at the next flush, reading
+  its other data members and writing its parity, as no delta follows a discard. Fix, if measured to matter: a delta
+  from the old data to zeros where the old data is read anyway, or none for a stripe discarded whole, whose parity
+  slots are cleared without I/O already.
+- **The parity slots of a stripe with no data are not discarded on the lower device.** By decision (D43, point 6),
+  as the discards of data are not passed down (D20): a thin or flash device below keeps m/(k + m) of the space of
+  the stripes discarded whole. Fix: pass down a discard of the parity slots once the sync has made the clear of their
+  bits durable, never before, as a crash before it needs their old parity.
 - **The unused end of every group is lost.** By decision (D17): a group holds whole regions only, so 1 to 3.6 MiB
   of a group of a size other than 1 GiB is not used, and so is a tail of the device shorter than a header and two
   regions. Fix, if it matters: short regions.

@@ -295,3 +295,66 @@ Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r})
 ===
 Accept(d, r) == r \in crc[d]
 >>>
+
+## discard-unmarked M1.cfg AtRestConsistent
+A discard clears the bit of a member written without marking its stripe for its resync: its parity still encodes
+the old data of the member, which reads as zeros now.
+<<<
+            /\ resync' = [resync EXCEPT ![st] = TRUE]
+            /\ stuck' = [stuck EXCEPT ![st] = FALSE]
+            /\ pent' = DropPar(st, job)
+===
+            /\ stuck' = [stuck EXCEPT ![st] = FALSE]
+            /\ pent' = DropPar(st, job)
+>>>
+<<<
+       ELSE UNCHANGED <<bitRam, resync, stuck, pent, nent>>
+    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+===
+       ELSE UNCHANGED <<bitRam, resync, stuck, pent, nent>>
+    /\ UNCHANGED resync
+    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+>>>
+
+## discard-before-log M1.cfg LogCovers
+A discard clears the bit of a member written before the bit of its stripe is on the device: a sync makes the clear
+durable before the stripe is recomputed, and a crash leaves a parity of the old data of a member read as zeros.
+<<<
+    /\ bitRam[d] => logKnown[st]
+    /\ disc' = disc \ {d}
+===
+    /\ disc' = disc \ {d}
+>>>
+
+## discard-keeps-new-data M1d.cfg OpDataRight
+A discard of a deferred member keeps the parity of the new data of its stripe: the resync takes the member from it
+instead of zeros.
+<<<
+            /\ nent' = [nent EXCEPT ![st] = None]
+       ELSE UNCHANGED <<bitRam, resync, stuck, pent, nent>>
+===
+            /\ UNCHANGED nent
+       ELSE UNCHANGED <<bitRam, resync, stuck, pent, nent>>
+>>>
+
+## discard-zeroes-crc M1.cfg CrcCovers
+A discard zeroes the copies of the CRC of the member at once, not at the sync that makes the clear durable: a crash
+before that sync leaves the bit set on the device and the old data, which no copy accepts any more.
+<<<
+       THEN /\ bitRam' = [bitRam EXCEPT ![d] = FALSE]
+===
+       THEN /\ bitRam' = [bitRam EXCEPT ![d] = FALSE]
+            /\ crc' = [crc EXCEPT ![d] = {}]
+>>>
+<<<
+    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+                   dctl, cntv>>
+
+(* A discard whose write
+===
+    /\ UNCHANGED <<dur, vol, bad, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+                   dctl, cntv>>
+    /\ ~bitRam[d] => UNCHANGED crc
+
+(* A discard whose write
+>>>

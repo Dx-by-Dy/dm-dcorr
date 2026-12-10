@@ -120,8 +120,8 @@ During the run `kernel.hung_task_timeout_secs` is lowered to 30.
 
 **Markers.** `slow` takes more than a few seconds. `known_hang` hangs the guest and runs only on request.
 A `-m` given to pytest replaces the default one, so `-m known_hang` runs those. `untraced`, with its reason, does what
-the model of parity leaves out, so `deploy/farm.py trace` leaves it out (D40): 7 tests that use discards, until K10,
-and 2 that change the log on the lower device behind the driver.
+the trace does not show, so `deploy/farm.py trace` leaves it out (D40): 7 tests that use discards, until the driver
+emits their events in K10, and 2 that change the log on the lower device behind the driver.
 
 **Known bugs.** A test for a known bug is a strict `xfail`, with the title of its `TODO.md` item as the
 reason: when the bug is fixed the test fails until the mark is removed. A bug that hangs the guest

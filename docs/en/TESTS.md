@@ -1,6 +1,6 @@
 # Driver tests
 
-558 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+562 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,7 +9,7 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 558 tests
+deploy/vm.sh test                                     # all 562 tests
 deploy/vm.sh test -m "not slow"                       # the fast ones: 517 tests, 1 skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 43 of them skipped
 deploy/vm.sh test -k corruption                       # by name
@@ -120,7 +120,7 @@ During the run `kernel.hung_task_timeout_secs` is lowered to 30.
 
 **Markers.** `slow` takes more than a few seconds. `known_hang` hangs the guest and runs only on request.
 A `-m` given to pytest replaces the default one, so `-m known_hang` runs those. `untraced`, with its reason, does what
-the trace does not show, so `deploy/farm.py trace` leaves it out (D40): 7 tests that use discards, until the driver
+the trace does not show, so `deploy/farm.py trace` leaves it out (D40): 9 tests that use discards, until the driver
 emits their events in K10, and 2 that change the log on the lower device behind the driver.
 
 **Known bugs.** A test for a known bug is a strict `xfail`, with the title of its `TODO.md` item as the
@@ -234,7 +234,7 @@ or a flush is queued after it, so after an `fsync` no write it caused may be nei
 | `test_a_flush_with_nothing_new_flushes_the_lower_device_once` | 1 | After a write and two flushes, one more flush from above makes one flush on `vdb` and no write, though the trace goes on 1 s after it: the sync flushes after the trailing copies and the second copies of the bitmap only when it wrote some, so `flush_settled` leaves the lower device alone once it returns. Before 2026-11-30 the sync flushed there always, and a test that counted the writes of the lower device after `flush_settled` could count that flush, about once in a full run of `test_a_discard_writes_no_data_below` |
 | `test_fsync_on_ext4_leaves_nothing_in_the_cache` | 3 | A new file and an `fsync` on ext4 without lazy initialisation: the journal commit is seen, as a FUA write on the lower device alone and as a flush through the driver, whose cache turns FUA into a write back and a flush; and no write is left unflushed. On the lower device alone it is the control; on the device with 4 KiB blocks the commit block is a whole chunk, with 1 KiB blocks it is a piece of one, so its metadata is read first |
 
-### `test_crash.py`: the device after a crash (18 tests)
+### `test_crash.py`: the device after a crash (19 tests)
 
 `dm-log-writes` logs every write that reaches the disk below the driver, with its flushes and FUA, in
 the order the data reaches the disk itself. `logwrites.py` reads the log and replays a prefix of it to the
@@ -257,6 +257,7 @@ is started again from the state of a replay, and the entries of both run in a ro
 | `test_a_discard_cut_anywhere_reads_old_or_zeros` | 1 | Four chunks written and flushed, the two in the middle discarded and flushed: a crash at every entry leaves each of those old or zeros, both seen, zeros after the flush, the neighbours unchanged |
 | `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` | 1 | The trap of a discard: a first crash after the data leaves copies of the metadata that differ, checked on the lower device, as a read would settle them, for a chunk in a region udev does not read; then the chunk is discarded and one sector written back by age: one barrier, no read to settle but for the parity slots of its stripe whose copies the first crash left different, and a second crash at every entry leaves what the first left, zeros, or the sector with zeros around it. Without the sync before that write back, the first entry already leaves a chunk that does not read |
 | `test_a_stripe_clear_in_the_log_has_its_parity_at_any_point` | 1 | Writes to five stripes of both groups in several columns, a rewrite of part of a chunk, a write back by age and flushes; the log is replayed in memory entry by entry, and at every point each of those stripes whose bit is clear in the newer valid copy of the log on the device has the parity of its data there, the chunks whose bit is clear counting as zeros (D37, LogCovers); some points have a stripe dirty in the log with its parity behind |
+| `test_a_stripe_with_a_member_discarded_is_dirty_until_its_parity_follows` | 1 | Two members of a stripe written and flushed, one discarded and one sector of it written back by age, which syncs first: at every point the stripe is dirty in the log or has the parity of its data; there are points with the member clear and the parity of its old data, and after a crash at the last of them the first resume recomputes the stripe, the other member intact (D43) |
 | `test_the_first_resume_after_a_crash_recomputes_the_dirty_stripes` | 1 | The same workload, a crash at the first, a middle and the last point with the parity of a stripe behind: the first resume recomputes them with no flush (`resync_pending` reaches 0, `stripe_ops` grows), and after a flush every stripe has its parity with its CRC and no bit is left in the log |
 | `test_ext4_survives_a_crash_at_any_flush` | 1 | `slow`: the same at every flush after `mkfs`, and at every fourth FUA write: each write back writes its leading metadata sector with FUA, about 100 points besides 60 flushes, too many to check all. On the smallest pools the driver flushes by itself at almost every street, as a write back of a stripe takes more metadata areas than there are: about 1800 flushes in a log of 20000 entries; of more than 100 points only 30 spread evenly over the log are checked then. Before the cache it failed at once, as ext4 writes its superblock, a piece of a chunk, with FUA |
 
@@ -311,9 +312,9 @@ parity. The counters tell which way each stripe went.
 | `test_a_stripe_operation_does_not_write_the_parity_of_a_stripe_marked_at_a_column_before` | 1 | The driver on dm-dust, a stripe S of group 1 and the first member of the next one written and flushed; S marked as the writes of every sector of its last parity fail, and kept so through a suspend; then the leading copy of the metadata block of its first parity fails to read, and the parity of the next stripe in that block is damaged, so the block may not be written from RAM: the resync of the flush gives up the street of the first parity in the worker, which marks S again, and the last parity keeps the parity of the old data though its writes go through again; `resync_pending` stays 1 (D40). A failed write on the device may end after the next street is sent, which the model takes too, so the test makes the failure come from the worker |
 | `test_a_pool_of_one_stripe_serves_the_write_backs_of_many` | 1 | With the smallest pools only, skipped otherwise, whose pool holds the parity entries of one stripe: 6 chunks in 6 stripes, `parity_waits` grows, and all 6 stripes match |
 
-### `test_log.py`: the log of dirty stripes (8 tests)
+### `test_log.py`: the log of dirty stripes (11 tests)
 
-The bitmap of dirty stripes is the log of D32, kept by the order of D37, points 1, 8 and 9. The tests read it from
+The bitmap of dirty stripes is the log of D32, kept by the order of D37, points 1, 8 and 9, and of D43, point 2. The tests read it from
 the lower device, its newer valid copy by generation as the driver does, with the bitmap of written chunks, the
 members and the parity, and compute the parity in Python as `test_parity.py` does. The crash tests of the log are
 in `test_crash.py`.
@@ -326,6 +327,8 @@ in `test_crash.py`.
 | `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again` | 1 | A member damaged on the lower device and another discarded: the stripe is stuck, keeps its bit through a flush while a stripe written beside it is clear; a new table marks it, tries it at once and finds it stale again; once the damaged member is rewritten, a flush recomputes it and clears its bit |
 | `test_a_block_of_the_log_with_a_copy_invalid` | 3 | A bit flipped in the leading, the trailing or both copies of block 0 of the log, then a new table: with one copy, a warning names the valid one, `log_errors` is 1, nothing is marked; with none, an error, all 116 stripes of group 0 dirty and recomputed at once; then a flush writes both copies valid and clear, and the parity matches |
 | `test_a_failed_write_of_the_log_keeps_the_write_back_in_ram` | 1 | `dm-dust` fails one write of the leading copy of the log: the flush fails with `EIO`, `log_errors` is 1, nothing of the data reached the lower device and it reads back from the cache; the next flush writes it back, with its parity and no bit left |
+| `test_a_discard_logs_the_stripes_of_the_members_written_alone` | 2 | A discard and a write zeroes: over chunks never written `log_writes` does not grow; over a range with three chunks written exactly their stripes are dirty in the log on the device, by one write of both copies; a flush leaves no bit, and the parity matches (D43) |
+| `test_a_discard_whose_write_of_the_log_fails_clears_nothing_more` | 1 | `dm-dust` fails one write of the log of group 0 under a discard of a chunk there, partly dirty in the cache, and of one in group 1: `EIO`, `log_errors` grows by 1, both chunks keep their data, that in the cache too, and the parity matches after a flush; the same discard then clears both. `dm-dust` and `dm-log-writes` have no write zeroes |
 
 ### `test_defer.py`: deferred parity (18 tests)
 
@@ -412,7 +415,7 @@ write zeroes go from sector 3 of the chunk before it to sector 5 of the chunk af
 | `test_the_device_offers_discard_in_chunks_and_write_zeroes` | 1 | In sysfs: `discard_granularity` 4096, `discard_max_bytes` and `write_zeroes_max_bytes` at least 1 GiB, as the lower device has write zeroes |
 | `test_a_discard_reads_zeros_in_whole_chunks_and_keeps_the_ends` | 1 | From sector 3 of one chunk to sector 5 of the third after it: the two whole chunks read as zeros, without a lower read, the ends keep their data, `discarded_chunks` 2. The block layer sends the unaligned head as a discard of its own |
 | `test_a_discard_inside_one_chunk_changes_nothing` | 1 | Sectors 1 to 6 of a chunk: counted, no chunk discarded, the data unchanged |
-| `test_a_discard_writes_no_data_below` | 1 | No write reaches the lower device at the discard; after a flush its slot still holds the old data, and the chunk reads zeros |
+| `test_a_discard_writes_no_data_below` | 1 | Only both copies of one block of the log of dirty stripes reach the lower device at the discard (D43); after a flush its slot still holds the old data, and the chunk reads zeros |
 | `test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk` | 1 | Both copies of the metadata sector of the chunk are unchanged after the discard; after a flush the entry of the chunk is zeros in both, and the entries of its neighbours are as before |
 | `test_a_discard_of_chunks_never_written_reads_no_metadata` | 1 | In a region udev does not read, after recreating the device: a discard of 16 chunks never written and a flush read no metadata area; a discard of the written chunk of the region and a flush read its area and those of the parity slots of its stripe, whose bits the resync clears, and the chunk reads zeros |
 | `test_data_in_the_cache_is_dropped_by_a_discard` | 1 | A chunk still dirty in the cache is dropped: no dirty entry left, zeros, and after a flush its slot below is still zeros |
@@ -479,7 +482,7 @@ goes on.
 | `test_a_failed_flush_is_counted` | 1 | `dm-flakey` with `error_writes` and nothing to write back: the flush from above fails, `flush_errors` grows by 1 and `write_errors` not; with `dm-linear` back the flush succeeds |
 | `test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier` | 2 | A chunk written back by age twice: one barrier with no flush between, and one with a failed flush between, as it made nothing durable |
 | `test_a_chunk_whose_barrier_fails_is_not_written_back` | 1 | `dm-flakey` with `error_writes` before the second write back: its barrier fails, so the entry fails with no write back sent, `write_errors` unchanged; with `dm-linear` back a flush writes it, and it reads back |
-| `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table` | 2 | `dm-flakey` with `error_writes` during a `dmsetup reload` and `resume`, so the suspend of the old table fails to write its bitmap: the new table says it took the bitmap of the old one. `[written]`: a chunk first written and written back before reads its data, and after a flush and recreating the device too. `[discarded]`: a written chunk discarded before reads zeros, its first write back under the new table takes one barrier, and the data reads back after recreating |
+| `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table` | 2 | `dm-flakey` with `error_writes` during a `dmsetup reload` and `resume`, so the suspend of the old table fails to write its bitmap: the new table says it took the bitmap of the old one. `[written]`: a chunk first written and written back before reads its data, and after a flush and recreating the device too. `[discarded]`: a written chunk discarded before reads zeros, its first write back under the new table takes one barrier, or a crowded flush on the smallest pools, and the data reads back after recreating |
 | `test_a_removal_after_a_failed_suspend_says_the_bits_are_lost` | 1 | The same with `dmsetup remove`: the destructor says one block of the bitmap is lost, and the chunk reads zeros under the next table |
 | `test_the_first_error_raises_one_device_mapper_event` | 1 | A failed read, rebuilt: `dmsetup wait` sees one event; three more failed reads, each rebuilt, raise none |
 | `test_write_zeroes_is_not_offered_over_a_lower_device_without_it` | 1 | `dm-dust` has no write zeroes, nor then has the driver; `BLKZEROOUT` zeroes with ordinary writes, so after a flush the chunks read from the lower device |
@@ -1191,3 +1194,20 @@ pools, 46 passed and 11 skipped on the smallest, where the trace of that test ha
 `Outside`. With the first patch and the catch-up test made to pass (run `20261209-002947-trace`), its trace is refused
 at the `OpReadDone` that takes nothing on both pools; with the last and its test made to pass (run
 `20261209-003457-trace`), at the `StartParity` of the last parity on both.
+
+The log before a discard (D43), on 2026-12-10 (run `20261210-092113-mutate`): `test_log.py`, `test_discard.py` and
+`test_crash.py` without the slow tests, 46 tests, on both pools, a patch of `src/cache.c` for each break, each caught
+by the same tests on both. On the driver before the fix the new tests failed too, the crash test at a point where the
+stripe is clear in the log and its parity behind.
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| No bit set in the log before a discard clears | 5 of 46 | `test_a_stripe_with_a_member_discarded_is_dirty_until_its_parity_follows`, both cases of `test_a_discard_logs_the_stripes_of_the_members_written_alone`, `test_a_discard_whose_write_of_the_log_fails_clears_nothing_more`, `test_a_discard_writes_no_data_below` |
+| A failed write of the log ignored by the discard | 1 of 46 | `test_a_discard_whose_write_of_the_log_fails_clears_nothing_more` |
+| The discard goes on with the next region after a failed write of the log | 1 of 46 | The same |
+| The entries dropped from the cache before the log is written | 1 of 46 | The same |
+| Every stripe of the range set in the log, not those of the chunks written alone | 2 of 46 | Both cases of `test_a_discard_logs_the_stripes_of_the_members_written_alone` |
+| The log written for a range with no chunk written | 2 of 46 | The same |
+
+Not covered: a region whose stripes lie in two blocks of the log, which the small groups of the tests do not have, and
+a failed write of the log under a write zeroes, as `dm-dust` has none.

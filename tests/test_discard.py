@@ -86,10 +86,13 @@ def test_a_discard_inside_one_chunk_changes_nothing(stack, written):
 
 
 def test_a_discard_writes_no_data_below(stack, written):
-    """Nothing is written at the discard; after a flush only the bitmap is, and the old data stays below."""
+    """Only the log of dirty stripes is written at the discard, both copies of one block (D43), the second not waited
+    for; after a flush the old data stays below."""
     before = lower_writes(stack)
+    logged = stack.status()["log_writes"]
     stack.upper.discard(FIRST, DATA_SECTORS)
-    assert lower_writes(stack) == before
+    assert before < lower_writes(stack) <= before + 2
+    assert stack.status()["log_writes"] == logged + 2
     stack.upper.flush_settled()
     assert stack.lower.read(physical_sector(FIRST, stack.lower_sectors), DATA_SECTORS) == (
         written[2 * DATA_SECTORS * SECTOR_SIZE :][: DATA_SECTORS * SECTOR_SIZE]

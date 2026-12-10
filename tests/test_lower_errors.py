@@ -634,7 +634,10 @@ def test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table(fault
         update = pattern("update", 1)
         faulty.upper.write(start + 2, update)
         wait_for_write_back()
-        assert device_status()["barriers"] == 1, "a first write back of a discarded chunk took no barrier"
+        # The new table finds the stripe of the discard in the log (D43) and clears its parity slots at once, which pins
+        # their metadata areas: on the smallest pools the write back starts with a crowded flush, as good as a barrier.
+        status = device_status()
+        assert status["barriers"] == 1 or status["crowded_flushes"], "a first write back of a discarded chunk took no barrier"
         expected = expected[: 2 * 512] + update + expected[3 * 512 :]
     faulty.upper.flush_settled()
     faulty.upper.close()

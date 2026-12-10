@@ -696,6 +696,61 @@ def test_a_stripe_clear_in_the_log_has_its_parity_at_any_point(logged):
     assert behind_points(entries, device, stripes), "no point with the parity of a stripe behind its data"
 
 
+def test_a_stripe_with_a_member_discarded_is_dirty_until_its_parity_follows(logged):
+    """D43, point 2: a discard sets the bit of its stripe in the log before it clears the bit of the member. The
+    first write back of the chunk after it syncs first, which makes the clear durable before the stripe is
+    recomputed: at a crash there the member reads as zeros, its parity encodes its old data, and only the log
+    tells. The first resume then recomputes the stripe."""
+    device = layout(logged.lower_sectors, logged.group_sectors)
+    logged.mark("formatted")
+    stripe = device.member_slot(QUIET_SECTOR // DATA_SECTORS + 3, 0)
+    member, other = device.member_slot(stripe, 4), device.member_slot(stripe, 9)
+    kept = pattern("other", DATA_SECTORS)
+    write_and_flush(logged.upper_path, [
+        (device.logical(member), pattern("member", DATA_SECTORS)),
+        (device.logical(other), kept),
+    ])
+    write_and_flush(logged.upper_path, [])
+    upper = BlockDevice(logged.upper_path)
+    try:
+        upper.discard(device.logical(member), DATA_SECTORS)
+        upper.write(device.logical(member) + 2, pattern("again", 1))
+        wait_for_write_back()
+        upper.flush()
+    finally:
+        upper.close()
+    entries = logged.finish()
+
+    cleared = []
+    for point in behind_points(entries, device, [stripe]):
+        image = Image(device.lower_sectors)
+        for entry in entries[: point + 1]:
+            if entry.data:
+                image.write(entry.sector, entry.data)
+        view = LowerView(image, device)
+        if view.written(other) and not view.written(member) and all(map(view.written, device.stripe_members(stripe)[-2:])):
+            cleared.append(point)
+    assert cleared, "no point with the member clear and the parity of its old data"
+
+    upper = logged.replay(entries[: cleared[-1] + 1])
+    try:
+        status = wait_for_resync()
+        assert status["stripe_ops"] >= 1, status
+        upper.flush_settled()
+        assert upper.read(device.logical(member), DATA_SECTORS) == bytes(DATA_SECTORS * 512)
+        assert upper.read(device.logical(other), DATA_SECTORS) == kept
+    finally:
+        upper.close()
+    dmsetup_remove(UPPER_NAME)
+    lower = BlockDevice(logged.lower_path)
+    try:
+        view = LowerView(lower, device)
+        view.check_stripe(stripe)
+        assert view.dirty_stripes() == []
+    finally:
+        lower.close()
+
+
 def test_the_first_resume_after_a_crash_recomputes_the_dirty_stripes(logged):
     """D37, point 9: after a crash where a stripe has its data and not its parity, the first resume recomputes the
     stripes dirty in the log at once, without a flush; a flush then makes it durable, and every stripe matches."""

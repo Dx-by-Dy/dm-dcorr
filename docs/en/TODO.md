@@ -155,12 +155,6 @@ data member at a read and in a stripe operation.
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
   first (D39), and so is the rebuild at a read of a stripe with nothing pending, the recovery path below (D42).
   Next: the rest of the rebuild; the stripe cache is postponed until a measurement asks for it.
-- **A discard of a member written does not set the bit of its stripe in the log of dirty stripes.** Found on
-  2026-12-09 when discards were brought into the model (D43): the driver marks the stripe for its resync, but a sync
-  before the resync, as the crowded flush of the discard itself, makes the clear durable, and after a crash the
-  stripe, whose bit is clear in the log, keeps a parity of the old data of a member that reads as zeros: its
-  protection is lost silently until the scrub. Fix, chosen in D43, point 2: the worker sets the bit of the stripe and
-  waits for its write before it clears, as before a write back.
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
   to emit the events of the protocol of D37 and D39, and the model checker to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The

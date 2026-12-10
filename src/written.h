@@ -43,6 +43,7 @@ u64 written_take_over(struct written_map *map, struct written_map *old);
 u64 written_unwritten(struct written_map *map);
 bool written_test(struct written_map *map, u64 slot);
 void written_set(struct written_map *map, u64 slot);
+bool written_find(struct written_map *map, u64 slot, unsigned int nr, unsigned long *found);
 bool written_clear(struct written_map *map, u64 slot, u64 chunks, u64 *done, unsigned long *cleared, unsigned int at);
 bool written_range_read_only(struct written_map *map, u64 first, u64 last);
 int written_write_first(struct written_map *map);

@@ -594,15 +594,65 @@ void cache_clear_region(struct cache *cache, u64 slot, u64 nr, bool mark, int *s
     metadata_put(metadata, area);
 }
 
+/// @brief Carries out a discard of chunks of one region whose stripes share a block of the log
+/// @details
+/// The bits of the stripes of the chunks written are set in the log of dirty
+/// stripes and waited for before anything is dropped or cleared (D43, point 2):
+/// a sync may make the clear durable before the stripes are recomputed, as that
+/// of crowded areas or of a first write back after the discard, and after a
+/// crash only the log tells that their parity encodes the old data. No sync
+/// comes between the log and the clear, which marks the stripes, and a sync
+/// leaves the bits of marked stripes. Chunks never written need no log.
+///
+/// Expected execution context - the worker, with no write back in flight; may sleep.
+/// @param cache The cache of the device
+/// @param slot  The slot number of the first chunk
+/// @param nr    Number of chunks
+/// @param sync  See cache_clear_region
+/// @return 0, or the error of the write of the log, with nothing dropped nor cleared
+static int cache_discard_part(struct cache *cache, u64 slot, unsigned int nr, int *sync)
+{
+    DECLARE_BITMAP(found, DCORR_MAX_REGION_CHUNKS);
+    bool any;
+    bool wake;
+    int r;
+
+    bitmap_zero(found, DCORR_MAX_REGION_CHUNKS);
+    spin_lock(&cache->lock);
+    any = written_find(cache->dc->written, slot, nr, found);
+    spin_unlock(&cache->lock);
+    if (any)
+    {
+        r = stripe_log_set(cache->dc->log, cache_stripe_index(cache, slot), nr, found);
+        if (r)
+            return r;
+    }
+
+    spin_lock(&cache->lock);
+    cache_drop_range(cache, slot, slot + nr);
+    wake = !list_empty(&cache->free);
+    cache_event(cache);
+    spin_unlock(&cache->lock);
+    if (wake)
+        dcorr_events_wake(&cache->events);
+
+    if (any)
+        cache_clear_region(cache, slot, nr, true, sync);
+    return 0;
+}
+
 /// @brief Carries out the discards handed to the worker, and completes them
 /// @details
 /// The whole chunks of a write zeroes come here too; one with REQ_FUA is handed
 /// on to the flushes, which the worker takes right after.
 /// Waits for the write backs in flight first, so that no entry is under write
 /// back and no bit is set meanwhile. For the whole chunks of each discard, a
-/// region at a time, the entries are dropped and the bits cleared, see
+/// region at a time, the stripes of those written are set in the log, the
+/// entries dropped and the bits cleared, see cache_discard_part and
 /// cache_clear_region: the slots of a range of chunks run in order only within
-/// a group. A cleared bit reaches the device with the next sync, and
+/// a group. A discard whose write of the log fails stops there and fails: the
+/// rest of its range keeps its data, and what was cleared before stays so.
+/// A cleared bit reaches the device with the next sync, and
 /// the entries of the chunk are zeroed then, so a discard is durable once a
 /// flush from above that follows it completes; until then the chunk may hold
 /// its old data after a crash. The first write back of such a chunk syncs
@@ -622,6 +672,7 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
         sector_t first = DIV_ROUND_UP(bio->bi_iter.bi_sector, DCORR_CHUNK_SECTORS);
         sector_t end = bio_end_sector(bio) / DCORR_CHUNK_SECTORS;
         sector_t chunk = first;
+        int r = 0;
 
         while (chunk < end)
         {
@@ -630,23 +681,22 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
             u64 group_left = (layout->group_capacity - sector % layout->group_capacity) / DCORR_CHUNK_SECTORS;
             u64 nr = min3((u64)(end - chunk), (u64)(layout->region_chunks - layout_slot_index(layout, slot)),
                           group_left);
-            bool wake;
 
-            spin_lock(&cache->lock);
-            cache_drop_range(cache, slot, slot + nr);
-            wake = !list_empty(&cache->free);
-            cache_event(cache);
-            spin_unlock(&cache->lock);
-            if (wake)
-                dcorr_events_wake(&cache->events);
-
-            cache_clear_region(cache, slot, nr, true, &sync);
+            nr = min(nr, stripe_log_block_left(cache->dc->log, cache_stripe_index(cache, slot)));
+            r = cache_discard_part(cache, slot, nr, &sync);
+            if (r)
+                break;
             chunk += nr;
             cond_resched();
         }
 
         if (bio_op(bio) == REQ_OP_DISCARD)
-            atomic64_add(end - first, &cache->stats->discarded_chunks);
+            atomic64_add(chunk - first, &cache->stats->discarded_chunks);
+        if (r)
+        {
+            bio_io_error(bio);
+            continue;
+        }
         if (bio->bi_opf & REQ_FUA)
         {
             spin_lock(&cache->lock);

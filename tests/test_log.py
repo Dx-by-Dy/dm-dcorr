@@ -262,3 +262,72 @@ def test_a_failed_write_of_the_log_keeps_the_write_back_in_ram():
         lower.close()
     finally:
         stack.remove()
+
+
+@pytest.mark.parametrize("zeroes", [False, True], ids=["discard", "write zeroes"])
+@pytest.mark.untraced("a discard, outside the model of parity until K10")
+def test_a_discard_logs_the_stripes_of_the_members_written_alone(stack, zeroes):
+    """D43, point 2: a discard or a write zeroes sets the bits of the stripes whose member it clears, in one write of their block, and
+    of no other stripe of its range; one over chunks never written writes nothing."""
+    device = stack.lower_layout
+    written = [write_chunk(stack, device.member_slot(offset, 0), f"stripe {offset}") for offset in (3, 10, 11)]
+    stack.upper.flush_settled()
+    assert view(stack).dirty_stripes() == []
+
+    clear = stack.upper.zeroout if zeroes else stack.upper.discard
+    before = device_status()["log_writes"]
+    clear(device.logical(device.member_slot(20, 0)), 30 * DATA_SECTORS)
+    assert device_status()["log_writes"] == before, "a discard of chunks never written wrote the log"
+    clear(0, 15 * DATA_SECTORS)
+    assert view(stack).dirty_stripes() == written
+    # On the smallest pools a sync of crowded areas may follow the clear; it clears no bit of a marked stripe.
+    assert device_status()["log_writes"] == before + 2, "not one write of both copies of the block"
+
+    stack.upper.flush_settled()
+    assert view(stack).dirty_stripes() == []
+    view(stack).check(written)
+
+
+@pytest.mark.untraced("a discard, outside the model of parity until K10")
+def test_a_discard_whose_write_of_the_log_fails_clears_nothing_more():
+    """D43, point 2: a discard whose write of the log fails ends with an I/O error at that point: the members of its
+    stripes keep their data, on the device and in the cache, and so does the rest of its range, in a group whose log
+    is fine. Once the log writes again, the same discard clears them all."""
+    stack = FaultyStack()
+    lower = BlockDevice(stack.lower)
+    try:
+        device = layout(stack.lower_sectors, stack.group_sectors)
+        length = device.logical(device.group_slots()) + 16 * DATA_SECTORS
+        slots = [device.member_slot(5, 0), device.member_slot(device.group_slots() + 5, 0)]
+        data = {slot: pattern(f"slot {slot}", DATA_SECTORS) for slot in slots}
+        for slot in slots:
+            stack.upper.write(device.logical(slot), data[slot])
+        stack.upper.flush_settled()
+        data[slots[0]] = pattern("in the cache", 2) + data[slots[0]][2 * 512 :]
+        stack.fail(device.dirty_start(0), writes=1)
+        stack.upper.write(device.logical(slots[0]), data[slots[0]][: 2 * 512])
+        before = device_status()
+        assert fails_with_eio(lambda: stack.upper.discard(0, length)), "the discard succeeded though the log failed to write"
+        status = device_status()
+        assert status["log_errors"] == before["log_errors"] + 1, status
+        assert status["discarded_chunks"] <= before["discarded_chunks"] + device.logical(slots[0]) // DATA_SECTORS, status
+        stack.heal()
+        for slot in slots:
+            assert stack.upper.read(device.logical(slot), DATA_SECTORS) == data[slot], f"slot {slot} lost its data"
+        stack.upper.flush_settled()
+        lower_view = LowerView(lower, device)
+        for slot in slots:
+            assert lower_view.chunk(slot) == data[slot]
+        lower_view.check(slots)
+
+        stack.upper.discard(0, length)
+        stack.upper.flush_settled()
+        lower_view = LowerView(lower, device)
+        for slot in slots:
+            assert stack.upper.read(device.logical(slot), DATA_SECTORS) == bytes(DATA_SECTORS * 512)
+            assert not lower_view.written(slot)
+        assert lower_view.dirty_stripes() == []
+        lower_view.check(slots)
+    finally:
+        lower.close()
+        stack.remove()

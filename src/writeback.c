@@ -1022,7 +1022,7 @@ int cache_write_back_chunks(struct cache *cache, struct cache_entry *const *chun
         }
 
         // The stripes of the street are dirty in the log on the device before it is sent (D37, point 1)
-        r = stripe_log_set(cache->dc->log, cache_stripe_index(cache, entries[0]->slot), n);
+        r = stripe_log_set(cache->dc->log, cache_stripe_index(cache, entries[0]->slot), n, NULL);
         if (r)
         {
             metadata_put(metadata, area);

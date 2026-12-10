@@ -15,8 +15,9 @@
 /// group by group. A dirty stripe is one whose bit is set (D32, D37).
 ///
 /// The worker sets the bit of a stripe before the first write back to it, of
-/// data or of parity, and writes the block with FUA, the first copy, then the
-/// other, see stripe_log_set; the write back waits for the first. The sync
+/// data or of parity, and before a discard clears a member of it (D43), and
+/// writes the block with FUA, the first copy, then the other, see
+/// stripe_log_set; the write back or the discard waits for the first. The sync
 /// clears the bits of the stripes that wait for nothing once their parity is
 /// durable, and writes the blocks with its trailing metadata, see
 /// stripe_log_write_first and stripe_log_write_second. A block has one write
@@ -57,7 +58,8 @@ u64 stripe_log_next(struct stripe_log *log, u64 stripe);
 u64 stripe_log_loaded(struct stripe_log *log);
 bool stripe_log_exists(struct stripe_log *log, u64 stripe);
 void stripe_log_wait(struct stripe_log *log);
-int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n);
+u64 stripe_log_block_left(const struct stripe_log *log, u64 stripe);
+int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n, const unsigned long *mask);
 void stripe_log_clear(struct stripe_log *log, u64 stripe);
 unsigned int stripe_log_write_first(struct stripe_log *log);
 void stripe_log_write_second(struct stripe_log *log);

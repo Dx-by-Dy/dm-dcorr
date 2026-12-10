@@ -59,6 +59,36 @@ void written_set(struct written_map *map, u64 slot)
     set_bit(idx, map->blocks.dirty);
 }
 
+/// @brief Finds the chunks written back among neighbouring slots of one group
+/// @details Expected execution context - the worker of the data cache, under its lock.
+/// @param map   The bitmap
+/// @param slot  The slot number of the first chunk
+/// @param nr    Number of chunks
+/// @param found Bit i is set for the chunk i if its bit is set; its other bits are left
+/// @return Whether a bit is set
+bool written_find(struct written_map *map, u64 slot, unsigned int nr, unsigned long *found)
+{
+    bool any = false;
+
+    for (unsigned int i = 0; i < nr;)
+    {
+        unsigned int bit;
+        u64 idx = written_locate(map, slot + i, &bit);
+        unsigned int end = min(DCORR_BITMAP_BLOCK_BITS, bit + nr - i);
+        unsigned int next = bit;
+
+        while ((next = find_next_bit_le(written_block(map, idx)->bits, end, next)) < end)
+        {
+            __set_bit(i + next - bit, found);
+            any = true;
+            next++;
+        }
+        i += end - bit;
+    }
+
+    return any;
+}
+
 /// @brief Clears the bits of slots from one on, up to the end of its block of the bitmap
 /// @details
 /// A run of slots of one group within one block is a run of bits. Clears at

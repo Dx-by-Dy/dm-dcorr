@@ -391,9 +391,15 @@ sequenceDiagram
     else
         Map->>W: queue it
         W->>W: wait for the write backs in flight
-        W->>W: drop the entries of its whole chunks, clear their bits, count a clear
-        W->>W: mark the chunks whose bit was set in the area of their region, pinned
-        W-->>Up: complete - nothing written below
+        W->>Low: the stripes of the chunks written set in the log, FUA, waited for
+        alt the log failed to write
+            W-->>Up: error, nothing dropped nor cleared from there on
+        else
+            W->>W: drop the entries of its whole chunks, clear their bits, count a clear
+            W->>W: mark their stripes for the resync
+            W->>W: mark the chunks whose bit was set in the area of their region, pinned
+            W-->>Up: complete - nothing but the log written below
+        end
     end
     Note over Low: the bit is still set on the device until the next sync
     Up->>Map: flush
@@ -408,7 +414,10 @@ sequenceDiagram
 ```
 
 Covered by [`test_discard.py`](../../tests/test_discard.py) (all); [`test_crash.py`](../../tests/test_crash.py):
-`test_a_discard_cut_anywhere_reads_old_or_zeros`, `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new`;
+`test_a_discard_cut_anywhere_reads_old_or_zeros`, `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new`,
+`test_a_stripe_with_a_member_discarded_is_dirty_until_its_parity_follows`; [`test_log.py`](../../tests/test_log.py):
+`test_a_discard_logs_the_stripes_of_the_members_written_alone`,
+`test_a_discard_whose_write_of_the_log_fails_clears_nothing_more`;
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_discard_touching_a_read_only_block_fails_whole`,
 `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`.
 
@@ -421,7 +430,7 @@ flowchart TD
     offered -- yes --> ro{"Touches a read only range?"}
     ro -- yes --> fail["refused"]
     ro -- no --> ends["partial chunks 4 and 7: zeros written into their entries, as a write"]
-    ends --> whole["whole chunks 5 and 6: to the worker as a discard, entries dropped, bits cleared"]
+    ends --> whole["whole chunks 5 and 6: to the worker as a discard, stripes set in the log, entries dropped, bits cleared"]
     whole --> done["completed; zeros read from the cache and without a read below"]
     done --> durable["durable after the next flush, as a write"]
 ```

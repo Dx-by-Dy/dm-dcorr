@@ -38,7 +38,7 @@ The terms of the project, in the order they build on each other. The source file
 | Column, parity column, stripe | The regions of a group cut into c columns of L whole regions, c from 3 to 64, 32 by default; the last m are kept for parity; a stripe is the same offset in every column | Room for parity, far from its data, so that a damaged range takes at most m members of a stripe |
 | Redundancy | The share r of the columns kept for parity, given to `dcorrsetup format`: m is r × c rounded, at least 1, 6.25% by default, so 2 of 32 | Chooses the space given to parity per device |
 | Band | The c regions of one index in their columns, one in each | Holds whole stripes: the unit of the stripe cache, of the locks of a stripe and of the scrub to come |
-| Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap with roles of their own, in the header; the log | The log of the stripes whose parity may not match their data: a bit is set on the device before a write back to its stripe, and cleared by the sync once its parity is durable (D32, D37) |
+| Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap with roles of their own, in the header; the log | The log of the stripes whose parity may not match their data: a bit is set on the device before a write back to its stripe or a discard of a member written, and cleared by the sync once its parity is durable (D32, D37) |
 | Dirty stripe | A stripe whose bit is set in the bitmap of dirty stripes, in RAM or on the device | Recomputed at the first resume of a table, as its parity on the device may not match its data |
 | Stripe cache | The policies of D35 over the cache: a stripe whose data members are all dirty is written with parity computed in RAM, a partial one by read-modify-write or reconstruct-write, whichever reads less, written back by bands | Brings down the cost of a write to a wide stripe; postponed until a measurement asks for it (D35, D39) |
 | Stripe operation | Computing the whole parity of a stripe from its data members, those dirty in the cache from there and the others read and checked by their CRCs, with nothing else of the stripe in flight | The resync of a stripe marked after a failure, a CRC mismatch or a discard, its members read from the device only; the catch-up of deferred parity (D37, D39) |
@@ -484,7 +484,8 @@ The bitmap of dirty stripes is the log of D32, kept by the order of D37, points 
   with FUA, and waits for it, then the other copy with FUA, which it does not wait for. A street touches the
   neighbouring stripes of one block, or of two at its border, so a first write back to a clean stripe costs one
   write of the log, which later write backs to it skip. If the first copy fails to write, the street is given up as
-  after a failed sync: its entries keep their data, the flushes fail until the block writes again.
+  after a failed sync: its entries keep their data, the flushes fail until the block writes again. A discard sets
+  the stripes of the chunks it clears the same way before it clears them, see [Discard](#discard).
 - **Clear.** The sync, once the flush after the first copies of the bitmap of written chunks has made the parity
   written back durable, and the bits of its members, clears the bits of the stripes that wait for nothing: not
   marked for their resync, not stuck, with no entry in the cache, of data or of parity, which a stripe
@@ -564,10 +565,18 @@ back is given up, as for a barrier, and the settles after reads are left.
 
 The device offers discard in whole chunks (`discard_granularity` 4 KiB, no limit of its own on the length) and
 never passes it down. A discard of no whole chunk completes at once; one that touches a read only range fails. The
-rest goes to the worker, which waits for the write backs in flight, drops the entries of the whole chunks of the
-range with their data, clears their bits and completes the bio; the partial chunks at the ends are left as they
-are. The worker does it, not `dcorr_map`, as a sync writes the blocks of the bitmap from RAM and no bit may change
-under it.
+rest goes to the worker, which waits for the write backs in flight, then, a region at a time, sets the stripes of the
+chunks written in the log of dirty stripes, drops the entries of the whole chunks of the range with their data and
+clears their bits, and completes the bio; the partial chunks at the ends are left as they are. The worker does it,
+not `dcorr_map`, as a sync writes the blocks of the bitmap from RAM and no bit may change under it.
+
+The log comes first ([D43](DECISIONS.md#d43-discard-and-write-zeroes-with-parity), point 2): a sync may make the clear
+durable before the stripe is recomputed, as that of crowded areas or of a first write back after the discard, and
+after a crash only the log tells that the parity encodes the old data of a member that reads as zeros. One write of
+the log covers the chunks of a region, two where their stripes lie in two blocks of it; only the stripes of chunks
+written are set, and a discard over chunks never written writes nothing. If the write of the log fails, the discard
+stops there and fails with an I/O error: the chunks from there on keep their data, in the cache too, and those
+cleared before stay cleared.
 
 The cleared bits reach the device with the next sync, so after a crash before it the chunks may hold their old
 data. Until then the bit of such a chunk is still set on the device, so its first write back, which does not
@@ -730,7 +739,7 @@ fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`
 | 18 | `bitmap_write_errors` | Copies of blocks of the bitmap that failed to write |
 | 19 | `refused_writes` | Writes and discards refused in a read only range |
 | 20 | `discards` | Discards that reached the target, those covering no whole chunk among them |
-| 21 | `discarded_chunks` | Whole chunks they covered |
+| 21 | `discarded_chunks` | Whole chunks they covered, up to where one failed |
 | 22 | `read_errors` | Reads of data from the lower device that failed |
 | 23 | `crc_mismatches` | Sectors read from the lower device that matched neither CRC of their chunk |
 | 24 | `write_errors` | Streets that failed to write back, at the leading metadata blocks or at the data, or before them, as a leading block could not be written from RAM; and leading metadata blocks where the entries of discarded chunks could not be zeroed |

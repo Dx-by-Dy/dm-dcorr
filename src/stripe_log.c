@@ -144,21 +144,38 @@ void stripe_log_wait(struct stripe_log *log)
     }
 }
 
-/// @brief Sets the bits of n neighbouring stripes, and makes them durable before a write back to them (D37, point 1)
+/// @brief How many bits its block of the log has from that of this stripe on; the caller stays inside the group
+u64 stripe_log_block_left(const struct stripe_log *log, u64 stripe)
+{
+    unsigned int bit;
+
+    stripe_log_locate(log, stripe, &bit);
+    return DCORR_BITMAP_BLOCK_BITS - bit;
+}
+
+/// @brief Whether stripe i of a call of stripe_log_set is to be set
+static bool stripe_log_wanted(const unsigned long *mask, u64 i)
+{
+    return !mask || test_bit(i, mask);
+}
+
+/// @brief Sets the bits of stripes among n neighbours, and makes them durable before a write back to them (D37, point 1)
 /// @details
+/// So before a discard clears members of them (D43, point 2).
 /// If every bit is set already in a block that is not dirty, nothing is
 /// written. Otherwise, once the writes of the log in flight are done, the bits
 /// are set and the blocks of the stripes written with the next generation, the
 /// first copy with FUA, which this waits for, then the other copy with FUA,
 /// which the next change of the block waits for. A block whose first copy
 /// failed stays dirty, its stripes unknown on the device: the write back to
-/// them is given up.
+/// them, or their discard, is given up.
 ///
 /// Expected execution context - the worker, may sleep.
 /// @param first The number of the first stripe, see cache_stripe_index
 /// @param n     The stripes, all in one group
+/// @param mask  Bit i is set for the stripe first + i to be set; NULL for all of them
 /// @return 0, or the error of a write of the log
-int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n)
+int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n, const unsigned long *mask)
 {
     struct bitmap_blocks *map = &log->blocks;
     unsigned int bit;
@@ -171,6 +188,8 @@ int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n)
     {
         u64 idx = stripe_log_locate(log, s, &bit);
 
+        if (!stripe_log_wanted(mask, s - first))
+            continue;
         known = test_bit_le(bit, stripe_log_bits(log, idx)) && !test_bit(idx, map->dirty);
     }
     if (known)
@@ -181,6 +200,8 @@ int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n)
     {
         u64 idx = stripe_log_locate(log, s, &bit);
 
+        if (!stripe_log_wanted(mask, s - first))
+            continue;
         // A bit set before goes to the device with its block, a write of the log for the stripes of the block (D40)
         if (!__test_and_set_bit_le(bit, stripe_log_bits(log, idx)))
         {
@@ -216,7 +237,7 @@ int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n)
             set_bit(idx, map->dirty);
             atomic64_inc(map->write_errors);
             dcorr_error(map->ti, idx / map->group_blocks);
-            DCORR_DEV_ERR_LIMIT(map->ti, DCORR_LIMIT_BITMAP_WRITE, "block %llu of the %s of group %llu failed to write, err=%d: the write back to its stripes is given up\n",
+            DCORR_DEV_ERR_LIMIT(map->ti, DCORR_LIMIT_BITMAP_WRITE, "block %llu of the %s of group %llu failed to write, err=%d: the write back to its stripes, or their discard, is given up\n",
                                 (unsigned long long)(idx % map->group_blocks), map->kind->name,
                                 (unsigned long long)(idx / map->group_blocks), error);
             if (!r)

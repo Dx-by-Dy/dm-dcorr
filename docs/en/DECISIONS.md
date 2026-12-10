@@ -49,7 +49,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
 | [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code, its trace checked; point 5 reworded on 2026-12-08 |
-| [D43](#d43-discard-and-write-zeroes-with-parity) | 2026-12-09 | Discard and write zeroes with parity: the bit of the stripe in the log before the clear of a member written, the stripe marked for its resync | Checked by TLC; not in the code yet |
+| [D43](#d43-discard-and-write-zeroes-with-parity) | 2026-12-09 | Discard and write zeroes with parity: the bit of the stripe in the log before the clear of a member written, the stripe marked for its resync | Checked by TLC; in the code, its trace to come |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1352,8 +1352,10 @@ as the last point of D33 said, or not.
    chunks, and its partial ends are writes.
 2. **The log first.** For a chunk whose bit is set, the worker first sets the bit of its stripe in the log of dirty
    stripes and waits for its write, as point 1 of D37 for a write back; only then it clears the bit of the chunk. If
-   the write of the log fails, the discard fails with an I/O error, and clears nothing of that stripe. A discard over
-   chunks never written, as a `fstrim` of free space, writes nothing.
+   the write of the log fails, the discard fails with an I/O error, and clears nothing of that stripe; it stops there,
+   chosen on 2026-12-10, as a large `fstrim` would otherwise repeat the failing write for every region after it, and
+   what it cleared before stays cleared. A discard over chunks never written, as a `fstrim` of free space, writes
+   nothing.
 3. **The stripe is marked for its resync**, as by point 6 of D37: its parity entries drop what they hold, its parity
    of new data is given up (D39), and its resync takes the member as zeros; a stuck stripe is tried again. A stripe
    whose data members are all clear gets the bits of its parity slots cleared, and nothing written. The bit of the log

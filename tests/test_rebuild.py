@@ -9,6 +9,10 @@ from the parity of new data. In a stripe marked for its resync, whose parity may
 only if both copies of the CRC accept it, and a chunk with a copy lost is not rebuilt. A stripe operation, a resync
 or a catch-up, rebuilds a member it reads the same way, and writes it in place before it computes the parity.
 
+In a stripe marked for its resync the parity may still encode the data of members discarded since (D44): a sector the
+first try does not rebuild, with them as zeros, is tried with them among the unknowns, then with their data below
+where a copy of their CRC accepts it, quietly, as no read from above wants their data.
+
 The stripes are in group 1, which udev does not read when the device comes, so that only the tests read them. The
 members are damaged on the lower device behind the driver; the reads of dm-dust that fail are in test_lower_errors.
 """
@@ -21,7 +25,7 @@ import pytest
 
 from conftest import device_status, drop_metadata, wait_for_write_back
 from harness import DATA_SECTORS, SECTOR_SIZE, BlockDevice, LowerView, layout, metadata_sectors, pattern
-from test_defer import held, parity_of, parity_on_device, wait_for_catch_up, write_stripe  # noqa: F401 - a fixture
+from test_defer import held, message, parity_of, parity_on_device, wait_for_catch_up, write_member, write_stripe  # noqa: F401 - a fixture
 from test_lower_errors import FaultyStack
 from test_parity import fail_writes, faulty_stack, write_whole_stripe  # noqa: F401 - faulty_stack is a fixture
 
@@ -302,8 +306,7 @@ def test_a_member_is_rebuilt_once_a_deferred_one_of_its_stripe_is_discarded(held
     """The deferred member of B is discarded while its catch-up waits, and another member is damaged: the parity on
     the device still encodes the data of the discarded one from before it was deferred, which the parity of new data,
     kept until the resync, tells. So the damaged one is solved with it among the unknowns, by a read that comes before
-    the resync or by the resync itself, and B gets the parity of its data with zeros for the discarded one. The model
-    gave the parity of new data up at the discard, so the trace has Outside there."""
+    the resync or by the resync itself, and B gets the parity of its data with zeros for the discarded one."""
     stack, device = held.stack, held.device
     before = stack.status()
     slots, new = damage_deferred_stripe(held, [1])
@@ -341,4 +344,131 @@ def test_a_catch_up_rebuilds_a_member_not_deferred_and_writes_it_in_place(held):
     assert stack.lower.read(device.slot_sector(slots[0]), DATA_SECTORS) == new[slots[0]], "not in place"
     stack.upper.flush_settled()
     assert stack.status()["resync_pending"] == 0
+    assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)
+
+
+# The members of a stripe of 4 + 2 the next test discards: one, damaged below too, so that only the second try, with
+# it among the unknowns, rebuilds; two, three unknowns then, so that only the third try, with their data below, does;
+# two, the first written again since the last flush, which only the leading copy of its CRC accepts. On the smallest
+# pools the metadata areas are crowded, and the syncs before the rebuild zero both copies of the CRCs of the discarded
+# members, so their data below is not known and the third try fails, until the tombstone of D44 is in the driver.
+DISCARDS = {"one": 1, "two": 2, "rewritten": 2}
+NEEDS_BELOW = pytest.mark.normal_pools
+
+
+@pytest.mark.parametrize("discarded", [pytest.param(name, marks=NEEDS_BELOW) if DISCARDS[name] > 1 else name
+                                       for name in DISCARDS])
+@pytest.mark.parametrize("by", ["read", "resync"])
+def test_a_member_is_rebuilt_with_the_discarded_ones_its_parity_still_encodes(make_stack, by, discarded):
+    """D44: members of a stripe discarded and another damaged: until the resync the parity on the device encodes the
+    data of the discarded ones, so the first try, with them as zeros, fails, and a later one rebuilds the damaged
+    member, by a read before the resync or by the resync of the flush, which then gives the stripe the parity of its
+    data with zeros for the discarded ones. Their data below is no error, read or not."""
+    stack = make_stack(columns=6, parity_columns=2)
+    device = stack.lower_layout
+    stripe, chunks = whole_stripe(stack)
+    slot = device.member_slot(stripe, 0)
+    gone = [device.member_slot(stripe, column) for column in range(1, 1 + DISCARDS[discarded])]
+    if discarded == "rewritten":
+        stack.upper.write(device.logical(gone[0]), pattern("rewritten", DATA_SECTORS))
+        wait_for_write_back()
+    before = stack.status()
+    for member in gone:
+        stack.upper.discard(device.logical(member), DATA_SECTORS)
+        chunks[member] = bytes(DATA_SECTORS * SECTOR_SIZE)
+    if discarded == "one":
+        damage(stack, gone[0], 3)
+    damage(stack, slot, 3)
+    assert stack.status()["resync_pending"] == 1
+
+    if by == "read":
+        assert read_member(stack, slot) == chunks[slot]
+    stack.upper.flush_settled()
+    status = stack.status()
+    assert grew(before, status, "rebuilt", "rebuild_failed", "stale_stripes", "read_errors") == (1, 0, 0, 0), status
+    assert status["resync_pending"] == 0, status
+    assert stack.lower.read(device.slot_sector(slot), DATA_SECTORS) == chunks[slot], "not in place"
+    assert parity_on_device(stack, stripe) == parity_of(device, stripe, chunks)
+
+
+# On the smallest pools the third try fails with the data below intact, as above.
+@pytest.mark.parametrize("below", [pytest.param("intact", marks=NEEDS_BELOW), "damaged", "unreadable"])
+def test_a_discarded_member_is_read_quietly(below):
+    """D44: a stripe of 30 + 2 with four members written, one damaged and one discarded: the second try has the 26
+    never written among the unknowns too, so only the third one may rebuild, with their CRCs zeros as zeros and the
+    data below of the discarded one. Damaged or unreadable there, the read fails, and the discarded member counts
+    for no error: only the CRC of the member read failed."""
+    stack = FaultyStack()
+    try:
+        device = layout(stack.lower_sectors)
+        stripe = device.group_slots() + STRIPE
+        data = {}
+        for column in range(4):
+            member = device.member_slot(stripe, column)
+            data[member] = pattern(f"quiet {column}", DATA_SECTORS)
+            stack.upper.write(device.logical(member), data[member])
+        stack.upper.flush_settled()
+        slot = device.member_slot(stripe, 0)
+        gone = device.member_slot(stripe, 1)
+        stack.upper.discard(device.logical(gone), DATA_SECTORS)
+        lower = BlockDevice(stack.lower)
+        try:
+            lower.flip_bit(device.slot_sector(slot) + 3, byte=100, bit=3)
+            if below == "damaged":
+                lower.flip_bit(device.slot_sector(gone) + 3, byte=100, bit=3)
+            if below == "unreadable":
+                stack.fail(device.slot_sector(gone) + 3)
+
+            before = device_status()
+            if below == "intact":
+                assert stack.upper.read(device.logical(slot), DATA_SECTORS) == data[slot]
+                assert lower.read(device.slot_sector(slot), DATA_SECTORS) == data[slot], "not in place"
+            else:
+                with pytest.raises(OSError) as error:
+                    stack.upper.read(device.logical(slot), DATA_SECTORS)
+                assert error.value.errno == errno.EIO
+            status = device_status()
+            assert grew(before, status, "rebuilt", "rebuild_failed", "read_errors", "crc_mismatches") == (
+                (1, 0, 0, 1) if below == "intact" else (0, 1, 0, 1)), status
+        finally:
+            lower.close()
+    finally:
+        stack.remove()
+
+
+def test_a_deferred_member_has_a_deferred_one_discarded_among_its_unknowns(held):
+    """D44: with D = 2 two members of B are deferred, and one of them discarded while the catch-up of A holds the
+    worker: the parity of new data, kept until the resync, still encodes its data, so it is an unknown there, not
+    zeros, and the other one, damaged, is rebuilt from it and written in place."""
+    stack, device = held.stack, held.device
+    message("defer_parity", 2)
+    before = stack.status()
+    new = dict(held.old)
+    slot = device.member_slot(held.b, 0)
+    gone = device.member_slot(held.b, 1)
+    for member, seed in ((device.member_slot(held.a, 0), "new A"), (slot, "new B 0"), (gone, "new B 1")):
+        new[member] = pattern(seed, DATA_SECTORS)
+        write_member(stack, member, new[member])
+    stack.upper.flush()
+    assert stack.status()["deferred_stripes"] == 2, "the catch-up was not held while the test wrote"
+    assert grew(before, stack.status(), "deferred_chunks") == (3,)
+
+    damage(stack, slot, 3)
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        # The worker waits in the catch-up of A, then takes the discard and, in the same pass, the read to rebuild,
+        # before the resync of B that the discard marks
+        discard = pool.submit(stack.upper.discard, device.logical(gone), DATA_SECTORS)
+        while stack.status()["discards"] == before["discards"]:
+            time.sleep(0.01)
+        assert read_member(stack, slot) == new[slot]
+        discard.result()
+    new[gone] = bytes(DATA_SECTORS * SECTOR_SIZE)
+    assert grew(before, stack.status(), "rebuilt", "rebuild_failed") == (1, 0)
+    assert stack.lower.read(device.slot_sector(slot), DATA_SECTORS) == new[slot], "not in place"
+
+    stack.upper.flush_settled()
+    wait_for_catch_up()
+    status = stack.status()
+    assert grew(before, status, "stale_stripes") == (0,), status
+    assert status["resync_pending"] == 0, status
     assert parity_on_device(stack, held.b) == parity_of(device, held.b, new)

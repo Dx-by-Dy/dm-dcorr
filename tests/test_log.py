@@ -168,18 +168,21 @@ def test_the_first_resume_recomputes_the_stripes_dirty_in_the_log(stack):
 
 def test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again(stack):
     """D37, point 7: a stripe that cannot be recomputed keeps its bit through flushes, so the table that replaces
-    this one marks it again; once its damaged member is rewritten, a flush recomputes it and clears its bit."""
+    this one marks it again; once its damaged members are rewritten, a flush recomputes it and clears its bit. They
+    are m + 1 at one offset, so that no try of the rebuild solves them (D44)."""
     device = stack.lower_layout
     stripe = device.member_slot(0, 0)
-    damaged = write_chunk(stack, device.member_slot(stripe, 1), "damaged")
+    damaged = [write_chunk(stack, device.member_slot(stripe, column), f"damaged {column}")
+               for column in [1, *range(4, 4 + device.parity_columns)]]
     discarded = write_chunk(stack, device.member_slot(stripe, 3), "discarded")
     clean = write_chunk(stack, device.member_slot(5, 0), "clean")
     stack.upper.flush_settled()
 
-    # A sector of the member changed behind the driver; the discard of another member has the stripe recomputed,
-    # which reads the damaged one.
-    sector = device.slot_sector(damaged) + 2
-    stack.lower.write(sector, bytes(stack.lower.read(sector))[::-1])
+    # A sector of the members changed behind the driver; the discard of another member has the stripe recomputed,
+    # which reads the damaged ones.
+    for slot in damaged:
+        sector = device.slot_sector(slot) + 2
+        stack.lower.write(sector, bytes(stack.lower.read(sector))[::-1])
     stack.upper.discard(device.logical(discarded), DATA_SECTORS)
     write_chunk(stack, device.member_slot(stripe, 2), "member")
     stack.upper.flush_settled()
@@ -196,11 +199,12 @@ def test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again(stack):
         time.sleep(0.1)
     assert status["resync_pending"] == 1, status
 
-    write_chunk(stack, damaged, "healed")
+    for slot in damaged:
+        write_chunk(stack, slot, f"healed {slot}")
     stack.upper.flush_settled()
     assert device_status()["resync_pending"] == 0
     assert view(stack).dirty_stripes() == []
-    view(stack).check([damaged, clean])
+    view(stack).check([*damaged, clean])
 
 
 @pytest.mark.parametrize("damaged", ["leading", "trailing", pytest.param("both", marks=pytest.mark.untraced(

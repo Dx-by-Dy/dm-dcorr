@@ -50,7 +50,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
 | [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code, its trace checked; point 5 reworded on 2026-12-08 |
 | [D43](#d43-discard-and-write-zeroes-with-parity) | 2026-12-09 | Discard and write zeroes with parity: the bit of the stripe in the log before the clear of a member written, the stripe marked for its resync | Checked by TLC; in the code, its trace checked |
-| [D44](#d44-the-rebuild-with-a-discarded-member) | 2026-12-10 | The rebuild with a discarded member: until the resync, the members cleared tried as zeros, as unknowns and with their data below; a tombstone in the entry of one whose clear is durable before its stripe is recomputed | Checked by the model checker; not in the code yet |
+| [D44](#d44-the-rebuild-with-a-discarded-member) | 2026-12-10 | The rebuild with a discarded member: until the resync, the members cleared tried as zeros, as unknowns and with their data below; a tombstone in the entry of one whose clear is durable before its stripe is recomputed | Checked by the model checker; the tries in the code, the tombstone not yet |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1471,6 +1471,12 @@ yet written, and the parity of new data given up at a discard; a sixth, a resync
 it, replaces that of D43 which kept it. Four traces of `model/traces` show that the check takes a rebuild with a
 discarded member before and after the sync and after a crash, and one of a deferred member in a marked stripe, and
 refuses one that takes nothing.
+
+**In the driver**, since 2026-12-11, the three tries, in `cache_rebuild_chunk` of `src/rebuild.c`, the tombstone not
+yet. The data of X below is checked by its CRC all the same, one copy enough: a sector of X whose CRC is not zeros and
+accepts nothing fails the third try at that offset, as damaged data of X would give a value the CRC of Y rejects.
+The trace cannot show the data below of a cleared member damaged, so a rebuild that fails for that is outside the
+model, and so is one taken by the second try with more unknowns than parities at different offsets.
 
 **Why.** To keep the CRCs of X would bring back what D26 closed: old data with no error where zeros were promised,
 once a block of the bitmap is lost in both copies. And after the resync the parity encodes zeros for X, so its old

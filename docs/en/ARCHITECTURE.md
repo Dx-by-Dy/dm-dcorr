@@ -53,7 +53,7 @@ The terms of the project, in the order they build on each other. The source file
 | Strict protection | m − D: the members of a stripe that can be lost and rebuilt, for the data it held before its deferred writes; its new data protected by the parity of new data while RAM lives | What a stripe is sure of while its parity is deferred (D39) |
 | Eventual protection | m, once the stripe is caught up | What a stripe gets back once deferral ends (D39) |
 | Erasure | A data member of a stripe that fails its lower read or its CRC, counted per sector by its offset in the chunk | What the code rebuilds: up to m at each offset (D42) |
-| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation, or by a resync or a catch-up for a member it reads; the value taken only if it passes the CRC of the member | Gives a read or a stripe operation its data and writes it in place, without parity; checked by TLC (D42) |
+| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation, or by a resync or a catch-up for a member it reads; in a stripe marked for its resync, the members a discard cleared tried as zeros, then as unknowns, then with their data below (D44); the value taken only if it passes the CRC of the member | Gives a read or a stripe operation its data and writes it in place, without parity; checked by TLC (D42) |
 
 **Metadata**
 
@@ -451,15 +451,24 @@ In a stripe with deferred members the parity on the device encodes their old dat
 with the deferred members among its unknowns, which are not read: it is rebuilt while its erasures, the parities lost
 and the deferred members are at most m at each offset, the strict protection m − D. A deferred member is solved from
 the parity of new data, copied into the pages of the parities, with only the other deferred members read and the
-others counting as zeros: it encodes the deferred members alone and is never lost, so a deferred member is rebuilt
-whatever else the stripe lost. A read to rebuild holds back the catch-up of an idle worker, which would otherwise
+others counting as zeros, and those a discard cleared since among the unknowns, as it still encodes their data: it
+encodes the deferred members alone and is never lost, so a deferred member is rebuilt whatever else the stripe lost.
+A read to rebuild holds back the catch-up of an idle worker, which would otherwise
 take the parity of new data away first.
 
 A read whose chunk has an entry in the cache waits for its write back, at a later pass, as only then does the parity
 on the device hold the chunk; one whose entry failed to write back fails. In a stripe marked for its resync the parity
 may be behind its data, and the trailing copy of the CRC of a chunk written back since the last sync still accepts the
 data before it: a value is taken only if both copies accept it, and a chunk whose metadata block is lost in one copy
-fails until the scrub, as the copy left cannot show that the other agrees. A write back of parity that fails to sync
+fails until the scrub, as the copy left cannot show that the other agrees. There the parity may also still encode the
+data of members a discard cleared since (D44), so a sector that the first try, with them as zeros, does not rebuild,
+is tried twice more: with all of them among the unknowns, if the parities not lost suffice for them with the erasures
+and the deferred members; then with their data below, read once a sector needs it, a sector of theirs known if a copy
+of its CRC accepts it and zeros if its CRCs are zeros in both copies, and the try failing at an offset where a CRC
+accepts nothing. A wrong try is safe, as the CRCs of the chunk read reject what it gives. Those members are read
+quietly: nobody asks for their data any more, so their errors are not counted and put no group under guard. A
+sync before the resync zeroes their CRCs (D26), which leaves the third try nothing; the tombstone of D44 is not in
+the code yet. A write back of parity that fails to sync
 while the worker readies the stripe marks it, and the rebuild goes on so. A read that cannot be rebuilt fails with `BLK_STS_IOERR`, counted
 in `rebuild_failed`; the erasure is an error either way, see [Errors](#errors). For the trace of
 [D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model), the worker emits `Rebuild` once it has

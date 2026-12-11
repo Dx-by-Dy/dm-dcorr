@@ -175,19 +175,22 @@ def test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_w
     """D37, point 7: a member whose CRC fails cannot go into the parity; the data is still written back, and the
     stripe is not tried again until one of its members is written.
 
-    Only a stripe operation reads the other members: a discard of one marks the stripe for its resync first."""
+    Only a stripe operation reads the other members: a discard of one marks the stripe for its resync first. The
+    members that fail are m + 1 at one offset, so that no try of the rebuild solves them (D44)."""
     device = stack.lower_layout
     stripe = device.slot(0)
-    damaged = device.member_slot(stripe, 1)
+    damaged = {device.member_slot(stripe, column) for column in [1, *range(5, 5 + device.parity_columns)]}
     discarded = device.member_slot(stripe, 3)
-    write(stack, logical_of(device, damaged), pattern("damaged", DATA_SECTORS))
+    for slot in damaged:
+        write(stack, logical_of(device, slot), pattern(f"damaged {slot}", DATA_SECTORS))
     write(stack, logical_of(device, discarded), pattern("discarded", DATA_SECTORS))
     flushed(stack)
-    LowerView(stack.lower, stack.lower_layout).check({damaged})
+    LowerView(stack.lower, stack.lower_layout).check(damaged)
 
-    # A sector of the member changed on the lower device behind the driver: its CRC no longer matches.
-    sector = device.slot_sector(damaged) + 2
-    stack.lower.write(sector, bytes(stack.lower.read(sector))[::-1])
+    # A sector of the members changed on the lower device behind the driver: their CRCs no longer match.
+    for slot in damaged:
+        sector = device.slot_sector(slot) + 2
+        stack.lower.write(sector, bytes(stack.lower.read(sector))[::-1])
     stack.upper.discard(logical_of(device, discarded), DATA_SECTORS)
     before = device_status()
     data = pattern("other member", DATA_SECTORS)
@@ -214,27 +217,29 @@ def test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_w
     flushed(stack)
     assert grew(before, device_status(), "stale_stripes", "stripe_ops", "rmw_chunks") == (1, 0, 0)
 
-    # The damaged member rewritten whole: the resync of the flush recomputes the stripe.
-    write(stack, logical_of(device, damaged), pattern("healed", DATA_SECTORS))
+    # The damaged members rewritten whole: the resync of the flush recomputes the stripe.
+    for slot in damaged:
+        write(stack, logical_of(device, slot), pattern(f"healed {slot}", DATA_SECTORS))
     flushed(stack)
     assert device_status()["resync_pending"] == 0
-    LowerView(stack.lower, stack.lower_layout).check({damaged})
+    LowerView(stack.lower, stack.lower_layout).check(damaged)
 
 
 def test_a_discard_has_a_stuck_stripe_tried_again(stack):
-    """D43, point 3: a stripe stuck for a damaged member is recomputed at the flush after that member is discarded,
-    as it is zeros then and no longer read."""
+    """D43, point 3: a stripe stuck for damaged members is recomputed at the flush after they are discarded, as they
+    are zeros then and no longer read. They are m + 1 at one offset, so that no try of the rebuild solves them (D44)."""
     device = stack.lower_layout
     stripe = device.slot(0)
-    damaged = device.member_slot(stripe, 1)
+    damaged = [device.member_slot(stripe, column) for column in [1, *range(5, 5 + device.parity_columns)]]
     kept = device.member_slot(stripe, 2)
     discarded = device.member_slot(stripe, 3)
-    for slot in (damaged, kept, discarded):
+    for slot in (*damaged, kept, discarded):
         write(stack, logical_of(device, slot), pattern(f"member {slot}", DATA_SECTORS))
     flushed(stack)
 
-    sector = device.slot_sector(damaged) + 2
-    stack.lower.write(sector, bytes(stack.lower.read(sector))[::-1])
+    for slot in damaged:
+        sector = device.slot_sector(slot) + 2
+        stack.lower.write(sector, bytes(stack.lower.read(sector))[::-1])
     stack.upper.discard(logical_of(device, discarded), DATA_SECTORS)
     flushed(stack)
     before = device_status()
@@ -242,7 +247,8 @@ def test_a_discard_has_a_stuck_stripe_tried_again(stack):
     flushed(stack)
     assert grew(before, device_status(), "stale_stripes", "stripe_ops") == (0, 0), "the stripe is not stuck"
 
-    stack.upper.discard(logical_of(device, damaged), DATA_SECTORS)
+    for slot in damaged:
+        stack.upper.discard(logical_of(device, slot), DATA_SECTORS)
     flushed(stack)
     status = device_status()
     assert grew(before, status, "stale_stripes", "stripe_ops") == (0, 1), status

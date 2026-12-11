@@ -37,6 +37,17 @@
  * read fails until the scrub, as one whose metadata is lost in both copies
  * does: the copy left cannot show that the other agrees.
  *
+ * In a marked stripe the parity on the device may still encode the data of a
+ * member that a discard cleared since (D44), so a sector that the first try
+ * does not rebuild, with the cleared members as zeros, is tried twice more:
+ * with all of them among the unknowns, if the parities suffice, and with
+ * their data below, a sector taken if a copy of its CRC accepts it and as
+ * zeros if its CRCs are zeros in both copies; one with a CRC that accepts
+ * nothing is not known, so the third try fails at that offset. A wrong try is
+ * safe, as the CRC of the chunk read rejects what it gives. These members are
+ * read quietly: an error of theirs is no error of the device, as no read from
+ * above wants their data.
+ *
  * A stripe operation, a resync or a catch-up, rebuilds the same way a member
  * it reads that fails, and writes it in place before it computes the parity,
  * see cache_op_rebuild (D42, point 4).
@@ -49,9 +60,10 @@
  * members erased than parities, at different offsets, one whose CRCs are lost,
  * one in a marked stripe with a copy lost, and one that takes a value in a
  * marked stripe while a data member was written back since the last sync, as
- * the same data written again, are Outside it. So is any in a marked stripe
- * whose parity of new data is still kept, which the model gave up as it marked
- * the stripe, as after a discard of a deferred member (D43).
+ * the same data written again, are Outside it. So is one that passes by the
+ * second try with the cleared members and the erasures more than the
+ * parities, at different offsets, and one that fails as a cleared member
+ * failed its read or its CRC below: the trace cannot damage a cleared member.
  */
 
 /// @brief Whether the worker may rebuild a read now, see cache_rebuild_ready
@@ -302,6 +314,89 @@ static int cache_rebuild_sector(struct cache *cache, struct page *const *pages, 
     return 0;
 }
 
+/// @brief Solves one erased sector of the chunk read for a try, and checks it against the copies of its CRC
+/// @details
+/// The value is taken if a copy of the CRC accepts it, both in a stripe
+/// marked for its resync, see cache_rebuild_chunk.
+/// @param md     The copies of the entry of the chunk read
+/// @param erased The erasures of each column for the try, see cache_rebuild_sector
+/// @param zero   Whether each column counts as zeros for the try
+/// @return Whether the sector is rebuilt, in the page of its column
+static bool cache_rebuild_take(struct cache *cache, u64 slot, const struct metadata_entry md[METADATA_COPIES],
+                               bool marked, const u8 *erased, const bool *zero, unsigned int i)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    unsigned int own = layout_slot_column(layout, slot);
+    const u8 *data = page_address(cache->stripe_pages[own]);
+    bool lead;
+    bool trail;
+    __le64 crc;
+
+    if (cache_rebuild_sector(cache, cache->stripe_pages, erased, zero, own, i))
+        return false;
+    crc = data_crc_sector(cache->dc->sb.salt_crc, layout_crc_sector(layout, slot) + i, data + (i << SECTOR_SHIFT));
+    lead = crc == md[METADATA_LEAD].crc[i];
+    trail = crc == md[METADATA_TRAIL].crc[i];
+    // In a marked stripe the trailing copy may accept the data before a write back not synced
+    return marked ? lead && trail : lead || trail;
+}
+
+/// @brief Reads a data member whose bit in the bitmap of written chunks is clear, for the third try of a rebuild
+/// @details
+/// Quietly: a read from above never wants its data, so neither a failed read
+/// nor a CRC that fails is an error of the device. A sector whose CRCs are
+/// zeros in both copies counts as zeros, as the parity encodes it then or
+/// the CRC of the chunk rebuilt rejects what it gives (D44); it is not read
+/// if no other sector needs it.
+/// @param member  The slot of the member
+/// @param page    The page of its column
+/// @param range   The sectors wanted
+/// @param known   Set to the sectors of range whose data a copy of their CRC accepts, in the page
+/// @param zeros   Set to the sectors of range whose CRCs are zeros in both copies
+/// @param written Set if a known sector was written back since the last sync, not zeroed by a discard, see
+/// metadata_copy_entries
+static void cache_rebuild_cleared(struct cache *cache, u64 member, struct page *page, u8 range, u8 *known, u8 *zeros,
+                                  bool *written)
+{
+    struct dcorr_ctx *dc = cache->dc;
+    sector_t sector = layout_crc_sector(&dc->sb.layout, member);
+    struct metadata_entry md[METADATA_COPIES];
+    const u8 *data = page_address(page);
+    bool lead_written = false;
+
+    *known = 0;
+    *zeros = 0;
+    *written = false;
+    // Its metadata lost in both copies: nothing tells what it holds
+    if (metadata_copy_entries(dc->metadata, member, md, written, NULL) != BLK_STS_OK)
+        return;
+    for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
+    {
+        if ((range & BIT(i)) && !md[METADATA_LEAD].crc[i] && !md[METADATA_TRAIL].crc[i])
+            *zeros |= BIT(i);
+    }
+    if (!(range & ~*zeros) || cache_rebuild_io(cache, member, page, 0, DCORR_CHUNK_SECTORS, REQ_OP_READ))
+    {
+        *written = false;
+        return;
+    }
+
+    for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
+    {
+        __le64 crc;
+
+        if (!(range & ~*zeros & BIT(i)))
+            continue;
+        crc = data_crc_sector(dc->sb.salt_crc, sector + i, data + (i << SECTOR_SHIFT));
+        if (crc != md[METADATA_LEAD].crc[i] && crc != md[METADATA_TRAIL].crc[i])
+            continue;
+        *known |= BIT(i);
+        lead_written |= !!md[METADATA_LEAD].crc[i];
+    }
+    // The sync that zeroes the leading entry of a discarded chunk counts it as written, see metadata_zero_leads
+    *written = *written && lead_written;
+}
+
 /// @brief Rebuilds the sectors of a chunk that are erasures into the page of its column, and writes them in place
 /// @details
 /// Each member of the stripe is read again, see cache_rebuild_member; one
@@ -314,12 +409,18 @@ static int cache_rebuild_sector(struct cache *cache, struct page *const *pages, 
 /// gaps; a failed write is an error of its own, and
 /// leaves the chunk damaged, which the next read rebuilds again (D42, point 5).
 ///
+/// In a marked stripe a sector that this first try does not rebuild is tried
+/// with the cleared data members among the unknowns, then with their data
+/// below, see cache_rebuild_cleared, read once a sector needs them (D44).
+///
 /// In a stripe with deferred members (D42, point 3), a member not deferred is
 /// solved from the parity on the device with the deferred members as unknowns
 /// at every offset, not read; a deferred member from the parity of new data,
 /// copied into the pages of the parity columns, with only the deferred members
-/// read and the others as zeros. Nothing writes back meanwhile, as only the
-/// worker starts write backs, so the entry of the pool stays as it is.
+/// read, those cleared by a discard since among the unknowns, as the parity
+/// of new data still encodes their data, and the others as zeros. Nothing
+/// writes back meanwhile, as only the worker starts write backs, so the entry
+/// of the pool stays as it is.
 ///
 /// The caller emits the trace, see struct cache_rebuild_result.
 ///
@@ -346,16 +447,21 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
     struct metadata_entry own_md[METADATA_COPIES];
     u8 erased[DCORR_MAX_COLUMNS];
     bool zero[DCORR_MAX_COLUMNS];
-    const u8 *data = page_address(pages[own]);
+    u8 try_erased[DCORR_MAX_COLUMNS];
+    bool try_zero[DCORR_MAX_COLUMNS];
+    u8 known[DCORR_MAX_COLUMNS];
+    u8 zeros[DCORR_MAX_COLUMNS];
+    u64 cleared = 0;
     bool own_single = false;
     bool written_any = false;
+    bool below = false;
+    bool below_written = false;
+    bool second = false;
     unsigned int first;
     unsigned int last;
     int r;
 
-    // The model gives the parity of new data of a stripe up as it is marked; here it is kept until the resync, and
-    // tells the members whose old data the parity on the device encodes
-    *result = (struct cache_rebuild_result){.outside = marked && entry};
+    *result = (struct cache_rebuild_result){};
 
     for (unsigned int c = 0; c < columns; c++)
     {
@@ -380,7 +486,11 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
         }
         zero[c] = !written_test(dc->written, member);
         if (zero[c])
+        {
+            if (c < data_columns)
+                cleared |= BIT_ULL(c);
             continue;
+        }
         erased[c] = cache_rebuild_member(cache, member, pages[c], c == own, range, c == own ? own_md : md, &lost,
                                          c == own ? &own_single : &single, &written);
         if (c < data_columns)
@@ -403,38 +513,94 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
     for (unsigned int c = 0; c < columns; c++)
         if (c != own && (erased[c] & erased[own]))
             result->others |= BIT_ULL(c);
-    if (!from_new)
+    // The deferred members cleared by a discard are unknowns of the parity of new data, which encodes their data
+    // until the resync (D44); the parity on the device encodes the old data of all the deferred members
+    for (unsigned int c = 0; c < data_columns; c++)
     {
-        for (unsigned int c = 0; c < data_columns; c++)
-            if (deferred & BIT_ULL(c))
-                erased[c] = 0xff;
+        if (from_new ? !(cleared & BIT_ULL(c)) : !(deferred & BIT_ULL(c)))
+            continue;
+        erased[c] = 0xff;
+        zero[c] = false;
     }
+    if (from_new || !marked)
+        cleared = 0;
 
     for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
     {
-        bool lead;
-        bool trail;
-        __le64 crc;
+        bool blocked = false;
 
         if (!(erased[own] & BIT(i)))
             continue;
-        if (cache_rebuild_sector(cache, pages, erased, zero, own, i))
+        if (cache_rebuild_take(cache, slot, own_md, marked, erased, zero, i))
+            continue;
+        if (!cleared)
             return -EIO;
-        crc = data_crc_sector(dc->sb.salt_crc, layout_crc_sector(layout, slot) + i, data + (i << SECTOR_SHIFT));
-        lead = crc == own_md[METADATA_LEAD].crc[i];
-        trail = crc == own_md[METADATA_TRAIL].crc[i];
-        // In a marked stripe the trailing copy may accept the data before a write back not synced
-        if (marked ? !(lead && trail) : !(lead || trail))
+
+        // The second try: the cleared members among the unknowns, if the parities suffice
+        for (unsigned int c = 0; c < columns; c++)
+        {
+            bool tried = cleared & BIT_ULL(c);
+
+            try_erased[c] = erased[c] | (tried ? BIT(i) : 0);
+            try_zero[c] = zero[c] && !tried;
+        }
+        if (cache_rebuild_take(cache, slot, own_md, marked, try_erased, try_zero, i))
+        {
+            second = true;
+            continue;
+        }
+
+        // The third try: the cleared members with their data below
+        if (!below)
+        {
+            for (unsigned int c = 0; c < data_columns; c++)
+            {
+                bool written;
+
+                if (!(cleared & BIT_ULL(c)))
+                    continue;
+                cache_rebuild_cleared(cache, layout_member_slot(layout, slot, c), pages[c], erased[own], &known[c],
+                                      &zeros[c], &written);
+                below_written |= written;
+            }
+            below = true;
+        }
+        for (unsigned int c = 0; c < columns; c++)
+        {
+            bool tried = cleared & BIT_ULL(c);
+
+            try_zero[c] = zero[c] && !(tried && (known[c] & BIT(i)));
+            blocked |= tried && !((known[c] | zeros[c]) & BIT(i));
+        }
+        // The model would take the data below of a member it cannot see damaged, unless the parities cannot suffice
+        if (blocked)
+        {
+            unsigned int unknowns = 0;
+            unsigned int parities = 0;
+
+            for (unsigned int c = 0; c < columns; c++)
+            {
+                if (c < data_columns)
+                    unknowns += !!(erased[c] & BIT(i));
+                else
+                    parities += !(erased[c] & BIT(i));
+            }
+            result->outside = unknowns <= parities;
             return -EIO;
+        }
+        if (!cache_rebuild_take(cache, slot, own_md, marked, erased, try_zero, i))
+            return -EIO;
+        written_any |= below_written;
     }
 
     if (!erased[own])
         return 0;
 
-    // The parity of new data solves for any deferred members lost; the parity on the device for at most m unknowns.
-    // In a marked stripe the model takes no value while a data member was written back since the last sync, as the
-    // same data written again has a value of its own there.
-    result->outside |= (!from_new && hweight64(result->others | deferred) + 1 > layout->parity_columns) ||
+    // The parity of new data solves for any deferred members lost; the parity on the device for at most m unknowns,
+    // with the cleared members at the second try. In a marked stripe the model takes no value while a data member was
+    // written back since the last sync, as the same data written again has a value of its own there.
+    result->outside |= (!from_new && hweight64(result->others | deferred | (second ? cleared : 0)) + 1 >
+                                         layout->parity_columns) ||
                        (marked && written_any);
     result->rebuilt = erased[own];
     // Each run of the sectors rebuilt apart: those between, outside the range, may not have been read

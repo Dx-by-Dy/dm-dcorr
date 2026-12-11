@@ -1,6 +1,6 @@
 # Driver tests
 
-567 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+577 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,9 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 567 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 526 tests, 1 of them skipped
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 46 of them skipped
+deploy/vm.sh test                                     # all 577 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 536 tests, 1 of them skipped
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 51 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 deploy/vm.sh test test_parity.py --trace-dir /tmp/traces   # with the trace of the protocol of each test (D40)
@@ -298,8 +298,8 @@ parity. The counters tell which way each stripe went.
 | `test_long_writes_cross_columns` | 1 | 300 chunks over three columns of one region each, then 40 random sectors among them, written back together |
 | `test_a_street_longer_than_a_batch_goes_in_batches` | 1 | With groups of 64 MiB, a street of 300 chunks in one region: 300 stripes, in batches of 128, or of what the parity pool holds with the smallest pools |
 | `test_the_parity_of_other_columns_and_redundancy` | 4 | c + m of 3 + 1, a plain XOR, 5 + 2, 10 + 3 and 64 + 4: a run in group 0, a member of stripe 0 in each other data column and a run in the last group |
-| `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written` | 1 | A sector of a member changed on the lower device, another member discarded, which marks the stripe, then a third written: the stripe operation finds the bad member, the data is written back and reads back, and the stripe does not match its parity; the member written lets the resync of the flush try once more, so `stale_stripes` grows by 2, `crc_mismatches` grows and `resync_pending` is 1. Then a flush with nothing written tries nothing; another member written goes without parity and gives one more try; the bad member rewritten whole lets the flush recompute the stripe (D37, point 7) |
-| `test_a_discard_has_a_stuck_stripe_tried_again` | 1 | A stripe stuck for a damaged member, after the discard of another: a flush tries nothing; the damaged member discarded, the next flush recomputes the stripe with zeros for it, and its parity is that of the member left (D43, point 3) |
+| `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written` | 1 | A sector of m + 1 members changed on the lower device at one offset, so that no try of the rebuild solves them (D44), another member discarded, which marks the stripe, then a third written: the stripe operation finds the bad members, the data is written back and reads back, and the stripe does not match its parity; the member written lets the resync of the flush try once more, so `stale_stripes` grows by 2, `crc_mismatches` grows and `resync_pending` is 1. Then a flush with nothing written tries nothing; another member written goes without parity and gives one more try; the bad members rewritten whole let the flush recompute the stripe (D37, point 7) |
+| `test_a_discard_has_a_stuck_stripe_tried_again` | 1 | A stripe stuck for m + 1 members damaged at one offset, after the discard of another: a flush tries nothing; the damaged members discarded, the next flush recomputes the stripe with zeros for them, and its parity is that of the member left (D43, point 3) |
 | `test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write` | 1 | A member of one stripe discarded, which marks it, and a member of the next one changed on the lower device, then column 0 of both written in one write: the marked stripe goes by a stripe operation alone and the other by read-modify-write, which does not read the bad member, so `stripe_ops` and `rmw_chunks` grow by 1, `stale_stripes` and `crc_mismatches` by 0, and `resync_pending` is 0. On the smallest pools a batch has one stripe anyway |
 | `test_a_failed_write_of_parity_has_its_stripe_recomputed_at_a_flush` | 1 | `normal_pools`: dm-flakey fails the writes to a parity slot, and with them the flushes of the lower device: a rewrite of one sector, its flush fails, `write_errors` grows and `resync_pending` is 1; once the writes go through, the next flush recomputes the stripe, and it matches (D37, point 6) |
 | `test_a_failed_write_of_data_drops_its_delta` | 1 | dm-flakey fails the writes to a data member: a rewrite of one sector fails to write back, `failed` is 1; once the writes go through, the next flush writes it back, `failed` and `resync_pending` are 0, the sector reads back and the stripe matches, the delta counted once (D37, points 3 and 6) |
@@ -325,7 +325,7 @@ in `test_crash.py`.
 | `test_a_write_back_waits_for_the_bit_of_its_stripe_on_the_device` | 1 | Traced on the test disk: the leading copy of the block of the log of a clean stripe is a FUA write that completes before the data of the stripe is queued, and the trailing copy follows it |
 | `test_a_stripe_written_back_stays_dirty_in_the_log_until_a_flush` | 1 | `normal_pools`: chunks of four stripes of both groups written back by age leave exactly those stripes dirty in the log on the device; a flush clears them all, `log_writes` grows, and the parity matches |
 | `test_the_first_resume_recomputes_the_stripes_dirty_in_the_log` | 1 | Two stripes written and flushed, the table removed, the parity of both overwritten on the lower device and the bit of one set in the log: the new table logs 1 stripe dirty and recomputes it with no flush, with its CRC; the other stripe, clear in the log, keeps its wrong parity; a flush leaves no bit |
-| `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again` | 1 | A member damaged on the lower device and another discarded: the stripe is stuck, keeps its bit through a flush while a stripe written beside it is clear; a new table marks it, tries it at once and finds it stale again; once the damaged member is rewritten, a flush recomputes it and clears its bit |
+| `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again` | 1 | m + 1 members damaged on the lower device at one offset and another discarded: the stripe is stuck, keeps its bit through a flush while a stripe written beside it is clear; a new table marks it, tries it at once and finds it stale again; once the damaged members are rewritten, a flush recomputes it and clears its bit |
 | `test_a_block_of_the_log_with_a_copy_invalid` | 3 | A bit flipped in the leading, the trailing or both copies of block 0 of the log, then a new table: with one copy, a warning names the valid one, `log_errors` is 1, nothing is marked; with none, an error, all 116 stripes of group 0 dirty and recomputed at once; then a flush writes both copies valid and clear, and the parity matches |
 | `test_a_failed_write_of_the_log_keeps_the_write_back_in_ram` | 1 | `dm-dust` fails one write of the leading copy of the log: the flush fails with `EIO`, `log_errors` is 1, nothing of the data reached the lower device and it reads back from the cache; the next flush writes it back, with its parity and no bit left |
 | `test_a_discard_logs_the_stripes_of_the_members_written_alone` | 2 | A discard and a write zeroes: over chunks never written `log_writes` does not grow; over a range with three chunks written exactly their stripes are dirty in the log on the device, by one write of both copies; a flush leaves no bit, and the parity matches (D43) |
@@ -360,7 +360,7 @@ through dm-flakey on 10 + 2 columns, as `test_parity.py` does; each error puts i
 | `test_a_discard_of_a_deferred_member_has_its_stripe_recomputed` | 1 | The deferred member of B discarded before its catch-up: B is recomputed with the member as zeros, not from the parity of new data: `catch_ups` grows by 1, for A alone |
 | `test_a_deferred_member_written_again_once_its_group_is_under_guard_is_taken_out_first` | 1 | While the catch-ups wait, a damaged chunk of group 1 written in part, then the deferred member of B written again: the first fails its CRC and puts group 1 under guard, so the second goes by the stripe operation that catches B up, which takes its old value out of the parity of new data; B matches |
 
-### `test_rebuild.py`: the rebuild at a read and in a stripe operation (21 tests)
+### `test_rebuild.py`: the rebuild at a read and in a stripe operation (31 tests)
 
 A data member that fails its CRC is rebuilt from the other members of its stripe and its parity, given to the read and
 written in place (D42). The stripes are in group 1, which udev does not read, written whole and flushed; the tests
@@ -368,8 +368,9 @@ damage members on the lower device and read them; those of a stripe with a defer
 `test_defer.py` whose catch-up is held; those of a stripe marked for its resync fail the writes of its parity in
 dm-flakey or in dm-dust. The reads of `dm-dust` that fail are in `test_lower_errors.py`, the damage of
 `test_corruption.py` rebuilt there too. A resync or a catch-up rebuilds a member it reads that fails the same way,
-and writes it in place before it computes the parity. `deploy/farm.py trace` checks the trace of each against the
-model (D40).
+and writes it in place before it computes the parity. In a stripe marked for its resync the members a discard cleared
+are tried as zeros, among the unknowns and with their data below (D44). `deploy/farm.py trace` checks the trace of each
+against the model (D40).
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
@@ -383,8 +384,11 @@ model (D40).
 | `test_a_stripe_to_recompute_does_not_rebuild_a_chunk_with_a_copy_of_its_crc_lost` | 2 | The driver on dm-dust, a stripe of group 1 written whole and flushed; a member written again with the data it held while the writes of the last parity fail, so the stripe is marked, and stays so through the suspend that has the driver read the metadata again, the reads of the trailing copy of the member failing if lost; then the member damaged at sector 3. With both copies it reads right and is written in place; with one the read fails, `rebuild_failed` grows by 1, as the copy left cannot show that the other agrees (D42, point 4) |
 | `test_a_member_not_deferred_has_the_deferred_ones_among_its_unknowns` | 2 | The stripe B of `test_defer.py` with its member in column 0 deferred, its catch-up held behind that of A, and the member in column 1 damaged at sector 3, alone or with the member in column 2: the read waits for no catch-up; alone it reads right, `rebuilt` grows by 1 and the lower device holds it again; with the other, three unknowns for m = 2, the read fails and `rebuild_failed` grows by 1 (D42, point 3) |
 | `test_a_deferred_member_is_rebuilt_from_the_parity_of_new_data` | 1 | The same stripe with the deferred member and the members in columns 1 and 2 damaged at sector 3: the deferred one reads right, from the parity of new data, and is written in place, beyond the strict protection m − D |
-| `test_a_member_is_rebuilt_once_a_deferred_one_of_its_stripe_is_discarded` | 2 | The same stripe, its member in column 1 damaged and its deferred member discarded while the catch-up waits: the damaged one is rebuilt with the discarded one among the unknowns, by a read before the resync and by the resync itself, and written in place; nothing is stuck, and the parity is that of the data with zeros for the discarded member (D43) |
+| `test_a_member_is_rebuilt_once_a_deferred_one_of_its_stripe_is_discarded` | 2 | The same stripe, its member in column 1 damaged and its deferred member discarded while the catch-up waits: the damaged one is rebuilt with the discarded one among the unknowns, by a read before the resync and by the resync itself, and written in place; nothing is stuck, and the parity is that of the data with zeros for the discarded member (D43, D44) |
 | `test_a_catch_up_rebuilds_a_member_not_deferred_and_writes_it_in_place` | 1 | The same stripe with the member in column 1 damaged at sector 3, then no read: the catch-up of B reads it, solves it with the deferred member among the unknowns, within m − D, and writes it in place before it computes the parity; `catch_ups` grows by 2, `rebuilt` by 1, `stale_stripes` by 0, the lower device holds the member again, and after a flush nothing is marked and the parity of B is that of its new data (D42, point 4) |
+| `test_a_member_is_rebuilt_with_the_discarded_ones_its_parity_still_encodes` | 6 | 4 + 2 columns, a stripe written whole and flushed, members discarded and the member in column 0 damaged at sector 3, so that the first try, with them as zeros, fails: one discarded, damaged below too, which only the second try, with it among the unknowns, rebuilds; two, three unknowns then, which only the third try, with their data below, rebuilds; two, the first written again since the flush, which only the leading copy of its CRC accepts. By a read before the resync, then a flush, or by the resync of the flush: `rebuilt` grows by 1, `rebuild_failed`, `stale_stripes` and `read_errors` by 0, the member is in place, nothing is marked and the parity is that of the data with zeros for the discarded members. The cases of two `normal_pools`: on the smallest the syncs of crowded areas zero both copies of their CRCs before the rebuild, which needs the tombstone (D44) |
+| `test_a_discarded_member_is_read_quietly` | 3 | The driver on dm-dust, 30 + 2 columns, four members of a stripe written, the one in column 0 damaged at sector 3 and the one in column 1 discarded: the second try has the 26 never written among the unknowns, so only the third, their CRCs zeros as zeros, may rebuild. With the data below of the discarded one intact the read is rebuilt (`normal_pools`, as above); damaged there or failing to read in dm-dust, the read fails; `read_errors` grows by 0 and `crc_mismatches` by 1, that of the member read alone (D44, point 6) |
+| `test_a_deferred_member_has_a_deferred_one_discarded_among_its_unknowns` | 1 | The stripes of `test_defer.py` with D = 2: the members of B in columns 0 and 1 deferred, the one in column 1 discarded while the catch-up of A holds the worker, and the one in column 0 damaged, its read queued before the worker takes the discard: it is rebuilt from the parity of new data with the discarded one among the unknowns, not as zeros, and written in place; after a flush nothing is stale or marked and the parity of B is that of its data with zeros for the discarded one (D44, point 5) |
 
 ### `test_bitmap.py`: the bitmap of written chunks (30 tests)
 
@@ -658,11 +662,11 @@ Of parity: a failed read, of a member, of old data or of old parity, as the fail
 same path; the resync of a suspend; the batches of a resync cut by the pool; and the parity after the load of `test_fio.py` and `test_stress.py`, which the tests there do not
 check.
 
-Of the traces (D40): since the model has the rebuild with a discarded member (D44) and the driver not yet, it refuses
-those of `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again`,
-`test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written` and
-`test_a_discard_has_a_stuck_stripe_tried_again`, at the `OpReadDone` of a damaged member that the driver does not rebuild:
-8 of the 166 traces of the runs `20261210-132757-trace` and `20261210-135715-trace`, checked again; it takes the others.
+Of the traces (D40): since the model has the tombstone of D44 and the driver not yet, it refuses on the smallest pools
+those of `test_a_discarded_member_is_read_quietly[damaged]` and `[unreadable]`, at the `Rebuild` that fails, as the
+syncs of crowded areas zero the CRCs of the discarded member before it (run `20261211-113613-trace`). Even with the
+tombstone the trace cannot show the data below of a discarded member damaged, so the rebuild that fails for it is
+`Outside` where the driver sees it, and refused where it does not.
 
 A lower read lives in the per-bio data of its bio, so `bio_endio` frees it, and it must be the last thing
 `lower_read_complete` does. KASAN does not report a read of it right after `bio_endio`, for a reason not found
@@ -1252,3 +1256,22 @@ with 60 regions, the older data read in 5 to 12 of them. Then `test_discard.py`,
 | The entries of the chunks cleared not marked for the sync to zero | 3 of 83 | Both cases of `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`, `test_a_flushed_discard_zeroes_both_copies_of_the_metadata_of_its_chunk` |
 | A clear not counted in the generation of clears | 1 of 83 on the ordinary pools; not caught on the smallest, where the test is skipped | `test_a_write_after_a_discard_is_written_whole_after_a_barrier` |
 | A stuck stripe left stuck by a discard | None of 83; 1 of 33 with the test written for it, `test_parity.py` and `test_log.py` (run `20261210-135117-mutate`) | `test_a_discard_has_a_stuck_stripe_tried_again` |
+
+The rebuild with a discarded member (D44), on 2026-12-11: on the driver before the tries, 8 of the 10 new cases failed;
+`test_a_discarded_member_is_read_quietly[damaged]` and `[unreadable]` fail the read there too, and are for the mutant
+that counts errors. Then `test_rebuild.py`, 31 tests, on both pools, a patch of `src/rebuild.c` for each break (run
+`20261211-114127-mutate`). The third try needs the CRCs of the discarded members, which the syncs of crowded areas zero
+on the smallest pools before the rebuild, so its mutants are not caught there, where its tests are skipped:
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| No second try | 2 of 31 | `test_a_member_is_rebuilt_with_the_discarded_ones_its_parity_still_encodes[read-one]` and `[resync-one]` |
+| No third try | 5 of 31 on the ordinary pools; not caught on the smallest | The four cases of two discarded members, `test_a_discarded_member_is_read_quietly[intact]` |
+| The third try takes a sector only if both copies of its CRC accept it | 2 of 31 on the ordinary pools; not caught on the smallest | The two cases of a member written again before its discard, `[read-rewritten]` and `[resync-rewritten]` |
+| The errors of a discarded member below counted | 2 of 31 on the ordinary pools; not caught on the smallest, where its CRCs are zeros and it is not read | `test_a_discarded_member_is_read_quietly[damaged]` and `[unreadable]` |
+| A deferred member cleared by a discard taken as zeros by the parity of new data | 1 of 31 | `test_a_deferred_member_has_a_deferred_one_discarded_among_its_unknowns` |
+
+The traces of the four files (run `20261211-113613-trace`): 79 passed and 1 skipped on the ordinary pools, those of the
+three tests that the model refused before the tries among them; 62 passed, 16 skipped and 2 refused on the smallest:
+`test_a_discarded_member_is_read_quietly[damaged]` and `[unreadable]`, at the `Rebuild` that fails, as the syncs of
+crowded areas zeroed the CRCs of the discarded member, where the model has a tombstone and takes its data below.

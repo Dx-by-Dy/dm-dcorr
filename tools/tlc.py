@@ -506,6 +506,7 @@ INVARIANTS
     DeferTracked
     NewMatches
     CrcCovers
+    FreshRight
     RebuildRight
     OpDataRight
     StrictRebuild

@@ -50,19 +50,22 @@ GuardOther ==
 
 (* Damage the driver does not see, taken only just before a read that    *)
 (* fails its CRC: the slot is damaged on the medium, as if the device had *)
-(* written its cache back before, which it may do at any time.           *)
+(* written its cache back before, which it may do at any time. So may be  *)
+(* a data member whose bit is clear, whose data below a rebuild read.      *)
 TraceDamage(s) ==
-    /\ Up /\ damages < MaxDamage /\ bitRam[s] /\ ReadOf(s) # Bad
+    /\ Up /\ damages < MaxDamage /\ (bitRam[s] \/ IsData(s)) /\ ReadOf(s) # Bad
     /\ dur' = [dur EXCEPT ![s] = View(s)]
     /\ vol' = [vol EXCEPT ![s] = None]
     /\ bad' = [bad EXCEPT ![s] = TRUE]
     /\ damages' = damages + 1
-    /\ UNCHANGED <<crc, bitRam, bitDur, logv, cachev, defv, ctlv, dctl,
+    /\ UNCHANGED <<crc, fresh, bitRam, bitDur, logv, cachev, defv, ctlv, dctl,
                    writes, crashes, failures, dchanges>>
 
 (* What a rebuild found erased: the member read and the other members of *)
 (* the event, which the model must have damaged; it may have more, damaged *)
-(* where the driver did not solve.                                         *)
+(* where the driver did not solve. A member whose bit is clear among them  *)
+(* failed its read or its CRC below, read for its data the parity may      *)
+(* still encode.                                                           *)
 Erased(e) == {Slot(e.m)} \cup {Slot(x) : x \in e.members}
 
 FailedRead(s) ==
@@ -103,7 +106,7 @@ DiscardGivenUp(d) ==
 (* rebuild, only where the model has no value either.                      *)
 OpReadDoneAs(d, e) ==
     IF ~e.read THEN Reads(d, e.ok) /\ OpReadDone(d) /\ job'[d] = None
-    ELSE /\ \A s \in Erased(e) : ReadAt(s) = Bad
+    ELSE /\ \A s \in Erased(e) : ReadOf(s) = Bad
          /\ IF e.ok THEN OpReadDone(d) /\ job'[d] # None
             ELSE Rebuilt(d) = {} /\ OpReadDone(d)
 
@@ -136,7 +139,7 @@ Step ==
       [] e.e = "ResyncEmpty" -> ResyncEmpty(S)
       [] e.e = "MarkResync"  -> MarkResync(S)
       [] e.e = "Rebuild"     -> IF ~e.read THEN ReadAt(Slot(e.m)) = Bad /\ RebuildRefused(Slot(e.m))
-                                ELSE /\ \A s \in Erased(e) : ReadAt(s) = Bad
+                                ELSE /\ \A s \in Erased(e) : ReadOf(s) = Bad
                                      /\ IF e.ok THEN Rebuild(Slot(e.m)) ELSE RebuildFails(Slot(e.m))
       [] e.e = "RepairDone"  -> RepairDone(Slot(e.m)) /\ Fails(e.ok)
       [] e.e = "DiscardReq"  -> DiscardReq(Slot(e.m))

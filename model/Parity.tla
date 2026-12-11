@@ -114,6 +114,8 @@ VARIABLES
     crc,        \* the values the two copies of the CRC of a data slot accept: the
                 \* last written and those durable at the last sync, over-approximated;
                 \* {Tomb} the tombstone of a member discarded, {} zeros
+    fresh,      \* the value of a data slot written back since the last sync in this
+                \* table, which its leading copy of the CRC holds and the device too; or None
     bitRam,     \* the bitmap of written chunks in RAM
     bitDur,     \* and on the device
     logRam,     \* the log of dirty stripes in RAM
@@ -143,7 +145,7 @@ VARIABLES
     guard,      \* an error was seen since the last resume: D is 0
     writes, crashes, failures, damages, dchanges
 
-diskv == <<dur, vol, bad, crc, bitRam, bitDur>>
+diskv == <<dur, vol, bad, crc, fresh, bitRam, bitDur>>
 logv == <<logRam, logDur, logKnown, logIO, logStale>>
 cachev == <<dent, pent, job, op, resync, stuck, rmwOnly>>
 defv == <<nent, dcap, held>>
@@ -223,8 +225,10 @@ FromNew(d) ==
 (* parity on the device encodes. A member whose bit is clear counts as     *)
 (* zeros. In a stripe to recompute it may be a member discarded, whose     *)
 (* data the parity still encodes: all of them are tried as unknowns too,   *)
-(* and with their data below, for those the copies of the CRC tell were    *)
-(* written once. Only the CRC of the member lost checks what they gave.    *)
+(* and each by its entry: zeros, known with its data below where a copy of *)
+(* its CRC accepts it or unchecked with a tombstone, an unknown where its   *)
+(* CRC accepts nothing; then with the tombstones among the unknowns too.   *)
+(* Only the CRC of the member lost checks what they gave.                   *)
 Rebuilds(d) ==
     LET st == d[1]
         U == LostData(st) \cup Deferred(st)
@@ -232,17 +236,24 @@ Rebuilds(d) ==
         zeros == [j \in DataIdx |-> ReadAt(<<st, j>>)]
         below == [j \in DataIdx |-> IF j \in C /\ crc[<<st, j>>] # {} THEN ReadOf(<<st, j>>)
                                     ELSE ReadAt(<<st, j>>)]
+        Tombs == {j \in C : crc[<<st, j>>] = {Tomb}}
+        Damaged == {j \in C \ Tombs : crc[<<st, j>>] # {} /\ ReadOf(<<st, j>>) \notin crc[<<st, j>>]}
         Solve(V, val) == {FromParity(d, Q, V, val) :
                             Q \in {Q \in SUBSET GoodPar(st) : Cardinality(Q) = Cardinality(V)}} IN
     IF d[2] \in Deferred(st) THEN {FromNew(d)}
     ELSE Solve(U, zeros)
-         \cup (IF resync[st] THEN Solve(U \cup C, zeros) \cup Solve(U, below) ELSE {})
+         \cup (IF resync[st]
+               THEN Solve(U \cup C, zeros) \cup Solve(U \cup Damaged, below)
+                    \cup Solve(U \cup Damaged \cup Tombs, below)
+               ELSE {})
 
 (* A value rebuilt is taken if it passes the CRC of the member. In a stripe *)
 (* to recompute, whose parity may lag behind its data, only if both copies *)
-(* of the CRC agree on it: else it may be the data before the last write,  *)
-(* which the trailing copy still accepts.                                  *)
-Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r})
+(* of the CRC agree on it, or if the member was written back with it since *)
+(* the last sync in this table: else it may be the data before the last    *)
+(* write, which the trailing copy still accepts. After a crash the leading *)
+(* copy may hold a value that never reached the device.                    *)
+Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r} \/ fresh[d] = r)
 Rebuilt(d) == {r \in Rebuilds(d) : Accept(d, r)}
 
 -----------------------------------------------------------------------------
@@ -251,6 +262,7 @@ Init ==
     /\ vol = [s \in Slots |-> None]
     /\ bad = [s \in Slots |-> FALSE]
     /\ crc = [d \in DataSlots |-> {}]
+    /\ fresh = [d \in DataSlots |-> None]
     /\ bitRam = [s \in Slots |-> FALSE]
     /\ bitDur = [s \in Slots |-> FALSE]
     /\ logRam = [st \in Stripes |-> FALSE]
@@ -293,7 +305,7 @@ Damage(s) ==
     /\ Up /\ damages < MaxDamage /\ bitRam[s] /\ ~bad[s]
     /\ bad' = [bad EXCEPT ![s] = TRUE]
     /\ damages' = damages + 1
-    /\ UNCHANGED <<dur, vol, crc, bitRam, bitDur, logv, cachev, defv, ctlv, dctl,
+    /\ UNCHANGED <<dur, vol, crc, fresh, bitRam, bitDur, logv, cachev, defv, ctlv, dctl,
                    writes, crashes, failures, dchanges>>
 
 (* The user sets D at run time. *)
@@ -311,12 +323,13 @@ Crash ==
     /\ mode' = "crashing"
     /\ crashLeft' = Slots
     /\ crashes' = crashes + 1
+    /\ fresh' = [d \in DataSlots |-> None]
     /\ held' = [st \in Stripes |->
                   IF /\ nent[st] = None
                      /\ \A s \in MembersOf(st) : vol[s] = None /\ (bitRam[s] => bitDur[s])
                   THEN held[st] ELSE None]
-    /\ UNCHANGED <<diskv, logRam, logKnown, logIO, logStale, cachev, nent, dcap, syncPhase, disc, dctl,
-                   writes, failures, damages, dchanges>>
+    /\ UNCHANGED <<dur, vol, bad, crc, bitRam, bitDur, logRam, logKnown, logIO, logStale, cachev, nent, dcap,
+                   syncPhase, disc, dctl, writes, failures, damages, dchanges>>
 
 (* Whether the job of a slot is on its way to the device: a job of parity *)
 (* is taken first, then sent.                                            *)
@@ -336,7 +349,7 @@ CrashSlot ==
                  THEN [crc EXCEPT ![s] = @ \cup {job[s].val}] ELSE crc
        /\ crashLeft' = crashLeft \ {s}
        /\ mode' = IF crashLeft' = {} THEN "down" ELSE "crashing"
-    /\ UNCHANGED <<vol, bitRam, bitDur, logv, cachev, defv, syncPhase, disc, dctl, cntv>>
+    /\ UNCHANGED <<vol, fresh, bitRam, bitDur, logv, cachev, defv, syncPhase, disc, dctl, cntv>>
 
 (* The next resume: RAM starts again from the device, and the stripes *)
 (* whose bit is set in the log are recomputed.                         *)
@@ -361,7 +374,7 @@ Recover ==
     /\ syncPhase' = "idle"
     /\ disc' = {}
     /\ guard' = FALSE
-    /\ UNCHANGED <<dur, bad, crc, bitDur, logDur, held, crashLeft, dlim, cntv>>
+    /\ UNCHANGED <<dur, bad, crc, fresh, bitDur, logDur, held, crashLeft, dlim, cntv>>
 
 -----------------------------------------------------------------------------
 (* The log of dirty stripes. *)
@@ -443,6 +456,7 @@ DataDone(d) ==
     /\ crc' = [crc EXCEPT ![d] = @ \cup {j.val}]
     /\ \/ /\ vol' = [vol EXCEPT ![d] = j.val]
           /\ bad' = [bad EXCEPT ![d] = FALSE]
+          /\ fresh' = [fresh EXCEPT ![d] = j.val]
           /\ bitRam' = [bitRam EXCEPT ![d] = TRUE]
           /\ job' = [job EXCEPT ![d] = None]
           /\ dent' = [dent EXCEPT ![d] = None]
@@ -458,6 +472,7 @@ DataDone(d) ==
           /\ \E landed \in BOOLEAN :
                /\ vol' = [vol EXCEPT ![d] = IF landed THEN j.val ELSE vol[d]]
                /\ bad' = [bad EXCEPT ![d] = IF landed THEN FALSE ELSE bad[d]]
+          /\ fresh' = [fresh EXCEPT ![d] = None]
           /\ job' = [job EXCEPT ![d] = None]
           /\ dent' = [dent EXCEPT ![d].wb = FALSE]
           /\ resync' = [resync EXCEPT ![st] = TRUE]
@@ -602,7 +617,7 @@ ParDone(p) ==
           /\ failures' = failures + 1
           /\ guard' = TRUE
           /\ UNCHANGED bitRam
-    /\ UNCHANGED <<dur, crc, bitDur, logv, dent, op, stuck, rmwOnly, defv, ctlv, dlim,
+    /\ UNCHANGED <<dur, crc, fresh, bitDur, logv, dent, op, stuck, rmwOnly, defv, ctlv, dlim,
                    writes, crashes, damages, dchanges>>
 
 -----------------------------------------------------------------------------
@@ -728,7 +743,7 @@ ResyncEmpty(st) ==
     /\ pent' = [p \in ParSlots |-> IF p \in ParOf(st) THEN None ELSE pent[p]]
     /\ nent' = [nent EXCEPT ![st] = None]
     /\ held' = [held EXCEPT ![st] = None]
-    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, dent, job, op, stuck, rmwOnly, dcap, ctlv, dctl, cntv>>
+    /\ UNCHANGED <<dur, vol, bad, crc, fresh, bitDur, logv, dent, job, op, stuck, rmwOnly, dcap, ctlv, dctl, cntv>>
 
 (* The rebuild at a read: a read from above of a data member that fails, *)
 (* which the cache does not serve, is handed to the worker; with nothing   *)
@@ -763,7 +778,7 @@ RepairDone(d) ==
                /\ bad' = [bad EXCEPT ![d] = IF landed THEN FALSE ELSE bad[d]]
           /\ failures' = failures + 1
           /\ guard' = TRUE
-    /\ UNCHANGED <<dur, crc, bitRam, bitDur, logv, dent, pent, op, resync, stuck, rmwOnly, defv, ctlv,
+    /\ UNCHANGED <<dur, crc, fresh, bitRam, bitDur, logv, dent, pent, op, resync, stuck, rmwOnly, defv, ctlv,
                    dlim, writes, crashes, damages, dchanges>>
 
 (* A write back given up before its job, after a failed sync or write of *)
@@ -826,7 +841,7 @@ Discard(d) ==
             /\ held' = [held EXCEPT ![st] =
                           IF @ = None /\ ~resync[st] /\ NoPar(st) THEN DataIdx \ Cleared(st) ELSE @]
        ELSE UNCHANGED <<bitRam, resync, stuck, pent, held>>
-    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
+    /\ UNCHANGED <<dur, vol, bad, crc, fresh, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
                    dctl, cntv>>
 
 (* A discard whose write of the log failed fails, and clears nothing. *)
@@ -863,7 +878,7 @@ SyncFlush ==
           /\ failures' = failures + 1
           /\ guard' = TRUE
           /\ UNCHANGED <<dur, vol, syncPhase>>
-    /\ UNCHANGED <<bad, crc, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, disc, dlim,
+    /\ UNCHANGED <<bad, crc, fresh, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, disc, dlim,
                    writes, crashes, damages, dchanges>>
 
 SyncStart == SyncDue /\ SyncFlush
@@ -880,7 +895,7 @@ SyncBits ==
           /\ syncPhase' = "idle"
           /\ failures' = failures + 1
           /\ guard' = TRUE
-    /\ UNCHANGED <<dur, vol, bad, crc, bitRam, logv, cachev, defv, mode, crashLeft, disc, dlim,
+    /\ UNCHANGED <<dur, vol, bad, crc, fresh, bitRam, logv, cachev, defv, mode, crashLeft, disc, dlim,
                    writes, crashes, damages, dchanges>>
 
 (* The log is written if a bit was cleared or its last write failed;       *)
@@ -909,13 +924,14 @@ SyncClearAs(write) ==
        THEN /\ C = {} /\ ~logStale
             /\ syncPhase' = "idle"
             /\ \E clean \in BOOLEAN : crc' = Synced(clean)
+            /\ fresh' = [d \in DataSlots |-> None]
             /\ UNCHANGED logv
        ELSE /\ logRam' = [st \in Stripes |-> IF st \in C THEN FALSE ELSE logRam[st]]
             /\ logKnown' = [st \in Stripes |-> IF st \in C THEN FALSE ELSE logKnown[st]]
             /\ logIO' = Append(logIO, logRam')
             /\ logStale' = FALSE
             /\ syncPhase' = "log"
-            /\ UNCHANGED <<logDur, crc>>
+            /\ UNCHANGED <<logDur, crc, fresh>>
     /\ UNCHANGED <<dur, vol, bad, bitRam, bitDur, cachev, defv, mode, crashLeft, disc, dctl, cntv>>
 
 SyncClear == SyncClearAs(Clearing # {} \/ logStale)
@@ -924,6 +940,7 @@ SyncLog ==
     /\ Up /\ syncPhase = "log" /\ logIO = <<>>
     /\ syncPhase' = "idle"
     /\ \E clean \in BOOLEAN : crc' = Synced(clean)
+    /\ fresh' = [d \in DataSlots |-> None]
     /\ UNCHANGED <<dur, vol, bad, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, disc, dctl, cntv>>
 
 -----------------------------------------------------------------------------
@@ -1051,6 +1068,9 @@ Want(d) == IF bitRam[d] THEN View(d) ELSE Zero
 (* it is in flight; a member whose bit is clear reads as zeros unchecked.  *)
 CrcCovers == Up => \A d \in DataSlots : job[d] = None /\ bitRam[d] => View(d) \in crc[d]
 
+(* A data member written back since the last sync holds that value.      *)
+FreshRight == Up => \A d \in DataSlots : fresh[d] # None => fresh[d] = View(d)
+
 (* A value rebuilt at a read, which it writes in place, is the data of   *)
 (* the member.                                                             *)
 RebuildRight ==
@@ -1082,22 +1102,25 @@ StrictRebuild ==
 (* discards since it was at rest, or had only deferred writes pending, a   *)
 (* lost data member whose copies of the CRC agree is rebuilt, also after a *)
 (* sync or a crash, as long as the parities suffice for the erasures and   *)
-(* the deferred members with those cleared; or without them, if the data   *)
-(* below of the members discarded since is not damaged, and none cleared   *)
-(* before has a tombstone left.                                            *)
+(* the deferred members with those cleared; or, if none cleared before has *)
+(* a tombstone left, for them with those discarded since whose data below  *)
+(* is damaged, unless one with a tombstone is, or with all the tombstones. *)
 DiscardRebuild ==
     Up => \A d \in DataSlots :
         LET st == d[1]
             U == LostData(st) \cup Deferred(st)
             C == Cleared(st) \ U
+            Lost == {j \in C : j \in held[st] /\ ReadOf(<<st, j>>) = Bad}
+            Tombs == {j \in C : crc[<<st, j>>] = {Tomb}}
             good == Cardinality(GoodPar(st)) IN
         (/\ bitRam[d] /\ ReadOf(d) = Bad /\ crc[d] = {View(d)}
          /\ resync[st] /\ held[st] # None
          /\ op[st] = None /\ ~InFlight(st) /\ NoPar(st)
          /\ \/ d[2] \in Deferred(st)
             \/ Cardinality(U \cup C) <= good
-            \/ /\ Cardinality(U) <= good
-               /\ \A j \in C : IF j \in held[st] THEN ReadOf(<<st, j>>) # Bad ELSE crc[<<st, j>>] = {})
+            \/ /\ \A j \in C \ held[st] : crc[<<st, j>>] = {}
+               /\ \/ Lost \cap Tombs = {} /\ Cardinality(U \cup Lost) <= good
+                  \/ Cardinality(U \cup Lost \cup Tombs) <= good)
         => View(d) \in Rebuilt(d)
 
 (* The worker trusts a bit of the log only once it is on the device. *)

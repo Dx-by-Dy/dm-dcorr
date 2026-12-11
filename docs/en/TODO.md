@@ -284,7 +284,9 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   the correction stage, when its changes to the model are in (the user's choice of 2026-12-07), and so is every
   configuration by TLC, the reference (the user's choice of 2026-12-08). Since D44 `Lived.cfg` does not fit in the
   memory of the host of the checks, 32 GB: it is simulated until a host with more memory checks it whole (the user's
-  choice of 2026-12-11).
+  choice of 2026-12-11). The model of 2026-12-11, the leading copy (D42) and the tries by the entries (D44), is checked
+  whole on `M1.cfg`, `M1d.cfg`, `R2d.cfg`, `R3.cfg` and `Live.cfg`, the others simulated: whole again after the
+  presentation of about 2026-12-17 (the user's choice of 2026-12-11).
 - **The models are not joined.** Each checks its own protocol against what it assumes of the others, not the device
   as a whole. To join them, an abstract specification of the device, as: after a crash every stripe is consistent
   or marked, which the models refine, checked by the model checker on the smallest constants; and an inductive invariant, `LogCovers`

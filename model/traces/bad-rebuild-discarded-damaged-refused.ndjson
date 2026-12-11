@@ -1,0 +1,28 @@
+{"e": "Note", "text": "The same, but the rebuild takes nothing, though the two parities suffice for both.", "fails": 28}
+{"e": "Resume", "dev": "a", "k": 2, "m": 2, "d": 0, "group_stripes": 64, "block_stripes": 64}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 1}
+{"e": "Write", "dev": "a", "stripe": 0, "m": 2}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 1, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 1, "ok": true}
+{"e": "StartRMW", "dev": "a", "stripe": 0, "m": 2, "read": false}
+{"e": "DataDone", "dev": "a", "stripe": 0, "m": 2, "ok": true}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 3, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 3, "ok": true}
+{"e": "StartParity", "dev": "a", "stripe": 0, "m": 4, "read": false}
+{"e": "ParDone", "dev": "a", "stripe": 0, "m": 4, "ok": true}
+{"e": "SyncStart", "dev": "a", "ok": true}
+{"e": "SyncBits", "dev": "a", "ok": true}
+{"e": "LogClear", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "SyncClear", "dev": "a"}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "SyncLog", "dev": "a"}
+{"e": "DiscardReq", "dev": "a", "stripe": 0, "m": 1}
+{"e": "LogSet", "dev": "a", "stripe": 0}
+{"e": "LogWrite", "dev": "a", "block": 0}
+{"e": "LogDone", "dev": "a", "block": 0, "ok": true}
+{"e": "Discard", "dev": "a", "stripe": 0, "m": 1}
+{"e": "Rebuild", "dev": "a", "stripe": 0, "m": 2, "read": true, "ok": false, "members": [1]}

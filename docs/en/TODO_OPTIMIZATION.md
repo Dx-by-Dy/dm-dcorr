@@ -180,6 +180,11 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   right value; C(16, 8) is 12870 for each sector, and the format allows m up to 63. Fix, with the numbers of the
   baseline: a bound, or a mode of the driver that sets it; such places may gather into modes of work, with the idea
   of turning parity or CRCs off, see [TODO.md](TODO.md#device-mapper-integration).
+- **A tombstone is replaced by zeros after every resync, by a stripe operation or of a stripe with no data left.**
+  By decision of the user on 2026-12-11 (D44): the next sync writes the entries of the discarded members of the stripe
+  again, in the metadata areas of their columns, up to k − 1 of them for each stripe recomputed after a large discard.
+  Fix, if the measurement of a large `fstrim` shows it: leave the tombstones of a stripe with no data left, where a
+  rebuild never needs them, or replace them only when their metadata block is written anyway.
 - **Stuck stripes are skipped one by one.** The resync of a flush scans the bitmap of marked stripes and passes over
   each stuck one; with many, as on a failing drive, each flush pays for them. Fix, if it shows: a list or a cursor of
   the stripes that may be tried, or a third bitmap; the user's note of 2026-12-03 that this may be optimized later.

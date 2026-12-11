@@ -1277,8 +1277,11 @@ or not.
    m − D (D39). A deferred member is rebuilt from the parity of new data while RAM lives; after a crash only the bit
    of the log is left, and its stripe is recomputed.
 4. **A value rebuilt is taken only if it passes the CRC of the member.** In a stripe to recompute, whose parity may
-   lag behind its data, only if both copies of the CRC agree on it; with one copy lost, the copy left cannot show that
-   the other agrees, and the read fails until the scrub, as in point 6. A stripe operation, a resync or a catch-up, that
+   lag behind its data, only if both copies of the CRC agree on it, or if the leading copy accepts it and the member
+   was written back since the last sync in this table (2026-12-11, the user's choice): the leading copy then holds
+   the data on the device, while after a crash it may hold data that never reached it. With one copy lost, the copy
+   left cannot show that the other agrees, and the read fails until the scrub, as in point 6, unless it is the
+   leading one of a member written back since the sync. A stripe operation, a resync or a catch-up, that
    meets an erasure may rebuild it the same way instead of leaving the stripe stuck, and writes it in place before it
    computes the parity.
 5. **The value is given to the read and written in place** by a write of the worker of its own, not a job of the cache,
@@ -1337,7 +1340,9 @@ parity of a stripe operation started after a column before it failed.
 only for what the stripe has in flight. Per sector, as the CRC is, the stripe rebuilds more than per chunk at no
 cost. The write in place needs no log, as it changes no parity. In a stripe to recompute the check of D32 is not enough,
 as the trailing copy accepts the data before the last write: TLC finds a wrong value taken unless both copies
-agree. A stripe operation that rebuilt a member without writing it in place left it damaged: the next
+agree, or the member was written back since the last sync, which a variable of the model, `fresh`, tells
+(FreshRight: it holds the data of the member), reset at a sync and at a crash; two mutations, `fresh` kept at a crash
+and set by a failed write, break FreshRight. A stripe operation that rebuilt a member without writing it in place left it damaged: the next
 read-modify-write met it again and marked the stripe to recompute, without end, and the simulation of `Live.cfg`
 found the loop (Settles). In steps: the stripes without deferred members at a read, then the deferred ones, a stripe to recompute and the
 stripe operations.
@@ -1437,9 +1442,11 @@ once the clear is durable: zeros, as D26 has it; kept while the stripe holds oth
 of use:
 
 1. **Only in a stripe marked for its resync**, for each sector, a rebuild of Y tries in order: the members cleared as
-   zeros; all of them among the unknowns, if the parities suffice for them, the erasures and the deferred members; and
-   with their data below, those whose entry tells that they were written, the rest as zeros. No subsets of the members
-   cleared are tried.
+   zeros; all of them among the unknowns, if the parities suffice for them, the erasures and the deferred members; each
+   by its entry: zeros as zeros, known with its data below where a copy of its CRC accepts it, known unchecked with a
+   tombstone, an unknown where its CRC accepts nothing; and the same with the tombstones among the unknowns too (the
+   tries by the entries chosen by the user on 2026-12-11, in place of the data below of all those written once). No
+   subsets of the members cleared are tried: each try is fixed by the entries.
 2. **The CRC of Y decides**, both copies of it, as in any stripe to recompute (D42, point 4): a try with the wrong
    data of X gives a value they reject. So the data of X needs no check of its own, only a sign that X was written:
    never written, its slot holds anything while the parity encodes zeros.
@@ -1456,21 +1463,25 @@ of use:
    and puts no group under guard.
 
 **Its limits.** The parity on the device must have caught up with the data at the discard, as a discard drops the
-deltas in the parity entries of its stripe; after a crash nothing tells the deferred members; and with more members
-cleared than the parities suffice for, a tombstone left from a resync before, or the data below of X damaged, fails
-the rebuild.
+deltas in the parity entries of its stripe; after a crash nothing tells the deferred members; and a tombstone left
+from a resync before, or more unknowns than parities in every try, fails the rebuild.
 
 **What the model checks.** In `model/Parity.tla` the copies of a CRC may hold the tombstone, and the sync leaves it or
-zeros; the rebuild has the three tries; the parity of new data stays in a marked stripe. **DiscardRebuild**: in a
+zeros; the rebuild has the four tries; the parity of new data stays in a marked stripe. **DiscardRebuild**: in a
 stripe that met nothing but discards since it was at rest, or had only deferred writes pending, a lost member whose
-copies of the CRC agree is rebuilt, also after a sync or a crash, within the limits above. Every configuration checks
+copies of the CRC agree is rebuilt, also after a sync or a crash, within the limits above, those discarded since
+with their data below damaged among the unknowns. Every configuration checks
 it, with RebuildRight and OpDataRight as before, which say that no try gives wrong data; `R2d.cfg` has three writes
 now, as the second try needs. Five new mutations break a point each, and the model checker finds them: the members
 cleared never unknowns, or never read below, no tombstone, a tombstone replaced once the parity is computed and not
 yet written, and the parity of new data given up at a discard; a sixth, a resync that takes the deferred members from
 it, replaces that of D43 which kept it. Four traces of `model/traces` show that the check takes a rebuild with a
 discarded member before and after the sync and after a crash, and one of a deferred member in a marked stripe, and
-refuses one that takes nothing.
+refuses one that takes nothing. On 2026-12-11 the tries by the entries replaced the third: the mutation of the members
+cleared never unknowns is no longer found, as those tries cover what the invariant asks, and two new ones are, on
+`R3.cfg`, a stripe of 3 + 2, where only they rebuild: a member damaged below taken with its data, and no fourth try.
+A trace of the driver names a member cleared whose data below failed among the members found erased, and the model
+may damage it then.
 
 **In the driver**, since 2026-12-11, the three tries, in `cache_rebuild_chunk` of `src/rebuild.c`, the tombstone not
 yet. The data of X below is checked by its CRC all the same, one copy enough: a sector of X whose CRC is not zeros and

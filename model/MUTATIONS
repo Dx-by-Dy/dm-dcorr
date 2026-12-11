@@ -282,7 +282,7 @@ data: no value passes the CRC, and a stripe within its strict protection fails t
 A value rebuilt is taken without the check of the CRC of the member: a stripe to recompute after a crash gives a
 wrong one.
 <<<
-Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r})
+Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r} \/ fresh[d] = r)
 ===
 Accept(d, r) == TRUE
 >>>
@@ -291,7 +291,7 @@ Accept(d, r) == TRUE
 In a stripe to recompute, a value rebuilt is taken when either copy of the CRC accepts it: the parity may lag behind
 the last write, and the trailing copy accepts the data before it.
 <<<
-Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r})
+Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r} \/ fresh[d] = r)
 ===
 Accept(d, r) == r \in crc[d]
 >>>
@@ -309,11 +309,11 @@ the old data of the member, which reads as zeros now.
 >>>
 <<<
        ELSE UNCHANGED <<bitRam, resync, stuck, pent, held>>
-    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
+    /\ UNCHANGED <<dur, vol, bad, crc, fresh, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
 ===
        ELSE UNCHANGED <<bitRam, resync, stuck, pent, held>>
     /\ UNCHANGED resync
-    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
+    /\ UNCHANGED <<dur, vol, bad, crc, fresh, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
 >>>
 
 ## discard-before-log M1.cfg LogCovers
@@ -340,29 +340,40 @@ A discard gives up the parity of the new data of its stripe: a deferred member l
 nothing else encodes, is not rebuilt.
 <<<
        ELSE UNCHANGED <<bitRam, resync, stuck, pent, held>>
-    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
+    /\ UNCHANGED <<dur, vol, bad, crc, fresh, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
 ===
        ELSE UNCHANGED <<bitRam, resync, stuck, pent, held>>
     /\ nent' = IF bitRam[d] THEN [nent EXCEPT ![st] = None] ELSE nent
-    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
+    /\ UNCHANGED <<dur, vol, bad, crc, fresh, bitDur, logv, job, op, rmwOnly, dcap, syncPhase, mode, crashLeft,
 >>>
 
-## discarded-not-unknown R2d.cfg DiscardRebuild
-The rebuild never takes the members cleared as unknowns: with the data below of the one discarded damaged too, the
-parities suffice for both, and the member lost is not rebuilt.
+## damaged-below-known R3.cfg DiscardRebuild
+The classifying try takes a member discarded with its data below even where its CRC accepts nothing: with the data
+below of the one discarded damaged too, the parities suffice for both, and the member lost is not rebuilt.
 <<<
-         \cup (IF resync[st] THEN Solve(U \cup C, zeros) \cup Solve(U, below) ELSE {})
+        Damaged == {j \in C \ Tombs : crc[<<st, j>>] # {} /\ ReadOf(<<st, j>>) \notin crc[<<st, j>>]}
 ===
-         \cup (IF resync[st] THEN Solve(U, below) ELSE {})
+        Damaged == {}
+>>>
+
+## tombstones-never-unknown R3.cfg DiscardRebuild
+No fourth try: a member discarded whose clear a sync made durable before the resync has a tombstone, and with its data
+below damaged the member lost is not rebuilt, though the parities suffice for both.
+<<<
+               THEN Solve(U \cup C, zeros) \cup Solve(U \cup Damaged, below)
+                    \cup Solve(U \cup Damaged \cup Tombs, below)
+===
+               THEN Solve(U \cup C, zeros) \cup Solve(U \cup Damaged, below)
 >>>
 
 ## discarded-not-read M1.cfg DiscardRebuild
 The rebuild never takes the data below of a member discarded: with one parity the member lost is not rebuilt, though
 its stripe met nothing but the discard.
 <<<
-         \cup (IF resync[st] THEN Solve(U \cup C, zeros) \cup Solve(U, below) ELSE {})
+               THEN Solve(U \cup C, zeros) \cup Solve(U \cup Damaged, below)
+                    \cup Solve(U \cup Damaged \cup Tombs, below)
 ===
-         \cup (IF resync[st] THEN Solve(U \cup C, zeros) ELSE {})
+               THEN Solve(U \cup C, zeros)
 >>>
 
 ## no-tombstone M1.cfg DiscardRebuild
@@ -393,12 +404,12 @@ before that sync leaves the bit set on the device and the old data, which no cop
             /\ crc' = [crc EXCEPT ![d] = {}]
 >>>
 <<<
-    /\ UNCHANGED <<dur, vol, bad, crc, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
+    /\ UNCHANGED <<dur, vol, bad, crc, fresh, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
                    dctl, cntv>>
 
 (* A discard whose write
 ===
-    /\ UNCHANGED <<dur, vol, bad, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
+    /\ UNCHANGED <<dur, vol, bad, fresh, bitDur, logv, job, op, rmwOnly, nent, dcap, syncPhase, mode, crashLeft,
                    dctl, cntv>>
     /\ ~bitRam[d] => UNCHANGED crc
 
@@ -413,4 +424,25 @@ A failed write of the log is not remembered: the device may hold another log tha
 ===
           /\ logDur' \in {logDur, logIO[i]}
           /\ UNCHANGED logStale
+>>>
+
+## fresh-kept-at-crash M1.cfg FreshRight
+A crash keeps what was written back since the last sync as known: the leading copy of the CRC may hold a value that
+never reached the device, and a rebuild in the stripe recomputed after it may take that value.
+<<<
+    /\ crashes' = crashes + 1
+    /\ fresh' = [d \in DataSlots |-> None]
+===
+    /\ crashes' = crashes + 1
+    /\ fresh' = fresh
+>>>
+
+## fresh-at-failed-write M1.cfg FreshRight
+A write back that fails counts as written since the last sync: its data may not be on the device.
+<<<
+               /\ bad' = [bad EXCEPT ![d] = IF landed THEN FALSE ELSE bad[d]]
+          /\ fresh' = [fresh EXCEPT ![d] = None]
+===
+               /\ bad' = [bad EXCEPT ![d] = IF landed THEN FALSE ELSE bad[d]]
+          /\ fresh' = [fresh EXCEPT ![d] = j.val]
 >>>

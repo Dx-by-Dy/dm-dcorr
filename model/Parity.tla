@@ -909,12 +909,15 @@ Clearing == {st \in Stripes : Clearable(st)}
 (* parity of its stripe on the device may still encode its data (D44).     *)
 (* Zeros once the parity recomputed is durable, or if the stripe has no    *)
 (* data left to rebuild; a tombstone may also stay, and then at worst a    *)
-(* later rebuild fails.                                                    *)
+(* later rebuild fails. Each slot apart: a crash between the writes of the *)
+(* metadata of a sync, or a block that fails to write, leaves some of them *)
+(* zeroed and others not.                                                  *)
 Recomputed(st) == ~resync[st] /\ op[st] = None /\ NoPar(st)
 Zeroable(st) == Recomputed(st) \/ Cleared(st) = DataIdx
+Zeroing == {d \in DataSlots : ~bitRam[d] /\ crc[d] # {} /\ Zeroable(d[1])}
 Synced(clean) ==
     [d \in DataSlots |-> IF bitRam[d] THEN {dur[d]}
-                         ELSE IF crc[d] = {} \/ (clean /\ Zeroable(d[1])) THEN {}
+                         ELSE IF crc[d] = {} \/ d \in clean THEN {}
                          ELSE {Tomb}]
 
 SyncClearAs(write) ==
@@ -923,7 +926,7 @@ SyncClearAs(write) ==
     /\ IF ~write
        THEN /\ C = {} /\ ~logStale
             /\ syncPhase' = "idle"
-            /\ \E clean \in BOOLEAN : crc' = Synced(clean)
+            /\ \E clean \in SUBSET Zeroing : crc' = Synced(clean)
             /\ fresh' = [d \in DataSlots |-> None]
             /\ UNCHANGED logv
        ELSE /\ logRam' = [st \in Stripes |-> IF st \in C THEN FALSE ELSE logRam[st]]
@@ -939,7 +942,7 @@ SyncClear == SyncClearAs(Clearing # {} \/ logStale)
 SyncLog ==
     /\ Up /\ syncPhase = "log" /\ logIO = <<>>
     /\ syncPhase' = "idle"
-    /\ \E clean \in BOOLEAN : crc' = Synced(clean)
+    /\ \E clean \in SUBSET Zeroing : crc' = Synced(clean)
     /\ fresh' = [d \in DataSlots |-> None]
     /\ UNCHANGED <<dur, vol, bad, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, disc, dctl, cntv>>
 

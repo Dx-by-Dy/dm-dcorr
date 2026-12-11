@@ -380,7 +380,7 @@ its stripe met nothing but the discard.
 The sync that makes the clear of a discard durable zeroes the copies of the CRC of the member though its stripe is not
 recomputed: nothing tells any more that the parity encodes the data below.
 <<<
-                         ELSE IF crc[d] = {} \/ (clean /\ Zeroable(d[1])) THEN {}
+                         ELSE IF crc[d] = {} \/ d \in clean THEN {}
 ===
                          ELSE IF TRUE THEN {}
 >>>

@@ -1467,7 +1467,7 @@ deltas in the parity entries of its stripe; after a crash nothing tells the defe
 from a resync before, or more unknowns than parities in every try, fails the rebuild.
 
 **What the model checks.** In `model/Parity.tla` the copies of a CRC may hold the tombstone, and the sync leaves it or
-zeros; the rebuild has the four tries; the parity of new data stays in a marked stripe. **DiscardRebuild**: in a
+zeros, for each slot apart, as a crash between its writes of the metadata may zero some and not others; the rebuild has the four tries; the parity of new data stays in a marked stripe. **DiscardRebuild**: in a
 stripe that met nothing but discards since it was at rest, or had only deferred writes pending, a lost member whose
 copies of the CRC agree is rebuilt, also after a sync or a crash, within the limits above, those discarded since
 with their data below damaged among the unknowns. Every configuration checks

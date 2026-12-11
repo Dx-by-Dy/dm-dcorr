@@ -287,17 +287,17 @@ dies of an exception would leave TLC waiting for it for ever: `tools/tlc.py` sto
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 70,445,218 | 80 s |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 71,844,184 | 84 s |
 | `M2.cfg` | one stripe of 2 + 2 | 3,141,129,098 | 144 min |
 | `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 1,208,275,660 | 53 min |
 | `Faults.cfg` | `M1.cfg` with two crashes and two failures | 1,224,067,584 | 23 min |
-| `Live.cfg` | the liveness of `M1.cfg` | 140,868,807 | 9 min |
-| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 297,168,961 | 6 min |
+| `Live.cfg` | the liveness of `M1.cfg` | 143,666,185 | 9 min |
+| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 302,948,797 | 6 min |
 | `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 55 s |
 | `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 2,730,650,793 | 165 min |
 | `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 2,492,918,460 | 87 min |
 | `Lived.cfg` | the liveness of `M1d.cfg`, simulated | 200,004 behaviours | 6 min, by TLC |
-| `R2d.cfg` | one stripe of 2 + 2 with D up to 1, two members damaged, a crash and three writes | 346,835,285 | 9 min |
+| `R2d.cfg` | one stripe of 2 + 2 with D up to 1, two members damaged, a crash and three writes | 351,847,711 | 9 min |
 | `R3.cfg` | one stripe of 3 + 2, two members damaged, no crash: the tries by the entries of D44 | 29,722,185 | 63 s |
 | `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 5 min |
 

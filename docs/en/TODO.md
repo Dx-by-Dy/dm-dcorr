@@ -162,28 +162,24 @@ data member at a read and in a stripe operation.
 - **A rebuild fails in places where the information it can trust is enough.** The requirement, chosen by the user on
   2026-12-11, to go into the requirements of the documentation: a chunk is rebuilt whenever what the driver can trust,
   on the device and in RAM, determines its data, and each exception is named with its reason. From reading
-  `src/rebuild.c` and `Rebuilds` of the model, where it does not hold yet:
-  1. **The first parities not erased are taken.** In a stripe marked for its resync one parity may be stale, after a
-     failed write or a crash between the writes of the parities, and pass its CRC by the trailing copy; taken first, it
-     gives a value the CRC of the member rejects, though another parity gives the right one. The model tries every
-     choice of the parities, so the trace would refuse such a failure. Fix: try the choices in turn, at most C(m, n),
-     the CRC deciding. Next, before the tombstone.
-  2. **In a marked stripe both copies of the CRC must accept the value**, though only the trailing copy may accept
+  `src/rebuild.c` and `Rebuilds` of the model, where it does not hold yet (the choice of the parities, the first of
+  these, is done: every choice is tried):
+  1. **In a marked stripe both copies of the CRC must accept the value**, though only the trailing copy may accept
      older data: the leading copy is the newest whenever they differ. So a member written with new data while a write
      of a parity failed, or one whose trailing copy is lost, fails though the leading copy would decide. Fix: take a
      value the leading copy accepts, also for the parity members, which makes a stale parity an erasure; the model
      first, whose copies of a CRC are a set with no order (D42, point 4). With the tombstone.
-  3. **A discarded member whose CRC accepts nothing fails the third try**, as in the model, where it could be an
+  2. **A discarded member whose CRC accepts nothing fails the third try**, as in the model, where it could be an
      unknown. With the tombstone, zeros in its entry tell that the parity encodes zeros, so each cleared member is
      zeros, known with its data below, known unchecked with a tombstone, or unknown, in one try with no search, which
      also rebuilds the nearly empty stripe the second try gives up. The model first. With the tombstone.
-  4. **A chunk whose metadata is lost in both copies** is not rebuilt (D42, point 6), and another member of its stripe
+  3. **A chunk whose metadata is lost in both copies** is not rebuilt (D42, point 6), and another member of its stripe
      with its metadata lost counts as an erasure though its data may be whole: with parities to spare, two choices of
      them that agree, and the data on the device, would check the value. In the scrub, as planned before it.
-  5. **A failed lower read erases the whole range of its chunk**, read in one bio: a read of each sector again would
+  4. **A failed lower read erases the whole range of its chunk**, read in one bio: a read of each sector again would
      find the one that fails, which matters only on drives of 512-byte physical sectors, as on the others a medium
      error covers the 4 KiB of the chunk anyway.
-  6. **After a crash nothing tells the deferred members** (D44, its limits): until the resync, a damaged member of a
+  5. **After a crash nothing tells the deferred members** (D44, its limits): until the resync, a damaged member of a
      stripe that had deferred members fails, though only a search of the subsets of its members, each try checked by
      the CRC, could find them; the model fails it too.
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are

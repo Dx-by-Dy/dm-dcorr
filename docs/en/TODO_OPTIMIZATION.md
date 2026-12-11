@@ -174,6 +174,12 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **A flush recomputes every marked stripe.** After a discard of free space, as `fstrim` does, the next flush reads
   k − 1 members of each stripe with data left, all in the flush. The user's idea of 2026-12-03, after the baseline: a
   worker of its own that resyncs in the background when the device is idle, the flush taking only what is left.
+- **A rebuild tries every choice of the parities, with no bound.** By decision of the user on 2026-12-11: a sector
+  whose value the first choice of n parities not lost gives is rejected by its CRC is solved again with the next
+  choice, up to C(g, n) of them for g parities not lost, so that a stale parity that passes its CRC does not hide the
+  right value; C(16, 8) is 12870 for each sector, and the format allows m up to 63. Fix, with the numbers of the
+  baseline: a bound, or a mode of the driver that sets it; such places may gather into modes of work, with the idea
+  of turning parity or CRCs off, see [TODO.md](TODO.md#device-mapper-integration).
 - **Stuck stripes are skipped one by one.** The resync of a flush scans the bitmap of marked stripes and passes over
   each stuck one; with many, as on a failing drive, each flush pays for them. Fix, if it shows: a list or a cursor of
   the stripes that may be tried, or a third bitmap; the user's note of 2026-12-03 that this may be optimized later.

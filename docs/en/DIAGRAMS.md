@@ -166,8 +166,8 @@ Covered by [`test_cache.py`](../../tests/test_cache.py): `test_a_read_of_a_partl
 ## The rebuild at a read
 
 Behind the code since D44: in a stripe marked for its resync a sector that both copies reject is tried again with the
-members a discard cleared among the unknowns, then with their data below; and a deferred member has the deferred ones
-cleared since among its unknowns.
+members a discard cleared among the unknowns, then with their data below; a deferred member has the deferred ones
+cleared since among its unknowns; and a value the CRC rejects is solved again with each other choice of the parities.
 
 A read whose lower read fails, or with a sector that fails its CRC: an erasure, rebuilt by the worker from the other
 members of the stripe and its parity (D42), the deferred members among the unknowns, or a deferred member from the

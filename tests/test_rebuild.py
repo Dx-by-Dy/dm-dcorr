@@ -11,7 +11,8 @@ or a catch-up, rebuilds a member it reads the same way, and writes it in place b
 
 In a stripe marked for its resync the parity may still encode the data of members discarded since (D44): a sector the
 first try does not rebuild, with them as zeros, is tried with them among the unknowns, then with their data below
-where a copy of their CRC accepts it, quietly, as no read from above wants their data.
+where a copy of their CRC accepts it, quietly, as no read from above wants their data. A value its CRC rejects is
+solved again with the next choice of the parities, as a stale one may pass its own CRC.
 
 The stripes are in group 1, which udev does not read when the device comes, so that only the tests read them. The
 members are damaged on the lower device behind the driver; the reads of dm-dust that fail are in test_lower_errors.
@@ -206,6 +207,47 @@ def test_a_resync_rebuilds_a_member_only_where_both_copies_of_the_crc_accept(fau
     else:
         assert grew(before, status, "rebuilt", "stale_stripes") == (0, 1), status
         assert status["resync_pending"] == 1, status
+
+
+# On the normal pools only, as above.
+@pytest.mark.normal_pools
+@pytest.mark.parametrize("by", ["read", "resync"])
+def test_a_stale_parity_that_passes_its_crc_is_passed_over(faulty_stack, by):
+    """A member written with new data while the writes of the first parity of its stripe fail: the stripe is marked,
+    the second parity encodes the new data, and the first still the old, which its trailing copy of the CRC accepts.
+    Another member damaged is solved with the first parity, which gives a value its CRC rejects, then with the second,
+    which gives the right one: by a read before the resync, or by the resync of the flush, which then recomputes the
+    stripe. The model tries every choice of the parities too."""
+    stack = faulty_stack
+    device = stack.lower_layout
+    stripe = device.slot(3 * DATA_SECTORS)
+    data_columns = device.columns - device.parity_columns
+    write_whole_stripe(stack, stripe)
+    chunks = {device.member_slot(stripe, column): pattern(column, DATA_SECTORS) for column in range(data_columns)}
+    written = device.member_slot(stripe, 0)
+    chunks[written] = pattern("new", DATA_SECTORS)
+
+    fail_writes(stack, device.member_slot(stripe, data_columns))
+    try:
+        stack.upper.write(device.logical(written), chunks[written])
+        wait_for_write_back()
+    finally:
+        fail_writes(stack)
+    assert stack.status()["resync_pending"] == 1
+    assert parity_on_device(stack, stripe)[1] == parity_of(device, stripe, chunks)[1], "the second parity is not new"
+    assert parity_on_device(stack, stripe)[0] != parity_of(device, stripe, chunks)[0], "the first parity is not stale"
+    lost = device.member_slot(stripe, 1)
+    damage(stack, lost, 3)
+
+    before = stack.status()
+    if by == "read":
+        assert read_member(stack, lost) == chunks[lost]
+    stack.upper.flush_settled()
+    status = stack.status()
+    assert grew(before, status, "rebuilt", "rebuild_failed", "stale_stripes") == (1, 0, 0), status
+    assert status["resync_pending"] == 0, status
+    assert stack.lower.read(device.slot_sector(lost), DATA_SECTORS) == chunks[lost], "not in place"
+    assert parity_on_device(stack, stripe) == parity_of(device, stripe, chunks)
 
 
 @pytest.mark.parametrize("trailing", ["read", "lost"])

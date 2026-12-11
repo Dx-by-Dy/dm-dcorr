@@ -439,9 +439,11 @@ it goes on. It reads every member of the stripe again, a chunk at a time, into t
 member whose bit is clear counting as zeros and not read: the sectors of the range of the read that fail their read
 or their CRC are the erasures of each member, a lost parity among them, and those of the other members are errors
 found now, counted and logged as any. At each offset of the chunk apart, it solves for the member read with as many
-parities not lost there as data members lost there, the first ones, by the inverse of their coefficients in the
-field (`gf_invert`, at most m × m); more data members lost than parities left fail it. A value is taken only if a
-copy of the CRC of the chunk accepts it. The read gets its sectors, those that pass now taken as read, and the
+parities not lost there as data members lost there, by the inverse of their coefficients in the field (`gf_invert`,
+at most m × m); more data members lost than parities left fail it. A value is taken only if a copy of the CRC of the
+chunk accepts it; one it rejects is solved again with the next choice of the parities, in the order of their columns,
+until none is left, as a stale parity may pass its own CRC by the trailing copy, with no bound on the choices yet
+(see [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#parity)). The read gets its sectors, those that pass now taken as read, and the
 sectors rebuilt are written in place by the worker, with no parity and no bit of the log: the parity encodes them
 already, so a crash or a failed write leaves the member damaged or rebuilt, and the stripe consistent either way; a
 failed write counts in `write_errors`, and the next read rebuilds again. Only the range of the read is rebuilt; the

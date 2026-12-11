@@ -20,7 +20,9 @@
  * device. The worker reads every member of the stripe again, finds the
  * erasures, the sectors of the range of the read that fail their read or
  * their CRC, solves the code for those of the chunk read at each offset, and
- * takes a value only if a copy of the CRC of the chunk accepts it. The read
+ * takes a value only if a copy of the CRC of the chunk accepts it, trying
+ * each choice of the parities in turn, as a stale one may pass its own CRC
+ * by the trailing copy in a stripe marked for its resync. The read
  * gets the data, and the sectors rebuilt are written in place, without parity
  * and without the bit of the log: the parity encodes them already.
  *
@@ -240,59 +242,42 @@ static u8 cache_rebuild_member(struct cache *cache, u64 member, struct page *pag
 /// @brief Solves the code for the member read at one offset of its chunk, into the page of its column
 /// @details
 /// The unknowns are the data members erased at the offset, the member read
-/// among them; as many parities not erased there are taken, the first ones.
-/// With A the coefficients of the unknowns in those parities and c the row of
-/// the member read in the inverse of A, the member is the sum over the
-/// parities p of c_p times p, plus the sum over the data members d known of
-/// (the sum over p of c_p times the coefficient of d in p) times d: the
-/// parities less the data known, solved for the member. A data member whose
-/// bit in the bitmap of written chunks is clear counts as zeros (D38).
-/// @param pages  The page of each column, read again
-/// @param erased The erasures of each column
-/// @param zero   Whether each column counts as zeros
-/// @param own    The column of the member read
-/// @param i      The offset, a sector of the chunk
-/// @return 0, or -EIO if the erasures at the offset are more than the parities
-static int cache_rebuild_sector(struct cache *cache, struct page *const *pages, const u8 *erased, const bool *zero,
-                                unsigned int own, unsigned int i)
+/// among them, n of them, solved with the n parities given. With A the
+/// coefficients of the unknowns in those parities and c the row of the member
+/// read in the inverse of A, the member is the sum over the parities p of c_p
+/// times p, plus the sum over the data members d known of (the sum over p of
+/// c_p times the coefficient of d in p) times d: the parities less the data
+/// known, solved for the member. A data member whose bit in the bitmap of
+/// written chunks is clear counts as zeros (D38).
+/// @param pages   The page of each column, read again
+/// @param erased  The erasures of each column
+/// @param zero    Whether each column counts as zeros
+/// @param own     The column of the member read
+/// @param i       The offset, a sector of the chunk
+/// @param unknown The data columns erased at the offset, in order
+/// @param at      The index of own among them
+/// @param n       Their number
+/// @param parity  The parities to solve with, n indices from 0 to m - 1
+static void cache_rebuild_sector(struct cache *cache, struct page *const *pages, const u8 *erased, const bool *zero,
+                                 unsigned int own, unsigned int i, const u8 *unknown, unsigned int at,
+                                 unsigned int n, const u8 *parity)
 {
     const struct dcorr_layout *layout = &cache->dc->sb.layout;
     unsigned int m = layout->parity_columns;
     unsigned int data_columns = layout->columns - m;
-    unsigned int unknown[DCORR_MAX_COLUMNS];
-    unsigned int parity[DCORR_MAX_COLUMNS];
-    unsigned int n = 0;
-    unsigned int found = 0;
-    unsigned int at = 0;
     u8 *out = (u8 *)page_address(pages[own]) + (i << SECTOR_SHIFT);
     u8 *a = cache->rebuild_matrix;
     u8 *inverse = cache->rebuild_inverse;
-
-    for (unsigned int c = 0; c < data_columns; c++)
-    {
-        if (!(erased[c] & BIT(i)))
-            continue;
-        if (c == own)
-            at = n;
-        unknown[n++] = c;
-    }
-    for (unsigned int p = 0; p < m && found < n; p++)
-    {
-        if (!(erased[data_columns + p] & BIT(i)))
-            parity[found++] = p;
-    }
-    if (found < n)
-        return -EIO;
 
     for (unsigned int r = 0; r < n; r++)
     {
         for (unsigned int u = 0; u < n; u++)
             a[r * n + u] = gf_coef(m, parity[r], unknown[u]);
     }
-    if (WARN_ON_ONCE(gf_invert(a, inverse, n)))
-        return -EIO;
-
     memset(out, 0, SECTOR_SIZE);
+    // A Cauchy matrix scaled by rows and columns: every square part of it is invertible
+    if (WARN_ON_ONCE(gf_invert(a, inverse, n)))
+        return;
     for (unsigned int r = 0; r < n; r++)
     {
         const u8 *p = (const u8 *)page_address(pages[data_columns + parity[r]]) + (i << SECTOR_SHIFT);
@@ -310,35 +295,83 @@ static int cache_rebuild_sector(struct cache *cache, struct page *const *pages, 
             coef ^= gf_mul(inverse[at * n + r], gf_coef(m, parity[r], c));
         gf_mul_add(out, (const u8 *)page_address(pages[c]) + (i << SECTOR_SHIFT), coef, SECTOR_SIZE);
     }
-
-    return 0;
 }
 
 /// @brief Solves one erased sector of the chunk read for a try, and checks it against the copies of its CRC
 /// @details
-/// The value is taken if a copy of the CRC accepts it, both in a stripe
-/// marked for its resync, see cache_rebuild_chunk.
+/// Each choice of as many parities not erased at the offset as unknowns
+/// there is tried in turn, in the order of their columns, until a value
+/// passes: a parity may be stale and still pass its CRC by the trailing copy,
+/// in a stripe marked for its resync, and the next choice then gives the
+/// right value. With no bound, by decision of the user on 2026-12-11, see
+/// TODO_OPTIMIZATION.md. The value is taken if a copy of the CRC accepts it,
+/// both in a stripe marked for its resync, see cache_rebuild_chunk.
 /// @param md     The copies of the entry of the chunk read
-/// @param erased The erasures of each column for the try, see cache_rebuild_sector
+/// @param erased The erasures of each column for the try
 /// @param zero   Whether each column counts as zeros for the try
 /// @return Whether the sector is rebuilt, in the page of its column
 static bool cache_rebuild_take(struct cache *cache, u64 slot, const struct metadata_entry md[METADATA_COPIES],
                                bool marked, const u8 *erased, const bool *zero, unsigned int i)
 {
     const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    unsigned int m = layout->parity_columns;
+    unsigned int data_columns = layout->columns - m;
     unsigned int own = layout_slot_column(layout, slot);
     const u8 *data = page_address(cache->stripe_pages[own]);
-    bool lead;
-    bool trail;
-    __le64 crc;
+    sector_t sector = layout_crc_sector(layout, slot) + i;
+    u8 unknown[DCORR_MAX_COLUMNS];
+    u8 good[DCORR_MAX_COLUMNS];
+    u8 choice[DCORR_MAX_COLUMNS];
+    u8 parity[DCORR_MAX_COLUMNS];
+    unsigned int n = 0;
+    unsigned int g = 0;
+    unsigned int at = 0;
 
-    if (cache_rebuild_sector(cache, cache->stripe_pages, erased, zero, own, i))
+    for (unsigned int c = 0; c < data_columns; c++)
+    {
+        if (!(erased[c] & BIT(i)))
+            continue;
+        if (c == own)
+            at = n;
+        unknown[n++] = c;
+    }
+    for (unsigned int p = 0; p < m; p++)
+    {
+        if (!(erased[data_columns + p] & BIT(i)))
+            good[g++] = p;
+    }
+    if (g < n)
         return false;
-    crc = data_crc_sector(cache->dc->sb.salt_crc, layout_crc_sector(layout, slot) + i, data + (i << SECTOR_SHIFT));
-    lead = crc == md[METADATA_LEAD].crc[i];
-    trail = crc == md[METADATA_TRAIL].crc[i];
-    // In a marked stripe the trailing copy may accept the data before a write back not synced
-    return marked ? lead && trail : lead || trail;
+
+    // The choices of n of the g parities not erased, as indices into good, the first one first
+    for (unsigned int r = 0; r < n; r++)
+        choice[r] = r;
+    for (;;)
+    {
+        bool lead;
+        bool trail;
+        __le64 crc;
+        int r;
+
+        for (r = 0; r < n; r++)
+            parity[r] = good[choice[r]];
+        cache_rebuild_sector(cache, cache->stripe_pages, erased, zero, own, i, unknown, at, n, parity);
+        crc = data_crc_sector(cache->dc->sb.salt_crc, sector, data + (i << SECTOR_SHIFT));
+        lead = crc == md[METADATA_LEAD].crc[i];
+        trail = crc == md[METADATA_TRAIL].crc[i];
+        // In a marked stripe the trailing copy may accept the data before a write back not synced
+        if (marked ? lead && trail : lead || trail)
+            return true;
+
+        // The next choice: the last index that can still move moves, those after it follow it
+        for (r = n - 1; r >= 0 && choice[r] == g - n + r; r--)
+            ;
+        if (r < 0)
+            return false;
+        choice[r]++;
+        for (unsigned int s = r + 1; s < n; s++)
+            choice[s] = choice[s - 1] + 1;
+    }
 }
 
 /// @brief Reads a data member whose bit in the bitmap of written chunks is clear, for the third try of a rebuild
@@ -402,7 +435,7 @@ static void cache_rebuild_cleared(struct cache *cache, u64 member, struct page *
 /// Each member of the stripe is read again, see cache_rebuild_member; one
 /// whose bit in the bitmap of written chunks is clear counts as zeros and is
 /// not read. The sectors in range that now pass are taken as read, the
-/// others are solved for, see cache_rebuild_sector, and taken only if a copy
+/// others are solved for, see cache_rebuild_take, and taken only if a copy
 /// of the CRC of the chunk accepts them, both in a stripe marked for its
 /// resync, which a chunk with a copy lost then fails (D42, point 4). Those
 /// rebuilt are written in place, each run of them apart, as the range may have

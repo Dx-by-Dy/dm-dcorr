@@ -183,8 +183,14 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **A tombstone is replaced by zeros after every resync, by a stripe operation or of a stripe with no data left.**
   By decision of the user on 2026-12-11 (D44): the next sync writes the entries of the discarded members of the stripe
   again, in the metadata areas of their columns, up to k − 1 of them for each stripe recomputed after a large discard.
-  Fix, if the measurement of a large `fstrim` shows it: leave the tombstones of a stripe with no data left, where a
-  rebuild never needs them, or replace them only when their metadata block is written anyway.
+  Measured on 2026-12-11 in the development VM, debug kernel, 30 + 2, groups of 1 GiB: 1858 MiB written and flushed,
+  then a discard of the whole device and a flush. Before the tombstone, 1272 writes of 66 MiB below in 0.75 s, both
+  copies of the entries once; with it, 2168 writes of 120 MiB in 2.28 s, as most stripes are left partly cleared by
+  the syncs of crowded areas during the discard (29 of them), get the tombstone, and get zeros once they have no data
+  left. The hold of the lock of each part of a discard, one region of a group (K10c), was 0.31 to 0.75 ms at most and
+  42 to 45 ms in all for the 480 parts of that discard. Fix, if the baseline shows it matters: leave the tombstones of
+  a stripe with no data left, where a rebuild never needs them, or replace them only when their metadata block is
+  written anyway.
 - **Stuck stripes are skipped one by one.** The resync of a flush scans the bitmap of marked stripes and passes over
   each stuck one; with many, as on a failing drive, each flush pays for them. Fix, if it shows: a list or a cursor of
   the stripes that may be tried, or a third bitmap; the user's note of 2026-12-03 that this may be optimized later.

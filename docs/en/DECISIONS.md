@@ -32,7 +32,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D23](#d23-the-limits-of-the-lower-device-and-write-zeroes) | 2026-11-16 | The limits of the lower device, and write zeroes | In force; supersedes the write zeroes of D20; its refusal of 4 KiB logical blocks superseded by D34 |
 | [D24](#d24-the-probe-starts-from-the-largest-size-of-a-group) | 2026-11-30 | The probe of group 1 starts from the largest size of a group | In force |
 | [D25](#d25-one-device-of-the-driver-per-format) | 2026-11-30 | One device of the driver per format, by the UUID of its superblock | In force |
-| [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force; a tombstone instead of zeros while the stripe is not recomputed chosen by D44, not in the code yet |
+| [D26](#d26-a-discard-zeroes-the-metadata-of-its-written-chunks) | 2026-11-30 | A discard zeroes the metadata of its written chunks, at the sync that makes it durable | In force; a tombstone instead of zeros while the stripe is not recomputed, by D44 |
 | [D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write) | 2026-11-30 | A reload takes the bitmap the old table failed to write | In force |
 | [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force; the stages after correction ordered by D41 |
 | [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | In force for the choice at the format and the parity written with each write back; its stripe cache moved to correction by D35 |
@@ -50,7 +50,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
 | [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code, its trace checked; point 5 reworded on 2026-12-08 |
 | [D43](#d43-discard-and-write-zeroes-with-parity) | 2026-12-09 | Discard and write zeroes with parity: the bit of the stripe in the log before the clear of a member written, the stripe marked for its resync | Checked by TLC; in the code, its trace checked |
-| [D44](#d44-the-rebuild-with-a-discarded-member) | 2026-12-10 | The rebuild with a discarded member: until the resync, the members cleared tried as zeros, as unknowns and with their data below; a tombstone in the entry of one whose clear is durable before its stripe is recomputed | Checked by the model checker; the tries in the code, the tombstone not yet |
+| [D44](#d44-the-rebuild-with-a-discarded-member) | 2026-12-10 | The rebuild with a discarded member: until the resync, the members cleared tried as zeros, as unknowns and with their data below; a tombstone in the entry of one whose clear is durable before its stripe is recomputed | Checked by the model checker; in the code |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1483,13 +1483,20 @@ cleared never unknowns is no longer found, as those tries cover what the invaria
 A trace of the driver names a member cleared whose data below failed among the members found erased, and the model
 may damage it then.
 
-**In the driver**, since 2026-12-11, the tries in `cache_rebuild_chunk` of `src/rebuild.c`, the first three of
-point 1, the tombstone and the fourth try not yet. The data of X below is checked by its CRC all the same, one copy
-enough: a sector of X whose CRC is not zeros and accepts nothing, damaged below, unreadable or with its metadata lost,
-is an unknown of the third try at that offset, and the event of the trace names X among the members found erased,
-which the model then damages. A rebuild taken by the second try with more unknowns than parities at different
-offsets is outside the model, and so is a third try with X unknown for its metadata lost, which the model may hold
-as zeros.
+**In the driver**, since 2026-12-11, the four tries in `cache_rebuild_chunk` of `src/rebuild.c`. The data of X below
+is checked by its CRC all the same, one copy enough: a sector of X whose CRC is not zeros, not the tombstone, and
+accepts nothing, damaged below, unreadable or with its metadata lost, is an unknown of the third try at that offset,
+and the event of the trace names X among the members found erased, which the model then damages; one with the
+tombstone in a copy is taken unchecked at the third try and is an unknown of the fourth, not named. The tombstone is
+`DCORR_METADATA_TOMBSTONE` of `src/dcorr-format.h`, in each CRC of the entry, format 1 as before: a driver without it
+sees a CRC that accepts nothing, as zeros. The sync puts it in place of zeros by `cache_tomb` of `src/parity.c`, for
+a data member of a stripe marked, or with a parity entry in the cache or parity of new data, which is more than the
+model asks, unless the stripe has no data left; it keeps those stripes in a bitmap in RAM, set too at the first resume
+for every stripe of the log, and `cache_zero_tombs` has the next sync once they are settled put zeros in the entries of
+their members whose bit is clear and whose entry holds the tombstone, area by area, as the data columns may be more
+than the areas. A tombstone that fails to be replaced stays, which point 4 allows. A rebuild taken by the second try,
+or the fourth, with more unknowns than parities at different offsets is outside the model, and so is a third or
+fourth try with X unknown for its metadata lost, which the model may hold as zeros.
 
 **Why.** To keep the CRCs of X would bring back what D26 closed: old data with no error where zeros were promised,
 once a block of the bitmap is lost in both copies. And after the resync the parity encodes zeros for X, so its old

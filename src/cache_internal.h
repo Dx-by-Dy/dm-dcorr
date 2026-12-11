@@ -314,6 +314,15 @@ struct cache
     /// dirty stripes marked some at the first resume, see cache_resync_logged
     bool resync_due __guarded_by(&lock);
 
+    /// @brief The stripes that may hold a tombstone in the entry of a member discarded, a bit each, as cache->resync
+    /// @details
+    /// Set by the sync that writes one, see cache_tomb, and at the first resume
+    /// for every stripe in the log of dirty stripes, as one written before a
+    /// crash may be there; cleared once the sync has its tombstones replaced
+    /// by zeros, see cache_zero_tombs (D44). Only the worker, preresume before
+    /// it runs, or postsuspend once it is cancelled, uses it.
+    unsigned long *tombs;
+
     /// @brief Scratch of the sync, a bit for each stripe with an entry in the cache, as cache->resync
     /// @details Set and cleared again under the lock by cache_clear_log, zero otherwise.
     unsigned long *busy;
@@ -523,6 +532,8 @@ u64 cache_stripe_index(struct cache *cache, u64 slot);
 u64 cache_stripes(struct cache *cache);
 bool cache_stripe_stuck(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 void cache_clear_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
+bool cache_tomb(void *ctx, u64 slot);
+unsigned int cache_zero_tombs(struct cache *cache);
 bool cache_stripe_marked(struct cache *cache, u64 slot) __must_hold(&cache->lock);
 bool cache_parity_settle(struct cache *cache, struct cache_entry *entry) __must_hold(&cache->lock);
 bool cache_mark_resync(struct cache *cache, u64 slot) __must_hold(&cache->lock);
@@ -558,14 +569,14 @@ struct cache_rebuild_result
     u8 rebuilt;
 
     /// @brief The other members found erased where it solved, parity included, and the cleared members unknown at
-    /// the third try (D44), bit c for column c
+    /// the third or fourth try but for their tombstone (D44), bit c for column c
     u64 others;
 
     /// @brief Whether the model cannot follow it, so that its stripe is Outside in the trace (D42): a value taken
-    /// with more members erased than parities, with the cleared members too at the second try, or in a marked stripe
-    /// where a data member written back since the last sync has copies of its CRC that agree; or a failure for the
-    /// CRCs of the chunk lost, in both copies, or in one in a marked stripe; or a third try with a cleared member
-    /// unknown for its metadata lost
+    /// with more members erased than parities, with the cleared members too at the second try or those with a
+    /// tombstone at the fourth, or in a marked stripe where a data member written back since the last sync has copies
+    /// of its CRC that agree; or a failure for the CRCs of the chunk lost, in both copies, or in one in a marked
+    /// stripe; or a third or fourth try with a cleared member unknown for its metadata lost
     bool outside;
 
     /// @brief Whether the sectors rebuilt were written in place

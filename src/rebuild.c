@@ -44,11 +44,14 @@
  *
  * In a marked stripe the parity on the device may still encode the data of a
  * member that a discard cleared since (D44), so a sector that the first try
- * does not rebuild, with the cleared members as zeros, is tried twice more:
- * with all of them among the unknowns, if the parities suffice, and each by
+ * does not rebuild, with the cleared members as zeros, is tried three times
+ * more: with all of them among the unknowns, if the parities suffice; each by
  * its entry: as zeros if its CRCs are zeros in both copies, known with its
- * data below if a copy of its CRC accepts it, and an unknown if not, as when
- * it is damaged below, fails its read or has its metadata lost. A wrong try is
+ * data below if a copy of its CRC accepts it, unchecked if a copy holds the
+ * tombstone, which the sync leaves there while the parity may still encode
+ * that data, and an unknown if not, as when it is damaged below, fails its
+ * read or has its metadata lost; and the same with those with a tombstone
+ * among the unknowns too, as the parity may no longer encode it. A wrong try is
  * safe, as the CRC of the chunk read rejects what it gives. These members are
  * read quietly: an error of theirs is no error of the device, as no read from
  * above wants their data.
@@ -67,9 +70,10 @@
  * in a marked stripe with a copy lost, and one that takes a value in a marked
  * stripe where a data member written back since the last sync has copies of
  * its CRC that agree, as the same data written again, are Outside it. So is
- * one that passes by the second try with the cleared members and the erasures
- * more than the parities, at different offsets, and one whose third try has a
- * cleared member unknown with its metadata lost.
+ * one that passes by the second try with the cleared members, or the fourth
+ * with those with a tombstone, and the erasures more than the parities, at
+ * different offsets, and one whose third or fourth try has a cleared member
+ * unknown with its metadata lost.
  */
 
 /// @brief Whether the worker may rebuild a read now, see cache_rebuild_ready
@@ -400,17 +404,21 @@ static bool cache_rebuild_take(struct cache *cache, u64 slot, const struct metad
 /// zeros in both copies counts as zeros, as the parity encodes it then or
 /// the CRC of the chunk rebuilt rejects what it gives (D44); it is not read
 /// if no other sector needs it. The other sectors of range are known if a
-/// copy of their CRC accepts their data, and unknowns of the try if not.
+/// copy of their CRC accepts their data, or unchecked if a copy holds the
+/// tombstone, as the parity may still encode that data, and unknowns of the
+/// try if not or if the read fails.
 /// @param member The slot of the member
 /// @param page   The page of its column
 /// @param range  The sectors wanted
-/// @param known  Set to the sectors of range whose data a copy of their CRC accepts, in the page
+/// @param known  Set to the sectors of range whose data a copy of their CRC accepts or a tombstone leaves
+///               unchecked, in the page
 /// @param zeros  Set to the sectors of range whose CRCs are zeros in both copies
+/// @param tombs  Set to the sectors of range, not zeros, whose CRC is the tombstone in a copy, read or not
 /// @param again  Set to the known sectors whose copies of the CRC agree though it was written back since the last
 ///               sync, see cache_rebuild_member
 /// @return Whether its metadata is lost in both copies
 static bool cache_rebuild_cleared(struct cache *cache, u64 member, struct page *page, u8 range, u8 *known, u8 *zeros,
-                                  u8 *again)
+                                  u8 *tombs, u8 *again)
 {
     struct dcorr_ctx *dc = cache->dc;
     sector_t sector = layout_crc_sector(&dc->sb.layout, member);
@@ -420,13 +428,18 @@ static bool cache_rebuild_cleared(struct cache *cache, u64 member, struct page *
 
     *known = 0;
     *zeros = 0;
+    *tombs = 0;
     *again = 0;
     if (metadata_copy_entries(dc->metadata, member, md, &written, NULL, NULL) != BLK_STS_OK)
         return true;
     for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
     {
-        if ((range & BIT(i)) && !md[METADATA_LEAD].crc[i] && !md[METADATA_TRAIL].crc[i])
+        if (!(range & BIT(i)))
+            continue;
+        if (!md[METADATA_LEAD].crc[i] && !md[METADATA_TRAIL].crc[i])
             *zeros |= BIT(i);
+        else if (metadata_crc_tomb(md[METADATA_LEAD].crc[i]) || metadata_crc_tomb(md[METADATA_TRAIL].crc[i]))
+            *tombs |= BIT(i);
     }
     if (!(range & ~*zeros) || cache_rebuild_io(cache, member, page, 0, DCORR_CHUNK_SECTORS, REQ_OP_READ))
         return false;
@@ -437,6 +450,11 @@ static bool cache_rebuild_cleared(struct cache *cache, u64 member, struct page *
 
         if (!(range & ~*zeros & BIT(i)))
             continue;
+        if (*tombs & BIT(i))
+        {
+            *known |= BIT(i);
+            continue;
+        }
         crc = data_crc_sector(dc->sb.salt_crc, sector + i, data + (i << SECTOR_SHIFT));
         if (crc != md[METADATA_LEAD].crc[i] && crc != md[METADATA_TRAIL].crc[i])
             continue;
@@ -463,7 +481,8 @@ static bool cache_rebuild_cleared(struct cache *cache, u64 member, struct page *
 ///
 /// In a marked stripe a sector that this first try does not rebuild is tried
 /// with the cleared data members among the unknowns, then each by its entry,
-/// see cache_rebuild_cleared, read once a sector needs them (D44).
+/// see cache_rebuild_cleared, read once a sector needs them, then the same
+/// with those with a tombstone among the unknowns too (D44).
 ///
 /// In a stripe with deferred members (D42, point 3), a member not deferred is
 /// solved from the parity on the device with the deferred members as unknowns
@@ -503,7 +522,9 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
     bool try_zero[DCORR_MAX_COLUMNS];
     u8 known[DCORR_MAX_COLUMNS];
     u8 zeros[DCORR_MAX_COLUMNS];
+    u8 tombs[DCORR_MAX_COLUMNS];
     u64 cleared = 0;
+    u64 entombed = 0;
     u64 cleared_lost = 0;
     u64 named = 0;
     u8 own_copies = 0;
@@ -603,7 +624,8 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
             continue;
         }
 
-        // The third try: each cleared member by its entry, zeros, known with its data below, or an unknown
+        // The third try: each cleared member by its entry, zeros, known with its data below, unchecked with a
+        // tombstone, or an unknown
         if (!below)
         {
             for (unsigned int c = 0; c < data_columns; c++)
@@ -613,26 +635,43 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
                 if (!(cleared & BIT_ULL(c)))
                     continue;
                 if (cache_rebuild_cleared(cache, layout_member_slot(layout, slot, c), pages[c], erased[own],
-                                          &known[c], &zeros[c], &member_again))
+                                          &known[c], &zeros[c], &tombs[c], &member_again))
                     cleared_lost |= BIT_ULL(c);
                 below_again |= member_again;
             }
             below = true;
         }
-        for (unsigned int c = 0; c < columns; c++)
+        // Then the fourth: those with a tombstone among the unknowns too, as the parity may no longer encode their
+        // data below
+        for (unsigned int fourth = 0; fourth < 2; fourth++)
         {
-            bool tried = cleared & BIT_ULL(c);
-            bool unknown = tried && !((known[c] | zeros[c]) & BIT(i));
+            u64 tombs_tried = 0;
 
-            try_erased[c] = erased[c] | (unknown ? BIT(i) : 0);
-            try_zero[c] = zero[c] && !(tried && (known[c] & BIT(i))) && !unknown;
-            if (unknown)
-                named |= BIT_ULL(c);
-            // Its CRCs lost, the model may hold them zeros and take it as zeros
-            third_lost |= unknown && (cleared_lost & BIT_ULL(c));
+            for (unsigned int c = 0; c < columns; c++)
+            {
+                bool tried = cleared & BIT_ULL(c);
+                bool tomb = fourth && tried && (tombs[c] & BIT(i));
+                bool unknown = tried && (!((known[c] | zeros[c]) & BIT(i)) || tomb);
+
+                try_erased[c] = erased[c] | (unknown ? BIT(i) : 0);
+                try_zero[c] = zero[c] && !(tried && (known[c] & BIT(i))) && !unknown;
+                if (tomb)
+                    tombs_tried |= BIT_ULL(c);
+                else if (unknown)
+                    named |= BIT_ULL(c);
+                // Its CRCs lost, the model may hold them zeros and take it as zeros
+                third_lost |= unknown && !tomb && (cleared_lost & BIT_ULL(c));
+            }
+            if (fourth && !tombs_tried)
+                goto failed;
+            if (cache_rebuild_take(cache, slot, own_md, own_copies, own_fresh, marked, try_erased, try_zero, i))
+            {
+                entombed |= tombs_tried;
+                break;
+            }
+            if (fourth)
+                goto failed;
         }
-        if (!cache_rebuild_take(cache, slot, own_md, own_copies, own_fresh, marked, try_erased, try_zero, i))
-            goto failed;
         again |= below_again & BIT(i);
     }
 
@@ -640,11 +679,11 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
         return 0;
 
     // The parity of new data solves for any deferred members lost; the parity on the device for at most m unknowns,
-    // with the cleared members at the second try and those not known at the third. In a marked stripe a data member
-    // written back since the last sync whose copies of the CRC agree may hold the same data written again, one value
-    // for the driver and two for the model.
+    // with the cleared members at the second try, those not known at the third and those with a tombstone at the
+    // fourth. In a marked stripe a data member written back since the last sync whose copies of the CRC agree may
+    // hold the same data written again, one value for the driver and two for the model.
     result->others |= named;
-    result->outside |= (!from_new && hweight64(result->others | deferred | (second ? cleared : 0)) + 1 >
+    result->outside |= (!from_new && hweight64(result->others | deferred | (second ? cleared : 0) | entombed) + 1 >
                                          layout->parity_columns) ||
                        (marked && (again & erased[own])) || third_lost;
     result->rebuilt = erased[own];

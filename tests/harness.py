@@ -28,6 +28,9 @@ CRC_SIZE = 8
 # and writes it in metadata blocks of 4 KiB, CHUNKS_PER_METADATA_BLOCK chunks to a block.
 METADATA_ENTRY_SIZE = DATA_SECTORS * CRC_SIZE
 CHUNKS_PER_METADATA_SECTOR = SECTOR_SIZE // METADATA_ENTRY_SIZE
+# The CRC of each sector of the entry of a chunk discarded while the parity of its stripe may still encode its data
+# (D44), see DCORR_METADATA_TOMBSTONE in dcorr-format.h
+TOMBSTONE = 0xC1A0DE5ADEADDA7A
 METADATA_BLOCK_SECTORS = 8
 CHUNKS_PER_METADATA_BLOCK = METADATA_BLOCK_SECTORS * CHUNKS_PER_METADATA_SECTOR
 # A region: [trailing copy of the metadata of the region before | leading copy of its own | its slots]. Its size R
@@ -368,6 +371,16 @@ def metadata_sectors(logical, lower_sectors, group_sectors=GROUP_SECTORS):
     return metadata_sector(logical, lower_sectors, group_sectors), trail_sector(logical, lower_sectors, group_sectors)
 
 
+def slot_entries(lower, device, slot):
+    """The CRCs of the entry of a slot in both copies of its metadata on a lower device: the leading ones, then the
+    trailing ones."""
+    region, index = divmod(slot, device.region_chunks)
+    sector = index // CHUNKS_PER_METADATA_SECTOR
+    offset = index % CHUNKS_PER_METADATA_SECTOR * METADATA_ENTRY_SIZE
+    return tuple(list(struct.unpack("<8Q", lower.read(start + sector)[offset : offset + METADATA_ENTRY_SIZE]))
+                 for start in (device.lead_area_start(region), device.trail_area_start(region)))
+
+
 def parity_copies_differ(lower, logical, lower_sectors, group_sectors=GROUP_SECTORS):
     """How many parity slots of the stripe of a logical sector have their two copies of the metadata different on
     a lower device, as a crash after the leading copy leaves them: the next write back of each settles it."""
@@ -375,11 +388,7 @@ def parity_copies_differ(lower, logical, lower_sectors, group_sectors=GROUP_SECT
     members = device.stripe_members(device.slot(logical))
     differ = 0
     for slot in members[device.columns - device.parity_columns :]:
-        region, index = divmod(slot, device.region_chunks)
-        sector = index // CHUNKS_PER_METADATA_SECTOR
-        offset = index % CHUNKS_PER_METADATA_SECTOR * METADATA_ENTRY_SIZE
-        lead = lower.read(device.lead_area_start(region) + sector)[offset : offset + METADATA_ENTRY_SIZE]
-        trail = lower.read(device.trail_area_start(region) + sector)[offset : offset + METADATA_ENTRY_SIZE]
+        lead, trail = slot_entries(lower, device, slot)
         differ += lead != trail
     return differ
 

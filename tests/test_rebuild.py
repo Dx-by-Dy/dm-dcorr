@@ -12,8 +12,10 @@ or a catch-up, rebuilds a member it reads the same way, and writes it in place b
 
 In a stripe marked for its resync the parity may still encode the data of members discarded since (D44): a sector the
 first try does not rebuild, with them as zeros, is tried with them among the unknowns, then each by its entry, with
-its data below where a copy of its CRC accepts it and among the unknowns where none does, quietly, as no read from
-above wants their data. A value its CRC rejects is
+its data below where a copy of its CRC accepts it, unchecked where it holds the tombstone that a sync before the resync
+leaves, and among the unknowns where none does, then with those with a tombstone among the unknowns too, quietly, as
+no read from above wants their data. The sync after the resync replaces the tombstones by zeros. A value its CRC
+rejects is
 solved again with the next choice of the parities, as a stale one may pass its own CRC.
 
 The stripes are in group 1, which udev does not read when the device comes, so that only the tests read them. The
@@ -26,8 +28,10 @@ import time
 
 import pytest
 
-from conftest import device_status, drop_metadata, wait_for_write_back
-from harness import DATA_SECTORS, SECTOR_SIZE, BlockDevice, LowerView, layout, metadata_sectors, pattern
+from conftest import (FAULTY_NAME, UPPER_NAME, create_dcorr, device_status, dmsetup_remove, drop_metadata,
+                      wait_for_resync, wait_for_write_back)
+from harness import (DATA_SECTORS, SECTOR_SIZE, TOMBSTONE, BlockDevice, LowerView, layout, metadata_sectors, pattern,
+                     slot_entries)
 from test_defer import held, message, parity_of, parity_on_device, wait_for_catch_up, write_member, write_stripe  # noqa: F401 - a fixture
 from test_lower_errors import FaultyStack
 from test_parity import fail_writes, faulty_stack, write_whole_stripe  # noqa: F401 - faulty_stack is a fixture
@@ -442,14 +446,14 @@ def test_a_catch_up_rebuilds_a_member_not_deferred_and_writes_it_in_place(held):
 # The members of a stripe of 4 + 2 the next test discards: one, damaged below too, so that only the second try, with
 # it among the unknowns, rebuilds; two, three unknowns then, so that only the third try, with their data below, does;
 # two, the first written again since the last flush, which only the leading copy of its CRC accepts. On the smallest
-# pools the metadata areas are crowded, and the syncs before the rebuild zero both copies of the CRCs of the discarded
-# members, so their data below is not known and the third try fails, until the tombstone of D44 is in the driver.
+# pools the metadata areas are crowded, and the syncs before the rebuild put the tombstone in both copies of the CRCs
+# of the discarded members, so their data below is taken unchecked: with two of them, one damaged below, the third try
+# takes the wrong data, and the fourth has three unknowns for two parities, so the rebuild fails there (D44, its limits).
 DISCARDS = {"one": 1, "two": 2, "rewritten": 2, "two-damaged": 2}
-NEEDS_BELOW = pytest.mark.normal_pools
 
 
-@pytest.mark.parametrize("discarded", [pytest.param(name, marks=NEEDS_BELOW) if DISCARDS[name] > 1 else name
-                                       for name in DISCARDS])
+@pytest.mark.parametrize("discarded", [pytest.param(name, marks=pytest.mark.normal_pools) if name == "two-damaged"
+                                       else name for name in DISCARDS])
 @pytest.mark.parametrize("by", ["read", "resync"])
 def test_a_member_is_rebuilt_with_the_discarded_ones_its_parity_still_encodes(make_stack, by, discarded):
     """D44: members of a stripe discarded and another damaged: until the resync the parity on the device encodes the
@@ -484,15 +488,14 @@ def test_a_member_is_rebuilt_with_the_discarded_ones_its_parity_still_encodes(ma
     assert parity_on_device(stack, stripe) == parity_of(device, stripe, chunks)
 
 
-# On the smallest pools the third try fails, as above.
-@NEEDS_BELOW
 @pytest.mark.parametrize("below", ["intact", "damaged", "unreadable"])
 def test_a_discarded_member_is_read_quietly(below):
     """D44: a stripe of 30 + 2 with four members written, one damaged and one discarded: the second try has the 26
     never written among the unknowns too, so only the third one may rebuild, with their CRCs zeros as zeros and the
     discarded one by its entry: known with its data below, or an unknown where it is damaged or unreadable, as the
-    two parities suffice for it and the member read. Either way the discarded member counts for no error: only the
-    CRC of the member read failed."""
+    two parities suffice for it and the member read. On the smallest pools a sync of crowded areas puts the tombstone
+    there first: the discarded member is known unchecked then, and where it is damaged the fourth try has it among the
+    unknowns. Either way the discarded member counts for no error: only the CRC of the member read failed."""
     stack = FaultyStack()
     try:
         device = layout(stack.lower_sectors)
@@ -524,6 +527,122 @@ def test_a_discarded_member_is_read_quietly(below):
             lower.close()
     finally:
         stack.remove()
+
+
+TOMB = [TOMBSTONE] * DATA_SECTORS
+ZEROS = [0] * DATA_SECTORS
+
+
+def barrier(stack):
+    """Writes back a chunk of group 0 twice, the second time after the first: the worker syncs before the second
+    write back, a barrier, or before either if the metadata areas are crowded."""
+    before = device_status()
+    for seed in ("barrier 1", "barrier 2"):
+        stack.upper.write(0, pattern(seed, DATA_SECTORS))
+        wait_for_write_back()
+    assert grew(before, device_status(), "barriers", "crowded_flushes") != (0, 0), "no sync"
+
+
+def crowd(stack, device):
+    """Writes a chunk in each data region of group 0 at once, more regions than half the metadata areas: their write
+    backs pin the areas, and the worker syncs once too many are busy."""
+    before = device_status()["crowded_flushes"]
+    for region in range(device.column_regions * (device.columns - device.parity_columns)):
+        stack.upper.write(device.logical(region * device.region_chunks), pattern(f"crowd {region}", DATA_SECTORS))
+    wait_for_write_back()
+    assert device_status()["crowded_flushes"] > before, "no sync of crowded metadata areas"
+
+
+def crash(stack):
+    """Removes the driver while the writes of the lower device fail, so that nothing since the last sync lands, as at
+    a crash, and puts it back: the stripes of the log are recomputed at its first resume."""
+    stack.load(f"flakey {stack.lower} 0 0 1 1 error_writes")
+    try:
+        stack.upper.close()
+        dmsetup_remove(UPPER_NAME)
+    finally:
+        stack.load(f"linear {stack.lower} 0")
+    create_dcorr(f"/dev/mapper/{FAULTY_NAME}", stack.lower_sectors, format=False)
+    stack.upper = BlockDevice(f"/dev/mapper/{UPPER_NAME}")
+
+
+@pytest.mark.parametrize("discarded", ["two", "one-damaged"])
+@pytest.mark.parametrize("sync", ["barrier", "crowded", "crash"])
+def test_a_sync_before_the_resync_leaves_a_tombstone_the_rebuild_takes(sync, discarded):
+    """D44: a stripe of 30 + 2 with four members written, members discarded and another damaged. A sync before the
+    resync, a barrier or one of crowded metadata areas, makes the clear durable and puts the tombstone in both copies of
+    the entries of the discarded members, not zeros, as the parity on the device still encodes their data; it stays
+    there after a crash too. With two discarded, three unknowns for two parities unless their data below is taken, so
+    the third try takes it unchecked; with one, damaged below too, the third try takes wrong data, and the fourth has
+    it among the unknowns. The damaged member is rebuilt and written in place, by a read, or after the crash by the
+    resync of the first resume. Once the stripe is recomputed, the next sync replaces the tombstones by zeros."""
+    stack = FaultyStack()
+    try:
+        device = layout(stack.lower_sectors)
+        stripe = device.group_slots() + STRIPE
+        data = {}
+        for column in range(4):
+            member = device.member_slot(stripe, column)
+            data[member] = pattern(f"tomb {column}", DATA_SECTORS)
+            stack.upper.write(device.logical(member), data[member])
+        stack.upper.flush_settled()
+        slot = device.member_slot(stripe, 0)
+        gone = [device.member_slot(stripe, column) for column in range(1, 3 if discarded == "two" else 2)]
+        for member in gone:
+            stack.upper.discard(device.logical(member), DATA_SECTORS)
+        if sync == "crowded":
+            crowd(stack, device)
+        else:
+            barrier(stack)
+        lower = BlockDevice(stack.lower)
+        try:
+            for member in gone:
+                assert slot_entries(lower, device, member) == (TOMB, TOMB), f"no tombstone in slot {member}"
+            lower.flip_bit(device.slot_sector(slot) + 3, byte=100, bit=3)
+            if discarded == "one-damaged":
+                lower.flip_bit(device.slot_sector(gone[0]) + 3, byte=100, bit=3)
+
+            before = device_status()
+            if sync == "crash":
+                crash(stack)
+                status = wait_for_resync()
+                assert (status["rebuilt"], status["rebuild_failed"]) == (1, 0), status
+            else:
+                assert stack.upper.read(device.logical(slot), DATA_SECTORS) == data[slot]
+                assert grew(before, device_status(), "rebuilt", "rebuild_failed") == (1, 0)
+            assert lower.read(device.slot_sector(slot), DATA_SECTORS) == data[slot], "not in place"
+
+            stack.upper.flush_settled()
+            status = device_status()
+            assert (status["resync_pending"], status["stale_stripes"]) == (0, 0), status
+            for member in gone:
+                assert slot_entries(lower, device, member) == (ZEROS, ZEROS), f"the tombstone stayed in slot {member}"
+        finally:
+            lower.close()
+    finally:
+        stack.remove()
+
+
+def test_the_tombstones_go_once_the_stripe_has_no_data_left(make_stack):
+    """D44: three members of a stripe of 4 + 2 discarded and a barrier: their entries hold the tombstone, as the
+    stripe is not recomputed. Then the last member is discarded too: the resync of the flush has nothing to read and
+    only clears the bits of the parity slots, and its sync puts zeros in the entries of all four, as the parity of a
+    stripe with no data left never rebuilds anything."""
+    stack = make_stack(columns=6, parity_columns=2)
+    device = stack.lower_layout
+    stripe, _ = whole_stripe(stack)
+    members = [device.member_slot(stripe, column) for column in range(4)]
+    for member in members[1:]:
+        stack.upper.discard(device.logical(member), DATA_SECTORS)
+    barrier(stack)
+    for member in members[1:]:
+        assert slot_entries(stack.lower, device, member) == (TOMB, TOMB), f"slot {member}"
+
+    stack.upper.discard(device.logical(members[0]), DATA_SECTORS)
+    stack.upper.flush_settled()
+    assert stack.status()["resync_pending"] == 0
+    for member in members:
+        assert slot_entries(stack.lower, device, member) == (ZEROS, ZEROS), f"slot {member}"
 
 
 def test_a_deferred_member_has_a_deferred_one_discarded_among_its_unknowns(held):

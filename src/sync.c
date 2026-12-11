@@ -51,7 +51,9 @@ int cache_flush_before_settle(struct cache *cache)
 /// BLK_STS_IOERR if failed is set, as a flush promises that nothing is left
 /// only in RAM, or if a flush or a block of the bitmap failed. Then the
 /// trailing copies of the metadata of the chunks written back before get the
-/// CRCs of that durable data, the other copies of the blocks of the bitmap are
+/// CRCs of that durable data, the entries of the chunks discarded zeros or the
+/// tombstone, and the tombstones of the stripes recomputed zeros, see
+/// cache_tomb and cache_zero_tombs (D44), the other copies of the blocks of the bitmap are
 /// written, and the lower device is flushed once more, so that both copies are
 /// durable before a chunk is written back again; with nothing written there it
 /// is not, so that a sync with nothing new leaves the lower device alone once
@@ -116,7 +118,8 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
     // The parity of the stripes written back and the bits of their members are durable now
     cache_clear_log(cache);
 
-    sent = metadata_write_trails(metadata);
+    sent = metadata_write_trails(metadata, cache_tomb, cache);
+    sent += cache_zero_tombs(cache);
     sent += written_write_second(written);
     sent += stripe_log_write_first(log);
     trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_CLEAR, -1, -1, -1, -1, 0, 0, -1);

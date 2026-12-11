@@ -78,6 +78,48 @@ void metadata_zero(struct metadata_cache *mc, struct metadata_area *area, const 
     spin_unlock(&mc->lock);
 }
 
+/// @brief Marks the chunks among those given whose entry holds the tombstone in either copy, for the next sync to
+/// replace it
+/// @details
+/// The data cache gives the chunks whose bit is clear in a stripe whose
+/// parity recomputed is durable, or with no data left: their data below
+/// rebuilds nothing any more (D44, point 4). The chunks are marked as by a
+/// discard, see metadata_zero, so the sync writes zeros there unless the
+/// data cache asks for the tombstone again. A chunk whose entry holds no
+/// tombstone is left: its metadata block is written only if another one
+/// needs it.
+///
+/// Expected execution context - the worker of the data cache, which holds the
+/// area, with no write back in flight.
+/// @param chunks The chunks, by their index in the region
+/// @return Whether any chunk was marked; the area is pinned then
+bool metadata_zero_tombs(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks)
+{
+    bool any = false;
+    unsigned int chunk;
+
+    spin_lock(&mc->lock);
+    for_each_set_bit(chunk, chunks, DCORR_MAX_REGION_CHUNKS)
+    {
+        bool tomb = false;
+
+        for (unsigned int copy = 0; copy < METADATA_COPIES; copy++)
+        {
+            for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
+                tomb |= metadata_crc_tomb(metadata_entry_at(area, (enum metadata_copy)copy, chunk)->crc[i]);
+        }
+        if (!tomb)
+            continue;
+        __set_bit(chunk, area->zeroed);
+        any = true;
+    }
+    if (any)
+        metadata_pin_locked(mc, area);
+    spin_unlock(&mc->lock);
+
+    return any;
+}
+
 /// @brief Whether a chunk was written back since the last flush, so it needs one before the next write back
 bool metadata_written_since_flush(struct metadata_cache *mc, struct metadata_area *area, u64 slot)
 {
@@ -354,33 +396,42 @@ static unsigned int metadata_write_lead_range(struct metadata_cache *mc, struct 
     return failed;
 }
 
-/// @brief Zeroes the entries of the chunks a discard marked in the leading copy, and has them go into the trailing one
+/// @brief Zeroes the entries of the chunks a discard marked in the leading copy, or puts the tombstone there, and has
+/// them go into the trailing one
 /// @details
 /// Called by the sync once the bitmap with their bits clear is durable, see
-/// metadata_zero, with no write back in flight. The entries are zeroed in RAM
+/// metadata_zero, with no write back in flight. Each entry gets the tombstone
+/// if tomb says so, zeros otherwise (D44). The entries are changed in RAM
 /// under the lock, as a read copies them under it; no read of these chunks
 /// goes below, as their bits are clear. Their leading metadata blocks are
 /// written from RAM, and each chunk counts as written whole since the last
-/// flush, so that metadata_write_area_trail puts its zeroed entry into the
+/// flush, so that metadata_write_area_trail puts its new entry into the
 /// trailing copy and no write back of it comes before the next flush. A block
 /// that failed to read in both copies is left, in both copies: the other
 /// entries in it are not known. A block that failed to read in the leading
 /// copy alone is checked as before a write back, see metadata_may_write, and
 /// left in both copies if it may not be written, which counts as a failed
-/// write back; so does a block that fails to write, whose zeros go into the
+/// write back; so does a block that fails to write, whose entries go into the
 /// trailing copy all the same.
 /// @return Number of blocks sent to the lower device, those that failed to write among them
-static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metadata_area *area)
+static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metadata_area *area, metadata_tomb_fn tomb,
+                                        void *ctx)
 {
     DECLARE_BITMAP(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
+    DECLARE_BITMAP(chunks, DCORR_MAX_REGION_CHUNKS);
+    DECLARE_BITMAP(tombs, DCORR_MAX_REGION_CHUNKS);
+    u64 base = (u64)area->region * mc->sb->layout.region_chunks;
     unsigned int failed = 0;
     unsigned int chunk;
     unsigned int first;
     unsigned int end;
 
     bitmap_zero(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
+    bitmap_zero(tombs, DCORR_MAX_REGION_CHUNKS);
     spin_lock(&mc->lock);
-    for_each_set_bit(chunk, area->zeroed, DCORR_MAX_REGION_CHUNKS)
+    bitmap_copy(chunks, area->zeroed, DCORR_MAX_REGION_CHUNKS);
+    bitmap_zero(area->zeroed, DCORR_MAX_REGION_CHUNKS);
+    for_each_set_bit(chunk, chunks, DCORR_MAX_REGION_CHUNKS)
     {
         unsigned int index = chunk / DCORR_CHUNKS_PER_METADATA_BLOCK;
 
@@ -388,6 +439,13 @@ static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metada
             __set_bit(index, blocks);
     }
     spin_unlock(&mc->lock);
+
+    // Asked without the lock: the data cache takes its own
+    for_each_set_bit(chunk, chunks, DCORR_MAX_REGION_CHUNKS)
+    {
+        if (test_bit(chunk / DCORR_CHUNKS_PER_METADATA_BLOCK, blocks) && tomb(ctx, base + chunk))
+            __set_bit(chunk, tombs);
+    }
 
     // Before the entries change: the check may read the leading block again into RAM.
     for_each_set_bit(first, blocks, DCORR_MAX_REGION_METADATA_BLOCKS)
@@ -399,16 +457,18 @@ static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metada
     }
 
     spin_lock(&mc->lock);
-    for_each_set_bit(chunk, area->zeroed, DCORR_MAX_REGION_CHUNKS)
+    for_each_set_bit(chunk, chunks, DCORR_MAX_REGION_CHUNKS)
     {
+        struct metadata_entry *entry = metadata_entry_at(area, METADATA_LEAD, chunk);
+
         if (!test_bit(chunk / DCORR_CHUNKS_PER_METADATA_BLOCK, blocks))
             continue;
-        memset(metadata_entry_at(area, METADATA_LEAD, chunk), 0, sizeof(struct metadata_entry));
+        for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
+            entry->crc[i] = test_bit(chunk, tombs) ? cpu_to_le64(DCORR_METADATA_TOMBSTONE) : 0;
         __set_bit(chunk, area->written);
         __clear_bit(chunk, area->write_failed);
         area->sectors[chunk] = 0xff;
     }
-    bitmap_zero(area->zeroed, DCORR_MAX_REGION_CHUNKS);
     spin_unlock(&mc->lock);
 
     for_each_set_bitrange(first, end, blocks, DCORR_MAX_REGION_METADATA_BLOCKS)
@@ -430,9 +490,11 @@ static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metada
 /// Each such block is built in the scratch area: the trailing block in RAM,
 /// with the leading CRCs of the sectors the write backs wrote put in. A chunk
 /// with a write back that failed is left out, as its data is not known. The
-/// chunks a discard marked are zeroed first, see metadata_zero_leads.
+/// chunks a discard marked are zeroed first, or get the tombstone, see
+/// metadata_zero_leads.
 /// @return Number of blocks sent to the lower device, those that failed to write among them
-static unsigned int metadata_write_area_trail(struct metadata_cache *mc, struct metadata_area *area)
+static unsigned int metadata_write_area_trail(struct metadata_cache *mc, struct metadata_area *area,
+                                              metadata_tomb_fn tomb, void *ctx)
 {
     DECLARE_BITMAP(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
     unsigned int sent = 0;
@@ -441,7 +503,7 @@ static unsigned int metadata_write_area_trail(struct metadata_cache *mc, struct 
     unsigned int end;
 
     if (!bitmap_empty(area->zeroed, DCORR_MAX_REGION_CHUNKS))
-        sent = metadata_zero_leads(mc, area);
+        sent = metadata_zero_leads(mc, area, tomb, ctx);
 
     bitmap_zero(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
     for_each_set_bit(chunk, area->written, DCORR_MAX_REGION_CHUNKS)
@@ -587,20 +649,22 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 
 /// Called by the data cache once the lower device has flushed after those
 /// write backs, with none in flight: the data is durable, so its CRCs may go
 /// into the second copy. The bitmap is durable too, so the entries of the
-/// chunks whose bits discards cleared are zeroed in both copies, see
-/// metadata_zero. The writes are not flushed here; the caller flushes, if any
-/// was sent.
+/// chunks whose bits discards cleared are zeroed in both copies, or get the
+/// tombstone, see metadata_zero and metadata_zero_leads. The writes are not
+/// flushed here; the caller flushes, if any was sent.
 ///
 /// Expected execution context - the worker of the data cache, or postsuspend; may sleep.
-/// @return Number of trailing metadata blocks sent to the lower device, those that failed to write among them
-unsigned int metadata_write_trails(struct metadata_cache *mc)
+/// @param tomb Whether the entry of a chunk a discard cleared gets the tombstone, see metadata_tomb_fn
+/// @param ctx  Passed to tomb
+/// @return Number of metadata blocks sent to the lower device, those that failed to write among them
+unsigned int metadata_write_trails(struct metadata_cache *mc, metadata_tomb_fn tomb, void *ctx)
 {
     struct metadata_area *area;
     unsigned int sent = 0;
 
     while ((area = metadata_next_pinned(mc)))
     {
-        sent += metadata_write_area_trail(mc, area);
+        sent += metadata_write_area_trail(mc, area, tomb, ctx);
         metadata_unpin(mc, area);
     }
 

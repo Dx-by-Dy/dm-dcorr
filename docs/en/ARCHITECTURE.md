@@ -54,7 +54,7 @@ The terms of the project, in the order they build on each other. The source file
 | Strict protection | m − D: the members of a stripe that can be lost and rebuilt, for the data it held before its deferred writes; its new data protected by the parity of new data while RAM lives | What a stripe is sure of while its parity is deferred (D39) |
 | Eventual protection | m, once the stripe is caught up | What a stripe gets back once deferral ends (D39) |
 | Erasure | A data member of a stripe that fails its lower read or its CRC, counted per sector by its offset in the chunk | What the code rebuilds: up to m at each offset (D42) |
-| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation, or by a resync or a catch-up for a member it reads; in a stripe marked for its resync, the members a discard cleared tried as zeros, then as unknowns, then each by its entry, with its data below where a copy of its CRC accepts it (D44); the value taken only if it passes the CRC of the member | Gives a read or a stripe operation its data and writes it in place, without parity; checked by TLC (D42) |
+| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation, or by a resync or a catch-up for a member it reads; in a stripe marked for its resync, the members a discard cleared tried as zeros, then as unknowns, then each by its entry, with its data below where a copy of its CRC accepts it or unchecked with a tombstone, then with the tombstones as unknowns too (D44); the value taken only if it passes the CRC of the member | Gives a read or a stripe operation its data and writes it in place, without parity; checked by TLC (D42) |
 
 **Metadata**
 
@@ -64,7 +64,7 @@ The terms of the project, in the order they build on each other. The source file
 | Salt | 16 random bytes in the superblock | Makes the CRCs of one device differ from those of another |
 | Seed | Where the CRC of a sector starts: the CRC of the salt and of the logical sector | Data in the wrong place, from another device, or zeros with zeroed metadata fail their CRC |
 | Entry | The 8 CRCs of a chunk, 64 bytes | The metadata of one chunk |
-| Tombstone | A value of an entry that matches no data, for a chunk discarded whose stripe is not recomputed yet; chosen (D44), not in the code yet | Tells that the parity may still encode the data below of the chunk, to rebuild another member with it; the old data passes no read, as with zeros (D26) |
+| Tombstone | A value of an entry that matches no data, `0xC1A0DE5ADEADDA7A` in each CRC, put by the sync that makes the clear of a discard durable while the parity of its stripe on the device may still encode the data below (D44); zeros replace it once the parity recomputed is durable | Tells that the parity may still encode the data below of the chunk, to rebuild another member with it; the old data passes no read, as with zeros (D26) |
 | Metadata block | 4 KiB of one copy of a metadata area: the entries of 64 neighbouring slots of a region, 8 sectors of 512 bytes | The unit in which metadata is read and written, so that a lower device with logical blocks of 4 KiB takes it |
 | Metadata area | The metadata blocks of one region, in one copy: 16 at most, the last one padded | Read whole into RAM the first time the region is used |
 | Leading copy | The copy of the metadata of a region right before its slots | Gets the CRC of new data before the data is written |
@@ -94,7 +94,7 @@ The terms of the project, in the order they build on each other. The source file
 | Sync | `cache_sync`: flush, the first copy of the changed blocks of the bitmap, flush, the flushes from above completed, the trailing metadata and the other copy of the blocks, flush; a flush after writes only if there were any | Makes data durable, then its bits, then its trailing copy |
 | Generation of clears | A counter of the discards that cleared a bit, and the value the last sync made durable | A first write back after a discard not yet synced syncs first |
 | Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write |
-| Pin | An area with chunks written back, or discarded, since the last flush stays in RAM | Its trailing copy is written after the flush, and the entries of the discarded chunks zeroed |
+| Pin | An area with chunks written back, or discarded, since the last flush stays in RAM | Its trailing copy is written after the flush, and the entries of the discarded chunks zeroed or given the tombstone |
 | Crowded flush | A sync the worker makes by itself when half the areas are held or pinned | Lets pinned areas go, so that a write back never waits for ever |
 | Tree of reads | The reads of the lower device in flight, by slot number | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions |
 | Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device |
@@ -467,13 +467,19 @@ back since the last sync, as the leading copy then holds the CRC of what the dev
 not. A chunk whose metadata block is lost in one copy fails until the scrub, as the copy left cannot show that the
 other agrees, unless the copy left is the leading one of a sector so written. There the parity may also still encode the
 data of members a discard cleared since (D44), so a sector that the first try, with them as zeros, does not rebuild,
-is tried twice more: with all of them among the unknowns, if the parities not lost suffice for them with the erasures
-and the deferred members; then each by its entry, its data below read once a sector needs it: a sector of theirs
-zeros if its CRCs are zeros in both copies, known if a copy of its CRC accepts its data, and an unknown if none does,
-as when it is damaged below, fails its read or has its metadata lost. A wrong try is safe, as the CRCs of the chunk read reject what it gives. Those members are read
-quietly: nobody asks for their data any more, so their errors are not counted and put no group under guard. A
-sync before the resync zeroes their CRCs (D26), which leaves the third try nothing; the tombstone of D44 is not in
-the code yet. A write back of parity that fails to sync
+is tried three times more: with all of them among the unknowns, if the parities not lost suffice for them with the
+erasures and the deferred members; then each by its entry, its data below read once a sector needs it: a sector of
+theirs zeros if its CRCs are zeros in both copies, known if a copy of its CRC accepts its data, known unchecked if a
+copy holds the tombstone, and an unknown if none does, as when it is damaged below, fails its read or has its metadata
+lost; then the same with those with a tombstone among the unknowns too. A wrong try is safe, as the CRCs of the chunk
+read reject what it gives. Those members are read quietly: nobody asks for their data any more, so their errors are
+not counted and put no group under guard. A sync before the resync, a barrier, a sync of crowded areas, or one before
+a crash, puts the tombstone in their entries instead of the zeros of D26, as the parity on the device still encodes
+their data: the sync asks the data cache, which says zeros only for a stripe not marked, with no parity entry in the
+cache and no parity of new data, or with no data left, and remembers in RAM the stripes it gave a tombstone, and at
+the first resume every stripe of the log. Each later sync has the tombstones of those stripes once settled replaced
+by zeros, area by area, whether a stripe operation, a catch-up or the resync of a stripe with no data recomputed it.
+A write back of parity that fails to sync
 while the worker readies the stripe marks it, and the rebuild goes on so. A read that cannot be rebuilt fails with `BLK_STS_IOERR`, counted
 in `rebuild_failed`; the erasure is an error either way, see [Errors](#errors). For the trace of
 [D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model), the worker emits `Rebuild` once it has

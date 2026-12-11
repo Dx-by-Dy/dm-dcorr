@@ -1605,6 +1605,130 @@ static bool cache_stripe_empty(struct cache *cache, u64 slot) __must_hold(&cache
     return true;
 }
 
+/// @brief Whether the parity on the device of the stripe of a slot no longer encodes the data of its members
+/// discarded, or it has no data left; the lock must be held
+/// @details
+/// For the sync, with no job in flight, once the lower device has flushed
+/// (D44, point 3): a stripe not marked for its resync, with no parity entry in
+/// the cache and no parity of new data, had its parity recomputed and written
+/// before that flush, as a discard marks its stripe. Computed is not enough:
+/// a crash before the write leaves the old parity. The model does not ask
+/// for the last.
+static bool cache_stripe_settled(struct cache *cache, u64 slot) __must_hold(&cache->lock)
+{
+    struct new_parity_pool *pool = cache_new_parity(cache);
+    u64 index = cache_stripe_index(cache, slot);
+
+    if (cache_stripe_empty(cache, slot))
+        return true;
+    if (test_bit(index, cache->resync))
+        return false;
+    for (unsigned int i = 0; i < cache->parity_columns; i++)
+    {
+        if (cache_find(cache, cache_parity_slot(cache, slot, i)))
+            return false;
+    }
+
+    return !pool || !new_parity_find(pool, index);
+}
+
+/// @brief Whether the entry of a data chunk a discard cleared gets the tombstone at the sync, see metadata_tomb_fn
+/// @details
+/// It does while the parity of its stripe on the device may still encode
+/// its data, see cache_stripe_settled; the stripe is then remembered in
+/// cache->tombs. A parity slot gets zeros: its stripe has no data left.
+bool cache_tomb(void *ctx, u64 slot)
+{
+    struct cache *cache = ctx;
+    bool tomb;
+
+    if (layout_slot_parity(&cache->dc->sb.layout, slot))
+        return false;
+
+    spin_lock(&cache->lock);
+    tomb = !cache_stripe_settled(cache, slot);
+    if (tomb)
+        __set_bit(cache_stripe_index(cache, slot), cache->tombs);
+    spin_unlock(&cache->lock);
+
+    return tomb;
+}
+
+/// @brief Replaces by zeros the tombstones of the stripes that may hold one and are settled now (D44, point 4)
+/// @details
+/// Called by the sync after metadata_write_trails, see cache_stripe_settled:
+/// the data below of a member discarded rebuilds nothing any more, whether
+/// the stripe was recomputed by a stripe operation, a catch-up or with no data
+/// left. The stripes of cache->tombs go by the band region of their members,
+/// and in each data column the members whose bit is clear are handed to
+/// metadata_zero_tombs, which marks those with a tombstone; their areas are
+/// written at once, one by one, as the data columns may be more than the
+/// areas. A tombstone that fails to be replaced stays: at worst a later
+/// rebuild in its stripe fails. The stripes not settled keep their bit.
+///
+/// Expected execution context - the sync, with no job in flight; may sleep.
+/// @return Number of metadata blocks sent to the lower device, those that failed to write among them
+unsigned int cache_zero_tombs(struct cache *cache)
+{
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
+    struct metadata_cache *metadata = cache->dc->metadata;
+    unsigned int data_columns = layout->columns - layout->parity_columns;
+    u64 column_slots = layout->column_regions * layout->region_chunks;
+    u64 stripes = cache_stripes(cache);
+    DECLARE_BITMAP(chunks, DCORR_MAX_REGION_CHUNKS);
+    DECLARE_BITMAP(members, DCORR_MAX_REGION_CHUNKS);
+    unsigned int sent = 0;
+    u64 index = 0;
+
+    while ((index = find_next_bit(cache->tombs, stripes, index)) < stripes)
+    {
+        u64 start = index - index % layout->region_chunks;
+        u64 end = min(start + layout->region_chunks, stripes);
+        u64 first = start / column_slots * layout_group_slots(layout) + start % column_slots;
+        unsigned int chunk;
+
+        bitmap_zero(chunks, DCORR_MAX_REGION_CHUNKS);
+        spin_lock(&cache->lock);
+        for (u64 s = index; s < end; s = find_next_bit(cache->tombs, end, s + 1))
+        {
+            if (!cache_stripe_settled(cache, first + (s - start)))
+                continue;
+            __clear_bit(s, cache->tombs);
+            __set_bit(s - start, chunks);
+        }
+        spin_unlock(&cache->lock);
+        index = end;
+        if (bitmap_empty(chunks, DCORR_MAX_REGION_CHUNKS))
+            continue;
+
+        for (unsigned int column = 0; column < data_columns; column++)
+        {
+            u64 base = layout_member_slot(layout, first, column);
+            struct metadata_area *area;
+            bool marked;
+
+            bitmap_zero(members, DCORR_MAX_REGION_CHUNKS);
+            spin_lock(&cache->lock);
+            for_each_set_bit(chunk, chunks, DCORR_MAX_REGION_CHUNKS)
+            {
+                if (!written_test(cache->dc->written, base + chunk))
+                    __set_bit(chunk, members);
+            }
+            spin_unlock(&cache->lock);
+            if (bitmap_empty(members, DCORR_MAX_REGION_CHUNKS))
+                continue;
+
+            area = metadata_get(metadata, base);
+            marked = metadata_zero_tombs(metadata, area, members);
+            metadata_put(metadata, area);
+            if (marked)
+                sent += metadata_write_trails(metadata, cache_tomb, cache);
+        }
+    }
+
+    return sent;
+}
+
 /// @brief The first stripe from index on that is marked for its resync and not stuck; the lock must be held
 static u64 cache_next_resync(struct cache *cache, u64 index, u64 stripes) __must_hold(&cache->lock)
 {
@@ -1854,7 +1978,11 @@ void cache_resync_logged(struct cache *cache)
     spin_lock(&cache->lock);
     for (u64 index = stripe_log_next(log, 0); index < stripes; index = stripe_log_next(log, index + 1))
     {
-        if (!stripe_log_exists(log, index) || __test_and_set_bit(index, cache->resync))
+        if (!stripe_log_exists(log, index))
+            continue;
+        // A sync before the crash may have left a tombstone in its members discarded (D44)
+        __set_bit(index, cache->tombs);
+        if (__test_and_set_bit(index, cache->resync))
             continue;
         cache->nr_resync++;
         marked++;

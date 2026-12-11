@@ -69,6 +69,16 @@
 /// clear counts as zeros.
 #define DCORR_METADATA_ENTRY_BYTES 64
 
+/// @brief The tombstone: the CRC of each sector of the entry of a chunk discarded while the parity of its stripe may
+/// still encode its data (D44)
+/// @details
+/// As an le64, as any CRC. Like zeros, which the format leaves and a discard
+/// writes otherwise, it matches no data, as the CRC of a sector starts from
+/// the salt; it tells a rebuild in that stripe that the data below may still
+/// be what the parity encodes. It is replaced by zeros once the parity
+/// recomputed is durable, or the stripe has no data left; one left is safe.
+#define DCORR_METADATA_TOMBSTONE 0xC1A0DE5ADEADDA7AULL
+
 /// @brief Sectors of a metadata block, the unit in which the metadata is read and written: 4 KiB
 /// @details
 /// So a lower device with logical blocks of 4 KiB takes it. An entry never

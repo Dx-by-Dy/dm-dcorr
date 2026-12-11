@@ -1,6 +1,6 @@
 # Driver tests
 
-583 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+590 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,9 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 583 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 542 tests, 1 of them skipped
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 59 of them skipped
+deploy/vm.sh test                                     # all 590 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 549 tests, 1 of them skipped
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 52 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 deploy/vm.sh test test_parity.py --trace-dir /tmp/traces   # with the trace of the protocol of each test (D40)
@@ -360,7 +360,7 @@ through dm-flakey on 10 + 2 columns, as `test_parity.py` does; each error puts i
 | `test_a_discard_of_a_deferred_member_has_its_stripe_recomputed` | 1 | The deferred member of B discarded before its catch-up: B is recomputed with the member as zeros, not from the parity of new data: `catch_ups` grows by 1, for A alone |
 | `test_a_deferred_member_written_again_once_its_group_is_under_guard_is_taken_out_first` | 1 | While the catch-ups wait, a damaged chunk of group 1 written in part, then the deferred member of B written again: the first fails its CRC and puts group 1 under guard, so the second goes by the stripe operation that catches B up, which takes its old value out of the parity of new data; B matches |
 
-### `test_rebuild.py`: the rebuild at a read and in a stripe operation (37 tests)
+### `test_rebuild.py`: the rebuild at a read and in a stripe operation (44 tests)
 
 A data member that fails its CRC is rebuilt from the other members of its stripe and its parity, given to the read and
 written in place (D42). The stripes are in group 1, which udev does not read, written whole and flushed; the tests
@@ -369,7 +369,8 @@ damage members on the lower device and read them; those of a stripe with a defer
 dm-flakey or in dm-dust. The reads of `dm-dust` that fail are in `test_lower_errors.py`, the damage of
 `test_corruption.py` rebuilt there too. A resync or a catch-up rebuilds a member it reads that fails the same way,
 and writes it in place before it computes the parity. In a stripe marked for its resync the members a discard cleared
-are tried as zeros, among the unknowns and each by its entry, with its data below or among the unknowns (D44); a
+are tried as zeros, among the unknowns and each by its entry, with its data below, unchecked with a tombstone or
+among the unknowns, then with the tombstones among the unknowns too (D44); a
 member written back since the last sync is taken by the leading copy of its CRC (D42, point 4). `deploy/farm.py trace` checks the trace of each
 against the model (D40).
 
@@ -390,8 +391,10 @@ against the model (D40).
 | `test_a_member_is_rebuilt_once_a_deferred_one_of_its_stripe_is_discarded` | 2 | The same stripe, its member in column 1 damaged and its deferred member discarded while the catch-up waits: the damaged one is rebuilt with the discarded one among the unknowns, by a read before the resync and by the resync itself, and written in place; nothing is stuck, and the parity is that of the data with zeros for the discarded member (D43, D44) |
 | `test_a_catch_up_rebuilds_a_member_not_deferred_and_writes_it_in_place` | 1 | The same stripe with the member in column 1 damaged at sector 3, then no read: the catch-up of B reads it, solves it with the deferred member among the unknowns, within m − D, and writes it in place before it computes the parity; `catch_ups` grows by 2, `rebuilt` by 1, `stale_stripes` by 0, the lower device holds the member again, and after a flush nothing is marked and the parity of B is that of its new data (D42, point 4) |
 | `test_a_member_is_rebuilt_with_the_discarded_ones_its_parity_still_encodes` | 8 | 4 + 2 columns, a stripe written whole and flushed, members discarded and the member in column 0 damaged at sector 3, so that the first try, with them as zeros, fails: one discarded, damaged below too, which only the second try, with it among the unknowns, rebuilds; two, three unknowns then, which only the third try, with their data below, rebuilds; two, the first written again since the flush, which only the leading copy of its CRC accepts; two, the
-first damaged below too, which the third try has among the unknowns, the other with its data below. By a read before the resync, then a flush, or by the resync of the flush: `rebuilt` grows by 1, `rebuild_failed`, `stale_stripes` and `read_errors` by 0, the member is in place, nothing is marked and the parity is that of the data with zeros for the discarded members. The cases of two `normal_pools`: on the smallest the syncs of crowded areas zero both copies of their CRCs before the rebuild, which needs the tombstone (D44) |
-| `test_a_discarded_member_is_read_quietly` | 3 | `normal_pools`, as above. The driver on dm-dust, 30 + 2 columns, four members of a stripe written, the one in column 0 damaged at sector 3 and the one in column 1 discarded: the second try has the 26 never written among the unknowns, so only the third, their CRCs zeros as zeros, may rebuild. With the data below of the discarded one intact it is known; damaged there or failing to read in dm-dust, it is an unknown, which the two parities suffice for with the member read: the read is rebuilt and written in place either way, `rebuilt` grows by 1, `rebuild_failed` and `read_errors` by 0 and `crc_mismatches` by 1, that of the member read alone (D44, point 6) |
+first damaged below too, which the third try has among the unknowns, the other with its data below. By a read before the resync, then a flush, or by the resync of the flush: `rebuilt` grows by 1, `rebuild_failed`, `stale_stripes` and `read_errors` by 0, the member is in place, nothing is marked and the parity is that of the data with zeros for the discarded members. On the smallest pools the syncs of crowded areas put the tombstone in their CRCs before the rebuild, so the third try takes their data below unchecked; the case of two, the first damaged below too, is `normal_pools`, as the tombstone hides that damage and the fourth try has three unknowns for two parities (D44, its limits) |
+| `test_a_discarded_member_is_read_quietly` | 3 | The driver on dm-dust, 30 + 2 columns, four members of a stripe written, the one in column 0 damaged at sector 3 and the one in column 1 discarded: the second try has the 26 never written among the unknowns, so only the third, their CRCs zeros as zeros, may rebuild. With the data below of the discarded one intact it is known; damaged there or failing to read in dm-dust, it is an unknown, which the two parities suffice for with the member read. On the smallest pools a sync of crowded areas puts the tombstone in its entry first: it is known unchecked then, and damaged below an unknown of the fourth try. The read is rebuilt and written in place either way, `rebuilt` grows by 1, `rebuild_failed` and `read_errors` by 0 and `crc_mismatches` by 1, that of the member read alone (D44, point 6) |
+| `test_a_sync_before_the_resync_leaves_a_tombstone_the_rebuild_takes` | 6 | The driver on dm-dust, 30 + 2 columns, four members of a stripe written and flushed, those in columns 1 and 2 discarded, or the one in column 1 alone; then a barrier, a chunk of group 0 written back twice, or a sync of crowded areas, a chunk written in each data region of group 0 at once, or the barrier and a crash, the driver removed while the writes of dm-flakey fail and created again: both copies of the entries of the discarded members hold the tombstone on the lower device. The member in column 0 damaged at sector 3, and the one discarded alone damaged below too: the read, or after the crash the resync of the first resume, rebuilds it, with two discarded by the third try, which takes their data below unchecked, three unknowns for two parities otherwise, with one by the fourth, which has it among the unknowns; `rebuilt` grows by 1, `rebuild_failed` by 0, the member is in place; after a flush nothing is marked or stale and the entries hold zeros in both copies (D44, points 3 and 4) |
+| `test_the_tombstones_go_once_the_stripe_has_no_data_left` | 1 | 4 + 2 columns, a stripe written whole and flushed, three members discarded and a barrier: their entries hold the tombstone in both copies; the last member discarded too and a flush, whose resync of the stripe with no data left reads nothing: the entries of all four hold zeros in both copies |
 | `test_a_deferred_member_has_a_deferred_one_discarded_among_its_unknowns` | 1 | The stripes of `test_defer.py` with D = 2: the members of B in columns 0 and 1 deferred, the one in column 1 discarded while the catch-up of A holds the worker, and the one in column 0 damaged, its read queued before the worker takes the discard: it is rebuilt from the parity of new data with the discarded one among the unknowns, not as zeros, and written in place; after a flush nothing is stale or marked and the parity of B is that of its data with zeros for the discarded one (D44, point 5) |
 
 ### `test_bitmap.py`: the bitmap of written chunks (30 tests)
@@ -666,11 +669,8 @@ Of parity: a failed read, of a member, of old data or of old parity, as the fail
 same path; the resync of a suspend; the batches of a resync cut by the pool; and the parity after the load of `test_fio.py` and `test_stress.py`, which the tests there do not
 check.
 
-Of the traces (D40): since the model has the tombstone of D44 and the driver not yet, it refuses on the smallest pools
-those of `test_a_discarded_member_is_read_quietly[damaged]` and `[unreadable]`, at the `Rebuild` that fails, as the
-syncs of crowded areas zero the CRCs of the discarded member before it (run `20261211-113613-trace`). Even with the
-tombstone the trace cannot show the data below of a discarded member damaged, so the rebuild that fails for it is
-`Outside` where the driver sees it, and refused where it does not.
+Of the tombstone (D44): a crash between the writes of the metadata of a sync that puts or replaces tombstones, as no
+crash test cuts there.
 
 A lower read lives in the per-bio data of its bio, so `bio_endio` frees it, and it must be the last thing
 `lower_read_complete` does. KASAN does not report a read of it right after `bio_endio`, for a reason not found
@@ -1307,3 +1307,24 @@ agree has no positive control: with it removed, the traces of the two tests that
 held are taken all the same (run `20261211-150951-trace`), as the writes of the parity failed and the model may have
 them landed. It matters only where the parity is stale for sure, a member written without parity in a stuck stripe,
 which no test writes with the same data.
+
+The tombstone, on 2026-12-11: on the driver before, the 7 new cases failed on the ordinary pools, the entries holding
+zeros where the tombstone was asked for, and on the smallest pools so did the 7 cases no longer skipped there, the two
+of two discarded members, of one written again and the three of `test_a_discarded_member_is_read_quietly`. Then
+`test_rebuild.py`, 44 tests, on both pools, a patch for each break (runs `20261211-223950-mutate` and, for the last,
+`20261211-230909-mutate` once its test had two discarded members, as with one it was caught on the smallest pools
+alone):
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| Zeros in place of the tombstone | 7 of 44 on the ordinary pools, 14 on the smallest | The 7 new cases; on the smallest the 7 no longer skipped too |
+| The tombstones never replaced | 7 of 44 | The 7 new cases, at the zeros after the flush |
+| Zeros while the stripe is marked | 7 of 44 on the ordinary pools, 14 on the smallest | As the first |
+| No fourth try | 3 of 44 on the ordinary pools, 4 on the smallest | The cases of one discarded member damaged below; on the smallest `test_a_discarded_member_is_read_quietly[damaged]` too |
+| The stripes of the log not remembered at the first resume | 2 of 44 | Both cases after a crash, at the zeros after the flush |
+| A tombstone checked by the CRC | 3 of 44 on the ordinary pools, 7 on the smallest | The cases of two discarded members; on the smallest the two of two discarded and of one written again of `test_a_member_is_rebuilt_with_the_discarded_ones_its_parity_still_encodes` too |
+
+The traces of the four files (run `20261211-223420-trace`): 92 passed and 1 skipped on the ordinary pools, 76 passed
+and 17 skipped on the smallest, none refused; those of `test_rebuild.py` again once its test changed (run
+`20261211-231555-trace`): 44 passed, and 34 and 10 skipped. The rebuilds with a tombstone, by a read or by the resync
+after a crash, are checked by the model, none `Outside`.

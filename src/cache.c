@@ -937,6 +937,7 @@ static void cache_free(struct cache *cache)
     kvfree(cache->parity_entries);
     kvfree(cache->resync);
     kvfree(cache->stuck);
+    kvfree(cache->tombs);
     kvfree(cache->busy);
     kvfree(cache->entries);
     kfree(cache);
@@ -987,6 +988,7 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     cache->parity_entries = kvcalloc(cache->nr_parity_entries, sizeof(*cache->parity_entries), GFP_KERNEL);
     cache->resync = kvcalloc(BITS_TO_LONGS(cache_stripes(cache)), sizeof(unsigned long), GFP_KERNEL);
     cache->stuck = kvcalloc(BITS_TO_LONGS(cache_stripes(cache)), sizeof(unsigned long), GFP_KERNEL);
+    cache->tombs = kvcalloc(BITS_TO_LONGS(cache_stripes(cache)), sizeof(unsigned long), GFP_KERNEL);
     cache->busy = kvcalloc(BITS_TO_LONGS(cache_stripes(cache)), sizeof(unsigned long), GFP_KERNEL);
     cache->stripe_pages = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stripe_pages), GFP_KERNEL);
     cache->stripe_bvecs = kvcalloc(CACHE_STRIPE_BATCH, sizeof(*cache->stripe_bvecs), GFP_KERNEL);
@@ -998,7 +1000,7 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     cache->rebuild_matrix = kvmalloc(cache->parity_columns * cache->parity_columns, GFP_KERNEL);
     cache->rebuild_inverse = kvmalloc(cache->parity_columns * cache->parity_columns, GFP_KERNEL);
     cache->wq = alloc_ordered_workqueue("dcorr_write_back", WQ_MEM_RECLAIM);
-    if (!cache->entries || !cache->parity_entries || !cache->resync || !cache->stuck || !cache->busy ||
+    if (!cache->entries || !cache->parity_entries || !cache->resync || !cache->stuck || !cache->tombs || !cache->busy ||
         !cache->gather ||
         !cache->gather_masks ||
         !cache->parity_gather || !cache->parity_gather_masks ||

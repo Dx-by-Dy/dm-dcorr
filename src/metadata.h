@@ -95,7 +95,9 @@ struct written_map;
 ///
 /// A discard marks the chunks whose bit it cleared, see metadata_zero, which
 /// pins the area too: the sync that makes the clear durable zeroes their
-/// entries in both copies, so that they match no data.
+/// entries in both copies, or puts the tombstone there, so that they match no
+/// data (D44); a later sync replaces a tombstone by zeros, see
+/// metadata_zero_tombs.
 ///
 /// A chunk is not written back again before that flush, as its data could then
 /// be any of three versions. A chunk whose copies differ for another reason, a
@@ -243,9 +245,23 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 
 bool metadata_may_write_lead(struct metadata_cache *mc, struct metadata_area *area, u64 slot, u8 mask);
 bool metadata_crowded(struct metadata_cache *mc);
 void metadata_lead_add_to_bio(struct metadata_area *area, struct bio *bio, unsigned int first, unsigned int end);
-unsigned int metadata_write_trails(struct metadata_cache *mc);
+bool metadata_zero_tombs(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks);
+
+/// @brief Whether the entry of a chunk a discard cleared gets the tombstone at the sync, rather than zeros (D44)
+/// @details Called by the sync for each such chunk, without the lock of the metadata cache.
+/// @param ctx  The context given to metadata_write_trails
+/// @param slot The slot of the chunk
+typedef bool (*metadata_tomb_fn)(void *ctx, u64 slot);
+
+unsigned int metadata_write_trails(struct metadata_cache *mc, metadata_tomb_fn tomb, void *ctx);
 void metadata_unpin_all(struct metadata_cache *mc);
 void metadata_drop(struct metadata_cache *mc);
+
+/// @brief Whether the CRC of a sector is the tombstone, see DCORR_METADATA_TOMBSTONE
+static inline bool metadata_crc_tomb(__le64 crc)
+{
+    return crc == cpu_to_le64(DCORR_METADATA_TOMBSTONE);
+}
 
 /// @brief Index of a slot in the area of its region
 static inline unsigned int metadata_area_chunk(const struct metadata_area *area, u64 slot)

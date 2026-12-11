@@ -557,13 +557,15 @@ struct cache_rebuild_result
     /// @brief The sectors solved for and taken, a bit for each sector of the chunk
     u8 rebuilt;
 
-    /// @brief The other members found erased where it solved, parity included, bit c for column c
+    /// @brief The other members found erased where it solved, parity included, and the cleared members unknown at
+    /// the third try (D44), bit c for column c
     u64 others;
 
     /// @brief Whether the model cannot follow it, so that its stripe is Outside in the trace (D42): a value taken
     /// with more members erased than parities, with the cleared members too at the second try, or in a marked stripe
-    /// while a data member was written back since the last sync; or a failure for the CRCs of the chunk lost, in
-    /// both copies, or in one in a marked stripe, or for a cleared member that failed its read or its CRC below
+    /// where a data member written back since the last sync has copies of its CRC that agree; or a failure for the
+    /// CRCs of the chunk lost, in both copies, or in one in a marked stripe; or a third try with a cleared member
+    /// unknown for its metadata lost
     bool outside;
 
     /// @brief Whether the sectors rebuilt were written in place

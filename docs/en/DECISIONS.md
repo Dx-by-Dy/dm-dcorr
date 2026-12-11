@@ -1324,9 +1324,9 @@ took a value and the members found erased, then `RepairDone`: a value taken is t
 rebuilds, each member found erased damaged in it, and none taken only where the model has no value either. The model
 counts a member damaged anywhere as an erasure, and gives each write a value of its own, which both
 copies of the CRC hold apart until the next sync: a value taken with more members erased than parities, at different
-offsets, a chunk whose CRCs are lost in both copies, a chunk of a stripe to recompute with a copy lost, and a value
-taken in a stripe to recompute while a data member was written back since the last sync, as the same data written
-again, are `Outside`, and so is a rebuild of the member a stripe operation writes back, which the model does not read; a member damaged at another offset, which the model still holds as lost,
+offsets, a chunk whose CRCs are lost in both copies, a chunk of a stripe to recompute that fails with a copy lost, and a value
+taken in a stripe to recompute where a data member written back since the last sync has copies of its CRC that agree
+at an offset solved, as the same data written again (since 2026-12-11, before any data member written back), are `Outside`, and so is a rebuild of the member a stripe operation writes back, which the model does not read; a member damaged at another offset, which the model still holds as lost,
 may make it refuse a right trace, and so may a value taken in a stripe to recompute at an offset where its parity
 holds while it lags at another. Fifteen traces of `model/traces` show the check takes a rebuild, a failed write in
 place, a rebuild of a stripe to recompute that takes nothing, a deferred member rebuilt from the parity of new
@@ -1483,11 +1483,13 @@ cleared never unknowns is no longer found, as those tries cover what the invaria
 A trace of the driver names a member cleared whose data below failed among the members found erased, and the model
 may damage it then.
 
-**In the driver**, since 2026-12-11, the three tries, in `cache_rebuild_chunk` of `src/rebuild.c`, the tombstone not
-yet. The data of X below is checked by its CRC all the same, one copy enough: a sector of X whose CRC is not zeros and
-accepts nothing fails the third try at that offset, as damaged data of X would give a value the CRC of Y rejects.
-The trace cannot show the data below of a cleared member damaged, so a rebuild that fails for that is outside the
-model, and so is one taken by the second try with more unknowns than parities at different offsets.
+**In the driver**, since 2026-12-11, the tries in `cache_rebuild_chunk` of `src/rebuild.c`, the first three of
+point 1, the tombstone and the fourth try not yet. The data of X below is checked by its CRC all the same, one copy
+enough: a sector of X whose CRC is not zeros and accepts nothing, damaged below, unreadable or with its metadata lost,
+is an unknown of the third try at that offset, and the event of the trace names X among the members found erased,
+which the model then damages. A rebuild taken by the second try with more unknowns than parities at different
+offsets is outside the model, and so is a third try with X unknown for its metadata lost, which the model may hold
+as zeros.
 
 **Why.** To keep the CRCs of X would bring back what D26 closed: old data with no error where zeros were promised,
 once a block of the bitmap is lost in both copies. And after the resync the parity encodes zeros for X, so its old

@@ -235,7 +235,7 @@ void metadata_cache_destroy(struct metadata_cache *mc);
 struct metadata_area *metadata_get(struct metadata_cache *mc, u64 slot);
 void metadata_put(struct metadata_cache *mc, struct metadata_area *area);
 blk_status_t metadata_copy_entries(struct metadata_cache *mc, u64 slot, struct metadata_entry md[METADATA_COPIES],
-                                   bool *written, bool *single);
+                                   bool *written, u8 *copies, u8 *fresh);
 void metadata_written(struct metadata_cache *mc, struct metadata_area *area, u64 slot, u8 mask, bool ok);
 bool metadata_written_since_flush(struct metadata_cache *mc, struct metadata_area *area, u64 slot);
 void metadata_zero(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks);

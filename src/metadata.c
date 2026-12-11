@@ -339,20 +339,30 @@ void metadata_put(struct metadata_cache *mc, struct metadata_area *area)
 /// @param md      Where to copy the entries, by enum metadata_copy
 /// @param written Set to whether the chunk was written back since the last flush of the lower device, so
 ///                that its copies differ until the next sync
-/// @param single  If not NULL, set to whether the metadata block of the chunk failed to read in one copy, so that
-///                both entries are the other copy
+/// @param copies  If not NULL, set to the copies whose metadata block of the chunk did not fail, a bit for each
+///                by enum metadata_copy: with one bit, both entries of md are that copy
+/// @param fresh   If not NULL, set to the sectors of the chunk whose write back since the last flush succeeded,
+///                so that the leading entry holds the CRC of what the device holds there (D42, point 4)
 /// @return BLK_STS_OK, or BLK_STS_IOERR if the metadata block of the chunk failed to read in both copies
 blk_status_t metadata_copy_entries(struct metadata_cache *mc, u64 slot, struct metadata_entry md[METADATA_COPIES],
-                                   bool *written, bool *single)
+                                   bool *written, u8 *copies, u8 *fresh)
 {
     struct metadata_area *area = metadata_get(mc, slot);
+    unsigned int index = metadata_area_block(area, slot);
+    unsigned int chunk = metadata_area_chunk(area, slot);
     blk_status_t status = BLK_STS_OK;
-    bool one;
+    u8 held = 0;
+    u8 sectors;
 
     spin_lock(&mc->lock);
-    one = metadata_block_single(area, slot);
-    *written = test_bit(metadata_area_chunk(area, slot), area->written);
-    if (metadata_block_bad(area, slot))
+    for (unsigned int copy = 0; copy < METADATA_COPIES; copy++)
+    {
+        if (!test_bit(index, area->bad[copy]))
+            held |= BIT(copy);
+    }
+    *written = test_bit(chunk, area->written);
+    sectors = *written ? area->sectors[chunk] : 0;
+    if (!held)
         status = BLK_STS_IOERR;
     else
         metadata_entries_locked(area, slot, md);
@@ -360,9 +370,11 @@ blk_status_t metadata_copy_entries(struct metadata_cache *mc, u64 slot, struct m
 
     metadata_put(mc, area);
 
-    if (single)
-        *single = one;
-    if (one)
+    if (copies)
+        *copies = held;
+    if (fresh)
+        *fresh = sectors;
+    if (hweight8(held) == 1)
         DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_READ_ONE_COPY, "the chunk at sector %llu (lower sector %llu) is read with one copy of its metadata\n",
                              (unsigned long long)layout_crc_sector(&mc->sb->layout, slot),
                              (unsigned long long)layout_slot_start(&mc->sb->layout, slot));

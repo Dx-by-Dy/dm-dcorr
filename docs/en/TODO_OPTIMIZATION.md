@@ -118,11 +118,22 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   of a group of a size other than 1 GiB is not used, and so is a tail of the device shorter than a header and two
   regions. Fix, if it matters: short regions.
 - **The metadata of parity slots has two copies.** By decision (D33), as for data, so that one code serves both. A
-  parity slot can be recomputed from the data of its stripe, so one copy may be enough. Fix, if measured to matter:
+  parity slot can be recomputed from the data of its stripe, so one copy may be enough. Counted on 2026-12-12: at a
+  small random write 5.4 metadata blocks are written for each chunk of data, of which, by the count of the protocol,
+  about two thirds are those of its m = 2 parities, see [Parity](#parity). Fix, a choice of the format of stage 2 (D46):
   one copy, with a rebuild of the parity when it fails its CRC.
-- **The log of dirty stripes has a bit per stripe.** By decision (D32): each first write back to a clean stripe
-  costs a FUA write of the log. Fix, if measured to matter: a bit per band (D31), fewer writes of the log for a
-  longer resync after a crash.
+- **The log of dirty stripes has a bit per stripe, cleared at the first sync it can be.** By decision (D32, D37):
+  each first write back to a clean stripe costs a FUA write of the log, in the header of its group. Counted on
+  2026-12-12: about 1.4 blocks of the log for each small random write, 348 to 862 MiB for 256 MiB of data; under 0.3%
+  of a write in a row. A place nearer the stripes does not exist, as the members of a stripe lie across the whole
+  group (D31); a place on an SSD does not matter, only the count of writes; on an HDD the header adds one seek to the
+  three or four of a small write. Fixes, choices of the format of stage 2 (D46): bits left set for a while after their
+  stripe is clean, as the bitmap of md does, so that a stripe written again soon costs no write of the log, for a
+  longer resync after a crash (needs a load with hot places to be counted: `tools/write-cost.py` writes uniformly
+  at random, `fio` has `random_distribution=zipf`); a bit per band (D31); the log taken from the leading copies of the
+  metadata, which tell a member written since the last sync already (D42), for no write of the log but a read of all
+  the metadata to find the stripes to resync after a crash, about 1/64 of the device for each copy; the log on a
+  device of its own, as an external bitmap of md.
 - **The sync finds the stripes to clear in the log by a walk under the lock of the cache.** A sync with bits set in
   the log walks the tree of the cache, up to 17,000 entries with the parity pool, and the bits set in the log,
   holding the spinlock that writes from above take. Fix, if measured to matter: a count of the entries of each
@@ -146,16 +157,35 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 
 ## Parity
 
-- **A sequential write never fills a stripe.** By the layout (D31): the members of a stripe lie a column apart, 32 MiB
-  in a group of 1 GiB with 32 columns, more than the cache gathers, so each chunk goes by read-modify-write. Counted,
-  not measured: at 30 + 2 a rewrite moves 6 times its data, a first write about 5 times, so an HDD of 200 MB/s would
-  write 35 MB/s at best; Schroeder FAST'10 deems such codes impractical inside a disk for this. Fix, to be measured in
-  the correction stage, before the scrub, as it may change the path of the write back: groups of 32 MiB, whose members
-  lie about 1 MiB apart, so that the deltas of a whole group gather in the parity pool: about 1.2 times the data at a
-  first write, a little over 2 at a rewrite. If that is not enough, the stripe cache of D35 with them, which computes
-  the parity of a full stripe in RAM without reading the old data: about 1.1 times. The price of small groups: the
-  header of 1 MiB for each, 3% of the space; a damaged range that takes at most m members of a stripe is at most m
-  columns, about 2 MiB instead of 64 at m = 2; small random writes gain nothing.
+- **A sequential write never fills a stripe.** By the layout (D31): the logical chunks of a group run down one column,
+  so the members of a stripe lie a column apart, 32 MiB in a group of 1 GiB with 32 columns, more than the cache
+  gathers, and each chunk goes by read-modify-write. Counted on 2026-12-12 by `tools/write-cost.py`
+  ([DEPLOY.md](DEPLOY.md#counting-what-a-write-costs)), debug kernel, 2 GiB in a row with requests of 1 MiB, written
+  below for each byte from above:
+
+  | | first write | rewrite | a flush every 16 MiB |
+  | --- | --- | --- | --- |
+  | 30 + 2, 1 GiB, D = 0 or m | 3.11 | 3.10 | 3.12 |
+  | 30 + 2, 32 MiB, D = 0 | 1.58 | 1.56 | 1.22 |
+  | 30 + 2, 32 MiB, D = m | 1.73 | 1.72 | 1.73 |
+  | 4 + 2, 1 GiB or 32 MiB, D = 0 or m | 2.95 to 3.12 | 2.95 to 3.12 | 3.03 to 3.12 |
+
+  Of 6369 MiB below at 30 + 2 in groups of 1 GiB, 2048 are data, 4096 parity, 220 metadata, 4 the log and 1 the
+  bitmap of written chunks: m parities for each chunk. Only where a column fits the parity pool, 240 stripes at 30 + 2
+  in groups of 32 MiB, do the deltas gather, and then only between two syncs: without flushes from above the syncs
+  come from the barriers of the write back, 532 for 2 GiB, one every 3.8 MiB, each writing the parity entries out;
+  with a flush every 16 MiB there are none. The paper reckoned 5 to 6 times at 1 GiB, 1.2 and a little over 2 at 32 MiB.
+  Fix, chosen: the logical chunks interleaved by stripes (D45), counted on paper at about 1.3 times at 30 + 2 and 1.55
+  at 4 + 2, and about 1.1 at 30 + 2 with the stripe cache of D35, decided after it.
+- **A small random write moves 10 to 15 times its data.** Counted on 2026-12-12 likewise, 256 MiB in writes of 4 KiB at
+  queue depth 16 over 2 GiB: 11.2 to 15.2 times at a first write, 9.7 to 11.9 at a rewrite. At 30 + 2 in groups of 1
+  GiB, a first write: 256 MiB of data, 505 of parity, 1371 of metadata, 348 of the log, 384 of the bitmap of written
+  chunks; about 11 writes and 4 flushes below for each write from above. Two thirds of the metadata are, by the count of
+  the protocol, that of parity, two copies for each of the m parities (D33), see [Bitmap and
+  format](#bitmap-and-format); the log and the bitmap are a FUA write of a block in the header of the group for each
+  first write back to a clean stripe or chunk. A single write of 4 KiB costs 15 to 19 writes below and 10 to 12 flushes.
+  Fix: the copies of the metadata of parity, the unit of the log and how long its bits stay set, and its place, all
+  choices of the format of stage 2 (D46).
 - **The code is computed byte by byte through a table** (`gf_mul_add`). Fix: vector instructions, as the RAID 6 library
   of the kernel has for its own code, if they fit our coefficients (D38), with the table where there are none.
 - **Every flush writes the parity entries back.** By decision of the user on 2026-12-03, for now: the protocol of
@@ -164,13 +194,17 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **The deltas of a parity entry are added under the lock of the cache.** A XOR of 4 KiB for each parity member, in
   the completion of the last write of data of its stripe; not measured. Fix: swap the pages of the entry instead,
   or add them outside the lock.
-- **A stripe operation reads every data member.** The resync of a marked stripe reads k − 1 chunks besides its own,
-  even when its members are dirty in the cache. Fix: take them from there, as the stripe cache of D35 would have;
-  postponed with it (D39).
+- **A stripe operation reads every data member.** The resync of a marked stripe reads k − 1 chunks besides its own, even
+  when its members are dirty in the cache. Counted on 2026-12-12 at D = m, 30 + 2, groups of 1 GiB, 2 GiB in a row: 288
+  thousand catch-ups by a stripe operation for 524 thousand chunks, 20 GiB read below at a first write and 50 GiB at a
+  rewrite, against 4 and 6 GiB at D = 0. Fix: take them from there, as the stripe cache of D35 would have; postponed
+  with it (D39).
 - **A stripe operation goes through a metadata area for each member.** Its members lie in c regions, and the
   metadata cache holds 32 areas, as many as the members at 30 + 2: a stripe operation evicts the areas of the write
   backs, and with c = 64 the areas of one batch of stripes do not fit, so the next batch of neighbouring stripes
-  reads them again. Fix: size the metadata cache by c, measured at the baseline.
+  reads them again. Counted on 2026-12-12 at D = m, 30 + 2: 256 MiB of random rewrites of 4 KiB loaded metadata
+  areas 1.67 million times in groups of 1 GiB, against 84 thousand at D = 0, and read 210 GiB below in 26 minutes
+  against 7. Fix: size the metadata cache by c, measured at the baseline.
 - **A flush recomputes every marked stripe.** After a discard of free space, as `fstrim` does, the next flush reads
   k − 1 members of each stripe with data left, all in the flush. The user's idea of 2026-12-03, after the baseline: a
   worker of its own that resyncs in the background when the device is idle, the flush taking only what is left.
@@ -210,12 +244,16 @@ baseline on both kinds. How the driver learns the kind of a drive is in [TODO.md
   it are dirty. Fix: choose by a count, as md raid5 does between rmw and rcw, with the kind of drive in it.
 - **The members of a stripe may be written together.** On an SSD what is written together may land in one page or
   superpage and be lost with it ([RESEARCH.md](RESEARCH.md#what-follows-for-this-driver-1), point 12). The parity
-  follows its data by age, or when its pool runs short, but at a flush right after it. No paper read gives how far
-  apart they must be, the drive may move them later, and whether it helps cannot be measured on an ordinary drive,
-  only how far apart they are written, which the correction stage counts. By decision of the user on 2026-12-10, moved
-  here from that stage, as neither the format nor the protocol depends on it. Fix: first, no parity written at every
-  flush, see [Parity](#parity), which sets them apart by itself; then, if it is still needed, a scheduler that keeps
-  the members of a stripe apart; filler written between them, which wears the drive, for a few critical places if at
-  all.
+  follows its data by age, or when its pool runs short, but at a flush right after it. No paper read gives how far apart
+  they must be, the drive may move them later, and whether it helps cannot be measured on an ordinary drive, only how
+  far apart they are written, which the correction stage counts. Counted on 2026-12-12 by `tools/write-cost.py`, from a
+  data member to the last parity of its stripe, the median: in a row 17 to 145 ms and 4 to 11 MiB written below between
+  them at D = 0, 45 to 615 ms and 3 to 15 MiB at D = m; small random writes 1.5 to 2.1 s and 10 to 15 MiB at D = 0, 3.7
+  to 12.6 s and 20 to 30 MiB at D = m; nearly always a flush between them. About 1% of the members at D = m have the
+  parity of their stripe written 1 to 4 ms before them, by the stripe operation of a catch-up. By decision of the user
+  on 2026-12-10, moved here from that stage, as neither the format nor the protocol depends on it. Fix: first, no parity
+  written at every flush, see [Parity](#parity), which sets them apart by itself; then, if it is still needed, a
+  scheduler that keeps the members of a stripe apart; filler written between them, which wears the drive, for a few
+  critical places if at all.
 - **Discards go down whatever the drive.** They help the FTL of an SSD and cost a request on an HDD for nothing,
   unless it is a thin device. Fix: send them down only where the lower device gains from them.

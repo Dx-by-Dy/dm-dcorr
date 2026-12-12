@@ -147,7 +147,9 @@ data member at a read and in a stripe operation.
   without its parity, the parity of their new data in a pool of its own, the catch-up by a stripe operation, a group
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
   first (D39), and so is the rebuild at a read of a stripe with nothing pending, the recovery path below (D42).
-  Next: the rest of the rebuild; the stripe cache is postponed until a measurement asks for it.
+  What a write costs below is counted (`tools/write-cost.py`): a write in a row fills no stripe, so the logical chunks
+  are to be interleaved by stripes (D45). Next: that, the rest of the rebuild, and the stripe cache, if the counting
+  after D45 asks for it.
 - **A rebuild takes a discarded member as zeros while the parity still encodes its old data.** Confirmed by
   `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again`: with a member X discarded and another, Y,
   damaged, the parity on the device encodes the data of X from before until the resync, but X, its bit clear, counts
@@ -389,7 +391,8 @@ optimization and before the release (D41), but the root filesystem, after it; fr
 ## Stages
 
 A functional requirement that changes the format, a protocol or a hot path comes before the numbers, the others
-may come after the optimization (D41); the format stays version 1 until the release (D30).
+may come after the optimization (D41); the choices of the format are taken with them (D46); the format stays version 1
+until the release (D30).
 
 1. **Correction.** The erasure code of [ECC.md](ECC.md), in steps, each its own commit: the format on paper; tools
    against deadlocks (Clang context analysis, lockdep annotations on the waits lockdep cannot see, a debug build with
@@ -397,25 +400,28 @@ may come after the optimization (D41); the format stays version 1 until the rele
    layout of stripes; the cache keyed by the physical slot; a TLA+ model of the protocol of parity, of the stripe
    cache and of the log of dirty stripes; parity at write back; the log and the resync after a crash; the stripe cache
    (D35), replaced by deferred parity (D39); the rebuild at a read; discard with parity; what a write costs in bytes
-   below, counted, and on it the size of a group and the stripe cache with it or not, see
-   [Parity](TODO_OPTIMIZATION.md#parity); the scrub; the models of the other protocols, see [Models of the
+   below, counted, and on it the logical chunks interleaved by stripes (D45), then the stripe cache with it or not,
+   see [Parity](TODO_OPTIMIZATION.md#parity); the scrub; the models of the other protocols, see [Models of the
    protocols](#models-of-the-protocols), and every configuration of the models checked whole; KCSAN, the coverage of
    the code, crashes with the writes reordered, xfstests and blktests, see [Testing](#testing); the refactoring of the
    structure of the code, as parity has settled: the worker, the long functions (`cache_write_back_parity`,
    `cache_write_back_rmw`, `cache_worker`, `dcorr_ctr`), `src/cache.c`; the new requirements go into these places;
    with its full run, xfstests and blktests again; at its end, the site of the documentation, see
    [Documentation](#documentation), published once the stage is merged.
-2. **The requirements that change the format, a protocol or a hot path.** First the benchmarks written and a first
-   baseline, to know where the driver stands: no thresholds yet and nothing tuned by it. Then growth; the functions
-   turned off where the stack has them; the kinds of drives told apart, with a place for their policies; a choice on
-   the metadata of the sector of NVMe and SAS drives for the CRCs, if only no; the repair of a superblock.
+2. **The requirements that change the format, a protocol or a hot path, and the choices of the format.** First the
+   benchmarks written and a first baseline, to know where the driver stands: no thresholds yet. Then growth; the
+   functions turned off where the stack has them; the kinds of drives told apart, with a place for their policies; a
+   choice on the metadata of the sector of NVMe and SAS drives for the CRCs, if only no; the repair of a superblock.
+   With them the choices of the format, guided by that baseline and by the bytes counted below (D46): the CRC, the
+   proportions of the metadata, the unit of the log and how long its bits stay set, the copies of the metadata of
+   parity, the size of a group by default, the interleave unit (D45), the place of the log.
 3. **Baseline.** The benchmarks of the first baseline again, on what stage 2 left, and the budget of the cost set; on
    a non-debug kernel, with the memory a load takes through the driver against the lower device: on the debug kernel
    KASAN and kmemleak hold freed bios back, 100 to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a
    clone per 4 KiB.
 4. **Optimization.** The items of [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md), guided by the baseline, local changes
-   before those of a protocol; the tuning for the kinds of drives; the choices of the format taken together: the CRC,
-   the proportions of the metadata, the unit of the log, the copies of the metadata of parity; and what a driver does
+   before those of a protocol; the tuning for the kinds of drives; no change of the format unless the baseline asks
+   for it, by a decision of its own (D46); and what a driver does
    with a flag of the superblock it does not know, go on, read only or refuse, as all flags must be 0 now and the
    conversion in place and later versions need some.
 5. **The models joined**, as their protocols have settled, see [Models of the protocols](#models-of-the-protocols).

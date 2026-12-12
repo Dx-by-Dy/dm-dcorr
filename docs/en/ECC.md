@@ -147,8 +147,10 @@ members written together may fail together, and on an HDD the errors of a burst 
   request, and the parities of neighbouring stripes are neighbours in their columns, so a sequential write costs
   1 + m streets.
 - **A full stripe is never written at once**: the data columns hold the logical sectors in order, so the data
-  members of a stripe lie a column apart in LBA. Spreading the logical sectors over the columns, as RAID 0 does,
-  would give full stripes, but every sequential read on an HDD would seek from column to column.
+  members of a stripe lie a column apart in LBA; counted, a write in a row moves 3.1 times its data at 30 + 2 and 4 + 2
+  ([TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#parity)). Spreading the logical sectors over the columns, as RAID 0
+  does, gives full stripes, at the price of a seek from column to column in a sequential read on an HDD: chosen in
+  units of u slots of a region by D45, not in the code yet.
 - **A rebuild** reads any k of the other c − 1 members and checks their CRCs.
 - **A scrub** reads the whole device, and the parity of each stripe once.
 

@@ -37,7 +37,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D28](#d28-correction-before-the-baseline) | 2026-12-01 | Correction before the baseline; no numbers for the driver before the cache | In force; the stages after correction ordered by D41 |
 | [D29](#d29-the-redundancy-is-chosen-at-the-format-k--m-both-per-device) | 2026-12-01 | The redundancy is chosen at the format: k + m, both per device | In force for the choice at the format and the parity written with each write back; its stripe cache moved to correction by D35 |
 | [D30](#d30-the-format-stays-version-1-until-the-release) | 2026-12-01 | The format stays version 1 until the release, 1.0.0 | In force |
-| [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | In force for the layout, c and m per device; the bands as units of the stripe cache and of the scrub to come |
+| [D31](#d31-stripes-columns-over-the-group-regions-inside-a-column) | 2026-12-01 | Stripes: columns over the group, regions inside a column, bands | In force for the layout, c and m per device; the bands as units of the stripe cache and of the scrub to come; the order of the logical chunks superseded by D45 |
 | [D32](#d32-the-write-hole-a-log-of-dirty-stripes) | 2026-12-01 | The write hole: a log of dirty stripes | In force |
 | [D33](#d33-parity-slots-two-copies-of-their-metadata-a-crc-of-their-physical-place) | 2026-12-01 | Parity slots: two copies of their metadata, a CRC of their physical place | In force but the discard of a parity slot, moved to optimization by D43 |
 | [D34](#d34-metadata-in-blocks-of-4-kib) | 2026-12-01 | Metadata in blocks of 4 KiB, lower devices with 4 KiB logical blocks | In force |
@@ -47,10 +47,12 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
-| [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force |
+| [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force; the choices of the format moved into stage 2 by D46 |
 | [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code, its trace checked; point 5 reworded on 2026-12-08 |
 | [D43](#d43-discard-and-write-zeroes-with-parity) | 2026-12-09 | Discard and write zeroes with parity: the bit of the stripe in the log before the clear of a member written, the stripe marked for its resync | Checked by TLC; in the code, its trace checked |
 | [D44](#d44-the-rebuild-with-a-discarded-member) | 2026-12-10 | The rebuild with a discarded member: until the resync, the members cleared tried as zeros, as unknowns and with their data below; a tombstone in the entry of one whose clear is durable before its stripe is recomputed | Checked by the model checker; in the code |
+| [D45](#d45-the-logical-chunks-interleaved-by-stripes) | 2026-12-12 | The logical chunks interleaved by stripes, in units of u slots of a region, the physical layout of D31 kept | Chosen; not in the code yet |
+| [D46](#d46-the-choices-of-the-format-with-the-requirements-that-change-it) | 2026-12-12 | The choices of the format taken with the requirements that change it, in stage 2, after the first baseline | In force |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1502,3 +1504,86 @@ fourth try with X unknown for its metadata lost, which the model may hold as zer
 once a block of the bitmap is lost in both copies. And after the resync the parity encodes zeros for X, so its old
 data rebuilds nothing: what matters is not whether the stripe holds other data but whether it has been recomputed. The
 tombstone keeps both, survives a crash, and costs one more write of metadata only where a sync came before the resync.
+
+## D45. The logical chunks interleaved by stripes
+
+**Why a choice was needed.** By D31 the data columns of a group take its first slots in order, so the logical chunks
+of a group run down one column, then the next, and the members of a stripe lie a column apart in logical sectors too:
+7928 chunks, 31 MiB, at 30 + 2 in a group of 1 GiB. A write in a row fills no stripe. Counted on 2026-12-12 by
+`tools/write-cost.py` (K10e, [DEPLOY.md](DEPLOY.md#counting-what-a-write-costs)), 2 GiB written in a row move 3.1 times
+their data below at 30 + 2 and at 4 + 2, groups of 1 GiB, D = 0 or D = m: every chunk goes by read-modify-write and
+writes the m parities of its stripe, 4096 MiB of parity for 2048 of data. Only at 30 + 2 in groups of 32 MiB, where a
+column is 240 stripes and fits the parity pool, do the deltas gather, to 1.58 times, and to 1.22 with a flush every
+16 MiB, as each sync writes the parity entries out (D37); at 4 + 2 in groups of 32 MiB a column is 1280 stripes, more
+than the 512 of the pool, and it stays at 3.1. The stripe cache of D35 would save the reads of the old data, not these
+writes: to gather a stripe it would have to hold a whole group.
+
+**Options.** Groups of 32 MiB, with or without the stripe cache: 1.2 to 1.6 times at 30 + 2 only, and a damaged range
+that takes at most m members of a stripe shrinks from about 64 MiB to 2 MiB. The logical chunks in the order of the
+bands, a region of each data column in turn: a band is 116 MiB of data at 30 + 2 in groups of 1 GiB, more than the
+cache and than the syncs leave to gather; regions of 128 slots to make it small would bring the two copies of the
+metadata of a region within 0.5 MiB of each other instead of 4 MiB. The logical chunks interleaved by stripes in units
+smaller than a region.
+
+**Chosen**, on 2026-12-12, the choice of the user, the size of the unit left to the author of the step, to be tuned
+in stage 2 with the other choices of the format (D46):
+
+1. **Only the order of the logical chunks changes.** The physical layout of D31 stays: the columns, the regions, the
+   metadata, the members of a stripe G / c apart on the lower device, so a burst in LBA takes at most m of them as
+   before. A slot holds the same kind of data in the same place; only which logical chunk it holds changes.
+2. **An interleave unit** is u neighbouring slots of a region in one column, counted from the start of the region,
+   the last unit of a region shorter, R mod u slots; a u of R or more makes the unit the whole region. The logical
+   chunks of a group go band by band, and in a band unit by unit: unit j of data column 0, of column 1, up to column
+   k − 1, then unit j + 1. So k units of one index hold whole stripes, a write in a row of k × u chunks fills u of
+   them, and a unit never crosses a region, nor, with u a multiple of 64, a metadata block: a unit written whole is
+   one street, its leading metadata blocks and its data.
+3. **u is chosen at the format** and kept in the superblock, as the field `interleave_chunks`, `dcorrsetup format
+   --interleave`, 128 by default: the longest street, two metadata blocks, and k × u of 15 MiB at 30 + 2 and 2 MiB at
+   4 + 2, which the cache of 64 MiB holds and the syncs leave time to gather. The format stays version 1 (D30): the
+   field is required, and every device is formatted again.
+4. **The device on top tells its stripes**: `io_opt` is k × u chunks, so that `mkfs` aligns to them; it was 0.
+5. **A request that spans units is cut at their borders** where the driver takes a range of slots for a range of
+   logical sectors: a discard, a write zeroes, the refusal of a range read only. A read or a write from above is one
+   chunk at most (D2), so it needs no cut.
+
+**What it does not change.** Small random writes, where the metadata costs most; the log of dirty stripes and the
+bitmap of written chunks, kept by slot and by stripe; the model of `model/Parity.tla`, which knows slots and stripes,
+not logical sectors.
+
+**Its price.** A read in a row moves to another column every u chunks, G / c away on the lower device: nothing on an
+SSD, a seek on an HDD, by a rough count 40 to 60% of a read in a row at u = 128; a u of R or more reads a region of
+4 MiB at a time. Measured at the first baseline.
+
+**Counted on paper**, at u = 128: a write in a row at 30 + 2 about 1.3 times its data without the stripe cache, as
+each sync still writes the parity entries of the stripes it finds, and about 1.1 with it; at 4 + 2 about 1.55. Measured
+again after the step that brings it to the code.
+
+**In the code**: not yet; it comes in the step after the counting, with the matrix of `tools/write-cost.py` run again.
+
+**Why.** It is the only option that lets a write in a row fill whole stripes in any configuration, and it keeps both
+what D31 chose the physical layout for and the regions as large as the metadata areas allow. The stripe cache of D35,
+decided after it, would then gather whole stripes in units the cache holds.
+
+## D46. The choices of the format with the requirements that change it
+
+**Why a choice was needed.** D41 put the choices of the format, the CRC, the proportions of the metadata, the unit
+of the log and the copies of the metadata of parity, into the optimization stage, after the baseline, and the
+requirements that change the format into stage 2, before it. So the format would change twice, and the baseline would
+measure a format about to change. And the bytes counted inside correction (D45) have already changed it once.
+
+**Options.** As D41 has it; the first baseline and the choices of the format brought into correction, before the
+scrub; or the choices of the format joined to stage 2, after its first baseline.
+
+**Chosen**, on 2026-12-12, at the question of the user whether the baseline should come earlier, the place left to the
+author of the step: stage 2 begins with the first baseline, as before, and takes the choices of the format together
+with the requirements that change it, guided by that baseline and by the bytes `tools/write-cost.py` counts: the CRC,
+the proportions of the metadata, the unit of the log and how long its bits stay set, the copies of the metadata of
+parity, the size of a group by default, the interleave unit (D45), the place of the log. The baseline of stage 3 then
+measures the format of the release, and the optimization changes no format unless that baseline asks for it, by a
+decision of its own. Inside correction only D45, and the stripe cache decided after it.
+
+**Why.** The format is settled once, before the numbers that tune the driver over it, and its choices come with the
+requirements that change it, as both need the same steps: the format, `dcorrsetup`, the tests of the layout. The
+first baseline stays after correction: the steps left in it, the scrub, the models checked whole, the tests, the
+refactoring and the site, choose nothing of the format, and the speed of the driver before its refactoring says less
+than after it.

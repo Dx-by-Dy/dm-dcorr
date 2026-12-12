@@ -218,6 +218,41 @@ deploy/vm.sh sync                      # restore the copy
 
 The results so far are in the last section of [TESTS.md](TESTS.md#do-the-tests-catch-bugs).
 
+## Counting what a write costs
+
+`tools/write-cost.py` counts the bytes and the requests a write moves on the lower device, by kind: data, parity, each
+copy of the metadata, of the bitmap of written chunks and of the bitmap of dirty stripes, the superblock; reads,
+flushes and FUA writes too. It runs on a VM of its own, `~/vms/corrdm-cost`, a copy of the development VM with port
+2226 and a test disk of 8 GiB on the disk of the host, not in RAM, so that neither the development VM nor the farm is
+touched and the farm keeps its memory.
+
+```bash
+tools/write-cost.py setup               # copy the image of the development VM (stopped), again after a provision
+tools/write-cost.py run                 # every configuration and workload, about three and a half hours
+tools/write-cost.py run -c 30+2/1G/m 4+2/32M/0 -w seq --seq-mib 4096 --random-mib 512
+tools/write-cost.py report ~/.cache/dcorr-cost/*/results.jsonl
+tools/write-cost.py stop                # after a run with --keep
+```
+
+A configuration is `K+M/GROUP/D`; by default 30 + 2 and 4 + 2, groups of 1 GiB and of 32 MiB, D = 0 and D = m. For each
+configuration and workload the device is formatted afresh. The workloads: `one`, a single chunk, to check the counting
+by eye; `seq`, a first write in a row of `--seq-mib` (2048 by default), its rewrite, then random writes of 4 KiB over it,
+`--random-mib` in all (256); `rand`, such random writes on a fresh device; `seq-fsync`, a first write in a row with a
+flush every `--fsync-mib` (16). Each phase is traced, `block_rq_issue` of the lower device through `trace-cmd`, and ends
+with a flush, the wait until nothing is dirty, deferred or marked for its resync, and a second flush and wait, so that
+what the writes leave to do is counted with them. The queue of udev is stopped during a phase, as its probe of the
+device on top, closed after a write, reads it; the reads below are counted by the command that issued them. The sum of
+the trace is checked against `/sys/block/vdb/stat`, and a phase whose trace lost events says so.
+
+From the same trace it gives how far apart a data member and the parities of its stripe are written, in time and in
+bytes written below between them, with and without a flush between them ([TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#kinds-of-drives));
+a member with no parity of its stripe after it is counted apart, with how long before it a parity was written, as a
+stripe operation may issue the parity first.
+The bytes do not depend on the kernel; the times on the debug kernel of the VM are only relative. The results go to
+`~/.cache/dcorr-cost/<time>/results.jsonl`, a line per phase with the counters of `dmsetup status` it moved. The whole
+matrix writes about 180 GiB to the disk of the host and reads about 700 GiB; the first one, of 2026-12-12, is in
+[TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#parity).
+
 ## Checking the documentation
 
 The documents live in `docs/en/`, and in Russian in `docs/ru/`. Before a commit, run on the host:

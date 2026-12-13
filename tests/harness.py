@@ -1,5 +1,6 @@
 """Helpers shared by the tests: the on-disk layout and direct I/O on block devices."""
 
+import bisect
 import fcntl
 import functools
 import mmap
@@ -764,6 +765,170 @@ class LowerView:
         for stripe in stripes:
             self.check_stripe(stripe)
         return len(stripes)
+
+
+# What a request of the lower device writes or reads, by its place in the layout: data, parity, the leading and the
+# trailing copies of the metadata, of the bitmap of written chunks and of the log of dirty stripes, the superblock,
+# and other for anything outside them (D47: what a mechanism costs, counted by the tests of test_cost.py and by
+# tools/write-cost.py alike).
+KINDS = ("data", "parity", "metadata-lead", "metadata-trail", "bitmap-lead", "bitmap-trail", "log-lead", "log-trail",
+         "superblock", "other")
+
+
+class Places:
+    """Where each sector of the lower device belongs: kinds by intervals, slots by their region."""
+
+    def __init__(self, layout):
+        self.layout = layout
+        spans = []
+        for group in range(layout.groups):
+            start = layout.group_start(group)
+            spans.append((start, start + SUPERBLOCK_SECTORS, "superblock", None))
+            bitmap = layout.bitmap_blocks * BITMAP_BLOCK_SECTORS
+            dirty = layout.dirty_blocks * BITMAP_BLOCK_SECTORS
+            spans.append((layout.lead_bitmap_start(group), layout.lead_bitmap_start(group) + bitmap, "bitmap-lead", None))
+            spans.append((layout.trail_bitmap_start(group), layout.trail_bitmap_start(group) + bitmap, "bitmap-trail",
+                          None))
+            spans.append((layout.dirty_start(group), layout.dirty_start(group) + dirty, "log-lead", None))
+            spans.append((layout.trail_dirty_start(group), layout.trail_dirty_start(group) + dirty, "log-trail", None))
+            for index in range(layout.regions_of_group(group)):
+                region = group * layout.group_regions + index
+                at, meta = layout.region_start(region), layout.region_metadata_sectors
+                spans.append((at, at + meta, "metadata-trail", None))
+                spans.append((at + meta, at + 2 * meta, "metadata-lead", None))
+                spans.append((at + 2 * meta, at + layout.region_sectors, "slots", region))
+        spans.sort()
+        for before, after in zip(spans, spans[1:]):
+            assert before[1] <= after[0], f"places overlap: {before} {after}"
+        self.spans = spans
+        self.starts = [span[0] for span in spans]
+        self.data_columns = layout.columns - layout.parity_columns
+
+    def pieces(self, sector, sectors):
+        """Splits a request into (kind, sectors, slot or None), a slot for each chunk of data or parity."""
+        end = sector + sectors
+        while sector < end:
+            index = bisect.bisect_right(self.starts, sector) - 1
+            span = self.spans[index] if index >= 0 else None
+            if span is None or sector >= span[1]:
+                following = self.starts[index + 1] if index + 1 < len(self.starts) else end
+                stop = min(end, following)
+                yield "other", stop - sector, None
+                sector = stop
+                continue
+            start, stop, kind, region = span
+            stop = min(stop, end)
+            if kind != "slots":
+                yield kind, stop - sector, None
+                sector = stop
+                continue
+            while sector < stop:
+                chunk_end = min(stop, start + ((sector - start) // DATA_SECTORS + 1) * DATA_SECTORS)
+                slot = region * self.layout.region_chunks + (sector - start) // DATA_SECTORS
+                column = self.layout.slot_column(slot)
+                yield ("parity" if column >= self.data_columns else "data"), chunk_end - sector, slot
+                sector = chunk_end
+
+
+def request_flags(flags):
+    """The operation of a request or a bio and whether a flush comes before it and FUA after, from the flags the
+    block tracepoints print (blk_fill_rwbs in block/blk-core.c): F for a flush before, the operation (W, R, D, DE, F,
+    N), F for FUA."""
+    before = len(flags) > 1 and flags[0] == "F" and flags[1] in "WRDFN"
+    rest = flags[1:] if before else flags
+    op, rest = rest[:1], rest[1:]
+    if op == "D" and rest.startswith("E"):
+        rest = rest[1:]
+    return op, before, rest.startswith("F")
+
+
+class Cost:
+    """What a list of bios (flags, sector, sectors) of the lower device costs: bytes and bios read and written by
+    kind of place, flushes (a bio with a flush before it, with data or without), FUA writes and discards."""
+
+    def __init__(self, places, bios):
+        self.bytes = {(kind, op): 0 for kind in KINDS for op in "RW"}
+        self.bios = {(kind, op): 0 for kind in KINDS for op in "RW"}
+        self.flushes = self.fua = self.discards = 0
+        self.fua_kinds = {kind: 0 for kind in KINDS}
+        for flags, sector, sectors in bios:
+            op, before, after = request_flags(flags)
+            self.flushes += before
+            if op == "D":
+                self.discards += 1
+            if op not in "RW" or not sectors:
+                continue
+            kinds = set()
+            for kind, piece, _ in places.pieces(sector, sectors):
+                self.bytes[kind, op] += piece * SECTOR_SIZE
+                kinds.add(kind)
+            for kind in kinds:
+                self.bios[kind, op] += 1
+                if op == "W" and after:
+                    self.fua_kinds[kind] += 1
+            self.fua += op == "W" and after
+
+    def chunks(self, kind, op="W"):
+        """Chunks written (or read) to places of the kind, for data and parity."""
+        return self.bytes[kind, op] / CHUNK_SIZE
+
+    def blocks(self, kind, op="W"):
+        """The same in blocks of 4 KiB, for the metadata, the bitmaps and the log."""
+        return self.bytes[kind, op] / (METADATA_BLOCK_SECTORS * SECTOR_SIZE)
+
+    def summary(self):
+        """The kinds touched, in blocks of 4 KiB read and written, and the flushes and FUA writes, for messages."""
+        touched = {f"{kind} {op}": f"{self.bytes[kind, op] / 4096:g}/{self.bios[kind, op]}"
+                   for kind in KINDS for op in "RW" if self.bytes[kind, op]}
+        return f"{touched} flushes {self.flushes} fua {self.fua} {self.fua_kinds}"
+
+
+class BioTrace:
+    """The bios sent to a block device while it is open, from the tracepoint block_bio_queue in an instance of tracefs
+    of its own. A bio is traced at the first device it is sent to, so on a lower device of dm-linear these are the
+    bios of the driver as it sends them, not their clones on the disk below. A trace that lost events fails."""
+
+    INSTANCE = "/sys/kernel/tracing/instances/dcorr-bios"
+    BUFFER_KB = 16384
+    LINE = re.compile(r"block_bio_queue: (\d+),(\d+) (\S+) (\d+) \+ (\d+)")
+    LOST = re.compile(r"^(?:overrun|dropped events): (\d+)$", re.M)
+
+    def __init__(self, path):
+        rdev = os.stat(os.path.realpath(path)).st_rdev
+        self.dev = (os.major(rdev), os.minor(rdev))
+        self.bios = []
+
+    def _write(self, name, value):
+        with open(f"{self.INSTANCE}/{name}", "w") as f:
+            f.write(value)
+
+    def __enter__(self):
+        if os.path.isdir(self.INSTANCE):
+            os.rmdir(self.INSTANCE)
+        os.mkdir(self.INSTANCE)
+        self._write("buffer_size_kb", str(self.BUFFER_KB))
+        self._write("trace_clock", "global")
+        self._write("events/block/block_bio_queue/filter", f"dev == {self.dev[0] << 20 | self.dev[1]}")
+        self._write("events/block/block_bio_queue/enable", "1")
+        self._write("tracing_on", "1")
+        return self
+
+    def __exit__(self, *exception):
+        try:
+            self._write("tracing_on", "0")
+            self._write("events/block/block_bio_queue/enable", "0")
+            lost = 0
+            for cpu in os.listdir(f"{self.INSTANCE}/per_cpu"):
+                with open(f"{self.INSTANCE}/per_cpu/{cpu}/stats") as stats:
+                    lost += sum(int(n) for n in self.LOST.findall(stats.read()))
+            with open(f"{self.INSTANCE}/trace") as trace:
+                for line in trace:
+                    match = self.LINE.search(line)
+                    if match and (int(match[1]), int(match[2])) == self.dev:
+                        self.bios.append((match[3], int(match[4]), int(match[5])))
+        finally:
+            os.rmdir(self.INSTANCE)
+        assert not lost, f"the trace of the bios lost events: {lost}"
 
 
 def pattern(seed, sectors):

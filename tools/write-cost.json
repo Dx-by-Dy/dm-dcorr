@@ -1,0 +1,43 @@
+{
+ "about": "What tools/write-cost.py expects (D47): x, written below for each byte from above, counted on paper by configuration and phase, and the runs of clean versions, by key (configuration, phase, MiB of the load), in series: a series starts anew where a change of the cost was accepted, with its reason. A row is out when its x / paper (x where no paper) is further from the mean of its series than twice their mean deviation and than floor times the mean.",
+ "clean": [],
+ "floor": 0.02,
+ "paper": {
+  "30+2/1G/0": {
+   "seq-first": {"source": "D45: in a row at u = 128 without the stripe cache, each sync writing the parity entries of the stripes it finds", "x": 1.3},
+   "seq-rewrite": {"source": "D45, as seq-first", "x": 1.3}
+  },
+  "30+2/32M/0": {
+   "seq-first": {"source": "D45, as 30+2/1G/0", "x": 1.3},
+   "seq-rewrite": {"source": "D45, as 30+2/1G/0", "x": 1.3}
+  },
+  "4+2/1G/0": {
+   "seq-first": {"source": "D45: in a row at u = 128", "x": 1.55},
+   "seq-rewrite": {"source": "D45, as seq-first", "x": 1.55}
+  },
+  "4+2/32M/0": {
+   "seq-first": {"source": "D45, as 4+2/1G/0", "x": 1.55},
+   "seq-rewrite": {"source": "D45, as 4+2/1G/0", "x": 1.55}
+  },
+  "30+2/1G/m": {
+   "seq-first": {"source": "K10g: a stripe holds at most D deferred members (D39), so in a row ceil(k / (D + 1)) catch-ups of each stripe, m parities each: 1 + 10 * 2 / 30, the metadata not counted", "x": 1.667},
+   "seq-rewrite": {"source": "K10g, as seq-first", "x": 1.667},
+   "seq-fsync": {"source": "K10g, as seq-first", "x": 1.667}
+  },
+  "30+2/32M/m": {
+   "seq-first": {"source": "K10g, as 30+2/1G/m", "x": 1.667},
+   "seq-rewrite": {"source": "K10g, as 30+2/1G/m", "x": 1.667},
+   "seq-fsync": {"source": "K10g, as 30+2/1G/m", "x": 1.667}
+  },
+  "4+2/1G/m": {
+   "seq-first": {"source": "K10g: ceil(k / (D + 1)) catch-ups of each stripe, m parities each: 1 + 2 * 2 / 4, the metadata not counted", "x": 2.0},
+   "seq-rewrite": {"source": "K10g, as seq-first", "x": 2.0},
+   "seq-fsync": {"source": "K10g, as seq-first", "x": 2.0}
+  },
+  "4+2/32M/m": {
+   "seq-first": {"source": "K10g, as 4+2/1G/m", "x": 2.0},
+   "seq-rewrite": {"source": "K10g, as 4+2/1G/m", "x": 2.0},
+   "seq-fsync": {"source": "K10g, as 4+2/1G/m", "x": 2.0}
+  }
+ }
+}

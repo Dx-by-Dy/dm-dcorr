@@ -214,8 +214,9 @@ data member at a read and in a stripe operation.
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
   first (D39), and so is the rebuild at a read of a stripe with nothing pending, the recovery path below (D42).
   What a write costs below is counted (`tools/write-cost.py`): a write in a row filled no stripe, so the logical chunks
-  are interleaved by stripes (D45). Next: the cost tests (D47), the rest of the rebuild, and the stripe cache, if
-  the counting after D45 asks for it.
+  are interleaved by stripes (D45), and what each mechanism costs is tested against its design (D47). Next: the rest
+  of the rebuild; the stripe cache waits for more counts, as a write in a row at 30 + 2 came to 1.13 times without
+  it (2026-12-13).
 - **A rebuild takes a discarded member as zeros while the parity still encodes its old data.** Confirmed by
   `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again`: with a member X discarded and another, Y,
   damaged, the parity on the device encodes the data of X from before until the resync, but X, its bit clear, counts
@@ -383,13 +384,6 @@ Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 Where the tests fall short of what is usual for block drivers of the kernel, by decision of the user on 2026-12-10. What
 the tests we have leave out is in [TESTS.md](TESTS.md#what-is-not-tested-yet).
 
-- **What a mechanism costs below is not tested.** Confirmed by the counts of `tools/write-cost.py` on 2026-12-13: a
-  write in a row at 4 + 2 with D = 0 cost as much after D45 as before, with the model, the tests, the traces and the
-  farm passed, and only those counts showed it, hours later. Fix, chosen in
-  [D47](DECISIONS.md#d47-what-a-mechanism-costs-is-tested-the-benchmark-only-measures), in the correction stage, the
-  next step: cost tests of the mechanisms there are, the read-modify-write of a chunk, the deltas gathered in a
-  parity entry, a write in a row, a deferred write, the metadata and the log of a street; and the cost counted on
-  paper given to `tools/write-cost.py`, whose report marks the counts that differ from it.
 - **The patches of the positive controls of the driver are not kept.** Those of the model are, in `model/MUTATIONS`;
   those of the driver stay in the runs of the farm, and the tables of `TESTS.md` cannot be run again, after the
   refactoring least of all, when a test may lose what it catches. Fix: the patches in the repository, by step, run
@@ -497,8 +491,8 @@ until the release (D30).
    layout of stripes; the cache keyed by the physical slot; a TLA+ model of the protocol of parity, of the stripe
    cache and of the log of dirty stripes; parity at write back; the log and the resync after a crash; the stripe cache
    (D35), replaced by deferred parity (D39); the rebuild at a read; discard with parity; what a write costs in bytes
-   below, counted, and on it the logical chunks interleaved by stripes (D45), the cost tests (D47), then the stripe
-   cache with it or not, see [Parity](TODO_OPTIMIZATION.md#parity); the models of the mechanisms under the contract
+   below, counted, and on it the logical chunks interleaved by stripes (D45), the cost tests (D47), the stripe
+   cache left until more counts, see [Parity](TODO_OPTIMIZATION.md#parity); the models of the mechanisms under the contract
    monitor (D48), see [Models of the protocols](#models-of-the-protocols); on them the ack window and the copies
    taken alone, see [Integrity and durability](#integrity-and-durability); the scrub, with its model; every
    configuration of the models checked whole; KCSAN, the coverage of the code, crashes with the writes reordered, xfstests and blktests, see [Testing](#testing); the refactoring of the

@@ -15,17 +15,19 @@ with and without a flush between them.
     tools/write-cost.py run [-c CONFIG...] [-w WORKLOAD...] [--seq-mib N] [--random-mib N] [--keep]
     tools/write-cost.py report RESULTS.jsonl...      # the tables again, from the results of runs
     tools/write-cost.py stop                         # shut the VM down
+    tools/write-cost.py clean [as run]               # a run of a committed version, into tools/write-cost.json
+    tools/write-cost.py accept RESULTS.jsonl --reason TEXT   # rows of a clean run out of their series, a new series
 
 A configuration is K+M/GROUP/D[/U], as 30+2/1G/0, 4+2/32M/m or 4+2/1G/0/1024 (D a number or m, U the interleave unit
 of D45, 128 if not given). The workloads: one (a single chunk, to check the counting by eye), seq (a first write in a
 row, its rewrite, then small random rewrites over it), rand (small random first writes), seq-fsync (a first write in a
 row with a flush every --fsync-mib). The results go to ~/.cache/dcorr-cost/<time>/results.jsonl, one line per phase.
-The bytes do not depend on the kernel; the times do, and on the debug kernel of the VM they are only relative. See
-docs/en/DEPLOY.md.
+The bytes do not depend on the kernel; the times do, and on the debug kernel of the VM they are only relative. Each
+row is compared with what tools/write-cost.json expects: x counted on paper, and the clean runs of its series (D47).
+See docs/en/DEPLOY.md.
 """
 
 import argparse
-import bisect
 import datetime
 import getpass
 import json
@@ -45,6 +47,8 @@ DEV_VM_DIR = Path(os.environ.get("CORRDM_VM_DIR", Path.home() / "vms" / "corrdm"
 COST_VM_DIR = Path.home() / "vms" / "corrdm-cost"
 COST_PORT = 2226
 RESULTS_DIR = Path.home() / ".cache" / "dcorr-cost"
+# What the paper expects and the runs of clean versions, by configuration and phase (D47), kept in git.
+EXPECTED_FILE = REPO_DIR / "tools" / "write-cost.json"
 # DEFAULT_INTERLEAVE_CHUNKS of src/dcorr-format.h, the default of dcorrsetup
 DEFAULT_INTERLEAVE = 128
 DEFAULT_CONFIGS = ("30+2/1G/0", "30+2/1G/m", "30+2/32M/0", "30+2/32M/m",
@@ -70,8 +74,6 @@ IDLE_SECONDS = 1800
 # sectors (TP_printk of include/trace/events/block.h).
 REQUEST = re.compile(r"\s(\d+\.\d+):\s+block_rq_issue:\s+(\d+),(\d+)\s+(\S+)\s+(\d+)\s+\([^)]*\)\s+(\d+)\s+\+\s+(\d+)"
                      r".*\[([^\]]*)\]\s*$")
-KINDS = ("data", "parity", "metadata-lead", "metadata-trail", "bitmap-lead", "bitmap-trail", "log-lead", "log-trail",
-         "superblock", "other")
 COUNTERS = ("streets", "stripe_ops", "rmw_chunks", "rmw_parity", "log_writes", "deferred_chunks", "defer_reads",
             "catch_ups", "new_parity_full", "barriers", "crowded_flushes", "settle_reads", "metadata_loads",
             "parity_waits", "free_waits")
@@ -256,62 +258,6 @@ class Trace:
         report.wait()
 
 
-class Places:
-    """Where each sector of the lower device belongs: kinds by intervals, slots by their region."""
-
-    def __init__(self, layout):
-        self.layout = layout
-        spans = []
-        for group in range(layout.groups):
-            start = layout.group_start(group)
-            spans.append((start, start + harness.SUPERBLOCK_SECTORS, "superblock", None))
-            bitmap = layout.bitmap_blocks * harness.BITMAP_BLOCK_SECTORS
-            dirty = layout.dirty_blocks * harness.BITMAP_BLOCK_SECTORS
-            spans.append((layout.lead_bitmap_start(group), layout.lead_bitmap_start(group) + bitmap, "bitmap-lead", None))
-            spans.append((layout.trail_bitmap_start(group), layout.trail_bitmap_start(group) + bitmap, "bitmap-trail",
-                          None))
-            spans.append((layout.dirty_start(group), layout.dirty_start(group) + dirty, "log-lead", None))
-            spans.append((layout.trail_dirty_start(group), layout.trail_dirty_start(group) + dirty, "log-trail", None))
-            for index in range(layout.regions_of_group(group)):
-                region = group * layout.group_regions + index
-                at, meta = layout.region_start(region), layout.region_metadata_sectors
-                spans.append((at, at + meta, "metadata-trail", None))
-                spans.append((at + meta, at + 2 * meta, "metadata-lead", None))
-                spans.append((at + 2 * meta, at + layout.region_sectors, "slots", region))
-        spans.sort()
-        for before, after in zip(spans, spans[1:]):
-            assert before[1] <= after[0], f"places overlap: {before} {after}"
-        self.spans = spans
-        self.starts = [span[0] for span in spans]
-        self.data_columns = layout.columns - layout.parity_columns
-
-    def pieces(self, sector, sectors):
-        """Splits a request into (kind, sectors, slot or None), a slot for each chunk of data or parity."""
-        end = sector + sectors
-        while sector < end:
-            index = bisect.bisect_right(self.starts, sector) - 1
-            span = self.spans[index] if index >= 0 else None
-            if span is None or sector >= span[1]:
-                following = self.starts[index + 1] if index + 1 < len(self.starts) else end
-                stop = min(end, following)
-                yield "other", stop - sector, None
-                sector = stop
-                continue
-            start, stop, kind, region = span
-            stop = min(stop, end)
-            if kind != "slots":
-                yield kind, stop - sector, None
-                sector = stop
-                continue
-            base = start + 0
-            while sector < stop:
-                chunk_end = min(stop, base + ((sector - base) // harness.DATA_SECTORS + 1) * harness.DATA_SECTORS)
-                slot = region * self.layout.region_chunks + (sector - base) // harness.DATA_SECTORS
-                column = self.layout.slot_column(slot)
-                yield ("parity" if column >= self.data_columns else "data"), chunk_end - sector, slot
-                sector = chunk_end
-
-
 def summarize(values):
     if not values:
         return None
@@ -320,21 +266,45 @@ def summarize(values):
             "p90": ordered[min(len(ordered) - 1, int(0.9 * len(ordered)))], "max": ordered[-1]}
 
 
-def request_flags(flags):
-    """The operation of a request and whether a flush comes before it and FUA after, from the flags block_rq_issue
-    prints (blk_fill_rwbs in block/blk-core.c): F for a flush before, the operation (W, R, D, DE, F, N), F for FUA."""
-    before = len(flags) > 1 and flags[0] == "F" and flags[1] in "WRDFN"
-    rest = flags[1:] if before else flags
-    op, rest = rest[:1], rest[1:]
-    if op == "D" and rest.startswith("E"):
-        rest = rest[1:]
-    return op, before, rest.startswith("F")
+def summarize_low(values):
+    """The shortest values matter: min, p10 and median."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return {"n": len(ordered), "min": ordered[0], "p10": ordered[int(0.1 * len(ordered))],
+            "median": statistics.median(ordered)}
+
+
+def shortest_windows(writes, need):
+    """For each stripe with writes of at least `need` distinct members of it, data or parity, the shortest span of its
+    writes that holds `need` of them: in ms and in MiB written below from the first of them to the last, each the
+    shortest for itself (review of 2026-12-13: what one power loss or one page of an SSD may take at once)."""
+    ms, mib = [], []
+    for events in writes.values():
+        if len({column for _, _, column in events}) < need:
+            continue
+        counts, distinct, low = {}, 0, 0
+        best_ms = best_bytes = None
+        for stamp, written, column in events:
+            counts[column] = counts.get(column, 0) + 1
+            distinct += counts[column] == 1
+            while distinct >= need:
+                first_stamp, first_written, first_column = events[low]
+                span_ms, span_bytes = (stamp - first_stamp) * 1000, written - first_written
+                best_ms = span_ms if best_ms is None else min(best_ms, span_ms)
+                best_bytes = span_bytes if best_bytes is None else min(best_bytes, span_bytes)
+                counts[first_column] -= 1
+                distinct -= counts[first_column] == 0
+                low += 1
+        ms.append(best_ms)
+        mib.append(best_bytes / 2**20)
+    return {"ms": summarize_low(ms), "mib": summarize_low(mib)}
 
 
 def analyse(trace, places, m):
     """Sums the requests by kind and finds how far apart the members of a stripe are written."""
     layout = places.layout
-    sums = {kind: {"read_bytes": 0, "write_bytes": 0, "reads": 0, "writes": 0} for kind in KINDS}
+    sums = {kind: {"read_bytes": 0, "write_bytes": 0, "reads": 0, "writes": 0} for kind in harness.KINDS}
     flushes = fua = preflush = discards = 0
     written = 0
     flushes_seen = 0
@@ -342,12 +312,13 @@ def analyse(trace, places, m):
     distances = {"by age": {"ms": [], "mib": []}, "with a flush between": {"ms": [], "mib": []}}
     last = {"by age": {"ms": [], "mib": []}, "with a flush between": {"ms": [], "mib": []}}
     parity_seen = {}  # stripe -> time of the last parity of it written
+    members = {}  # stripe -> [(time, bytes written before, column)] of each write of a member of it
     first_time = last_time = None
     readers = {}
     for stamp, flags, sector, sectors, command in trace.requests():
         first_time = stamp if first_time is None else first_time
         last_time = stamp
-        op, before, after = request_flags(flags)
+        op, before, after = harness.request_flags(flags)
         if before:
             preflush += op != "F"
             flushes_seen += 1
@@ -374,6 +345,7 @@ def analyse(trace, places, m):
             if op != "W" or slot is None:
                 continue
             stripe = layout.stripe_number(slot)
+            members.setdefault(stripe, []).append((stamp, written, layout.slot_column(slot)))
             if kind == "data":
                 waiting.setdefault(stripe, []).append([stamp, written, flushes_seen, set(range(m)),
                                                        parity_seen.get(stripe)])
@@ -414,6 +386,7 @@ def analyse(trace, places, m):
         "members_without_parity": never,
         "members_without_parity_parity_before_ms": summarize(before),
         "read_bytes_by_command": readers,
+        "window_of_m_plus_1": shortest_windows(members, m + 1),
     }
 
 
@@ -462,7 +435,7 @@ def guest(args):
         sys.exit("error: not a virtual machine, refusing to overwrite /dev/vdb")
     for config in args.config:
         for workload in args.workload:
-            places = Places(create_device(config))
+            places = harness.Places(create_device(config))
             for phase in WORKLOADS[workload]:
                 print(json.dumps(run_phase(config, phase, places, args)), flush=True)
     remove_devices()
@@ -511,9 +484,13 @@ def setup(args):
 
 def git_state():
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_DIR, capture_output=True, text=True)
-    dirty = subprocess.run(["git", "status", "--porcelain", "--", "src", "tools", "tests"], cwd=REPO_DIR,
-                           capture_output=True, text=True)
+    dirty = subprocess.run(["git", "status", "--porcelain", "--", "src", "tools", "tests",
+                            f":!{EXPECTED_FILE.relative_to(REPO_DIR)}"], cwd=REPO_DIR, capture_output=True, text=True)
     return head.stdout.strip() + ("+changes" if dirty.stdout.strip() else "")
+
+
+def load_of(args):
+    return {"seq_mib": args.seq_mib, "random_mib": args.random_mib, "fsync_mib": args.fsync_mib}
 
 
 def run(args):
@@ -539,6 +516,7 @@ def run(args):
             for line in process.stdout:
                 row = json.loads(line)
                 row["tree"] = tree
+                row["load"] = load_of(args)
                 file.write(json.dumps(row) + "\n")
                 file.flush()
                 rows.append(row)
@@ -551,11 +529,116 @@ def run(args):
             vm_sh(args, "stop")
     print()
     report_rows(rows)
+    if args.command == "run":
+        print()
+        print_comparison(rows, read_expected())
     log(f"results in {results}")
+    return rows, results
 
 
 def mib(value):
     return value / 2**20
+
+
+# ---------------------------------------------------------------- what is expected
+
+
+DEFAULT_LOAD = {"seq_mib": 2048, "random_mib": 256, "fsync_mib": 16}
+
+
+def x_of(row):
+    return sum(entry["write_bytes"] for entry in row["kinds"].values()) / row["user_bytes"]
+
+
+def key_of(row):
+    """A configuration, a phase and the sizes of its load: only runs with the same key are compared."""
+    load = row.get("load", DEFAULT_LOAD)
+    return f"{row['config']} {row['phase']} {load['seq_mib']}/{load['random_mib']}/{load['fsync_mib']}"
+
+
+def read_expected():
+    with open(EXPECTED_FILE) as file:
+        return json.load(file)
+
+
+def write_expected(expected):
+    with open(EXPECTED_FILE.with_suffix(".new"), "w") as file:
+        json.dump(expected, file, indent=1, sort_keys=True)
+        file.write("\n")
+    EXPECTED_FILE.with_suffix(".new").rename(EXPECTED_FILE)
+
+
+def paper_of(expected, row):
+    """x counted on paper for the configuration and phase of the row, or None."""
+    entry = expected["paper"].get(row["config"], {}).get(row["phase"])
+    return entry["x"] if entry else None
+
+
+def series_of(expected, key):
+    """The runs of the current series of a key: those since the last cut, as a series starts anew when a change of
+    the cost is accepted."""
+    runs = [run for run in expected["clean"] if run["key"] == key]
+    if not runs:
+        return []
+    last = max(run["series"] for run in runs)
+    return [run for run in runs if run["series"] == last]
+
+
+def value(x, paper):
+    """What is compared: x against the paper where there is one, x itself where not."""
+    return x / paper if paper else x
+
+
+def compare(expected, row):
+    """The value of a row against its series: (value, mean, mean deviation, runs, out), out when the value is
+    further from the mean than twice the mean deviation, and than the floor times the mean."""
+    paper = paper_of(expected, row)
+    current = value(x_of(row), paper)
+    runs = series_of(expected, key_of(row))
+    if not runs:
+        return current, None, None, 0, False
+    values = [value(run["x"], run["paper"]) for run in runs]
+    mean = statistics.fmean(values)
+    deviation = statistics.fmean(abs(v - mean) for v in values)
+    tolerance = max(2 * deviation, expected["floor"] * abs(mean))
+    return current, mean, deviation, len(runs), abs(current - mean) > tolerance
+
+
+def print_comparison(rows, expected):
+    print("x against the paper (x / paper - 1) and against the clean runs of its series: their mean and mean "
+          "deviation of the same value; ! where it is out (tools/write-cost.json, D47)")
+    out = []
+    for row in rows:
+        paper = paper_of(expected, row)
+        current, mean, deviation, n, flagged = compare(expected, row)
+        x = x_of(row)
+        against = f"{paper:5.2f} {current - 1:+7.1%}" if paper else f"{'-':>5} {'-':>7}"
+        if mean is None:
+            series = "no clean runs"
+        elif paper:
+            series = f"{mean - 1:+7.1%} ± {deviation:.1%} of {n}"
+        else:
+            series = f"x {mean:6.2f} ± {deviation:.2f} of {n}"
+        print(f"{row['config']:<14} {row['phase']:<13} x {x:6.2f}  paper {against}  clean {series} "
+              f"{'!' if flagged else ''}")
+        if flagged:
+            out.append(row)
+    return out
+
+
+def record(expected, rows, tree, accepted=(), reason=None):
+    """Adds the rows of a clean run to their series; those accepted start a new series, with the reason."""
+    date = datetime.date.today().isoformat()
+    for row in rows:
+        key = key_of(row)
+        runs = series_of(expected, key)
+        series = runs[0]["series"] if runs else 1
+        entry = {"key": key, "tree": tree, "date": date, "x": round(x_of(row), 4), "paper": paper_of(expected, row)}
+        if key in accepted:
+            entry.update(series=series + (1 if runs else 0), reason=reason)
+        else:
+            entry["series"] = series
+        expected["clean"].append(entry)
 
 
 def print_rows(rows, header=True):
@@ -599,14 +682,71 @@ def report_rows(rows):
             if before:
                 print(f"{'':<26} of them {before['n']} with a parity of their stripe written before them, "
                       f"by {before['median']:.1f} / {before['p90']:.1f} / {before['max']:.1f} ms (median / p90 / max)")
+    print()
+    print("The shortest span of the writes of a stripe that holds m + 1 of its members, data or parity, each stripe "
+          "with as many written: min / p10 / median, in ms and in MiB written below between them")
+    for row in rows:
+        window = row.get("window_of_m_plus_1")
+        if not window or window["ms"] is None:
+            continue
+        ms, size = window["ms"], window["mib"]
+        print(f"{row['config']:<12} {row['phase']:<13} n {ms['n']:7d}  ms {ms['min']:9.1f} {ms['p10']:9.1f} "
+              f"{ms['median']:9.1f}  MiB {size['min']:8.2f} {size['p10']:8.2f} {size['median']:8.2f}")
+
+
+def read_rows(paths):
+    rows = []
+    for path in paths:
+        with open(path) as file:
+            rows += [json.loads(line) for line in file if line.strip()]
+    return rows
 
 
 def report(args):
-    rows = []
-    for path in args.results:
-        with open(path) as file:
-            rows += [json.loads(line) for line in file if line.strip()]
+    rows = read_rows(args.results)
     report_rows(rows)
+    print()
+    print_comparison(rows, read_expected())
+
+
+def clean(args):
+    """A run of a clean version, whose rows join the statistics; a row out of its series is left out, to be
+    accepted or not."""
+    tree = git_state()
+    if tree.endswith("+changes"):
+        sys.exit("error: src, tools or tests have changes not committed; a clean run counts committed versions only")
+    expected = read_expected()
+    if any(run["tree"] == tree for run in expected["clean"]):
+        sys.exit(f"error: {tree} has a clean run already in {EXPECTED_FILE}")
+    rows, results = run(args)
+    print()
+    out = print_comparison(rows, expected)
+    record(expected, [row for row in rows if row not in out], tree)
+    write_expected(expected)
+    if out:
+        sys.exit(f"error: {len(out)} rows out of their series, not recorded; if the change is meant, accept them: "
+                 f"tools/write-cost.py accept {results} --reason TEXT")
+
+
+def accept(args):
+    """Records the rows of a clean run out of their series as the start of a new one, so that the runs before no
+    longer count for them."""
+    expected = read_expected()
+    rows = read_rows([args.results])
+    trees = {row["tree"] for row in rows}
+    if len(trees) != 1 or next(iter(trees)).endswith("+changes"):
+        sys.exit(f"error: {args.results} is not of one clean version: {sorted(trees)}")
+    tree = trees.pop()
+    known = {(run["key"], run["tree"]) for run in expected["clean"]}
+    rows = [row for row in rows if (key_of(row), tree) not in known]
+    if args.phase:
+        rows = [row for row in rows if f"{row['config']}/{row['phase']}" in args.phase]
+    if not rows:
+        sys.exit("error: nothing left to accept")
+    for row in rows:
+        print(f"accepted {key_of(row)}: x {x_of(row):.2f}, a new series")
+    record(expected, rows, tree, accepted={key_of(row) for row in rows}, reason=args.reason)
+    write_expected(expected)
 
 
 def stop(args):
@@ -642,7 +782,18 @@ def main():
     load_options(command)
     command.add_argument("--out", type=Path, help=f"directory of the results (default {RESULTS_DIR}/<time>)")
     command.add_argument("--keep", action="store_true", help="leave the VM running at the end")
-    command = commands.add_parser("report", help="print the tables of results again")
+    command = commands.add_parser("clean", help="run on a clean version and add its rows to the statistics of "
+                                  "tools/write-cost.json")
+    vm_options(command)
+    load_options(command)
+    command.add_argument("--out", type=Path, help=f"directory of the results (default {RESULTS_DIR}/<time>)")
+    command.add_argument("--keep", action="store_true", help="leave the VM running at the end")
+    command = commands.add_parser("accept", help="start a new series with the rows of a clean run left out")
+    command.add_argument("results", type=Path)
+    command.add_argument("--reason", required=True, help="why the cost changed, kept with the runs")
+    command.add_argument("-p", "--phase", nargs="+", help="CONFIG/PHASE to accept, as 4+2/1G/m/seq-first "
+                         "(default every row of the run not recorded)")
+    command = commands.add_parser("report", help="print the tables of results again, and the comparison")
     command.add_argument("results", nargs="+", type=Path)
     command = commands.add_parser("stop", help="shut the VM down")
     vm_options(command)
@@ -650,7 +801,8 @@ def main():
     load_options(command)
 
     args = parser.parse_args()
-    {"setup": setup, "run": run, "report": report, "stop": stop, "guest": guest}[args.command](args)
+    {"setup": setup, "run": run, "clean": clean, "accept": accept, "report": report, "stop": stop,
+     "guest": guest}[args.command](args)
 
 
 if __name__ == "__main__":

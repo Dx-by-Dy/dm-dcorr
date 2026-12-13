@@ -34,10 +34,10 @@ from harness import (
     CHUNK_SIZE,
     DATA_SECTORS,
     GROUP_SECTORS,
-    POOLS,
     REGION_ORDER,
     SECTOR_SIZE,
     BlockDevice,
+    POOLS,
     LowerView,
     format_device,
     layout,
@@ -70,13 +70,6 @@ def slots_of(device, start, sectors):
 def write(stack, start, data):
     stack.upper.write(start, data)
     return slots_of(stack.lower_layout, start, len(data) // SECTOR_SIZE)
-
-
-def lower_reads(stack):
-    """Reads the lower device has completed, from its statistics in sysfs."""
-    name = os.path.basename(os.path.realpath(stack.lower_path))
-    with open(f"/sys/block/{name}/stat") as stat:
-        return int(stat.read().split()[0])
 
 
 def write_whole_stripe(stack, stripe):
@@ -155,30 +148,6 @@ def test_a_street_longer_than_a_batch_goes_in_batches(make_stack):
 
 
 @pytest.mark.normal_pools
-def test_a_write_in_a_row_gathers_the_deltas_of_whole_stripes(make_stack):
-    """D45: at 4 + 2 in groups of 64 MiB a region holds more stripes than the parity pool, and a write in a row of 6
-    interleave units of each data column fills 768 whole stripes. The worker gathers a run of a column inside one
-    interleave unit only, so the write backs go unit by unit in their order of age and the k units of one index bring
-    their deltas to the same parity entries: each parity written about once, not once for each member, as when a
-    gather ran a column over all its units at once and filled the pool with the delta of one member each."""
-    stack = make_stack(lower_mib=128, columns=6, parity_columns=2, group_sectors=64 * 2048, interleave=128)
-    device = stack.lower_layout
-    data_columns = device.columns - device.parity_columns
-    units = 6
-    stripes = units * device.unit
-    assert device.unit == 128 and device.region_chunks >= stripes
-    assert stripes * device.parity_columns > POOLS.parity_entries
-    chunks = data_columns * stripes
-
-    before = device_status()
-    slots = write(stack, 0, random.Random(45).randbytes(chunks * CHUNK_SIZE))
-    flushed(stack)
-    rmw_chunks, rmw_parity = grew(before, device_status(), "rmw_chunks", "rmw_parity")
-    assert rmw_chunks == chunks
-    assert rmw_parity <= stripes * device.parity_columns * 5 // 4, (rmw_parity, stripes)
-    assert LowerView(stack.lower, stack.lower_layout).check(slots) == stripes
-
-
 @pytest.mark.parametrize("columns, parity_columns", [(3, 1), (5, 2), (10, 3), (64, 4)])
 def test_the_parity_of_other_columns_and_redundancy(make_stack, columns, parity_columns):
     stack = make_stack(columns=columns, parity_columns=parity_columns)
@@ -310,44 +279,6 @@ def test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write(st
     assert grew(before, status, "stripe_ops", "rmw_chunks", "stale_stripes", "crc_mismatches") == (1, 1, 0, 0), status
     assert status["resync_pending"] == 0, status
     LowerView(stack.lower, stack.lower_layout).check({marked})
-
-
-# On the smallest pools the two metadata areas do not hold the regions of the data and of the parity, so their
-# metadata is read again.
-@pytest.mark.normal_pools
-def test_a_rewrite_reads_its_old_data_and_the_old_parity_only(make_stack):
-    """D37, points 3 and 4: with every data member of a stripe of 8 + 2 written, a rewrite of one sector reads its
-    chunk and the two parity slots, 3 reads, where a stripe operation would read the 8 data members."""
-    stack = make_stack(columns=10, parity_columns=2)
-    device = stack.lower_layout
-    stripe = device.slot(5 * DATA_SECTORS)
-    slots = write_whole_stripe(stack, stripe)
-
-    before, reads = device_status(), lower_reads(stack)
-    write(stack, logical_of(device, stripe) + 3, pattern("rewritten", 1))
-    flushed(stack)
-    assert lower_reads(stack) - reads == 3
-    assert grew(before, device_status(), "rmw_chunks", "rmw_parity", "stripe_ops") == (1, 2, 0)
-    LowerView(stack.lower, stack.lower_layout).check(slots)
-
-
-# On the smallest pools the cache holds 8 chunks and the pool the parity entries of one stripe, so the pressure
-# writes the parity back before the flush.
-@pytest.mark.normal_pools
-def test_the_deltas_of_many_writes_go_into_one_write_of_each_parity(make_stack):
-    """D37, point 4: a sector rewritten in each data member of a stripe, then one flush: the 8 deltas gather in
-    the two parity entries, each written back once."""
-    stack = make_stack(columns=10, parity_columns=2)
-    device = stack.lower_layout
-    stripe = device.slot(9 * DATA_SECTORS)
-    slots = write_whole_stripe(stack, stripe)
-
-    before = device_status()
-    for column in range(8):
-        write(stack, logical_of(device, device.member_slot(stripe, column)) + column % 8, pattern(column, 1))
-    flushed(stack)
-    assert grew(before, device_status(), "rmw_chunks", "rmw_parity", "stripe_ops") == (8, 2, 0)
-    LowerView(stack.lower, stack.lower_layout).check(slots)
 
 
 def test_a_rewrite_over_old_data_that_fails_its_crc_recomputes_the_stripe(make_stack):

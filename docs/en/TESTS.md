@@ -1,6 +1,6 @@
 # Driver tests
 
-612 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+618 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,9 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 612 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 571 tests, 1 of them skipped
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 53 of them skipped
+deploy/vm.sh test                                     # all 618 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 577 tests, 1 of them skipped
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 58 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 deploy/vm.sh test test_parity.py --trace-dir /tmp/traces   # with the trace of the protocol of each test (D40)
@@ -291,7 +291,7 @@ a failed sector failed one chunk.
 | `test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable` | 1 | On the test disk, the data of a street is queued only after the FUA write of its leading metadata block has completed, its flush included; the log of `dm-log-writes` cannot show it, as it logs FUA writes at once and others at the next flush |
 | `test_streets_sharing_a_metadata_block_go_one_at_a_time` | 2 | `region_order`: on the test disk, chunks 0 and 16 of region 0 and of region 1, which starts at slot 116, two streets with their entries in different sectors of one metadata block: the second FUA write of the block is queued only after the data of the first street has completed |
 
-### `test_parity.py`: the parity of the stripes (23 tests)
+### `test_parity.py`: the parity of the stripes (20 tests)
 
 A write back of data goes by read-modify-write, and a stripe marked for its resync by a stripe operation (D37, D38).
 Once a flush has made everything durable, the tests read from the lower device the data members of each stripe
@@ -306,7 +306,6 @@ parity. The counters tell which way each stripe went.
 | `test_the_parity_follows_every_member_of_a_stripe` | 1 | Members in every third data column of one stripe, partly, each written back by age, then one sector of one rewritten: the rest of that chunk comes from the lower device |
 | `test_long_writes_cross_columns` | 1 | 300 chunks over three columns of one region each, then 40 random sectors among them, written back together |
 | `test_a_street_longer_than_a_batch_goes_in_batches` | 1 | With groups of 64 MiB, a street of 300 chunks in one region: 300 stripes, in batches of 128, or of what the parity pool holds with the smallest pools |
-| `test_a_write_in_a_row_gathers_the_deltas_of_whole_stripes` | 1 | `normal_pools`: 4 + 2 in groups of 64 MiB, regions of 868 slots, 6 interleave units of 128 slots of each data column written in a row, 768 whole stripes, more than the parity pool holds, then a flush: `rmw_chunks` grows by 3072 and `rmw_parity` by at most 5/4 of 2 × 768, as the worker gathers a run of a column inside its unit only and the units go in their order of age (D45); 1536 when written, 6144 with the gather over the region |
 | `test_the_parity_of_other_columns_and_redundancy` | 4 | c + m of 3 + 1, a plain XOR, 5 + 2, 10 + 3 and 64 + 4: a run in group 0, a member of stripe 0 in each other data column and a run in the last group |
 | `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written` | 1 | A sector of m + 1 members changed on the lower device at one offset, so that no try of the rebuild solves them (D44), another member discarded, which marks the stripe, then a third written: the stripe operation finds the bad members, the data is written back and reads back, and the stripe does not match its parity; the member written lets the resync of the flush try once more, so `stale_stripes` grows by 2, `crc_mismatches` grows and `resync_pending` is 1. Then a flush with nothing written tries nothing; another member written goes without parity and gives one more try; the bad members rewritten whole let the flush recompute the stripe (D37, point 7) |
 | `test_a_discard_has_a_stuck_stripe_tried_again` | 1 | A stripe stuck for m + 1 members damaged at one offset, after the discard of another: a flush tries nothing; the damaged members discarded, the next flush recomputes the stripe with zeros for them, and its parity is that of the member left (D43, point 3) |
@@ -316,8 +315,6 @@ parity. The counters tell which way each stripe went.
 | `test_old_parity_that_fails_its_crc_has_its_stripe_recomputed` | 1 | A sector of a parity slot changed on the lower device, then a sector of data rewritten: the old parity fails its CRC, `stale_stripes` and `stripe_ops` grow by 1, `crc_mismatches` grows, `resync_pending` is 0 and the stripe matches (D37, point 6) |
 | `test_a_discard_alone_has_its_stripe_recomputed_at_the_next_flush` | 1 | A member of a whole stripe discarded, then a flush with nothing written: `stripe_ops` grows by 1, `resync_pending` is 0, and the stripe matches with that member as zeros |
 | `test_a_stripe_discarded_whole_has_its_parity_cleared_not_written` | 1 | Every data member of a whole stripe discarded, then a flush: the bits of both parity slots are clear, their old content is still on the lower device, unwritten, and `stripe_ops` does not grow |
-| `test_a_rewrite_reads_its_old_data_and_the_old_parity_only` | 1 | `normal_pools`: every data member of a stripe of 8 + 2 written, then one sector of one: 3 reads of the lower device, its chunk and the two parity slots, where a stripe operation reads 8; `rmw_chunks` grows by 1, `rmw_parity` by 2, `stripe_ops` by 0 |
-| `test_the_deltas_of_many_writes_go_into_one_write_of_each_parity` | 1 | `normal_pools`: a sector rewritten in each of the 8 data members of a stripe, then one flush: `rmw_chunks` grows by 8 and `rmw_parity` by 2, each parity written once |
 | `test_a_rewrite_over_old_data_that_fails_its_crc_recomputes_the_stripe` | 1 | A sector changed on the lower device, then rewritten from above: its old data fails its CRC, the stripe is marked and recomputed, `stripe_ops` grows by 1, `stale_stripes` by 0, and the parity matches, the sector taken from the cache (D37, point 6) |
 | `test_a_discard_has_its_stripe_recomputed_at_the_next_write_back` | 1 | A member discarded, then another written: one stripe operation, and the parity matches with the discarded member as zeros; the next write goes by read-modify-write again |
 | `test_a_stripe_operation_does_not_write_the_parity_of_a_stripe_marked_at_a_column_before` | 1 | The driver on dm-dust, a stripe S of group 1 and the first member of the next one written and flushed; S marked as the writes of every sector of its last parity fail, and kept so through a suspend; then the leading copy of the metadata block of its first parity fails to read, and the parity of the next stripe in that block is damaged, so the block may not be written from RAM: the resync of the flush gives up the street of the first parity in the worker, which marks S again, and the last parity keeps the parity of the old data though its writes go through again; `resync_pending` stays 1 (D40). A failed write on the device may end after the next street is sent, which the model takes too, so the test makes the failure come from the worker |
@@ -369,6 +366,28 @@ through dm-flakey on 10 + 2 columns, as `test_parity.py` does; each error puts i
 | `test_members_that_fail_their_crc_at_the_catch_up_beyond_m_minus_d_leave_the_stripe_stuck` | 1 | The members of B in columns 2 and 3, not deferred, damaged before the catch-up of B: with the deferred member they are three unknowns for m = 2, so the first is not rebuilt (one alone is, see `test_rebuild.py`); `crc_mismatches` grows by 16, the second found by the read of the stripe to rebuild the first, `rebuilt` by 0, `stale_stripes` by 1, `deferred_stripes` comes back to 0, B stays marked and its bit set through a flush; once both are written again, the next flush recomputes B, the second written back without parity as its kind was taken while B was stuck, though the first may unstick B before it is sent |
 | `test_a_discard_of_a_deferred_member_has_its_stripe_recomputed` | 1 | The deferred member of B discarded before its catch-up: B is recomputed with the member as zeros, not from the parity of new data: `catch_ups` grows by 1, for A alone |
 | `test_a_deferred_member_written_again_once_its_group_is_under_guard_is_taken_out_first` | 1 | While the catch-ups wait, a damaged chunk of group 1 written in part, then the deferred member of B written again: the first fails its CRC and puts group 1 under guard, so the second goes by the stripe operation that catches B up, which takes its old value out of the parity of new data; B matches |
+
+### `test_cost.py`: what a mechanism costs below (9 tests)
+
+A cost test is a benchmark with its answer checked (D47): it takes the bios the driver sends to the lower device from
+the tracepoint `block_bio_queue` (`BioTrace` of `harness.py`), puts each in its place of the layout (`Places`, which
+`tools/write-cost.py` counts a whole disk by too), and compares the bytes and bios read and written by kind, the
+flushes and the FUA writes with what the design says. Exact where the protocol fixes them, bounds where the order of
+the write back does. What a sync costs is in the docstring of the file: 1 flush with nothing to write, 2 with
+trailing copies, 3 with new bits of the bitmap of written chunks; the tests end with `flush_settled`, whose second
+flush costs 1 more. Most are `normal_pools`, as the two metadata areas of the smallest pools crowd and the worker
+syncs by itself. Run them apart with `deploy/vm.sh test test_cost.py`.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_first_write_of_a_chunk_costs_its_street_its_parity_and_a_sync` | 1 | `normal_pools`, 30 + 2: one chunk written for the first time and flushed: read, the leading and trailing metadata areas of 1 + m regions; written, 1 chunk of data and m of parity, unread as the bitmap has them as zeros, 1 + m leading metadata blocks with FUA and 1 + m trailing, the bitmap of written chunks once in each copy, the log twice in each, its bit set and cleared; 4 flushes, 6 FUA writes |
+| `test_a_rewrite_reads_its_old_data_and_the_old_parity_only` | 1 | `normal_pools`, moved from `test_parity.py`: every data member of a stripe of 8 + 2 written, then one sector of one: its chunk and the two parity slots read, 3 bios, where a stripe operation reads 8; one sector of data written, 2 parities, 3 + 3 metadata blocks, the log 2 + 2, no bitmap; 3 flushes, 6 FUA; `rmw_chunks` grows by 1, `rmw_parity` by 2, `stripe_ops` by 0 |
+| `test_the_deltas_of_many_writes_go_into_one_write_of_each_parity` | 1 | `normal_pools`, moved from `test_parity.py`: a sector rewritten in each of the 8 data members of a stripe, then one flush: 8 chunks of data and 2 of parity read, the 2 parities written once each; `rmw_chunks` grows by 8 and `rmw_parity` by 2 |
+| `test_a_write_in_a_row_gathers_the_deltas_of_whole_stripes` | 1 | `normal_pools`, moved from `test_parity.py`: 4 + 2 in groups of 64 MiB, regions of 868 slots, 6 interleave units of 128 slots of each data column written in a row, 768 whole stripes, more than the parity pool holds, then a flush: 3072 chunks of data written, and parity and `rmw_parity` at most 5/4 of 2 × 768, as the worker gathers a run of a column inside its unit only and the units go in their order of age (D45); 1536 when written, 6144 with the gather over the region |
+| `test_the_log_is_written_once_for_a_stripe_until_a_sync_clears_it` | 1 | `normal_pools`: three chunks written back by age, no flush: the first of a stripe writes its log, both copies with FUA, a second member of it none, a member of a clean stripe both again (D37, point 1) |
+| `test_what_a_sync_costs` | 2 | `normal_pools`: a chunk written back by age, then `flush_settled`: written, the trailing copies of 1 + m metadata blocks, the log cleared, its second copy with FUA, and with a chunk written for the first time the bitmap in both copies; 4 flushes with new bits, 3 without; then a flush with nothing to do is 1 flush and nothing else |
+| `test_a_deferred_member_costs_its_data_then_a_catch_up_of_the_other_members` | 1 | 4 + 2, D = 2: a member of a stripe written whole goes below alone, unread; its catch-up reads the k − 1 other members, not the deferred one, and writes the m parities, unread; `deferred_chunks` and `catch_ups` grow by 1, `rmw_chunks` and `defer_reads` by 0 (D39, point 1) |
+| `test_a_write_in_a_row_with_d_equal_to_m_catches_up_once_for_every_d_plus_1_members` | 1 | `normal_pools`, 4 + 2 in groups of 64 MiB, D = m: 768 whole stripes in a row, then a flush: 3 of the 4 members of each deferred, ⌈k / (D + 1)⌉ = 2 catch-ups of each stripe, 2 × 2 × 768 chunks of parity written, twice a whole stripe, and the 3 members before the last read by the second (D39, [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#parity)) |
 
 ### `test_rebuild.py`: the rebuild at a read and in a stripe operation (44 tests)
 
@@ -1360,3 +1379,16 @@ pools with the copy in the VM broken by hand:
 | Change | Failed | Where |
 | ------ | ------ | ----- |
 | The chunks of data gathered over their region, not their interleave unit, as the code was first written | Failed, 1: `rmw_parity` grew by 6144 for 768 stripes, both parities for each chunk | `test_a_write_in_a_row_gathers_the_deltas_of_whole_stripes` |
+
+The cost tests (D47), on 2026-12-13: `test_cost.py` on both pools, a patch for each break (runs
+`20261213-173902-mutate` and `20261213-175825-mutate`); each test fails on a cost it checks. On the smallest pools only
+`test_a_deferred_member_costs_its_data_then_a_catch_up_of_the_other_members` runs, the others being `normal_pools`:
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| A sync flushes the lower device twice at its start | 4 of 9 | `test_a_first_write_of_a_chunk_costs_its_street_its_parity_and_a_sync`, `test_a_rewrite_reads_its_old_data_and_the_old_parity_only`, both cases of `test_what_a_sync_costs`: one flush more each |
+| The log written at every write back, its bits set or not | 3 of 9 | `test_a_first_write_of_a_chunk_costs_its_street_its_parity_and_a_sync`, `test_a_rewrite_reads_its_old_data_and_the_old_parity_only`, `test_the_log_is_written_once_for_a_stripe_until_a_sync_clears_it`: 3 writes of each copy of the log for 1 |
+| The chunks of data gathered over their region, not their interleave unit | 2 of 9 | `test_a_write_in_a_row_gathers_the_deltas_of_whole_stripes`, `test_a_write_in_a_row_with_d_equal_to_m_catches_up_once_for_every_d_plus_1_members` |
+| The parity entries written back after each street, not once the pass is done | 2 of 9 | `test_the_deltas_of_many_writes_go_into_one_write_of_each_parity`, `rmw_parity` 16 for 2; `test_a_write_in_a_row_gathers_the_deltas_of_whole_stripes`, 6144 for at most 1920. A first patch that waited for the data written back inside the pass hung, as the entries picked and not sent yet count as written back |
+| A stripe holds one deferred member less than D | 1 of 9 | `test_a_write_in_a_row_with_d_equal_to_m_catches_up_once_for_every_d_plus_1_members`: 1536 members deferred for 2304 |
+| A stripe operation reads the deferred members too | 2 of 9, and 1 on the smallest | `test_a_deferred_member_costs_its_data_then_a_catch_up_of_the_other_members`, 4 reads for 3; `test_a_write_in_a_row_with_d_equal_to_m_catches_up_once_for_every_d_plus_1_members`. A first patch that read the old parity under a whole parity written back changed nothing: the catch-up writes its parity by the stripe operation, not by a parity entry |

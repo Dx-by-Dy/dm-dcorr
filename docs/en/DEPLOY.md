@@ -232,6 +232,8 @@ tools/write-cost.py run                 # every configuration and workload, abou
 tools/write-cost.py run -c 30+2/1G/m 4+2/32M/0 -w seq --seq-mib 4096 --random-mib 512
 tools/write-cost.py report ~/.cache/dcorr-cost/*/results.jsonl
 tools/write-cost.py stop                # after a run with --keep
+tools/write-cost.py clean               # a run of a committed version, its rows into tools/write-cost.json
+tools/write-cost.py accept ~/.cache/dcorr-cost/TIME/results.jsonl --reason "D45: whole stripes in a row"
 ```
 
 A configuration is `K+M/GROUP/D[/U]`, U the interleave unit of D45, 128 if not given; by default 30 + 2 and 4 + 2,
@@ -248,11 +250,25 @@ the reads below are counted by the command that issued them. The sum of the trac
 From the same trace it gives how far apart a data member and the parities of its stripe are written, in time and in
 bytes written below between them, with and without a flush between them ([TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#kinds-of-drives));
 a member with no parity of its stripe after it is counted apart, with how long before it a parity was written, as a
-stripe operation may issue the parity first.
+stripe operation may issue the parity first. And the shortest span of the writes of a stripe that holds m + 1 of its
+members, data or parity, in time and in bytes written below: what one power loss, or one page or die of an SSD, may
+take of a stripe at once, more than its parity covers.
 The bytes do not depend on the kernel; the times on the debug kernel of the VM are only relative. The results go to
 `~/.cache/dcorr-cost/<time>/results.jsonl`, a line per phase with the counters of `dmsetup status` it moved. The whole
 matrix writes about 180 GiB to the disk of the host and reads about 700 GiB; the first one, of 2026-12-12, is in
 [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#parity).
+
+What is expected of the counts is in `tools/write-cost.json` ([D47](DECISIONS.md#d47-what-a-mechanism-costs-is-tested-the-benchmark-only-measures)):
+x, written below for each byte from above, counted on paper for the configurations and phases a step counted, with
+its source, and the runs of clean versions. `run` and `report` print each row against both: x / paper − 1, and the
+mean and the mean deviation of the same value over the clean runs of its series, a row marked `!` where it is
+further from that mean than twice the mean deviation and than 2% of the mean (`floor`); where the paper says nothing,
+x itself is compared. `clean` refuses a tree with changes in `src`, `tools` or `tests` not committed, but
+`tools/write-cost.json` itself, runs as `run` does, and adds its rows to their series, those of a key (configuration,
+phase and the MiB of the load) only, once for a commit; a row out of its series is not added, and `clean` ends with
+an error that names them. If the change is meant, as when a step makes a write cheaper, `accept` adds them with the
+reason as the start of a new series (`-p CONFIG/PHASE` for some only), and the runs before no longer count for them.
+The file is kept in git, so a clean run and what it accepts go into the next commit.
 
 ## Checking the documentation
 

@@ -203,7 +203,8 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   writes do not change. 30 + 2 at D = 0 comes below the paper's 1.3, near its 1.1 with the stripe cache: 178 MiB of
   parity, where full stripes would write 137. 4 + 2 at D = 0 comes near its 1.55: 1179 MiB of parity against 1024. At
   D = m both stay higher, as each parity is written back once for every 3 members of its stripe at 30 + 2 (1366 MiB)
-  and every 2 at 4 + 2 (2048 MiB); not looked into yet, a case for the cost tests (D47).
+  and every 2 at 4 + 2 (2048 MiB), see the item below. The stripe cache waits for more counts (the user, 2026-12-13):
+  at 30 + 2 the write in a row is near what the paper gave with it.
 
   Counted first with the worker gathering a run of a column over its region, 4 + 2 at D = 0 gained nothing: every
   chunk still wrote both parities by read-modify-write (`rmw_parity` 1048064 for 524288 chunks, `parity_waits` 1951
@@ -229,6 +230,14 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **The deltas of a parity entry are added under the lock of the cache.** A XOR of 4 KiB for each parity member, in
   the completion of the last write of data of its stripe; not measured. Fix: swap the pages of the entry instead,
   or add them outside the lock.
+- **A write in a row at D = m catches each stripe up once for every D + 1 members.** A stripe holds at most D
+  deferred members (D39), so in a row its first D members are deferred, the next goes with the catch-up of the stripe,
+  a stripe operation that writes the m parities, and so on: ⌈k / (D + 1)⌉ catch-ups of each stripe, 10 at 30 + 2 and
+  2 at 4 + 2, where one would do. Counted on 2026-12-13 by `tools/write-cost.py`: 1.73 times its data at 30 + 2 and
+  2.07 at 4 + 2, against 1.13 and 1.64 at D = 0, the catch-ups reading 9.3 GiB below for 2 GiB written at 30 + 2;
+  `test_a_write_in_a_row_with_d_equal_to_m_catches_up_once_for_every_d_plus_1_members` keeps the count (D47). Fix: a
+  stripe being written in a row, its next members dirty in the cache, caught up once with them, as a stripe operation
+  takes the members it has in the cache; or the catch-up of a stripe left to age while its members still come.
 - **A stripe operation reads every data member.** The resync of a marked stripe reads k − 1 chunks besides its own, even
   when its members are dirty in the cache. Counted on 2026-12-12 at D = m, 30 + 2, groups of 1 GiB, 2 GiB in a row: 288
   thousand catch-ups by a stripe operation for 524 thousand chunks, 20 GiB read below at a first write and 50 GiB at a

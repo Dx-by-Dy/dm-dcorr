@@ -53,7 +53,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D44](#d44-the-rebuild-with-a-discarded-member) | 2026-12-10 | The rebuild with a discarded member: until the resync, the members cleared tried as zeros, as unknowns and with their data below; a tombstone in the entry of one whose clear is durable before its stripe is recomputed | Checked by the model checker; in the code |
 | [D45](#d45-the-logical-chunks-interleaved-by-stripes) | 2026-12-12 | The logical chunks interleaved by stripes, in units of u slots of a region, the physical layout of D31 kept | In the code |
 | [D46](#d46-the-choices-of-the-format-with-the-requirements-that-change-it) | 2026-12-12 | The choices of the format taken with the requirements that change it, in stage 2, after the first baseline | In force |
-| [D47](#d47-what-a-mechanism-costs-is-tested-the-benchmark-only-measures) | 2026-12-13 | What a mechanism costs in bytes and requests below is tested as its correctness is, against what its design says; a benchmark only measures | Chosen; to be done in K10g |
+| [D47](#d47-what-a-mechanism-costs-is-tested-the-benchmark-only-measures) | 2026-12-13 | What a mechanism costs in bytes and requests below is tested as its correctness is, against what its design says; a benchmark only measures | In force since K10g |
 | [D48](#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them) | 2026-12-13 | The models: the contract on top as a monitor of the history, a model per mechanism with interface guarantees stated over that history, slices across the mechanisms | Chosen; to be done in K10h |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
@@ -1648,9 +1648,14 @@ budget.
    as they do. It says that the mechanism works as it is understood, not that its cost is acceptable: the budget of
    the cost stays for the baseline of stage 3.
 3. **What the paper counts is written next to the counts.** `tools/write-cost.py` takes, for each configuration and
-   workload, the cost counted on paper when a step is planned, and its report prints the cost counted beside it and
-   marks those that differ by more than a tolerance. A difference is a question for the step to answer before it is
-   done, by a fix or by a count on paper made again with the reason, not the failure of a run.
+   workload, the cost counted on paper when a step is planned, and its report prints the cost counted beside it. The
+   paper and the counts rarely agree to the percent, as the paper leaves things out, so what is compared is how far
+   the counts are from the paper, x / paper, against how far the runs of clean versions were, by the mean deviation
+   of their series, not by a fixed tolerance (the user, on 2026-12-13): a run of a committed version only, in a mode
+   of its own, joins the statistics. A row out of its series is left out of it, and a change meant, as when a step
+   makes a write cheaper, is accepted with its reason and starts a new series, so that the runs before no longer
+   count. A difference is a question for the step to answer before it is done, by a fix or by a count on paper made
+   again with the reason, not the failure of a run.
 4. **A step that changes what a write costs** counts it on paper when it is planned, and before its commit compares
    that count with the counts of `tools/write-cost.py` on the configurations the paper covers: what the paper does
    not cover is not run, and a step that leaves the path of a write alone has neither. The whole matrix is counted at
@@ -1666,6 +1671,14 @@ paper within a tolerance, and find what no one expected. The bug of D45 at 4 + 2
 chunks dirty when the write back began: a cost test written from the design before it, over one row of units, would
 have passed, and the comparison with the 1.55 of the paper would have shown it without knowing the mechanism. Kept apart from the budget, it needs no
 thresholds before the baseline: the expected numbers come from the design, not from what the drive allows.
+
+**In the code**, since K10g (2026-12-13): `tests/test_cost.py`, the cost tests, each caught by a patch on the farm
+([TESTS.md](TESTS.md#test_costpy-what-a-mechanism-costs-below-9-tests)); `Places`, `Cost` and `BioTrace` of
+`tests/harness.py`, the places of the layout shared with `tools/write-cost.py` and the bios of the lower device as the
+driver sends them; `tools/write-cost.json`, the paper and the runs of clean versions in series, and the commands
+`clean` and `accept` of `tools/write-cost.py` ([DEPLOY.md](DEPLOY.md#counting-what-a-write-costs)). The paper there
+is that of D45 at D = 0, and at D = m the cost of a write in a row as K10g found it: a stripe holds at most D
+deferred members (D39), so ⌈k / (D + 1)⌉ catch-ups of each stripe, of m parities each.
 
 ## D48. The models: one contract on top, a model per mechanism, slices across them
 

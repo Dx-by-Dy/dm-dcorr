@@ -150,7 +150,7 @@ members written together may fail together, and on an HDD the errors of a burst 
   members of a stripe lie a column apart in LBA; counted, a write in a row moves 3.1 times its data at 30 + 2 and 4 + 2
   ([TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#parity)). Spreading the logical sectors over the columns, as RAID 0
   does, gives full stripes, at the price of a seek from column to column in a sequential read on an HDD: chosen in
-  units of u slots of a region by D45, not in the code yet.
+  units of u slots of a region by D45, and counted with it at 1.1 times at 30 + 2 and 1.6 at 4 + 2.
 - **A rebuild** reads any k of the other c − 1 members and checks their CRCs.
 - **A scrub** reads the whole device, and the parity of each stripe once.
 

@@ -153,7 +153,15 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **Use the Crypto API to speed up CRC64.**
 - **The seed adds a CRC over 8 bytes per sector** (D19); to be measured in the baseline stage.
 - **The CRC function itself is to be chosen again**, against its cost measured in the baseline and the detection
-  the threat model asks for (D13); the format may still change until the release (D30).
+  the threat model asks for (D13); the format may still change until the release (D30). In stage 2 (D46).
+- **A CRC is linear, so a rebuild may take wrong data by structure, not by chance** (D44, the CRC is linear): a
+  wrong value passes when its difference from the right one has a zero CRC, the same on every device, as the salt
+  and the place do not change that; sectors that end with a CRC-64/ECMA of their own bytes have it for certain. Ideas
+  of an outside review on 2026-12-12, for the choice of the CRC: a polynomial of 64 bits drawn at random for each
+  device and kept in the superblock, so that a fixed difference passes with a chance of about 2⁻⁵² on any device and
+  no data is wrong for all of them (hashing by an LFSR, Krawczyk); or a hash of 64 bits that is not linear, with the
+  salt as its seed, as `xxh64` of the kernel, with no such bound proven but no structure of the CRC either. Fix: weigh
+  them against CRC64 with the cost measured at the baseline.
 
 ## Parity
 
@@ -176,7 +184,34 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   come from the barriers of the write back, 532 for 2 GiB, one every 3.8 MiB, each writing the parity entries out;
   with a flush every 16 MiB there are none. The paper reckoned 5 to 6 times at 1 GiB, 1.2 and a little over 2 at 32 MiB.
   Fix, chosen: the logical chunks interleaved by stripes (D45), counted on paper at about 1.3 times at 30 + 2 and 1.55
-  at 4 + 2, and about 1.1 at 30 + 2 with the stripe cache of D35, decided after it.
+  at 4 + 2, and about 1.1 at 30 + 2 with the stripe cache of D35, decided after it. Counted again on 2026-12-13 with
+  D45 in the code, u = 128, likewise (before → after):
+
+  | | first write | rewrite | a flush every 16 MiB |
+  | --- | --- | --- | --- |
+  | 30 + 2, 1 GiB, D = 0 | 3.11 → 1.13 | 3.10 → 1.12 | 3.12 → 1.17 |
+  | 30 + 2, 1 GiB, D = m | 3.11 → 1.73 | 3.11 → 1.72 | 3.12 → 1.73 |
+  | 30 + 2, 32 MiB, D = 0 | 1.58 → 1.11 | 1.56 → 1.13 | 1.22 → 1.16 |
+  | 30 + 2, 32 MiB, D = m | 1.73 → 1.73 | 1.72 → 1.72 | 1.73 → 1.73 |
+  | 4 + 2, 1 GiB, D = 0 | 3.12 → 1.64 | 3.12 → 1.66 | 3.12 → 1.61 |
+  | 4 + 2, 1 GiB, D = m | 3.12 → 2.08 | 3.12 → 2.07 | 3.12 → 2.08 |
+  | 4 + 2, 32 MiB, D = 0 | 3.10 → 1.61 | 3.10 → 1.68 | 3.10 → 1.58 |
+  | 4 + 2, 32 MiB, D = m | 3.00 → 2.07 | 2.95 → 2.07 | 3.03 → 2.07 |
+
+  With u = 1024, a unit of the whole region, 30 + 2 and 4 + 2 in groups of 1 GiB at D = 0 stay at 3.11 in a row, as
+  before D45. At D = m the reads fall too, at 30 + 2 in groups of 1 GiB from 51 to 18 GiB at a rewrite. Small random
+  writes do not change. 30 + 2 at D = 0 comes below the paper's 1.3, near its 1.1 with the stripe cache: 178 MiB of
+  parity, where full stripes would write 137. 4 + 2 at D = 0 comes near its 1.55: 1179 MiB of parity against 1024. At
+  D = m both stay higher, as each parity is written back once for every 3 members of its stripe at 30 + 2 (1366 MiB)
+  and every 2 at 4 + 2 (2048 MiB); not looked into yet, a case for the cost tests (D47).
+
+  Counted first with the worker gathering a run of a column over its region, 4 + 2 at D = 0 gained nothing: every
+  chunk still wrote both parities by read-modify-write (`rmw_parity` 1048064 for 524288 chunks, `parity_waits` 1951
+  against 31 at 30 + 2). The next units of a column are its neighbours, so a gather took 8192 / k stripes of one
+  column at once, the chunks dirty when the write back starts at half the cache, and where those are more than the
+  512 stripes of the pool at m = 2, the pool filled with the delta of one member each. Counted at 1 GiB in a row:
+  8 + 2 3.09 times, 20 + 2 2.00, 30 + 2 1.31. Fixed on 2026-12-13: a gather of data stays inside its interleave unit
+  (D45); the table above is counted with the fix.
 - **A small random write moves 10 to 15 times its data.** Counted on 2026-12-12 likewise, 256 MiB in writes of 4 KiB at
   queue depth 16 over 2 GiB: 11.2 to 15.2 times at a first write, 9.7 to 11.9 at a rewrite. At 30 + 2 in groups of 1
   GiB, a first write: 256 MiB of data, 505 of parity, 1371 of metadata, 348 of the log, 384 of the bitmap of written
@@ -211,8 +246,14 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **A rebuild tries every choice of the parities, with no bound.** By decision of the user on 2026-12-11: a sector
   whose value the first choice of n parities not lost gives is rejected by its CRC is solved again with the next
   choice, up to C(g, n) of them for g parities not lost, so that a stale parity that passes its CRC does not hide the
-  right value; C(16, 8) is 12870 for each sector, and the format allows m up to 63. Fix, with the numbers of the
-  baseline: a bound, or a mode of the driver that sets it; such places may gather into modes of work, with the idea
+  right value; C(16, 8) is 12870 for each sector, and the format allows m up to 63. Counted by an outside review on
+  2026-12-12 and checked: the most the format allows is C(46, 18), about 2.8 × 10¹², at 18 + 46, far beyond what the
+  worker can solve in time. Each distinct value tried passes a wrong CRC with a chance of 2⁻⁶⁴ (D44, the CRC is
+  linear), so T values for each sector give at most 8T × 2⁻⁶⁴ for a chunk: 2.2 × 10⁻¹⁸ at m = 2, with at most 5 values
+  for each sector over the four tries of D44, 5.6 × 10⁻¹⁵ at 12870, 1.2 × 10⁻⁶ at C(46, 18). For a risk of 10⁻¹⁵ for
+  each rebuild of a chunk the CRC64 allows up to 2305 values for each sector; 12870 would need 67 bits of check. Fix,
+  with the numbers of the baseline: a bound, about 2000 values for each sector, needed for the time anyway, or a mode
+  of the driver that sets it; such places may gather into modes of work, with the idea
   of turning parity or CRCs off, see [TODO.md](TODO.md#device-mapper-integration).
 - **A tombstone is replaced by zeros after every resync, by a stripe operation or of a stripe with no data left.**
   By decision of the user on 2026-12-11 (D44): the next sync writes the entries of the discarded members of the stripe
@@ -250,10 +291,38 @@ baseline on both kinds. How the driver learns the kind of a drive is in [TODO.md
   data member to the last parity of its stripe, the median: in a row 17 to 145 ms and 4 to 11 MiB written below between
   them at D = 0, 45 to 615 ms and 3 to 15 MiB at D = m; small random writes 1.5 to 2.1 s and 10 to 15 MiB at D = 0, 3.7
   to 12.6 s and 20 to 30 MiB at D = m; nearly always a flush between them. About 1% of the members at D = m have the
-  parity of their stripe written 1 to 4 ms before them, by the stripe operation of a catch-up. By decision of the user
+  parity of their stripe written 1 to 4 ms before them, by the stripe operation of a catch-up. Counted again on
+  2026-12-13 with D45 in the code (u = 128): in a row 25 to 419 ms and 5 to 14 MiB at D = 0, the parity now waiting
+  for its stripe to fill (at 30 + 2 in groups of 1 GiB the median rose from 20 to 379 ms, p90 from 153 to 776 ms),
+  17 to 62 ms and 1.6 to 3.1 MiB at D = m, where with a flush every 16 MiB 0.1% of the members have the parity of
+  their stripe written about 1 ms before them; small random writes as before. By decision of the user
   on 2026-12-10, moved here from that stage, as neither the format nor the protocol depends on it. Fix: first, no parity
   written at every flush, see [Parity](#parity), which sets them apart by itself; then, if it is still needed, a
   scheduler that keeps the members of a stripe apart; filler written between them, which wears the drive, for a few
-  critical places if at all.
+  critical places if at all. An outside review of 2026-12-13, on a model of an FTL it assumed (pages of 16 KiB of four
+  chunks, pages dealt round over 16 dies): a whole stripe is no worse than read-modify-write by itself, the order of
+  the streets is what matters. Since D45 a street holds at most one member of each stripe, so its members land on
+  different pages; but streets of 128 chunks, one per column in a row, are 32 pages apart, and 32 pages over 16 dies
+  put every member of the stripe on the same die; a street of another band between them, 33 pages, leaves at most
+  two on a die. A read-modify-write writes the chunk and its m parities close in time, maybe in one page: losing that
+  page loses one member and both parities at m = 2, which no rebuild undoes. Its advice: the parity computed at once,
+  ready streets of different bands interleaved, no flush held back, no filler. What would decide it: from the trace
+  of the lower device, the shortest window in bytes and in time that holds m + 1 members of a stripe, parity
+  included, a measure for `tools/write-cost.py`; and on an SSD whose physical addresses the host sees (open-channel,
+  [RESEARCH.md](RESEARCH.md#claimed-by-an-outside-review-to-be-checked)) the most members of a stripe on each unit of
+  the flash, before and after garbage collection; power cut at each step of a sync on an ordinary SSD, the image
+  compared with a log of the versions written. None of the papers read gives how likely members written within
+  milliseconds share a page, a block or a die.
+- **Whether G / c suits the bad sectors of an HDD is not measured.** The members of a stripe lie about 32 MiB apart
+  in a group of 1 GiB (D31); the papers read give bursts and neighbours, not how often three errors fall at
+  multiples of that distance. An outside review of 2026-12-13 read in them: a neighbouring error within 10 MB with a
+  chance of about 0.5 for most models with 2 to 10 latent errors (Bairavasundaram, SIGMETRICS'07, 5.4.2), 90 to 98%
+  of the bursts one sector long with a heavy tail and peaks of the nearest neighbour near 10³ and 10⁵ sectors for
+  one model (Schroeder, FAST'10, 3.1 to 3.2), and regular defects on neighbouring tracks (a paper we have not read,
+  [RESEARCH.md](RESEARCH.md#claimed-by-an-outside-review-to-be-checked)); its readings of the first two to check
+  against ours. What would decide it: maps of the LBAs that failed to read or to match, by model and zone, before
+  any repair, with the layout of D31 laid over them, counting by stripe and offset where e + p > m, e the members
+  lost and p the parities, and apart where both copies of a CRC go; if triples at multiples of the distance are
+  common, unequal steps inside a group, as a permutation of the columns keeps the same set of LBAs.
 - **Discards go down whatever the drive.** They help the FTL of an SSD and cost a request on an HDD for nothing,
   unless it is a thin device. Fix: send them down only where the lower device gains from them.

@@ -24,10 +24,12 @@
  * Below the entry points everything goes by the slot number, see
  * layout_slot: the number of a slot on the device, the slots of a group
  * running across its regions, its parity slots included. The data columns of
- * a group take its first slots, so the chunks of a group have slot numbers in
- * the order of their logical sectors. A slot of data goes back to its logical
- * sector only for the CRC of its data and for the log, see layout_crc_sector;
- * a slot of parity has none, and its CRC takes its sector of the lower device.
+ * a group take its first slots; the logical chunks fill them band by band and
+ * unit by unit over the data columns (D45), so neighbouring logical chunks are
+ * neighbouring slots inside an interleave unit only, see layout_unit_left. A
+ * slot of data goes back to its logical sector only for the CRC of its data
+ * and for the log, see layout_crc_sector; a slot of parity has none, and its
+ * CRC takes its sector of the lower device.
  *
  * A stripe is the slots of one index in the regions of one index of every
  * column of a group, see layout_member_slot: k of data, then m of parity.
@@ -71,17 +73,35 @@ static inline sector_t layout_metadata_block_id(const struct dcorr_layout *layou
 }
 
 /// @brief The logical sector where the chunk in a slot starts, if the slot holds data
-/// @details The data columns of a group take its first slots, so a slot past them is of parity.
+/// @details The inverse of layout_slot; a slot of the last m columns of its group is of parity.
 /// @return Whether the slot holds data; sector is set then
 static inline bool layout_slot_logical(const struct dcorr_layout *layout, u64 slot, sector_t *sector)
 {
-    u64 group_slots = layout->group_regions * layout->region_chunks;
-    u64 group = slot / group_slots;
+    u64 logical;
 
-    if (slot % group_slots >= dcorr_data_slots(layout, group))
+    if (!dcorr_slot_logical(layout, slot, &logical))
         return false;
-    *sector = group * layout->group_capacity + slot % group_slots * DCORR_CHUNK_SECTORS;
+    *sector = logical;
     return true;
+}
+
+/// @brief Slots from a slot to the end of its interleave unit, itself included
+/// @details A run of logical chunks takes neighbouring slots this far, then goes on in another column.
+static inline u64 layout_unit_left(const struct dcorr_layout *layout, u64 slot)
+{
+    return dcorr_unit_left(layout, slot);
+}
+
+/// @brief The first slot of the interleave unit of a slot
+/// @details The units of a region are counted from its start, the whole ones of U = min(u, R) slots, then the last,
+/// shorter one, R mod U slots, see dcorr_unit_left.
+static inline u64 layout_unit_first(const struct dcorr_layout *layout, u64 slot)
+{
+    u64 unit = layout->unit_chunks;
+    u64 whole = layout->region_chunks / unit * unit;
+    u64 offset = slot % layout->region_chunks;
+
+    return slot - (offset < whole ? offset % unit : offset - whole);
 }
 
 /// @brief The first physical sector of a slot on the lower device

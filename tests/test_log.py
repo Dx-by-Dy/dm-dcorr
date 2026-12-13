@@ -268,6 +268,7 @@ def test_a_failed_write_of_the_log_keeps_the_write_back_in_ram():
 
 
 @pytest.mark.parametrize("zeroes", [False, True], ids=["discard", "write zeroes"])
+@pytest.mark.region_order
 def test_a_discard_logs_the_stripes_of_the_members_written_alone(stack, zeroes):
     """D43, point 2: a discard or a write zeroes sets the bits of the stripes whose member it clears, in one write of their block, and
     of no other stripe of its range; one over chunks never written writes nothing."""
@@ -290,6 +291,7 @@ def test_a_discard_logs_the_stripes_of_the_members_written_alone(stack, zeroes):
     view(stack).check(written)
 
 
+@pytest.mark.region_order
 def test_a_discard_whose_write_of_the_log_fails_clears_nothing_more():
     """D43, point 2: a discard whose write of the log fails ends with an I/O error at that point: the members of its
     stripes keep their data, on the device and in the cache, and so does the rest of its range, in a group whose log

@@ -626,7 +626,7 @@ static void cache_trace_discard(struct cache *cache, enum dcorr_trace_stripe e, 
         cache_trace(cache, e, slot + i, -1, -1);
 }
 
-/// @brief Carries out a discard of chunks of one region whose stripes share a block of the log
+/// @brief Carries out a discard of chunks of one interleave unit whose stripes share a block of the log
 /// @details
 /// The bits of the stripes of the chunks written are set in the log of dirty
 /// stripes and waited for before anything is dropped or cleared (D43, point 2):
@@ -702,10 +702,10 @@ static int cache_discard_part(struct cache *cache, u64 slot, unsigned int nr, in
 /// The whole chunks of a write zeroes come here too; one with REQ_FUA is handed
 /// on to the flushes, which the worker takes right after.
 /// Waits for the write backs in flight first, so that no entry is under write
-/// back and no bit is set meanwhile. For the whole chunks of each discard, a
-/// region at a time, the stripes of those written are set in the log, the
-/// entries dropped and the bits cleared, see cache_discard_part: the slots of a
-/// range of chunks run in order only within a group. A discard whose write of
+/// back and no bit is set meanwhile. For the whole chunks of each discard, an
+/// interleave unit at a time, the stripes of those written are set in the log,
+/// the entries dropped and the bits cleared, see cache_discard_part: the slots
+/// of a range of chunks run in order only within a unit (D45). A discard whose write of
 /// the log fails stops there and fails: the rest of its range keeps its data,
 /// and what was cleared before stays so.
 /// A cleared bit reaches the device with the next sync, and
@@ -734,9 +734,7 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
         {
             sector_t sector = chunk * DCORR_CHUNK_SECTORS;
             u64 slot = layout_slot(layout, sector);
-            u64 group_left = (layout->group_capacity - sector % layout->group_capacity) / DCORR_CHUNK_SECTORS;
-            u64 nr = min3((u64)(end - chunk), (u64)(layout->region_chunks - layout_slot_index(layout, slot)),
-                          group_left);
+            u64 nr = min((u64)(end - chunk), layout_unit_left(layout, slot));
 
             nr = min(nr, stripe_log_block_left(cache->dc->log, cache_stripe_index(cache, slot)));
             r = cache_discard_part(cache, slot, nr, &sync);

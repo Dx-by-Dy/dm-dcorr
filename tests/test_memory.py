@@ -275,7 +275,10 @@ def in_flight():
         return sum(int(count) for count in inflight.read().split())
 
 
+# The reads of a run must find the metadata of their regions in RAM, two areas on the smallest pools: in the order
+# of regions a run of 1 MiB lies in one or two of them, with a unit of 1 slot in 30.
 @pytest.mark.slow
+@pytest.mark.region_order
 def test_reads_and_jobs_in_flight_stay_under_the_limit(slow_reads):
     """fio asks for 32 reads of 1 MiB at a time, 8192 reads of 4 KiB, from a lower device that answers late.
 

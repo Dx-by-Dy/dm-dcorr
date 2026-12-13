@@ -23,6 +23,7 @@ from harness import (
     DATA_COLUMNS,
     DATA_SECTORS,
     DEFAULT_GROUP_SECTORS,
+    DEFAULT_INTERLEAVE,
     DIRTY_LEAD,
     DIRTY_TRAIL,
     GROUP_HEADER_SECTORS,
@@ -70,6 +71,7 @@ FIELDS = {
     "last_group_regions": (136, "<Q"),
     "bitmap_blocks": (144, "<Q"),
     "dirty_blocks": (152, "<Q"),
+    "interleave_chunks": (160, "<Q"),
 }
 # The layout fields that dump prints and harness.py computes.
 LAYOUT_FIELDS = (
@@ -84,6 +86,7 @@ LAYOUT_FIELDS = (
     "capacity",
     "bitmap_blocks",
     "dirty_blocks",
+    "interleave_chunks",
 )
 # Groups of 256 MiB, the smallest with two regions to a column, so the smallest with a short last group: three
 # groups, the last of one region to a column.
@@ -116,18 +119,21 @@ class Lower:
     """A zeroed lower device, formatted unless told otherwise, and the superblocks of its groups."""
 
     def __init__(self, sectors=LOWER_MIB * 2048, formatted=True, group_sectors=GROUP_SECTORS, columns=None,
-                 redundancy=None):
+                 redundancy=None, interleave=None):
         self.sectors = sectors
         self.group_sectors = group_sectors
         self.columns = COLUMNS if columns is None else columns
         self.parity_columns = parity_columns_of(self.columns, redundancy)
+        # None: that of the test, harness.INTERLEAVE
+        self.interleave = interleave
         self.path = make_lower(sectors)
         if formatted:
-            format_device(self.path, group_sectors=group_sectors, columns=columns, redundancy=redundancy)
+            format_device(self.path, group_sectors=group_sectors, columns=columns, redundancy=redundancy,
+                          interleave=self.interleave)
 
     @property
     def layout(self):
-        return layout(self.sectors, self.group_sectors, self.columns, self.parity_columns)
+        return layout(self.sectors, self.group_sectors, self.columns, self.parity_columns, self.interleave)
 
     def read(self, sector, count):
         device = BlockDevice(self.path)
@@ -260,6 +266,8 @@ WRONG_FIELDS = [
     ({"last_group_regions": 2}, "a layout other than the one computed"),
     ({"bitmap_blocks": 2}, "a layout other than the one computed"),
     ({"dirty_blocks": 2}, "a layout other than the one computed"),
+    ({"interleave_chunks": 0}, "an interleave unit out of range"),
+    ({"interleave_chunks": 1025}, "an interleave unit out of range"),
 ]
 
 
@@ -584,6 +592,7 @@ def test_dcorrsetup_formats_with_groups_of_1_gib_by_default(lowers):
     assert int(fields["group_regions"]) == 8 * COLUMNS and int(fields["groups"]) == 2
     assert int(fields["region_chunks"]) == 991
     assert int(fields["capacity"]) == 2 * 8 * DATA_COLUMNS * 991 * DATA_SECTORS
+    assert int(fields["interleave_chunks"]) == DEFAULT_INTERLEAVE
 
 
 @pytest.mark.parametrize(
@@ -622,6 +631,22 @@ def test_dcorrsetup_refuses_columns_out_of_range(lowers, columns):
     assert result.returncode != 0 and "from 3 to 64" in result.stderr, result.stderr
 
 
+@pytest.mark.parametrize("interleave", ["0", "1025", "-1", "1.5", "x", ""])
+def test_dcorrsetup_refuses_an_interleave_unit_out_of_range(lowers, interleave):
+    lower = lowers(formatted=False)
+    result = run(TOOL, "format", "--interleave", interleave, "--group-size", "16M", lower.path, check=False)
+    assert result.returncode != 0 and "from 1 to 1024" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("interleave", [1, 1024])
+def test_dcorrsetup_keeps_the_interleave_unit_given(lowers, interleave):
+    lower = lowers(interleave=interleave)
+    fields, _ = dump(lower.path)
+    assert int(fields["interleave_chunks"]) == interleave
+    taken, messages = created(lower)
+    assert taken, messages
+
+
 @pytest.mark.parametrize("redundancy", ["0", "1", "0%", "100%", "-0.1", "x", "10%%", "0.1x"])
 def test_dcorrsetup_refuses_a_redundancy_out_of_range(lowers, redundancy):
     lower = lowers(formatted=False)
@@ -647,26 +672,39 @@ def test_dcorrsetup_refuses_a_redundancy_that_leaves_no_data(lowers, columns, re
 
 
 def region_chunks_of_data(device, region):
-    """The first and the last logical chunk of a region, in sectors; none for a region of parity."""
-    first = device.region_logical(region)
-    if first is None:
+    """Logical chunks of a region, in sectors, at the borders of its interleave units: its first and last slot,
+    the last of its first unit and the first of its second, the last of its whole units and the first of the
+    shorter one after them; none for a region of parity."""
+    if device.region_logical(region) is None:
         return []
-    return [first, first + (device.region_chunks - 1) * DATA_SECTORS]
+    whole = device.region_chunks // device.unit * device.unit
+    offsets = {0, device.unit - 1, device.unit, whole - 1, whole, device.region_chunks - 1}
+    first = region * device.region_chunks
+    return [device.logical(first + offset) for offset in sorted(offsets) if offset < device.region_chunks]
 
 
 @pytest.mark.parametrize(
-    "columns, redundancy, column_regions",
-    [(None, None, 2), (3, None, 21), (10, "0.25", 7)],
-    ids=["32 columns", "3 columns", "10 columns, 3 of parity"],
+    "columns, redundancy, column_regions, interleave",
+    [
+        (None, None, 2, None),
+        (None, None, 2, 1),
+        (None, None, 2, 3),
+        (None, None, 2, 1024),
+        (3, None, 21, None),
+        (10, "0.25", 7, None),
+    ],
+    ids=["32 columns", "32 columns, u = 1", "32 columns, u = 3", "32 columns, u = 1024", "3 columns",
+         "10 columns, 3 of parity"],
 )
-def test_every_region_lies_where_the_layout_says(lowers, columns, redundancy, column_regions):
-    """A chunk at the start and at the end of the data of each region lands where harness.py puts it.
+def test_every_region_lies_where_the_layout_says(lowers, columns, redundancy, column_regions, interleave):
+    """A chunk at each border of the interleave units of each region lands where harness.py puts it (D45).
 
     The device is two full groups and a short one, so this covers the borders of the groups, of the data
-    columns and of the regions of a column.
+    columns and of the regions of a column; u = 1 and 3 cut a region into units that do not divide it, 1024 makes
+    the whole region one unit, and the default is 1 on the smallest pools and 128 on the others.
     """
     lower = lowers(SHORT_LOWER_MIB * 2048, group_sectors=SHORT_GROUP_MIB * 2048, columns=columns,
-                   redundancy=redundancy)
+                   redundancy=redundancy, interleave=interleave)
     device = lower.layout
     assert device.groups == 3 and device.column_regions == column_regions
     assert device.last_group_regions < device.group_regions
@@ -674,7 +712,8 @@ def test_every_region_lies_where_the_layout_says(lowers, columns, redundancy, co
     starts = []
     for region in range(device.regions):
         starts += region_chunks_of_data(device, region)
-    assert starts[-1] == device.capacity - DATA_SECTORS
+    assert len(set(starts)) == len(starts)
+    assert max(starts) == device.capacity - DATA_SECTORS
     writes = [(start, pattern(start, DATA_SECTORS)) for start in starts]
     write_and_flush(f"/dev/mapper/{UPPER_NAME}", writes)
     below = BlockDevice(lower.path)

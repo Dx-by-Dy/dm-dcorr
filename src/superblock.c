@@ -55,6 +55,8 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
         return "parameters other than those of version 1";
     if (!dcorr_columns_valid(le32_to_cpu(sb->columns), le32_to_cpu(sb->parity_columns)))
         return "columns out of range";
+    if (!dcorr_interleave_valid(le64_to_cpu(sb->interleave_chunks)))
+        return "an interleave unit out of range";
     size = le64_to_cpu(sb->group_sectors);
     if (!dcorr_group_size_valid(size))
         return "a size of a group not in the list";
@@ -62,7 +64,8 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
         return "a size of a group other than the one of its place";
     if (le64_to_cpu(sb->lower_sectors) != lower_sectors)
         return "formatted for a device of another size";
-    if (dcorr_layout_compute(lower_sectors, size, le32_to_cpu(sb->columns), le32_to_cpu(sb->parity_columns), layout))
+    if (dcorr_layout_compute(lower_sectors, size, le32_to_cpu(sb->columns), le32_to_cpu(sb->parity_columns),
+                             le64_to_cpu(sb->interleave_chunks), layout))
         return "too few groups for its size of a group";
     if (le32_to_cpu(sb->region_chunks) != layout->region_chunks ||
         le64_to_cpu(sb->capacity) != layout->capacity ||

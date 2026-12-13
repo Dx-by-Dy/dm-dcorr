@@ -37,6 +37,9 @@ Covered by the whole suite; end to end by [`test_data.py`](../../tests/test_data
 
 ## The layout
 
+Behind the code since D45: the data columns do not hold the logical chunks in order, but band by band, in interleave
+units of u slots of a region taken from each data column in turn.
+
 ```mermaid
 flowchart TB
     subgraph device["Lower device: groups of one size, 1 GiB by default"]

@@ -2,7 +2,7 @@
 /*
  * dcorrsetup: formats a device for dm-dcorr and reads its superblock.
  *
- *   dcorrsetup format [--force] [--group-size SIZE] [--columns C] [--redundancy R] DEVICE
+ *   dcorrsetup format [--force] [--group-size SIZE] [--columns C] [--redundancy R] [--interleave U] DEVICE
  *                          write the header of every group: the superblock, empty bitmaps;
  *                          wipe where group 1 of a smaller size of a group starts
  *   dcorrsetup dump DEVICE print the superblock and the layout as key=value
@@ -97,14 +97,17 @@ static int usage(FILE *out, int code)
             "Usage: %s COMMAND DEVICE\n"
             "\n"
             "Commands:\n"
-            "  format [--force] [--group-size SIZE] [--columns C] [--redundancy R] DEVICE\n"
+            "  format [--force] [--group-size SIZE] [--columns C] [--redundancy R] [--interleave U]\n"
+            "         DEVICE\n"
             "                           write the header of every group: the superblock and empty bitmaps;\n"
             "                           --force overwrites a valid superblock; SIZE is a power of two\n"
             "                           from 16M to 4G, 1G by default; C, the columns of a group and the\n"
             "                           width of a stripe, is from 3 to 64, 32 by default; R, the share of\n"
             "                           them kept for parity, is a fraction such as 0.1 or a percentage such\n"
             "                           as 10%%, 6.25%% by default, rounded to whole columns, at least one,\n"
-            "                           leaving at least one for data\n"
+            "                           leaving at least one for data; U, the slots of a region the\n"
+            "                           logical chunks fill in one column before the next, is from 1 to\n"
+            "                           1024, 128 by default\n"
             "  dump DEVICE              print the superblock and the layout as key=value\n"
             "  table DEVICE             print the table line for dmsetup\n"
             "  help                     print this help\n",
@@ -167,6 +170,8 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
         return "parameters other than those of version 1";
     if (!dcorr_columns_valid(le32toh(sb->columns), le32toh(sb->parity_columns)))
         return "columns out of range";
+    if (!dcorr_interleave_valid(le64toh(sb->interleave_chunks)))
+        return "an interleave unit out of range";
     size = le64toh(sb->group_sectors);
     if (!dcorr_group_size_valid(size))
         return "a size of a group not in the list";
@@ -174,7 +179,8 @@ static const char *superblock_check(const struct dcorr_superblock *sb, unsigned 
         return "a size of a group other than the one of its place";
     if (le64toh(sb->lower_sectors) != lower_sectors)
         return "formatted for a device of another size";
-    if (dcorr_layout_compute(lower_sectors, size, le32toh(sb->columns), le32toh(sb->parity_columns), layout))
+    if (dcorr_layout_compute(lower_sectors, size, le32toh(sb->columns), le32toh(sb->parity_columns),
+                             le64toh(sb->interleave_chunks), layout))
         return "too few groups for its size of a group";
     if (le32toh(sb->region_chunks) != layout->region_chunks || le64toh(sb->capacity) != layout->capacity ||
         le64toh(sb->groups) != layout->groups ||
@@ -266,6 +272,19 @@ static uint32_t parse_columns(const char *text)
     return (uint32_t)value;
 }
 
+/// @brief Parses the interleave unit u: a whole number in the range
+static uint64_t parse_interleave(const char *text)
+{
+    char *end;
+    unsigned long value;
+
+    errno = 0;
+    value = strtoul(text, &end, 10);
+    if (errno || end == text || *end || *text == '-' || !dcorr_interleave_valid(value))
+        die("the interleave unit must be a whole number from 1 to 1024, not %s", text);
+    return value;
+}
+
 /// @brief Parses the redundancy r: a fraction above 0 and below 1, or a percentage above 0 and below 100
 static double parse_redundancy(const char *text)
 {
@@ -294,7 +313,8 @@ static uint32_t parity_columns_of(uint32_t columns, double redundancy, const cha
     return parity;
 }
 
-static int cmd_format(const char *path, bool force, uint64_t group_sectors, uint32_t columns, uint32_t parity_columns)
+static int cmd_format(const char *path, bool force, uint64_t group_sectors, uint32_t columns, uint32_t parity_columns,
+                      uint64_t interleave)
 {
     struct dcorr_superblock existing[COPIES];
     struct dcorr_layout existing_layout[COPIES];
@@ -308,7 +328,7 @@ static int cmd_format(const char *path, bool force, uint64_t group_sectors, uint
     int fd;
 
     fd = open_device(path, O_RDWR | O_EXCL, &sectors);
-    if (dcorr_layout_compute(sectors, group_sectors, columns, parity_columns, &layout))
+    if (dcorr_layout_compute(sectors, group_sectors, columns, parity_columns, interleave, &layout))
         die("%s is too small: it must hold two groups of the size given", path);
     if (!force && read_superblock(fd, sectors, existing, existing_layout, reason, start) >= 0)
         die("%s already holds a valid superblock; --force overwrites it", path);
@@ -342,6 +362,7 @@ static int cmd_format(const char *path, bool force, uint64_t group_sectors, uint
     sb->last_group_regions = htole64(layout.last_group_regions);
     sb->bitmap_blocks = htole64(layout.bitmap_blocks);
     sb->dirty_blocks = htole64(layout.dirty_blocks);
+    sb->interleave_chunks = htole64(interleave);
 
     for (uint64_t group = 0; group < layout.groups; group++)
     {
@@ -440,6 +461,7 @@ static int cmd_dump(const char *path)
     printf("last_group_regions=%" PRIu64 "\n", le64toh(c->last_group_regions));
     printf("bitmap_blocks=%" PRIu64 "\n", le64toh(c->bitmap_blocks));
     printf("dirty_blocks=%" PRIu64 "\n", le64toh(c->dirty_blocks));
+    printf("interleave_chunks=%" PRIu64 "\n", le64toh(c->interleave_chunks));
     return 0;
 }
 
@@ -474,6 +496,7 @@ int main(int argc, char **argv)
         uint32_t columns = DCORR_DEFAULT_COLUMNS;
         double redundancy = (double)DCORR_DEFAULT_PARITY_COLUMNS / DCORR_DEFAULT_COLUMNS;
         const char *redundancy_text = "the default";
+        uint64_t interleave = DCORR_DEFAULT_INTERLEAVE_CHUNKS;
         bool force = false;
         int i;
 
@@ -487,11 +510,13 @@ int main(int argc, char **argv)
                 columns = parse_columns(argv[++i]);
             else if (!strcmp(argv[i], "--redundancy") && i + 2 < argc)
                 redundancy = parse_redundancy(redundancy_text = argv[++i]);
+            else if (!strcmp(argv[i], "--interleave") && i + 2 < argc)
+                interleave = parse_interleave(argv[++i]);
             else
                 return usage(stderr, 2);
         }
         return cmd_format(argv[argc - 1], force, group_sectors, columns,
-                          parity_columns_of(columns, redundancy, redundancy_text));
+                          parity_columns_of(columns, redundancy, redundancy_text), interleave);
     }
     if (argc == 3 && !strcmp(argv[1], "dump"))
         return cmd_dump(argv[2]);

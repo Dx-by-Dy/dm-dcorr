@@ -16,10 +16,12 @@ from dataclasses import dataclass
 
 import pytest
 
+import harness
 from harness import (
     COLUMNS,
     GROUP_SECTORS,
     PARITY_COLUMNS,
+    REGION_ORDER,
     KERNEL_REPORT,
     POOLS,
     BlockDevice,
@@ -321,6 +323,15 @@ def environment():
 
 
 @pytest.fixture(autouse=True)
+def default_interleave(request, monkeypatch):
+    """The interleave unit the test formats with and lays out by default: REGION_ORDER for one marked region_order,
+    else INTERLEAVE. Autouse, so it comes before the fixtures that format."""
+    if request.node.get_closest_marker("region_order"):
+        monkeypatch.setattr(harness, "INTERLEAVE", REGION_ORDER)
+    return harness.INTERLEAVE
+
+
+@pytest.fixture(autouse=True)
 def watchdog(request):
     """Declares a hang when a test overruns, even with its main thread stuck in the kernel."""
     limit = SLOW_TEST_SECONDS if request.node.get_closest_marker("slow") else TEST_SECONDS
@@ -503,6 +514,8 @@ class Stack:
     columns: int = COLUMNS
     parity_columns: int = PARITY_COLUMNS
     group_sectors: int = GROUP_SECTORS
+    # None: that of the test, harness.INTERLEAVE
+    interleave: int | None = None
 
     @property
     def sectors(self):
@@ -510,7 +523,7 @@ class Stack:
 
     @property
     def lower_layout(self):
-        return layout(self.lower_sectors, self.group_sectors, self.columns, self.parity_columns)
+        return layout(self.lower_sectors, self.group_sectors, self.columns, self.parity_columns, self.interleave)
 
     def status(self):
         return device_status()
@@ -560,17 +573,18 @@ def make_stack():
     """Creates a device of the requested size; for the usual size use `stack`."""
     stacks = []
 
-    def create(lower_mib=DEFAULT_LOWER_MIB, columns=COLUMNS, parity_columns=PARITY_COLUMNS, group_sectors=GROUP_SECTORS):
+    def create(lower_mib=DEFAULT_LOWER_MIB, columns=COLUMNS, parity_columns=PARITY_COLUMNS, group_sectors=GROUP_SECTORS,
+               interleave=None):
         sectors = lower_mib * 2048
         lower_path = make_lower(sectors)
         # m / c, which dcorrsetup rounds back to m
         format_device(lower_path, group_sectors=group_sectors, columns=columns,
-                      redundancy=repr(parity_columns / columns))
-        size = layout(sectors, group_sectors, columns, parity_columns).capacity
+                      redundancy=repr(parity_columns / columns), interleave=interleave)
+        size = layout(sectors, group_sectors, columns, parity_columns, interleave).capacity
         table = f"0 {size} dcorr {lower_path}\n"
         run("dmsetup", "create", UPPER_NAME, stdin=table)
         stack = Stack(sectors, lower_path, f"/dev/mapper/{UPPER_NAME}", table, columns=columns,
-                      parity_columns=parity_columns, group_sectors=group_sectors)
+                      parity_columns=parity_columns, group_sectors=group_sectors, interleave=interleave)
         stack.open()
         stacks.append(stack)
         return stack

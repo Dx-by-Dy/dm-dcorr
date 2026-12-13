@@ -150,6 +150,7 @@ def test_zeroed_metadata_is_detected(stack, written):
     assert stack.upper.read(FIRST + DATA_SECTORS) == sector_of(written, FIRST + DATA_SECTORS)
 
 
+@pytest.mark.region_order
 def test_a_zeroed_metadata_sector_fails_every_chunk_it_covers(stack, written):
     for sector in copies(stack, FIRST):
         stack.lower.write(sector, bytes(SECTOR_SIZE))
@@ -328,6 +329,7 @@ def test_sectors_swapped_inside_a_chunk_with_their_crcs_are_detected(stack, writ
     assert stack.upper.read(FIRST + 2) == sector_of(written, FIRST + 2)
 
 
+@pytest.mark.region_order
 def test_a_zeroed_region_with_its_chunks_written_is_rebuilt(stack):
     """A region lost or trimmed whole, its leading metadata with it, while the bitmap says its chunks were written.
 
@@ -350,6 +352,7 @@ def test_a_zeroed_region_with_its_chunks_written_is_rebuilt(stack):
     ), status
 
 
+@pytest.mark.region_order
 def test_a_region_shifted_whole_with_its_metadata_is_rebuilt(stack):
     """As a table off by a whole region, or a misdirected write of a region: data and leading metadata
     of region 0 over region 1, where the same chunk was written with other data. The data of region 0 matches
@@ -425,6 +428,7 @@ def test_every_damaged_sector_of_a_read_is_counted_and_logged(stack, written):
 RATELIMIT_BURST = 10
 
 
+@pytest.mark.region_order
 def test_a_flood_of_mismatches_is_counted_whole_and_logged_rate_limited(stack):
     chunks = 8 * RATELIMIT_BURST
     data = pattern("flood", chunks * DATA_SECTORS)
@@ -451,6 +455,7 @@ RATELIMIT_SECONDS = 5.5
 
 
 @pytest.mark.parametrize("flood", ["none", "on the other device"])
+@pytest.mark.region_order
 def test_a_flood_on_one_device_does_not_hide_the_errors_of_another(stack, other_stack, flood):
     """The messages are rate limited for each place in the code of each device, so a failing device that floods
     the log does not hide the first error of a healthy one, as a static limit of each place shared by all devices

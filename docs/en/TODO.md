@@ -46,15 +46,77 @@ in a run, **From reading** means it was only found in the code.
 - **A crash together with a lost metadata block of the other copy fails the chunks that were in flight.** By
   decision: between the write back of a chunk and the flush after it, only the trailing copy has the CRC of the
   old data and only the leading one that of the new. Fix, if the threat model asks for it: a third copy, or ECC.
-- **A lost write passes as the old contents until the flush after its write back.** Confirmed by
-  `test_lost_writes.py`, by decision of the threat model: until then the trailing copy holds the old CRC, and the
-  read accepts it; after it the old data fails its CRC and the new is rebuilt from the parity, which the write back
-  updated (D42). A write lost together with both copies of its metadata passes for ever, which a test pins; read
+- **A lost write passes as the old contents until the sync after its write back.** Confirmed by
+  `test_lost_writes.py`, by decision of the threat model: until its trailing copies are written the trailing copy
+  holds the old CRC, and the read accepts it; after them the old data fails its CRC and the new is rebuilt from the
+  parity, which the write back updated (D42). A crash in the ack window keeps the old CRC, see the next item. A write lost together with both copies of its metadata passes for ever, which a test pins; read
   before the table is replaced, it is rebuilt in place from the CRC the driver holds in RAM, and the old CRCs on the
   device then fail it.
   Fix, for the correction stage: parity computed from the data in RAM, not from what is read back, would make
   such a stripe disagree, and P+Q can tell which member is wrong, so a scrub could find the chunk and rebuild
   it.
+- **The members of a stripe of the short last group lie closer.** By design (D31), counted by an outside review on
+  2026-12-13: the last group, cut into c columns of fewer regions, may hold one region in each, so its members lie
+  about 4 MiB apart instead of 32 MiB in a group of 1 GiB, and a burst of bad sectors over about 8 MiB, not 64 MiB,
+  takes more than m of them at m = 2. Fix, if a single bound is wanted: tell the bound of the last group, or leave
+  it out of the data.
+- **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
+  2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
+  from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector
+  that either copy accepts. So with one more fault the driver returns data older than a write acknowledged by a
+  flush, without an error: (1) a write of data lost, then a crash in the ack window: the old data matches the
+  trailing copy, is read as good, and the resync of its stripe, marked by the log, recomputes the parity from it,
+  though the parity on the device held the new data; (2) with D ≥ 1, the write of the leading copy lost, then a
+  crash in the ack window: both copies hold the old CRC, the new data fails it, and the resync rebuilds the old
+  data from the parity, deferred, and writes it over the new; both copies accept it, so even the rule of a marked
+  stripe (D42, point 4) does. And the first copies of the blocks of the log cleared go with the trailing copies,
+  unordered with them, so a crash may leave a trailing copy old and its stripe clean in the log; the old data
+  then passes if it comes back before a read settles the chunk, as when an FTL loses the mapping of the new.
+  Fix, to decide with a model of the copies (see [Models of the protocols](#models-of-the-protocols)). A second
+  review of the same day checked, in a model of one chunk with the copies and one lost write, four orders of the
+  sync: today's; the trailing copies before the second flush, beside the first copies of the bitmap, with or without
+  the clear of the log after a flush that follows them; and the flushes from above completed after the second copies
+  of the bitmap. Each fails: the last closes both cases above and a lost or unreadable newer copy of the bitmap after
+  the ack, but not two first write backs of a chunk with a crash after each, the data of the second lost, where the
+  trailing copy of the first, written before its bit, accepts its data, which a read had already returned as zeros.
+  One order passed that model whole, up to two writes and two crashes: flush, the trailing copies, flush, the first
+  copies of the bitmap, flush, the second copies of the bitmap, the clears of entries and the first copies of the
+  log cleared, flush, the flushes from above, the second copies of the log with FUA; with a first write back
+  accepted in RAM by its leading copy alone until then, the entries of a discard cleared even where the bit is
+  clear, a write back waiting for both copies of the bit of the log, and a range whose bitmap has one valid copy
+  failing its reads rather than trusting it, which changes D18. Its price: four flushes of the lower device before
+  a flush from above completes, where today there are two. To weigh against it: versions in the format, a
+  generation in the metadata blocks and the blocks of the bitmaps that tells the newer copy without ordering the
+  writes, a choice of the format of stage 2 (D46).
+- **A block of a bitmap with one valid copy is taken as it is, though it may be the older one.** From reading, by
+  the same review: after a crash between the writes of the two copies of a block, the newer unreadable at the next
+  resume, `bitmap_blocks_choose` takes the older alone. For the bitmap of written chunks a chunk written back and
+  flushed reads as zeros, or one discarded and flushed reads its old data; for the bitmap of dirty stripes a stripe
+  whose parity may not match its data is not marked, and a rebuild in it takes what either copy of the CRC accepts,
+  where an exact mix of old and new data passes. The second review adds: with no lost write and no ack, two crashes
+  and a newer copy unreadable only for a while let a read return the new data, then the old; and a lost write of the
+  first copy of a bit of the log, with the second not yet written, leaves both copies valid and old, with nothing
+  unreadable. The limit of a crash with a lost block of the other copy is written
+  down for the copies of the metadata, not for the bitmaps. Fix: a block of the log with one valid copy taken as all set, which only recomputes its
+  stripes; for the bitmap of written chunks to find, as a bit set wrongly reads data and one clear wrongly zeros.
+  Another way, from a second review of the same day: the flushes from above completed only once both copies of the
+  changed blocks are durable, at the price of one flush more before them, as the two copies go in order. It changes
+  the same order of `cache_sync` as the fix of the ack window, so both are decided together.
+- **A table that may not write marks no stripe of the log.** From reading, by the same review: `cache_resync_logged`
+  returns on such a table, as it cannot run the resync, so after a crash the stripes dirty in the log are not
+  marked, and a rebuild in one of them takes what either copy of the CRC accepts, as in the item before. A table
+  read only is what one loads to look at a device after a crash. The second review adds a case with no damage: a
+  lost write of a trailing copy, then a deferred write of the chunk cut by a crash, and the read only table rebuilds
+  the data before both from the parity, accepted by the stale trailing copy. Fix: mark them in RAM without the
+  resync, so that a rebuild takes the rule of a marked stripe (D42, point 4); in its model that closed both.
+- **A discard leaves the entries of a chunk whose bit is clear.** From reading, by the same review:
+  `cache_zero_cleared` takes such entries as matching no data, but after a crash before the first copy of the bitmap
+  of a first write back, or a write back that failed and still landed, the leading copy holds the CRC of data on the
+  device. Once both copies of its block of the bitmap are invalid, the range read only reads that data instead of
+  the zeros of the discard, or of the write zeroes, acknowledged. Fix: zero the entries of every chunk discarded
+  whose first write back was tried, or a limit written down with that of D18. Not earlier than today: the second
+  review shows that entries cleared before the bit of the discard is durable fail a chunk after a single crash, as
+  its old bit is still set and neither copy accepts its data any more.
 - **No write zeroes over a lower device without it.** By decision (D23): device mapper offers write zeroes only
   where every device below has it, so over such a device `blkdev_issue_zeroout` writes zero pages through the
   cache. Correct, only slower. Fix, if it matters: device mapper has no flag for a target that zeroes by itself.
@@ -68,7 +130,11 @@ in a run, **From reading** means it was only found in the code.
   from the leading copy in a group of 1 GiB, so a burst of errors longer than a region can take both copies of a
   metadata block, and with them 64 chunks. An idea of the user on 2026-12-01, to think over: put the trailing copy
   into the region of the same number in the next column, G / c from the leading one whatever the size of a region;
-  it changes D10 and the layout.
+  it changes D10 and the layout. Counted by an outside review on 2026-12-13: for the first slot of a region of a
+  group of 1 GiB, 3.94 MiB from the start of the leading copy to the end of the trailing one; a range of zeros over
+  it fails the chunk though the other members of its stripe could rebuild it, as no CRC is left to check the value
+  (D42, point 6). Its idea: the trailing copy of region i in region (i + 128) mod 256 of a full group, about 511 MiB
+  away, with the cost of the seeks measured; a short group keeps its own limit.
 - **A failed copy of a metadata block is put right only by the next write of that block.** By decision, for
   simplicity: until a chunk of the block is written back, it stays with one copy, and a warning is logged at
   every access, rate-limited. That write reads the failed copy again first, and while it fails writes the
@@ -147,9 +213,9 @@ data member at a read and in a stripe operation.
   without its parity, the parity of their new data in a pool of its own, the catch-up by a stripe operation, a group
   under guard at D = 0 after its first error until the table is replaced, the stripes over a lowered D caught up
   first (D39), and so is the rebuild at a read of a stripe with nothing pending, the recovery path below (D42).
-  What a write costs below is counted (`tools/write-cost.py`): a write in a row fills no stripe, so the logical chunks
-  are to be interleaved by stripes (D45). Next: that, the rest of the rebuild, and the stripe cache, if the counting
-  after D45 asks for it.
+  What a write costs below is counted (`tools/write-cost.py`): a write in a row filled no stripe, so the logical chunks
+  are interleaved by stripes (D45). Next: the cost tests (D47), the rest of the rebuild, and the stripe cache, if
+  the counting after D45 asks for it.
 - **A rebuild takes a discarded member as zeros while the parity still encodes its old data.** Confirmed by
   `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again`: with a member X discarded and another, Y,
   damaged, the parity on the device encodes the data of X from before until the resync, but X, its bit clear, counts
@@ -180,6 +246,11 @@ data member at a read and in a stripe operation.
   3. **After a crash nothing tells the deferred members** (D44, its limits): until the resync, a damaged member of a
      stripe that had deferred members fails, though only a search of the subsets of its members, each try checked by
      the CRC, could find them; the model fails it too.
+  4. **A tombstone left from a resync before** (D44, its limits): the stripe settled, marked again by a discard of
+     another member before the sync that replaces the tombstone, as `cache_zero_tombs` passes over a stripe not
+     settled. The third try then takes the data below for X, which the parity no longer encodes, and the rebuild fails.
+     Found by an outside review on 2026-12-12. Fix: without a crash between, RAM knows the stripe settled since the
+     tombstone was put (the bitmap `tombs` of the cache), so the rebuild may take it as zeros; after a crash it stays.
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
   to emit the events of the protocol of D37 and D39, and the model checker to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The
@@ -269,13 +340,24 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
 
 - **Only the protocol of parity and of the log has a model.** `model/Parity.tla` (D37, D39, with the rebuild at a read
   of D42 and discard of D43) is checked whole by the model checker within small bounds, and the traces of the tests of
-  parity against it (D40); the other protocols where the order of the writes to the device and a crash meet are
-  checked by tests alone. Their models, each a protocol apart, small enough to check whole: a model of the copies of
-  the metadata and their CRCs with the sync, a write back over a chunk written since the last flush and the trailing
-  copies, the next by risk; the superblock and the resume; the scrub. Each writes down what it assumes of its
-  neighbours, as a contract the model of the neighbour must keep as an invariant: `model/Parity.tla` assumes that a
-  read checked by its CRCs tells damaged data from good, and that the data is durable once the lower device flushed.
-  The layout, the arithmetic of the code and the pools stay with the tests.
+  parity against it (D40); the other mechanisms where the order of the writes to the device and a crash meet are
+  checked by tests alone. And the model never checks the contract: it has no read from above (`ReadAt` neither looks
+  in the cache nor checks a CRC), and `RebuildRight` compares a rebuild with the device. What it assumes of its
+  neighbours was too coarse, "a read checked by its CRCs tells damaged data from good": two outside reviews of
+  2026-12-13 found faults between the mechanisms that no model alone could see (see [Integrity and
+  durability](#integrity-and-durability)); its other assumptions hide them too: no write is lost, the CRCs of a chunk
+  are one set, not two copies written apart, `Synced` writes the trailing copies at once, and `Recover` takes the one
+  bitmap on the device, with no choice between copies. The second review wrote a contract monitor, which holds over
+  the model as it is on four small configurations (checked again by us on 2026-12-13, 112 784 to 1 288 614 states),
+  and a slice model of one chunk with the copies, the bitmaps in two copies with generations and one lost write,
+  which finds the faults above. Fix, chosen in
+  [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them), a step of its own
+  after the documentation and before the fixes of those faults: the contract monitor on top, with a read from above
+  in the models; a model per mechanism, its neighbours as their interface guarantees over the history of the
+  contract: the protocol of parity and of the log, the copies of the metadata, the two bitmaps with their copies and
+  generations, the sync, the superblock and the resume; slices across them, the one of the review first; the traces
+  of each. The models of the driver as it is reproduce the faults found, and those configurations fail until the
+  step that fixes them. The scrub gets its model in its own step, on the same frame.
 - **Two configurations are only simulated.** Since D40 lets more steps interleave, `M2d.cfg` takes hours whole: TLC did
   not end it in 10 h (see [DEPLOY](DEPLOY.md#checking-the-model)); the other three simulated until then, `M2.cfg`,
   `Live.cfg` and `Lived.cfg`, are checked whole by tlx since 2026-12-08. `M2d.cfg` is checked whole once, at the end of
@@ -285,10 +367,10 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   choice of 2026-12-11). The model of 2026-12-11, the leading copy (D42) and the tries by the entries (D44), is checked
   whole on `M1.cfg`, `M1d.cfg`, `R2d.cfg`, `R3.cfg` and `Live.cfg`, the others simulated: whole again after the
   presentation of about 2026-12-17 (the user's choice of 2026-12-11).
-- **The models are not joined.** Each checks its own protocol against what it assumes of the others, not the device
-  as a whole. To join them, an abstract specification of the device, as: after a crash every stripe is consistent
-  or marked, which the models refine, checked by the model checker on the smallest constants; and an inductive invariant, `LogCovers`
-  first, checked by the model checker or Apalache, for a guarantee at any length of a behaviour, not only to the bound of a check;
+- **The models are proven only to the bounds of a check.** D48 joins them under the contract monitor, by their
+  interface guarantees and by slices, all checked by the model checker within bounds. For a guarantee at any length
+  of a behaviour and any size: an inductive invariant, `LogCovers` first, checked by the model checker or Apalache,
+  and the second review's outline of one for the contract, the largest set of safe states closed under the steps;
   TLAPS only if ever. After the optimization stage, which may change the protocols (the user's choice of
   2026-12-06).
 
@@ -301,6 +383,21 @@ Moved to [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md).
 Where the tests fall short of what is usual for block drivers of the kernel, by decision of the user on 2026-12-10. What
 the tests we have leave out is in [TESTS.md](TESTS.md#what-is-not-tested-yet).
 
+- **What a mechanism costs below is not tested.** Confirmed by the counts of `tools/write-cost.py` on 2026-12-13: a
+  write in a row at 4 + 2 with D = 0 cost as much after D45 as before, with the model, the tests, the traces and the
+  farm passed, and only those counts showed it, hours later. Fix, chosen in
+  [D47](DECISIONS.md#d47-what-a-mechanism-costs-is-tested-the-benchmark-only-measures), in the correction stage, the
+  next step: cost tests of the mechanisms there are, the read-modify-write of a chunk, the deltas gathered in a
+  parity entry, a write in a row, a deferred write, the metadata and the log of a street; and the cost counted on
+  paper given to `tools/write-cost.py`, whose report marks the counts that differ from it.
+- **The patches of the positive controls of the driver are not kept.** Those of the model are, in `model/MUTATIONS`;
+  those of the driver stay in the runs of the farm, and the tables of `TESTS.md` cannot be run again, after the
+  refactoring least of all, when a test may lose what it catches. Fix: the patches in the repository, by step, run
+  all together with `deploy/farm.py mutate` at the full runs; a patch that no longer applies is a sign that its code
+  is gone. In T6.
+- **Which actions of the model the traces reach is not known.** A trace shows that what a test did is a behaviour of
+  the model, not which steps of the model no test makes. Fix: `tools/tlc.py --trace` gathers the actions seen over
+  all the traces of a run and names those never seen, each a test to write or a reason in `TESTS.md`. In T6.
 - **Data races are not looked for.** KASAN finds memory used wrongly and lockdep locks taken wrongly, neither a field
   read without the lock that another CPU writes. Fix: KCSAN, in a debug kernel of its own, as it does not go together with
   KASAN, and the tests run on it, the load first; each report either fixed or annotated with its reason.
@@ -400,10 +497,11 @@ until the release (D30).
    layout of stripes; the cache keyed by the physical slot; a TLA+ model of the protocol of parity, of the stripe
    cache and of the log of dirty stripes; parity at write back; the log and the resync after a crash; the stripe cache
    (D35), replaced by deferred parity (D39); the rebuild at a read; discard with parity; what a write costs in bytes
-   below, counted, and on it the logical chunks interleaved by stripes (D45), then the stripe cache with it or not,
-   see [Parity](TODO_OPTIMIZATION.md#parity); the scrub; the models of the other protocols, see [Models of the
-   protocols](#models-of-the-protocols), and every configuration of the models checked whole; KCSAN, the coverage of
-   the code, crashes with the writes reordered, xfstests and blktests, see [Testing](#testing); the refactoring of the
+   below, counted, and on it the logical chunks interleaved by stripes (D45), the cost tests (D47), then the stripe
+   cache with it or not, see [Parity](TODO_OPTIMIZATION.md#parity); the models of the mechanisms under the contract
+   monitor (D48), see [Models of the protocols](#models-of-the-protocols); on them the ack window and the copies
+   taken alone, see [Integrity and durability](#integrity-and-durability); the scrub, with its model; every
+   configuration of the models checked whole; KCSAN, the coverage of the code, crashes with the writes reordered, xfstests and blktests, see [Testing](#testing); the refactoring of the
    structure of the code, as parity has settled: the worker, the long functions (`cache_write_back_parity`,
    `cache_write_back_rmw`, `cache_worker`, `dcorr_ctr`), `src/cache.c`; the new requirements go into these places;
    with its full run, xfstests and blktests again; at its end, the site of the documentation, see
@@ -414,7 +512,8 @@ until the release (D30).
    choice on the metadata of the sector of NVMe and SAS drives for the CRCs, if only no; the repair of a superblock.
    With them the choices of the format, guided by that baseline and by the bytes counted below (D46): the CRC, the
    proportions of the metadata, the unit of the log and how long its bits stay set, the copies of the metadata of
-   parity, the size of a group by default, the interleave unit (D45), the place of the log.
+   parity, the size of a group by default, the interleave unit (D45), the place of the log, and c and m by default,
+   30 + 2 against 60 + 4 at the same redundancy and 28 + 4 at twice it, as an outside review of 2026-12-13 proposed.
 3. **Baseline.** The benchmarks of the first baseline again, on what stage 2 left, and the budget of the cost set; on
    a non-debug kernel, with the memory a load takes through the driver against the lower device: on the debug kernel
    KASAN and kmemleak hold freed bios back, 100 to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a
@@ -424,7 +523,8 @@ until the release (D30).
    for it, by a decision of its own (D46); and what a driver does
    with a flag of the superblock it does not know, go on, read only or refuse, as all flags must be 0 now and the
    conversion in place and later versions need some.
-5. **The models joined**, as their protocols have settled, see [Models of the protocols](#models-of-the-protocols).
+5. **The models proven at any bounds**, as their protocols have settled: inductive invariants, see [Models of the
+   protocols](#models-of-the-protocols); they are joined under the contract monitor in the correction stage (D48).
 6. **The other functional requirements**, which touch no hot path, after the optimization or beside it: the status
    in words and `dcorrsetup status`, IMA, a new UUID for a copy, the checks of the documentation.
 7. **Around the driver.** What a user needs beside it, see [Around the driver](#around-the-driver): the format that

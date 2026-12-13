@@ -33,9 +33,10 @@ from harness import (
     CHUNKS_PER_METADATA_SECTOR,
     CHUNK_SIZE,
     DATA_SECTORS,
-    POOLS,
-    SECTOR_SIZE,
     GROUP_SECTORS,
+    POOLS,
+    REGION_ORDER,
+    SECTOR_SIZE,
     BlockDevice,
     LowerView,
     format_device,
@@ -57,9 +58,7 @@ def flushed(stack):
 
 def logical_of(device, slot):
     """The logical sector of a slot of data."""
-    group, in_group = divmod(slot, device.group_slots())
-    assert in_group < device.data_slots(group), f"slot {slot} holds parity"
-    return group * device.group_capacity + in_group * DATA_SECTORS
+    return device.logical(slot)
 
 
 def slots_of(device, start, sectors):
@@ -146,13 +145,38 @@ def test_long_writes_cross_columns(stack):
 def test_a_street_longer_than_a_batch_goes_in_batches(make_stack):
     """The regions of the groups of 64 MiB hold 488 slots: a street of 300 chunks there goes in batches of
     CACHE_STRIPE_BATCH stripes, and with the smallest pools in batches of as many as the pool of parity holds."""
-    stack = make_stack(lower_mib=128, group_sectors=64 * 2048)
+    stack = make_stack(lower_mib=128, group_sectors=64 * 2048, interleave=REGION_ORDER)
     device = stack.lower_layout
     assert device.region_chunks > STRIPE_BATCH + 172
     start = 10 * DATA_SECTORS
     slots = write(stack, start, random.Random(2).randbytes(300 * CHUNK_SIZE))
     flushed(stack)
     assert LowerView(stack.lower, stack.lower_layout).check(slots) == 300
+
+
+@pytest.mark.normal_pools
+def test_a_write_in_a_row_gathers_the_deltas_of_whole_stripes(make_stack):
+    """D45: at 4 + 2 in groups of 64 MiB a region holds more stripes than the parity pool, and a write in a row of 6
+    interleave units of each data column fills 768 whole stripes. The worker gathers a run of a column inside one
+    interleave unit only, so the write backs go unit by unit in their order of age and the k units of one index bring
+    their deltas to the same parity entries: each parity written about once, not once for each member, as when a
+    gather ran a column over all its units at once and filled the pool with the delta of one member each."""
+    stack = make_stack(lower_mib=128, columns=6, parity_columns=2, group_sectors=64 * 2048, interleave=128)
+    device = stack.lower_layout
+    data_columns = device.columns - device.parity_columns
+    units = 6
+    stripes = units * device.unit
+    assert device.unit == 128 and device.region_chunks >= stripes
+    assert stripes * device.parity_columns > POOLS.parity_entries
+    chunks = data_columns * stripes
+
+    before = device_status()
+    slots = write(stack, 0, random.Random(45).randbytes(chunks * CHUNK_SIZE))
+    flushed(stack)
+    rmw_chunks, rmw_parity = grew(before, device_status(), "rmw_chunks", "rmw_parity")
+    assert rmw_chunks == chunks
+    assert rmw_parity <= stripes * device.parity_columns * 5 // 4, (rmw_parity, stripes)
+    assert LowerView(stack.lower, stack.lower_layout).check(slots) == stripes
 
 
 @pytest.mark.parametrize("columns, parity_columns", [(3, 1), (5, 2), (10, 3), (64, 4)])
@@ -256,6 +280,7 @@ def test_a_discard_has_a_stuck_stripe_tried_again(stack):
     LowerView(stack.lower, stack.lower_layout).check({kept})
 
 
+@pytest.mark.region_order
 def test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write(stack):
     """A batch holds stripes that go one way only (D40): the neighbour of a stripe marked for its resync, written back
     with it, goes by read-modify-write, which reads none of its other members, not by the stripe operation of the
@@ -373,8 +398,12 @@ def test_a_discard_has_its_stripe_recomputed_at_the_next_write_back(make_stack):
 def test_a_pool_of_one_stripe_serves_the_write_backs_of_many(stack):
     """The smallest pools hold the parity entries of one stripe: the write back of the next stripe waits until the
     worker has written the entries back, and every stripe ends with its parity."""
-    assert POOLS.parity_entries < 2 * stack.lower_layout.parity_columns
-    slots = write(stack, 0, pattern("six stripes", 6 * DATA_SECTORS))
+    device = stack.lower_layout
+    assert POOLS.parity_entries < 2 * device.parity_columns
+    # The first six slots of column 0, in six stripes, whatever the interleave unit
+    slots = set()
+    for slot in range(6):
+        slots |= write(stack, logical_of(device, slot), pattern(f"stripe {slot}", DATA_SECTORS))
     flushed(stack)
     assert LowerView(stack.lower, stack.lower_layout).check(slots) == 6
     assert device_status()["parity_waits"] > 0

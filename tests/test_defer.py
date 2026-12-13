@@ -39,6 +39,7 @@ from test_parity import fail_writes, faulty_stack, write_whole_stripe  # noqa: F
 from harness import (
     CHUNK_SIZE,
     DATA_SECTORS,
+    REGION_ORDER,
     SECTOR_SIZE,
     BlockDevice,
     LowerView,
@@ -300,7 +301,7 @@ def test_with_the_pool_full_a_write_back_goes_by_read_modify_write(make_stack):
     """D39, point 2: a pool of 1 MiB holds the parity of new data of 128 stripes at m = 2; of 200 chunks of one column
     written back together, the first 128 are deferred and the others go by read-modify-write. Groups of 64 MiB, whose
     columns hold 488 chunks; the cache of the ordinary build holds them all."""
-    stack = make_stack(lower_mib=128, group_sectors=64 * 2048)
+    stack = make_stack(lower_mib=128, group_sectors=64 * 2048, interleave=REGION_ORDER)
     stack.table = stack.table.rstrip("\n") + " 4 defer_parity 1 new_parity_mb 1\n"
     stack.recreate_upper()
     before = device_status()

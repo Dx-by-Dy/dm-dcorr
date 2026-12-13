@@ -169,6 +169,27 @@ static void dcorr_take_bitmap(struct dcorr_ctx *dc)
                    (unsigned long long)blocks);
 }
 
+/// @brief Whether a range of logical sectors touches a read only range of the bitmap
+/// @details Its chunks take neighbouring slots inside an interleave unit only (D45), so it is taken unit by unit.
+static bool dcorr_range_read_only(struct dcorr_ctx *dc, sector_t sector, sector_t end)
+{
+    const struct dcorr_layout *layout = &dc->sb.layout;
+    sector_t chunk = sector / DCORR_CHUNK_SECTORS;
+    sector_t last = (end - 1) / DCORR_CHUNK_SECTORS;
+
+    while (chunk <= last)
+    {
+        u64 slot = layout_slot(layout, chunk * DCORR_CHUNK_SECTORS);
+        u64 nr = min_t(u64, last - chunk + 1, layout_unit_left(layout, slot));
+
+        if (written_range_read_only(dc->written, slot, slot + nr - 1))
+            return true;
+        chunk += nr;
+        cond_resched();
+    }
+    return false;
+}
+
 /// @brief Refuses a write, a discard or a write zeroes that touches a read only range
 /// @details
 /// Such a range is a block of the bitmap invalid in both copies: whether its
@@ -180,8 +201,7 @@ static bool dcorr_refused(struct dm_target *ti, struct bio *bio)
     const struct dcorr_layout *layout = &dc->sb.layout;
     sector_t sector = bio->bi_iter.bi_sector;
 
-    if (!written_range_read_only(dc->written, layout_slot(layout, sector),
-                                 layout_slot(layout, sector + bio_sectors(bio) - 1)))
+    if (!dcorr_range_read_only(dc, sector, bio_end_sector(bio)))
         return false;
 
     atomic64_inc(&dc->stats.refused_writes);
@@ -813,8 +833,11 @@ static int dcorr_iterate_devices(struct dm_target *ti, iterate_devices_callout_f
 /// What the target does itself replaces what it took from the lower device:
 /// - a chunk of 4 KiB is the smallest write that does not make the cache
 ///   merge, and the unit of the CRC work, so it is the physical block and the
-///   minimal I/O, unless the lower device has larger ones; the optimal I/O and
-///   the alignment of the lower device say nothing of the layout on top;
+///   minimal I/O, unless the lower device has larger ones; the alignment of the
+///   lower device says nothing of the layout on top;
+/// - the optimal I/O is the k interleave units of one index, which hold whole
+///   stripes (D45), so that a filesystem aligns its stripe width to them; that
+///   of the lower device says nothing of the layout on top;
 /// - discards in whole chunks, of any length: device mapper does not split
 ///   them at max_io_len, only the block layer by these limits; they are not
 ///   passed down, so whatever the lower device allows does not matter;
@@ -830,9 +853,12 @@ static int dcorr_iterate_devices(struct dm_target *ti, iterate_devices_callout_f
 /// A zoned lower device is refused by device mapper, as the target is not zoned.
 static void dcorr_io_hints(struct dm_target *ti, struct queue_limits *limits)
 {
+    const struct dcorr_layout *layout = &((struct dcorr_ctx *)ti->private)->sb.layout;
+
     limits->physical_block_size = max_t(unsigned int, limits->physical_block_size, DCORR_CHUNK_SECTORS << SECTOR_SHIFT);
     limits->io_min = max_t(unsigned int, limits->io_min, DCORR_CHUNK_SECTORS << SECTOR_SHIFT);
-    limits->io_opt = 0;
+    limits->io_opt = (layout->columns - layout->parity_columns) * layout->unit_chunks *
+                     (DCORR_CHUNK_SECTORS << SECTOR_SHIFT);
     limits->alignment_offset = 0;
 
     limits->discard_granularity = DCORR_CHUNK_SECTORS << SECTOR_SHIFT;

@@ -47,12 +47,14 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D38](#d38-the-code-reed-solomon-over-gf2⁸-with-a-cauchy-matrix) | 2026-12-03 | The code: Reed-Solomon over GF(2⁸) with a Cauchy matrix | In force |
 | [D39](#d39-deferred-parity) | 2026-12-05 | Deferred parity: up to D members of a stripe written without its parity, the parity of their new data kept in RAM | Checked by TLC; in the code; point 5 reworded on 2026-12-05 |
 | [D40](#d40-trace-validation-of-the-driver-against-the-model) | 2026-12-06 | Trace validation: the events of the protocol a run of the driver gives, checked by TLC as a behaviour of the model, each stripe apart | In force; `deploy/farm.py trace` checks the tests of parity |
-| [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force; the choices of the format moved into stage 2 by D46 |
+| [D41](#d41-the-order-of-the-stages-after-correction) | 2026-12-06 | The order of the stages after correction: the requirements that change the format or a hot path before the optimization, the others after it | In force; the choices of the format moved into stage 2 by D46; the models joined in correction by D48, only their proof at any bounds after the optimization |
 | [D42](#d42-the-rebuild-at-a-read) | 2026-12-07 | The rebuild at a read: erasures per sector, deferred members as unknowns, the CRC of the member checked, in both copies in a stripe to recompute, written in place without parity | Checked by TLC; in the code, its trace checked; point 5 reworded on 2026-12-08 |
 | [D43](#d43-discard-and-write-zeroes-with-parity) | 2026-12-09 | Discard and write zeroes with parity: the bit of the stripe in the log before the clear of a member written, the stripe marked for its resync | Checked by TLC; in the code, its trace checked |
 | [D44](#d44-the-rebuild-with-a-discarded-member) | 2026-12-10 | The rebuild with a discarded member: until the resync, the members cleared tried as zeros, as unknowns and with their data below; a tombstone in the entry of one whose clear is durable before its stripe is recomputed | Checked by the model checker; in the code |
-| [D45](#d45-the-logical-chunks-interleaved-by-stripes) | 2026-12-12 | The logical chunks interleaved by stripes, in units of u slots of a region, the physical layout of D31 kept | Chosen; not in the code yet |
+| [D45](#d45-the-logical-chunks-interleaved-by-stripes) | 2026-12-12 | The logical chunks interleaved by stripes, in units of u slots of a region, the physical layout of D31 kept | In the code |
 | [D46](#d46-the-choices-of-the-format-with-the-requirements-that-change-it) | 2026-12-12 | The choices of the format taken with the requirements that change it, in stage 2, after the first baseline | In force |
+| [D47](#d47-what-a-mechanism-costs-is-tested-the-benchmark-only-measures) | 2026-12-13 | What a mechanism costs in bytes and requests below is tested as its correctness is, against what its design says; a benchmark only measures | Chosen; to be done in K10g |
+| [D48](#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them) | 2026-12-13 | The models: the contract on top as a monitor of the history, a model per mechanism with interface guarantees stated over that history, slices across the mechanisms | Chosen; to be done in K10h |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1300,7 +1302,8 @@ or not.
 rebuild in a stripe operation, and the values each copy of the CRC of a data member accepts: the last written,
 and the one durable at the last sync until the next sync ends. The code is abstract: a parity read with the data
 of the other members gives the value it encodes for the member if it encodes the data read of each of them, a wrong
-value otherwise, which no CRC accepts. The model checker checks, besides the properties of D37 and D39:
+value otherwise, which no CRC accepts: a collision of the CRC is left out, see D44 (the CRC is linear). The model
+checker checks, besides the properties of D37 and D39:
 
 - **CrcCovers**: the copies of the CRC of a member accept its data;
 - **RebuildRight**: a value rebuilt at a read, which it writes in place, is the data of the member;
@@ -1450,14 +1453,15 @@ of use:
    tries by the entries chosen by the user on 2026-12-11, in place of the data below of all those written once). No
    subsets of the members cleared are tried: each try is fixed by the entries.
 2. **The CRC of Y decides**, both copies of it, as in any stripe to recompute (D42, point 4): a try with the wrong
-   data of X gives a value they reject. So the data of X needs no check of its own, only a sign that X was written:
+   data of X gives a value they reject, but for a collision of the CRC (its limits below). So the data of X needs no check of its own, only a sign that X was written:
    never written, its slot holds anything while the parity encodes zeros.
 3. **The entry of X tells**: until the clear is durable its CRCs accept the data below. The sync that makes the clear
    durable puts a **tombstone** there, a value that matches no data, as the zeros of D26, if the parity of the stripe on
    the device may still encode the data of X; and zeros if the parity recomputed is durable, or if the stripe has no
    data left to rebuild. Computed is not enough: a crash before the parity is written leaves the old one.
 4. **After the resync the tombstone is replaced by zeros**, by a later sync. One that stays is safe: at worst a later
-   rebuild in that stripe, marked again, takes data for X that the parity no longer encodes, and fails.
+   rebuild in that stripe, marked again, takes data for X that the parity no longer encodes, and fails, but for a
+   collision of the CRC.
 5. **The parity of new data** is kept until the resync, as the driver does since D39, but for a rebuild alone: it tells
    the deferred members, unknowns for the parity on the device, and gives a deferred Y, the deferred members cleared
    since among the unknowns, which its m parities always suffice for. The resync reads every member that has its bit.
@@ -1467,6 +1471,19 @@ of use:
 **Its limits.** The parity on the device must have caught up with the data at the discard, as a discard drops the
 deltas in the parity entries of its stripe; after a crash nothing tells the deferred members; and a tombstone left
 from a resync before, or more unknowns than parities in every try, fails the rebuild.
+
+**The CRC is linear**, found by an outside review on 2026-12-12 and checked by hand. With a zero start, the salt and
+the place of D19 add the same constant to the CRC of every value of a sector, so a wrong value y ⊕ e passes the CRC of
+y exactly when `crc64_be(0, e)` is zero, whatever the salt and the place. Here e is fixed by the data, not drawn: at the
+first try with X discarded and its data d still in the parity, e is d itself; with a tombstone left from a resync
+before, again the data of X; at a rebuild of a member Y after a crash, the difference between two of its versions. For
+data unrelated to the CRC that is a chance of 2⁻⁶⁴ for each distinct value tried, but a sector that ends with a
+CRC-64/ECMA of its own bytes, not reflected, whatever its start and final XOR, has e = d with a zero CRC, and so has the
+difference of two such sectors: a wrong value passes for certain. No common format of such sectors is known to us, and
+the model holds the CRC ideal (D42), so RebuildRight and OpDataRight hold up to a collision of the CRC. A real CRC that
+is zeros, 2⁻⁶⁴, makes the third try take its sector as zeros, and the rebuild fails. The copies of the CRC add
+nothing against a collision: in the steady state they are equal, one value of 64 bits. Kept as it is: the choice of the
+CRC goes to stage 2 (D46), see [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#crc).
 
 **What the model checks.** In `model/Parity.tla` the copies of a CRC may hold the tombstone, and the sync leaves it or
 zeros, for each slot apart, as a crash between its writes of the metadata may zero some and not others; the rebuild has the four tries; the parity of new data stays in a marked stripe. **DiscardRebuild**: in a
@@ -1555,10 +1572,26 @@ SSD, a seek on an HDD, by a rough count 40 to 60% of a read in a row at u = 128;
 4 MiB at a time. Measured at the first baseline.
 
 **Counted on paper**, at u = 128: a write in a row at 30 + 2 about 1.3 times its data without the stripe cache, as
-each sync still writes the parity entries of the stripes it finds, and about 1.1 with it; at 4 + 2 about 1.55. Measured
-again after the step that brings it to the code.
+each sync still writes the parity entries of the stripes it finds, and about 1.1 with it; at 4 + 2 about 1.55.
 
-**In the code**: not yet; it comes in the step after the counting, with the matrix of `tools/write-cost.py` run again.
+**Measured** on 2026-12-13 with it in the code, likewise, u = 128: a write in a row at 30 + 2 in groups of 1 GiB moves
+1.13 times its data at D = 0 (3.11 before), 1.12 at a rewrite, 1.17 with a flush every 16 MiB, and 1.73 at D = m; in
+groups of 32 MiB 1.11 at D = 0. At 4 + 2, 1.58 to 1.68 at D = 0 and 2.07 at D = m. Counted first with the worker
+gathering a column over its next units at once, 4 + 2 at D = 0 stayed at 3.1, see below; see
+[TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#parity). With u = 1024 it stays at 3.11, as before.
+
+**In the code**, since 2026-12-12: `dcorr_chunk_slot` and its inverse `dcorr_slot_logical` of `src/dcorr-format.h`,
+the only places where a logical sector becomes a slot and back, `dcorr_unit_left` for the runs, and the field
+`interleave_chunks` of the superblock, from 1 to 1024, checked by the driver and by `dcorrsetup`. A discard and a write
+zeroes are cut at the borders of the units in `cache_discard_bios`, and the check of a read only range goes unit by
+unit in `dcorr_refused`. The worker gathers the chunks of data for a write back inside the interleave unit of the
+chunk it picked (`cache_gather`): gathered over the region, a column ran over its next units at once, k units of the
+logical order ahead of the other columns, and where that was more stripes than the parity pool holds, at 4 + 2 and
+8 + 2, each parity was written back once for each member, as before D45. The tests format with u = 128 on the ordinary pools, where the groups of 16 MiB of most of
+them hold regions of 116 slots, so the order is that of the regions, and with u = 1 on the smallest, where each chunk
+of a run goes to another column, so to another region and metadata area, and the few entries of the cache are
+members of one stripe; the tests that address regions, streets or metadata blocks by logical sectors are marked
+`region_order` and format with a unit of a whole region.
 
 **Why.** It is the only option that lets a write in a row fill whole stripes in any configuration, and it keeps both
 what D31 chose the physical layout for and the regions as large as the metadata areas allow. The stripe cache of D35,
@@ -1587,3 +1620,102 @@ requirements that change it, as both need the same steps: the format, `dcorrsetu
 first baseline stays after correction: the steps left in it, the scrub, the models checked whole, the tests, the
 refactoring and the site, choose nothing of the format, and the speed of the driver before its refactoring says less
 than after it.
+
+## D47. What a mechanism costs is tested, the benchmark only measures
+
+**Why a choice was needed.** D45 went into the driver through the model, the tests, the traces and the farm, and
+only the counts of `tools/write-cost.py`, 3.5 hours later and after the documentation, showed that at 4 + 2 with
+D = 0 a write in a row cost what it did before: the worker gathered a column over its next units at once, and each
+parity was written once for each member. Each check before did what it is for: the model fixes no order of the write
+back, the tests and the traces check that the parity is right and the protocol followed, and both were. What a
+mechanism costs was checked by none of them, while the paper had counted 1.55 times at 4 + 2, and no one compared
+the counts with it but by eye. And the bytes below, unlike the speed, depend on the protocol alone, not on the
+machine.
+
+**Options.** What it costs looked at only in the benchmarks of the baselines, as the plan had it; a budget of the
+cost set now, with thresholds that fail a run, which the user put off to the baseline of stage 3 as the numbers to
+set it by are not known yet; or what each mechanism costs checked against what its design says, apart from any
+budget.
+
+**Chosen**, on 2026-12-13, the user's choice:
+
+1. **A benchmark is a measurement only**: the speed, the latency, the memory, numbers to compare between versions,
+   with no answer that is right. It stays at the baselines (stages 2 and 3), on a non-debug kernel.
+2. **A cost test** is a test of the ordinary suite that checks what a mechanism costs below, in bytes and requests of
+   the lower device or by the counters of the driver, against what its design says: a write in a row of k × u chunks
+   writes each parity once, a rewrite of one chunk reads 1 + m and writes 1 + m, a deferred write writes its chunk
+   alone. It is exact as a test of correctness is, runs on the farm with the others, and needs its positive control
+   as they do. It says that the mechanism works as it is understood, not that its cost is acceptable: the budget of
+   the cost stays for the baseline of stage 3.
+3. **What the paper counts is written next to the counts.** `tools/write-cost.py` takes, for each configuration and
+   workload, the cost counted on paper when a step is planned, and its report prints the cost counted beside it and
+   marks those that differ by more than a tolerance. A difference is a question for the step to answer before it is
+   done, by a fix or by a count on paper made again with the reason, not the failure of a run.
+4. **A step that changes what a write costs** counts it on paper when it is planned, and before its commit compares
+   that count with the counts of `tools/write-cost.py` on the configurations the paper covers: what the paper does
+   not cover is not run, and a step that leaves the path of a write alone has neither. The whole matrix is counted at
+   the steps of a full run. What the comparison finds, once understood, becomes a cost test, written from the count
+   on paper with the other cost tests of the step.
+
+**Why.** What a mechanism costs is a property of its design as its correctness is, and as cheap to check where it
+is counted in bytes: a cost test takes seconds on the farm, where the counts of a matrix take hours, and it says
+where the design is not understood, which no measurement of speed does. The two checks complement each other: a
+cost test checks one mechanism exactly, in a small case whose answer is known, and finds only what its author
+thought of; the counts of `tools/write-cost.py` take the whole driver at scale, the mechanisms together, against the
+paper within a tolerance, and find what no one expected. The bug of D45 at 4 + 2 showed only at scale, with 8192
+chunks dirty when the write back began: a cost test written from the design before it, over one row of units, would
+have passed, and the comparison with the 1.55 of the paper would have shown it without knowing the mechanism. Kept apart from the budget, it needs no
+thresholds before the baseline: the expected numbers come from the design, not from what the drive allows.
+
+## D48. The models: one contract on top, a model per mechanism, slices across them
+
+**Why a choice was needed.** The plan was a model per protocol, each writing down what it assumes of its neighbours
+as an invariant the model of the neighbour keeps, joined later under an abstract specification of the device. Two
+outside reviews of 2026-12-13 showed what that misses. Every fault they found lies between mechanisms, the copies of
+the metadata, the bitmaps, the log and the order of the sync, while `model/Parity.tla` with a monitor of the contract
+holds on its own. And it held because what it assumes of its neighbour was too coarse: "a read checked by its CRCs
+tells damaged data from good". A copy of a CRC tells a version of a sector that once was from garbage, not the
+right version from a wrong one, and the faults found are old versions with a valid CRC. Stated so, no model alone
+could find them. The model never checked the contract either: it had no read from above.
+
+**Options.** Everything in one model, `model/Parity.tla` grown with the copies, the bitmaps and the sync, whose
+state space grows with each; a model per mechanism with the assumptions as they were; or a model per mechanism with
+the assumptions stated over the history of the contract, the contract on top, and models across the mechanisms on a
+small scale to check where they meet.
+
+**Chosen**, on 2026-12-13, the user's choice:
+
+1. **The contract on top.** A contract monitor, a history of the writes acknowledged by a flush or FUA, of the
+   values a sector may read after a crash and of the value a read has fixed, with an invariant that no read from
+   above succeeds with another value (`NoSilent`, from the second review). It is the abstract specification of the
+   device: every model and every slice is checked against it, and each model that serves reads has a read from
+   above.
+2. **A model per mechanism**, each with its own actions in full and its neighbours replaced by their interface
+   guarantees: what a mechanism promises the others, stated over the history of the contract, not as good or damaged
+   data. As the copies of the metadata: a copy that accepts a value for a slot accepts only a value the history
+   allows there; the bitmap of written chunks: a clear bit only where zeros are allowed; the log: `LogCovers`; the
+   sync: the order in which the writes of each mechanism become durable, under crashes and the faults of the threat
+   model. A neighbour is modelled as any behaviour within its guarantee, and each model proves its own guarantee
+   under those of its neighbours. For safety that reasoning in a circle is sound (Abadi and Lamport, "Conjoining
+   Specifications", ACM TOPLAS 1995, to be checked as the other sources).
+3. **The mechanisms modelled**: the protocol of parity and of the log, `model/Parity.tla`, with a read from above
+   and its acceptance by a CRC taken as the guarantee of the copies; the copies of the metadata and their CRCs; the
+   bitmap of written chunks and the bitmap of dirty stripes, each block in two copies with generations, and their
+   choice at the first resume; the sync, as the order of the writes of all of them; the superblock and the resume.
+   The scrub gets its model in its own step, on the same frame. Each model of the driver as it is reproduces the
+   faults found in it: those configurations fail until the step that fixes them, as the mutations do.
+4. **Slice models across the mechanisms**: one chunk, or one stripe, through all the mechanisms at once, with the
+   faults of the threat model, small enough to check whole in minutes. A model per mechanism checks its logic at
+   scale, a slice checks where they meet, and finds a guarantee stated too weakly; the model of one chunk of the
+   second review is the first.
+5. **The traces.** The driver is checked against each model whose events it gives (D40): the models of the
+   mechanisms by their projections as today, a slice by a projection on one chunk; new tracepoints come with the
+   models that need them.
+
+**What it does not change.** The models stay checked by the model checker within bounds; a proof at any bounds, an
+inductive invariant, stays for after the optimization stage (D41). The layout, the arithmetic of the code and the
+pools stay with the tests.
+
+**Why.** It keeps each model small enough to check whole, puts the contract where every model answers to it, and
+states each boundary in the one language in which the faults found are visible, the history of what was
+acknowledged. The slices pay for the gaps a decomposition leaves, at a small cost.

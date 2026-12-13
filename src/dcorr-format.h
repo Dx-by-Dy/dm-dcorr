@@ -37,12 +37,16 @@
  *
  *   [superblock | leading bitmap of g | trailing bitmap of g - 1 | dirty stripes, leading, trailing | reserved]
  *
- * The first c - m columns of a group hold the data, in order; the last m are
- * kept for parity and are outside the capacity. So a region holds data only or
- * parity only. The c regions of one index in their columns, one in each, are a
- * band: its slots of one index are the members of a stripe. The logical sectors
- * of the device on top fill the data columns of group 0, then of group 1, and so
- * on.
+ * The first c - m columns of a group hold the data; the last m are kept for
+ * parity and are outside the capacity. So a region holds data only or parity
+ * only. The c regions of one index in their columns, one in each, are a band:
+ * its slots of one index are the members of a stripe. The logical chunks of the
+ * device on top fill group 0, then group 1, and so on; in a group band by band,
+ * and in a band unit by unit (D45): a region is cut into interleave units of u
+ * slots from its start, the last one shorter, R mod u, and u at least R makes
+ * the whole region one unit; the logical chunks fill unit j of data column 0,
+ * then unit j of column 1, up to column k - 1, then unit j + 1. So the k units
+ * of one index hold whole stripes, and a unit never crosses a region.
  *
  * c and m are chosen at the format, in the ranges below, and kept in the
  * superblock. Version 1 accepts only the other values below; the superblock
@@ -91,6 +95,11 @@
 
 /// @brief The most slots of a chunk in a region, R; the driver keeps the metadata of a region of this size in RAM
 #define DCORR_MAX_REGION_CHUNKS 1024
+
+/// @brief The range of the interleave unit u, in slots, and its default: two metadata blocks, the longest street
+#define DCORR_MIN_INTERLEAVE_CHUNKS 1
+#define DCORR_MAX_INTERLEAVE_CHUNKS DCORR_MAX_REGION_CHUNKS
+#define DCORR_DEFAULT_INTERLEAVE_CHUNKS 128
 
 /// @brief Metadata blocks of one copy of the metadata of a region of the largest size
 #define DCORR_MAX_REGION_METADATA_BLOCKS (DCORR_MAX_REGION_CHUNKS / DCORR_CHUNKS_PER_METADATA_BLOCK)
@@ -182,8 +191,10 @@ struct dcorr_superblock
     __le64 bitmap_blocks;
     /// @brief Blocks of one copy of the bitmap of dirty stripes of a group
     __le64 dirty_blocks;
+    /// @brief The interleave unit u, in slots, chosen at the format (D45)
+    __le64 interleave_chunks;
     __le64 crc;
-    __u8 reserved[DCORR_SUPERBLOCK_BYTES - 168];
+    __u8 reserved[DCORR_SUPERBLOCK_BYTES - 176];
 };
 
 _Static_assert(sizeof(struct dcorr_superblock) == DCORR_SUPERBLOCK_BYTES, "the superblock is one block of 4 KiB");
@@ -273,7 +284,17 @@ struct dcorr_layout
     __u64 bitmap_blocks;
     /// @brief Blocks of one copy of the bitmap of dirty stripes of a group, a bit for each of its L * R stripes
     __u64 dirty_blocks;
+    /// @brief The interleave unit u as the superblock gives it
+    __u32 interleave_chunks;
+    /// @brief Slots of a whole interleave unit of a region, U = min(u, R)
+    __u32 unit_chunks;
 };
+
+/// @brief Whether an interleave unit u is in its range
+static inline int dcorr_interleave_valid(__u64 chunks)
+{
+    return chunks >= DCORR_MIN_INTERLEAVE_CHUNKS && chunks <= DCORR_MAX_INTERLEAVE_CHUNKS;
+}
 
 /// @brief Whether a size of a group is one of the list
 static inline int dcorr_group_size_valid(__u64 sectors)
@@ -314,17 +335,19 @@ static inline __u64 dcorr_header_used_sectors(const struct dcorr_layout *layout)
 /// @param group_sectors  Size of a group, one of the list
 /// @param columns        Columns of a group, c
 /// @param parity_columns Columns of a group kept for parity, m
+/// @param interleave     The interleave unit u, in slots
 /// @param layout         The layout, filled on success
 /// @return 0, or -1 if the size of the group is not one of the list, the
-/// columns are out of their ranges or do not fit it, or the device holds fewer
-/// than DCORR_MIN_GROUPS groups
+/// columns or u are out of their ranges, the columns do not fit the group, or
+/// the device holds fewer than DCORR_MIN_GROUPS groups
 static inline int dcorr_layout_compute(__u64 lower_sectors, __u64 group_sectors, __u32 columns,
-                                       __u32 parity_columns, struct dcorr_layout *layout)
+                                       __u32 parity_columns, __u64 interleave, struct dcorr_layout *layout)
 {
     __u64 room = dcorr_group_room(group_sectors);
     __u64 last;
 
-    if (!dcorr_group_size_valid(group_sectors) || !dcorr_columns_valid(columns, parity_columns))
+    if (!dcorr_group_size_valid(group_sectors) || !dcorr_columns_valid(columns, parity_columns) ||
+        !dcorr_interleave_valid(interleave))
         return -1;
 
     layout->lower_sectors = lower_sectors;
@@ -340,6 +363,8 @@ static inline int dcorr_layout_compute(__u64 lower_sectors, __u64 group_sectors,
     layout->region_metadata_blocks = dcorr_region_metadata_blocks(layout->region_chunks);
     layout->region_metadata_sectors = (__u64)layout->region_metadata_blocks * DCORR_METADATA_BLOCK_SECTORS;
     layout->region_sectors = dcorr_region_sectors(layout->region_chunks);
+    layout->interleave_chunks = (__u32)interleave;
+    layout->unit_chunks = interleave < layout->region_chunks ? (__u32)interleave : layout->region_chunks;
 
     last = dcorr_group_room(lower_sectors % group_sectors) / layout->region_sectors / columns * columns;
     layout->groups = lower_sectors / group_sectors + (last ? 1 : 0);
@@ -395,18 +420,70 @@ static inline __u64 dcorr_trail_region(const struct dcorr_layout *layout, __u64 
 }
 
 /// @brief The slot of the chunk of a logical sector, numbered across the regions of the device
-/// @details The data columns of a group come first in it, so its logical chunks take its first slots in order.
+/// @details
+/// The logical chunks of a group go band by band, and in a band unit by unit
+/// over its k data columns, see the top of this file (D45): with U = min(u, R),
+/// a band holds R / U whole units of each data column, then the shorter last
+/// unit of each, R mod U slots.
 static inline __u64 dcorr_chunk_slot(const struct dcorr_layout *layout, __u64 sector)
 {
-    return sector / layout->group_capacity * layout->group_regions * layout->region_chunks +
-           sector % layout->group_capacity / DCORR_CHUNK_SECTORS;
+    __u64 group = sector / layout->group_capacity;
+    __u64 index = sector % layout->group_capacity / DCORR_CHUNK_SECTORS;
+    __u64 data_columns = layout->columns - layout->parity_columns;
+    __u64 region = layout->region_chunks;
+    __u64 unit = layout->unit_chunks;
+    __u64 whole = region / unit * unit;
+    __u64 column_slots = dcorr_regions_of_group(layout, group) / layout->columns * region;
+    __u64 in_band = index % (data_columns * region);
+    __u64 base = group * layout->group_regions * region + index / (data_columns * region) * region;
+    __u64 rest = in_band - data_columns * whole;
+
+    // The last, shorter unit of each data column, R mod U slots, after the whole ones
+    if (in_band >= data_columns * whole)
+        return base + rest / (region - whole) * column_slots + whole + rest % (region - whole);
+    return base + in_band % (data_columns * unit) / unit * column_slots + in_band / (data_columns * unit) * unit +
+           in_band % unit;
 }
 
-/// @brief Slots of a group in its data columns, its first ones
-static inline __u64 dcorr_data_slots(const struct dcorr_layout *layout, __u64 group)
+/// @brief The logical sector where the chunk in a slot starts, if the slot holds data
+/// @details The inverse of dcorr_chunk_slot; the last m columns of a group hold parity.
+/// @return Whether the slot holds data; sector is set then
+static inline int dcorr_slot_logical(const struct dcorr_layout *layout, __u64 slot, __u64 *sector)
 {
-    return dcorr_regions_of_group(layout, group) / layout->columns * (layout->columns - layout->parity_columns) *
-           layout->region_chunks;
+    __u64 region = layout->region_chunks;
+    __u64 group_slots = layout->group_regions * region;
+    __u64 group = slot / group_slots;
+    __u64 in_group = slot % group_slots;
+    __u64 data_columns = layout->columns - layout->parity_columns;
+    __u64 unit = layout->unit_chunks;
+    __u64 whole = region / unit * unit;
+    __u64 column_slots = dcorr_regions_of_group(layout, group) / layout->columns * region;
+    __u64 column = in_group / column_slots;
+    __u64 band = in_group % column_slots / region;
+    __u64 offset = in_group % region;
+    __u64 index;
+
+    if (column >= data_columns)
+        return 0;
+    if (offset < whole)
+        index = band * data_columns * region + offset / unit * data_columns * unit + column * unit + offset % unit;
+    else
+        index = band * data_columns * region + data_columns * whole + column * (region - whole) + offset - whole;
+    *sector = group * layout->group_capacity + index * DCORR_CHUNK_SECTORS;
+    return 1;
+}
+
+/// @brief Slots from a slot to the end of its interleave unit, itself included
+/// @details The logical chunks of a unit are neighbours, so a run of logical chunks from the chunk of this slot
+/// takes this many slots in order before it moves to another column.
+static inline __u64 dcorr_unit_left(const struct dcorr_layout *layout, __u64 slot)
+{
+    __u64 region = layout->region_chunks;
+    __u64 unit = layout->unit_chunks;
+    __u64 whole = region / unit * unit;
+    __u64 offset = slot % region;
+
+    return offset < whole ? unit - offset % unit : region - offset;
 }
 
 /// @brief Offset in the header of a group of the leading copy of its bitmap, right after the superblock

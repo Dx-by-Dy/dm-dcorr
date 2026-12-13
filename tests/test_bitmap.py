@@ -26,7 +26,9 @@ from harness import (
     BITMAP_BLOCK_SIZE,
     BITMAP_LEAD,
     BITMAP_TRAIL,
+    CHUNK_SIZE,
     DATA_SECTORS,
+    GROUP_SECTORS,
     SALT_OFFSET,
     SALT_SIZE,
     SECTOR_SIZE,
@@ -35,7 +37,6 @@ from harness import (
     BlockDevice,
     bitmap_block_sector,
     bitmap_place,
-    capacity,
     format_device,
     layout,
     pattern,
@@ -54,21 +55,21 @@ def fill_random(path, sectors):
 class Device:
     """The driver on a lower device filled with random data, then formatted."""
 
-    def __init__(self, lower_mib=LOWER_MIB, lower=None, raw=None):
+    def __init__(self, lower_mib=LOWER_MIB, lower=None, raw=None, group_sectors=GROUP_SECTORS, interleave=None):
         self.sectors = lower_mib * 2048
         self.path = lower or make_lower(self.sectors)
         # Where the tests read and write the lower device themselves, below any faulty target.
         self.raw = raw or self.path
         fill_random(self.path, self.sectors)
-        format_device(self.path)
-        self.layout = layout(self.sectors)
+        format_device(self.path, group_sectors=group_sectors, interleave=interleave)
+        self.layout = layout(self.sectors, group_sectors, interleave=interleave)
         self.salt = self.read_lower(0, 1)[SALT_OFFSET : SALT_OFFSET + SALT_SIZE]
         self.upper = None
         self.messages = self.create()
 
     @property
     def capacity(self):
-        return capacity(self.sectors)
+        return self.layout.capacity
 
     def create(self, readonly=False):
         """Puts the driver on the lower device; returns the kernel messages of the constructor."""
@@ -265,7 +266,7 @@ def test_one_damaged_copy_is_covered_and_repaired(device, role, readonly):
     if not readonly:
         other = device.block(0, BITMAP_TRAIL if role == "leading" else BITMAP_LEAD)
         assert block.generation == other.generation and block.bits == other.bits
-        assert block.bit(3)
+        assert block.bit(bitmap_place(device.layout, start)[2])
     device.create()
 
 
@@ -420,6 +421,40 @@ def test_a_discard_touching_a_read_only_block_fails_whole(device):
     assert status["refused_writes"] == before["refused_writes"] + 1
     assert status["discarded_chunks"] == before["discarded_chunks"]
     assert device.upper.read(start, 4 * DATA_SECTORS) == data, "a chunk of the next group was discarded"
+
+
+def test_a_discard_across_interleave_units_is_refused_by_any_of_them_read_only():
+    """A range of logical chunks takes its slots unit by unit (D45), so the check of a read only range goes piece by
+    piece: with a unit of 1 slot in groups of 256 MiB, the last data column of a stripe lies in another block of the
+    bitmap than column 0 of the next stripe, a block with a smaller number. A discard of those two chunks is refused
+    when the first block is invalid in both copies, and one of the two chunks after them, both in block 0, is not."""
+    device = Device(lower_mib=600, group_sectors=256 * 2048, interleave=1)
+    try:
+        chunk = device.layout.columns - device.layout.parity_columns - 1
+        first, second = chunk * DATA_SECTORS, (chunk + 1) * DATA_SECTORS
+        blocks = [bitmap_place(device.layout, sector)[1] for sector in (first, second, second + DATA_SECTORS)]
+        assert blocks[0] > blocks[1] == blocks[2] == 0, blocks
+        data = pattern("kept", 3 * DATA_SECTORS)
+        flushed(device, [(first, data)])
+        device.remove()
+        for role in ROLES.values():
+            device.damage_block(0, role, blocks[0])
+        device.create()
+        before = device_status()
+
+        with pytest.raises(OSError):
+            device.upper.discard(first, 2 * DATA_SECTORS)
+        status = device_status()
+        assert status["refused_writes"] == before["refused_writes"] + 1
+        assert device.upper.read(second, DATA_SECTORS) == data[DATA_SECTORS * SECTOR_SIZE :][: CHUNK_SIZE]
+
+        device.upper.discard(second, 2 * DATA_SECTORS)
+        device.upper.flush()
+        assert device.upper.read(second, 2 * DATA_SECTORS) == bytes(2 * CHUNK_SIZE)
+        assert device_status()["refused_writes"] == status["refused_writes"]
+    finally:
+        device.remove()
+        dmsetup_remove(LOWER_NAME)
 
 
 # How the superblock of group 2 is changed, the offset and the bytes, and the reason in the log.

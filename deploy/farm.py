@@ -383,7 +383,7 @@ class Run:
     def collect(self, vm):
         """Lists the tests on the first VM ready, and queues them for each pool, the longest first."""
         if self.arguments.failed:
-            tests = self.failed_tests()
+            tests = self.failed_before
         else:
             selection = self.selection() + (f" and ({self.arguments.m})" if self.arguments.m else "")
             arguments = ["run", "--collect-only", "-q", "-m", selection, *self.arguments.tests]
@@ -706,6 +706,8 @@ class Run:
     def start(self):
         started = time.monotonic()
         (self.directory / "vms").mkdir(parents=True)
+        # Read before runs/latest points at this run, which has no results yet.
+        self.failed_before = self.failed_tests() if getattr(self.arguments, "failed", False) else None
         self.mark_latest()
         print(f"{now()} run {self.name()}: {len(self.vms)} VMs, logs in {self.directory}", flush=True)
         self.snapshot()

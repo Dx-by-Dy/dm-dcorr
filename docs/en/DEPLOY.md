@@ -234,15 +234,16 @@ tools/write-cost.py report ~/.cache/dcorr-cost/*/results.jsonl
 tools/write-cost.py stop                # after a run with --keep
 ```
 
-A configuration is `K+M/GROUP/D`; by default 30 + 2 and 4 + 2, groups of 1 GiB and of 32 MiB, D = 0 and D = m. For each
-configuration and workload the device is formatted afresh. The workloads: `one`, a single chunk, to check the counting
-by eye; `seq`, a first write in a row of `--seq-mib` (2048 by default), its rewrite, then random writes of 4 KiB over it,
-`--random-mib` in all (256); `rand`, such random writes on a fresh device; `seq-fsync`, a first write in a row with a
-flush every `--fsync-mib` (16). Each phase is traced, `block_rq_issue` of the lower device through `trace-cmd`, and ends
-with a flush, the wait until nothing is dirty, deferred or marked for its resync, and a second flush and wait, so that
-what the writes leave to do is counted with them. The queue of udev is stopped during a phase, as its probe of the
-device on top, closed after a write, reads it; the reads below are counted by the command that issued them. The sum of
-the trace is checked against `/sys/block/vdb/stat`, and a phase whose trace lost events says so.
+A configuration is `K+M/GROUP/D[/U]`, U the interleave unit of D45, 128 if not given; by default 30 + 2 and 4 + 2,
+groups of 1 GiB and of 32 MiB, D = 0 and D = m. For each configuration and workload the device is formatted afresh. The
+workloads: `one`, a single chunk, to check the counting by eye; `seq`, a first write in a row of `--seq-mib` (2048 by
+default), its rewrite, then random writes of 4 KiB over it, `--random-mib` in all (256); `rand`, such random writes on a
+fresh device; `seq-fsync`, a first write in a row with a flush every `--fsync-mib` (16). Each phase is traced,
+`block_rq_issue` of the lower device through `trace-cmd`, and ends with a flush, the wait until nothing is dirty,
+deferred or marked for its resync, and a second flush and wait, so that what the writes leave to do is counted with
+them. The queue of udev is stopped during a phase, as its probe of the device on top, closed after a write, reads it;
+the reads below are counted by the command that issued them. The sum of the trace is checked against
+`/sys/block/vdb/stat`, and a phase whose trace lost events says so.
 
 From the same trace it gives how far apart a data member and the parities of its stripe are written, in time and in
 bytes written below between them, with and without a flush between them ([TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#kinds-of-drives));

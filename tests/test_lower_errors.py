@@ -202,6 +202,7 @@ def test_failed_data_sector_and_its_parity_fail_only_its_reads(faulty, index):
     assert faulty.upper.read(0, BAD_CHUNK * DATA_SECTORS) == pattern("before", AREA)[: BAD_CHUNK * DATA_SECTORS * 512]
 
 
+@pytest.mark.region_order
 def test_failed_metadata_sector_fails_only_the_chunks_of_its_block(faulty):
     """One sector of a metadata block fails in both copies: the whole block does not read, so its 64 chunks
     fail, and only they."""
@@ -235,6 +236,7 @@ def test_metadata_block_failed_in_one_copy_fails_nothing_and_warns(faulty, copy)
 
 
 @pytest.mark.parametrize("chunk", [BAD_CHUNK, CHUNKS_PER_METADATA_BLOCK + 6], ids=["first block", "last block, padded"])
+@pytest.mark.region_order
 def test_a_failed_leading_block_is_rebuilt_from_the_trailing_copy(chunk):
     """The other entries of a leading metadata block that failed to read come from the trailing copy.
 
@@ -281,6 +283,7 @@ def test_a_failed_leading_block_is_rebuilt_from_the_trailing_copy(chunk):
         ("trailing", "crash before the data"),
     ],
 )
+@pytest.mark.region_order
 def test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable(faulty, failed, state):
     """A copy of a metadata block that fails to read is filled from the other one in RAM, and a write of a
     chunk there would write the whole block from RAM. That is right while the copies agree. After a crash in a
@@ -358,6 +361,7 @@ def test_failed_trailing_write_is_counted_and_warned(faulty):
     assert not [message for message in messages if "one copy of its metadata" in message]
 
 
+@pytest.mark.region_order
 def test_device_works_again_once_the_sector_reads(faulty):
     faulty.fail(physical_sector(BAD_CHUNK * DATA_SECTORS, LOWER_MIB * 2048))
     for sector in copies(BAD_CHUNK + 1):
@@ -373,6 +377,7 @@ def test_device_works_again_once_the_sector_reads(faulty):
     [(BAD_CHUNK, 0, DATA_SECTORS), (BAD_CHUNK, 2, 1), (BAD_CHUNK + 1, 0, DATA_SECTORS)],
     ids=["whole chunk", "one sector", "whole neighbouring chunk"],
 )
+@pytest.mark.region_order
 def test_write_fails_when_its_metadata_block_does_not_read(faulty, chunk, start, sectors):
     """Its CRCs cannot be merged with the other entries of the block in either copy, so the write fails.
 

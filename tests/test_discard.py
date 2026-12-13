@@ -357,6 +357,31 @@ class ChunkReader(threading.Thread):
             self.started.set()
 
 
+@pytest.mark.parametrize("clear", ["discard", "zeroout"])
+@pytest.mark.parametrize("flushed", [True, False], ids=["written back", "in the cache"])
+def test_a_discard_across_interleave_units_clears_its_chunks_alone(make_stack, clear, flushed):
+    """With an interleave unit of 3 slots (D45) the logical chunks 2 to 9 lie in four units of columns 0 to 3, each
+    run of neighbouring slots cut at the border of its unit: they read as zeros, their neighbours in the logical order
+    and those in the slots, chunks 90 and 93 in slots 3 of columns 0 and 1, keep their data."""
+    stack = make_stack(interleave=3)
+    chunks = [*range(12), 90, 93]
+    for chunk in chunks:
+        stack.upper.write(chunk * DATA_SECTORS, pattern(chunk, DATA_SECTORS))
+    if flushed:
+        stack.upper.flush_settled()
+    before = stack.status()
+    getattr(stack.upper, clear)(2 * DATA_SECTORS, 8 * DATA_SECTORS)
+    stack.upper.flush_settled()
+    assert stack.status()["discarded_chunks"] == before["discarded_chunks"] + (8 if clear == "discard" else 0)
+    for chunk in chunks:
+        expected = bytes(DATA_SECTORS * SECTOR_SIZE) if 2 <= chunk < 10 else pattern(chunk, DATA_SECTORS)
+        assert stack.upper.read(chunk * DATA_SECTORS, DATA_SECTORS) == expected, f"chunk {chunk}"
+    stack.recreate_upper()
+    for chunk in chunks:
+        expected = bytes(DATA_SECTORS * SECTOR_SIZE) if 2 <= chunk < 10 else pattern(chunk, DATA_SECTORS)
+        assert stack.upper.read(chunk * DATA_SECTORS, DATA_SECTORS) == expected, f"chunk {chunk} after a new table"
+
+
 # On the smallest pools the newer data is written back before the discard comes.
 @pytest.mark.normal_pools
 @pytest.mark.parametrize("clear", ["discard", "zeroout"])

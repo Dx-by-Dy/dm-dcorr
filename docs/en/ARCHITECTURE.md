@@ -39,7 +39,7 @@ The terms of the project, in the order they build on each other. The source file
 | Column, parity column, stripe | The regions of a group cut into c columns of L whole regions, c from 3 to 64, 32 by default; the last m are kept for parity; a stripe is the same offset in every column | Room for parity, far from its data, so that a damaged range takes at most m members of a stripe |
 | Redundancy | The share r of the columns kept for parity, given to `dcorrsetup format`: m is r × c rounded, at least 1, 6.25% by default, so 2 of 32 | Chooses the space given to parity per device |
 | Band | The c regions of one index in their columns, one in each | Holds whole stripes: the unit of the stripe cache, of the locks of a stripe and of the scrub to come |
-| Interleave unit | u neighbouring slots of a region in one column, counted from its start, 128 by default, the last of a region shorter: the logical chunks of a band fill unit j of each data column in turn, then unit j + 1 (D45, not in the code yet) | A write in a row fills whole stripes, k × u chunks at a time, while the physical layout of D31 stays |
+| Interleave unit | u neighbouring slots of a region in one column, counted from its start, 128 by default, the last of a region shorter: the logical chunks of a band fill unit j of each data column in turn, then unit j + 1 (D45) | A write in a row fills whole stripes, k × u chunks at a time, while the physical layout of D31 stays |
 | Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap with roles of their own, in the header; the log | The log of the stripes whose parity may not match their data: a bit is set on the device before a write back to its stripe or a discard of a member written, and cleared by the sync once its parity is durable (D32, D37) |
 | Dirty stripe | A stripe whose bit is set in the bitmap of dirty stripes, in RAM or on the device | Recomputed at the first resume of a table, as its parity on the device may not match its data |
 | Stripe cache | The policies of D35 over the cache: a stripe whose data members are all dirty is written with parity computed in RAM, a partial one by read-modify-write or reconstruct-write, whichever reads less, written back by bands | Brings down the cost of a write to a wide stripe; postponed until a measurement asks for it (D35, D39) |
@@ -93,6 +93,7 @@ The terms of the project, in the order they build on each other. The source file
 | Settle | A read of a chunk whose two copies differ: before its write back, in the sectors to be written, or after a read that matched only the leading copy | Puts the CRC that matches the data into the trailing copy, so that a second crash leaves a readable chunk |
 | Barrier | A sync before the write back of a chunk written back since the last flush, or of a chunk whose bit is clear while a clear of a discard is not yet synced | A completed write is not durable: two write backs between flushes would leave three versions for two copies |
 | Sync | `cache_sync`: flush, the first copy of the changed blocks of the bitmap, flush, the flushes from above completed, the trailing metadata and the other copy of the blocks, flush; a flush after writes only if there were any | Makes data durable, then its bits, then its trailing copy |
+| Ack window | From the completion of the flushes from above in a sync to the flush after its trailing copies: the data is durable and acknowledged, while the trailing copies may still hold the CRCs of the data before | A crash inside it leaves those CRCs on the device, see [TODO.md](TODO.md#integrity-and-durability) |
 | Generation of clears | A counter of the discards that cleared a bit, and the value the last sync made durable | A first write back after a discard not yet synced syncs first |
 | Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write |
 | Pin | An area with chunks written back, or discarded, since the last flush stays in RAM | Its trailing copy is written after the flush, and the entries of the discarded chunks zeroed or given the tombstone |
@@ -101,6 +102,11 @@ The terms of the project, in the order they build on each other. The source file
 | Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device |
 | Event of the first error | A device mapper event raised once per table, at the first error counted | Wakes `dmsetup wait` or `dmeventd`, so that the user moves the data off a failing drive |
 | Trace | The events of the protocol of parity and of the log that a run of the driver gives through its tracepoints, each the step of an action of the TLA+ model, one JSON object a line; projected on each stripe apart (D40) | The model checker checks that each projection is a behaviour of the model, so that the code cannot drift from the model unseen |
+| Cost test | A test that checks what a mechanism costs below, in bytes and requests of the lower device or by the counters of the driver, against what its design says, exactly (D47) | Finds a mechanism that works but not as it is understood, in seconds, which neither the model nor the tests of correctness see |
+| Benchmark | A measurement of the speed, the latency or the memory of the driver, with no answer that is right, at the baselines (D47) | Compares versions and drives, and sets the budget of the cost at the baseline of stage 3 |
+| Contract monitor | A part of the models that keeps the history of the writes acknowledged by a flush or FUA, the values a sector may read after a crash and the value a read has fixed, with the invariant that no read from above succeeds with another value (D48) | The contract with the layer above as the specification every model is checked against |
+| Interface guarantee | What a mechanism promises the others, stated over the history of the contract monitor: as, a copy of a CRC accepts only a value the history allows for its slot (D48) | Lets a model of one mechanism stand on its neighbours without modelling them, and shows a promise too weak where a fault hides |
+| Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48) | Checks where the models of the mechanisms meet |
 
 ## Threat model
 
@@ -112,8 +118,8 @@ code does, "Stage" is where the rest is done.
 | **A sector fails to read**: a latent sector error, an uncorrectable read | Common: 20 to 63% of SSDs within 4 years; 3.15% of nearline and 1.46% of enterprise HDDs in their first year | An error of the lower device | Rebuilt at the read from the other members of its stripe and its parity, up to m lost at each offset, and written in place; only the bio over it fails if it cannot be | Rebuilt; in a stripe marked for its resync only if both copies of its CRC accept it | Correction |
 | **Data damaged silently**: decay, firmware, transfer, bits flipped by a power fault | 0.86% of nearline and 0.065% of enterprise HDDs in 41 months, often in consecutive blocks | CRC per 512-byte sector | As above | As above | Correction |
 | **A write cut short by a crash**, torn at 512 bytes on some SSDs | 3 of 15 SSDs under power faults | Two copies of the metadata, the leading one durable before the data | Each sector reads its old or its new data | Done, except a crash together with a lost metadata block of the other copy | |
-| **A range reads back as zeros**: discarded by mistake, the mapping of an FTL lost, never written | No field data, only the mechanisms | A nonzero seed; the bitmap of written chunks says the chunk holds data | Rebuilt, as damaged data, for a chunk that was written; zeros, without a read, for one that was not | Done | |
-| **A lost write**: acknowledged, even flushed, but not on the medium | 0.04% of nearline and 0.007% of enterprise HDDs in 17 months; 8 of 15 SSDs and 1 of 2 HDDs lost or reordered completed writes at a power fault | Data and metadata are separate writes: once the flush after a write back has passed, both copies hold the new CRC | Rebuilt from the parity, which the write back updated; a read error if it cannot be | Detected and rebuilt after that flush, at once for a first write. Not detected before it, nor when both copies of the metadata are lost with the data | Correction: a scrub against the parity may find the rest |
+| **A range reads back as zeros**: discarded by mistake, the mapping of an FTL lost, never written | No field data, only the mechanisms | A nonzero seed; the bitmap of written chunks says the chunk holds data | Rebuilt, as damaged data, for a chunk that was written; zeros, without a read, for one that was not | Done, unless the range covers both copies of the metadata of a chunk, about 4 MiB from its leading copy to its trailing one: then a read error, see [TODO.md](TODO.md#integrity-and-durability) | |
+| **A lost write**: acknowledged, even flushed, but not on the medium | 0.04% of nearline and 0.007% of enterprise HDDs in 17 months; 8 of 15 SSDs and 1 of 2 HDDs lost or reordered completed writes at a power fault | Data and metadata are separate writes: once the sync after a write back has written the trailing copies, both copies hold the new CRC | Rebuilt from the parity, which the write back updated; a read error if it cannot be | Detected and rebuilt after that sync, at once for a first write. Not detected before it, nor when both copies of the metadata are lost with the data, nor after a crash in the ack window, which keeps the old CRC in the trailing copy | Correction: a scrub against the parity may find the rest |
 | **A misdirected write**: the data lands on another sector | Counted with lost writes; not seen under power faults | The CRC of the sector hit; its own place as a lost write; the logical sector and a salt per device in the seed | Rebuilt, as damaged data | Detected unless the data equals that of the sector hit | |
 | **A write fails** | Rare: the drive remaps a bad place first, so an error that reaches the host means its spare is gone or the region is in a bad way | An error of the lower device | The chunk stays in RAM and is retried, every flush fails meanwhile, new writes are refused when such chunks fill the cache, reads go on. No reserved area | Done | |
 | **The drive is near its end** | After the first error 14 to 39 times more likely to fail within 60 days; but over half of failed HDDs gave no warning | Every error and mismatch | Counters in `dmsetup status` and a device mapper event, so that the user moves the data off | Done | |
@@ -131,6 +137,10 @@ Out of scope:
 - **Deliberate modification.** CRC64 is not a cryptographic hash. That is the task of `dm-verity` or of
   `dm-integrity` with an HMAC.
 - **Loss of the whole device.** That takes redundancy across devices, as in RAID.
+- **Loss of a head or a surface of an HDD.** A surface holds ranges of LBAs all over the disk, in the serpentine
+  layout of the drive, so it may take up to ⌈c / N⌉ members of a stripe, N the surfaces; at the default redundancy,
+  m = c / 16, that is more than m unless the drive has 16 surfaces or more, which few have. Like the loss of the
+  device, it takes redundancy across devices. From an outside review of 2026-12-13.
 - **Memory errors** in the host.
 - **A drive that ignores flushes.** No layer above it can make data durable. The driver detects what it can as
   lost writes.
@@ -179,7 +189,7 @@ group of 1 GiB
 | header | region 0 | region 1 | ... | region 255 |    other sizes may leave the end of the group unused
 | 1 MiB  | 4 MiB    | 4 MiB    |     | 4 MiB      |
 +--------+----------+----------+-----+------------+
- 32 columns of 8 regions: regions 0 to 239 hold data, in order, regions 240 to 255 are kept for parity
+ 32 columns of 8 regions: regions 0 to 239 hold data, in units of u slots, regions 240 to 255 are kept for parity
 
 region i of a group of 1 GiB
 +------------+------------+-------------+
@@ -209,11 +219,11 @@ The header and the groups are aligned to 1 MiB.
 
 ### Superblock
 
-4 KiB: magic, version, the number of the group, a generation, flags, a UUID, a salt, the size of the lower device,
-the capacity, all parameters of the layout and a CRC64 over it. Version 1 accepts c and m in their ranges and only the
-values of `dcorr-format.h` for the rest; they are all in the superblock, so that a later version can change them.
-The layout the driver computes from them must give the regions, the groups, the capacity and the blocks of both
-bitmaps the superblock records. The driver never writes a superblock.
+4 KiB: magic, version, the number of the group, a generation, flags, a UUID, a salt, the size of the lower device, the
+capacity, all parameters of the layout and a CRC64 over it. Version 1 accepts c, m and the interleave unit u in their
+ranges and only the values of `dcorr-format.h` for the rest; they are all in the superblock, so that a later version can
+change them. The layout the driver computes from them must give the regions, the groups, the capacity and the blocks of
+both bitmaps the superblock records. The driver never writes a superblock.
 
 ### Regions and metadata
 
@@ -235,17 +245,23 @@ leaves each entry old or new, as D10 expects of a failed leading write.
 
 ### Parity columns
 
-The regions of a group are cut into c columns of L regions each, and m of them are kept for parity, both chosen at
-the format: `dcorrsetup format --columns C --redundancy R` takes c, from 3 to 64, and the redundancy r, and m is r × c
-rounded half up, at least 1 and leaving at least one column for data (D29, D31); 32 columns and 6.25% by default, so
-30 + 2. The first c − m columns hold the data, in order; the last m are kept for parity, a stripe being the same
-offset in every column, and are outside the capacity. The c regions of one index, one in each column, are a band,
-which holds whole stripes. So a region holds data only or parity only, and a street, which stays inside a region,
-never holds two members of one stripe. A parity slot is an ordinary slot with its own metadata and its bit in the
-bitmap of written chunks; it has no logical sector, so the seed of its CRC is the sector of the lower device instead
-(D33). It holds parity i of its stripe, computed by the code of D38 from the k data members, a chunk whose bit is
-clear counting as zeros; a stripe never written has its parity bits clear, zeros too. The capacity is (c − m) × L × R chunks a group, 929 MiB at
-1 GiB by default: the header takes 0.1%, the metadata 3%, the parity 6.25%.
+The regions of a group are cut into c columns of L regions each, and m of them are kept for parity, both chosen at the
+format: `dcorrsetup format --columns C --redundancy R` takes c, from 3 to 64, and the redundancy r, and m is r × c
+rounded half up, at least 1 and leaving at least one column for data (D29, D31); 32 columns and 6.25% by default, so 30
++ 2. The first c − m columns hold the data; the last m are kept for parity, a stripe being the same offset in every
+column, and are outside the capacity. The c regions of one index, one in each column, are a band, which holds whole
+stripes. The logical chunks of a group fill it band by band, and a band unit by unit (D45): a region is cut from its
+start into interleave units of u slots, `dcorrsetup format --interleave U`, from 1 to 1024, 128 by default and kept in
+the superblock, the last unit of a region shorter, R mod u slots, and a u of R or more makes the whole region one unit;
+the logical chunks fill unit j of data column 0, then unit j of column 1, up to column k − 1, then unit j + 1. So k × u
+neighbouring logical chunks fill u whole stripes, 15 MiB at 30 + 2, and a unit never crosses a region, nor, as 128 is a
+multiple of 64, a metadata block. Neighbouring logical chunks are neighbouring slots inside a unit only; the physical
+layout does not depend on u. So a region holds data only or parity only, and a street, which stays inside a region,
+never holds two members of one stripe. A parity slot is an ordinary slot with its own metadata and its bit in the bitmap
+of written chunks; it has no logical sector, so the seed of its CRC is the sector of the lower device instead (D33). It
+holds parity i of its stripe, computed by the code of D38 from the k data members, a chunk whose bit is clear counting
+as zeros; a stripe never written has its parity bits clear, zeros too. The capacity is (c − m) × L × R chunks a group,
+929 MiB at 1 GiB by default: the header takes 0.1%, the metadata 3%, the parity 6.25%.
 
 ### Bitmap of written chunks
 
@@ -349,8 +365,8 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
 
 Every write goes through a write back cache of 64 MiB per device, allocated when the target is created: one entry
 per chunk, with a page, a mask of the sectors written into it, a place in a tree ordered by slot number and a place
-in a list ordered by age (`src/cache.c`). The chunks of a group have slot numbers in the order of their logical
-sectors, as the data columns take the first slots of the group, so neighbours stay neighbours; a parity slot, which
+in a list ordered by age (`src/cache.c`). The neighbouring logical chunks of an interleave unit have neighbouring
+slot numbers (D45), so a run written from above stays a run in the tree up to the end of its unit; a parity slot, which
 has no logical sector, gets a parity entry from the parity pool, in the same tree (D35). Only dirty data is kept; clean data is not cached. The worker and the write
 back are in `src/writeback.c`; the parity of the stripes, its pool, read-modify-write, deferred write backs, stripe
 operations, the catch-up and the resync, in `src/parity.c`; the pool of the parity of new data in
@@ -368,8 +384,10 @@ hands the bitmap to the new table, and a removal loses the bits not written, see
 ### Parity
 
 A write back of data goes by read-modify-write (D37, points 3 and 4). The worker gathers the neighbouring dirty
-chunks of a region as for streets, and for each batch of their stripes, at most 128, a batch cut short ending at the
-border of a metadata block, as a street cut by its limit does: it takes from the parity pool the parity entries the
+chunks of a region as for streets, inside the interleave unit of the chunk it picked: so the write backs go unit by
+unit in their order of age, and a column does not run ahead of the others over its next units, which would fill the
+parity pool with stripes of one delta each (D45). For each batch of their stripes, at most 128, a batch cut short
+ending at the border of a metadata block, as a street cut by its limit does, it takes from the parity pool the parity entries the
 stripes lack, as many stripes as the free ones hold, at least one; reads the old data of its chunks with one read,
 checked by its CRCs in the sectors written back, a chunk whose bit is clear counting as zeros and not read; puts the
 delta, the old data plus the new, times the coefficient of each parity (`src/gf.c`), into the pending page of the
@@ -711,11 +729,12 @@ flushes until the chunk is written. An error is a strong sign that the drive is 
 
 ## Interface
 
-**`dcorrsetup`** (`tools/dcorrsetup.c`): `format` writes the headers, refusing a device in use, one smaller than
-two groups, and one that already holds a valid superblock unless given `--force`; `--group-size` chooses the size
-of a group, a power of two from `16M` to `4G`, `1G` by default; `--columns` the columns of a group, from 3 to 64, 32
-by default; `--redundancy` the share of them kept for parity, a fraction such as `0.1` or a percentage such as `10%`,
-`6.25%` by default. `dump` prints the superblock and the layout as `key=value`, `table` the line for `dmsetup`.
+**`dcorrsetup`** (`tools/dcorrsetup.c`): `format` writes the headers, refusing a device in use, one smaller than two
+groups, and one that already holds a valid superblock unless given `--force`; `--group-size` chooses the size of a
+group, a power of two from `16M` to `4G`, `1G` by default; `--columns` the columns of a group, from 3 to 64, 32 by
+default; `--redundancy` the share of them kept for parity, a fraction such as `0.1` or a percentage such as `10%`,
+`6.25%` by default; `--interleave` the interleave unit u, from 1 to 1024, 128 by default (D45). `dump` prints the
+superblock and the layout as `key=value`, `table` the line for `dmsetup`.
 
 **The parameters of the module** in `/sys/module/dm_dcorr/parameters/` are read only and tell the sizes the build
 chose: `small_pools`, `cache_entries`, `cache_jobs`, `cache_settles`, `metadata_areas`, `parity_entries`,
@@ -798,7 +817,9 @@ The first error that any of `trail_errors`, `settle_mismatches`, `read_only_bloc
 **Queue limits:** the limits of the lower device are stacked through `iterate_devices`, over the range of it
 the layout uses, then `io_hints` puts what the target does itself (D23): the logical block is that of the lower
 device, 512 bytes or 4 KiB, larger ones refused; the physical block and the minimal I/O a chunk, 4 KiB, or larger if the lower device
-has them; no optimal I/O and no alignment offset, as the layout breaks those of the lower device; discard in
+has them; the optimal I/O the k interleave units of one index, k × min(u, R) chunks, which hold whole stripes, so
+that a filesystem aligns its stripe width to them (D45); no alignment offset, as the layout breaks that of the lower
+device; discard in
 chunks, `discard_granularity` 4 KiB and `max_hw_discard_sectors` of `UINT_MAX >> 9`; write zeroes of the same
 length where the lower device has it; no polling and no stable pages. The device reports a write cache with FUA.
 A zoned lower device is refused by device mapper, as the target is not zoned.

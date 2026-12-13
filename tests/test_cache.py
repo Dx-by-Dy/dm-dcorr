@@ -30,8 +30,9 @@ from harness import (
     run,
 )
 
-# In a region udev does not read: it reads the start and the end of the device after it is resumed, so the
-# metadata of the regions there is back in RAM at once, and only that of the others is not.
+# A chunk udev does not read: it reads the start and the end of the device after it is resumed, so the
+# metadata of the regions there is back in RAM at once; in the order of regions, that of this one is not (see
+# QUIET_SECTOR).
 CHUNK = 5
 FIRST = QUIET_SECTOR + CHUNK * DATA_SECTORS
 CACHE_BYTES = POOLS.cache_entries * CHUNK_SIZE

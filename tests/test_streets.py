@@ -341,6 +341,7 @@ def test_the_data_of_a_street_is_sent_once_its_leading_metadata_is_durable(stack
 
 
 @pytest.mark.parametrize("first", [0, REGION_DATA_SECTORS], ids=["region 0", "region 1"])
+@pytest.mark.region_order
 def test_streets_sharing_a_metadata_block_go_one_at_a_time(stack, first):
     """Chunks 0 and 16 of a region are two streets whose entries lie in different sectors of one metadata block:
     the FUA write of the block by the second is queued only once the data of the first has completed.

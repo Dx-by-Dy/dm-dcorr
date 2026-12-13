@@ -32,11 +32,13 @@ def test_capacity_excludes_metadata_and_parity(stack):
     assert reported == 2 * 30 * 116 * DATA_SECTORS
 
 
+@pytest.mark.region_order
 def test_layout_of_the_chunks_at_the_borders(stack):
     """The positions spelled out, apart from harness.py. A group of 16 MiB: the header, 2048 sectors with
     the superblock first, then 32 regions of 960 sectors from 2048, one to a column, each with its data after
     32 sectors of metadata, the leading copy after the 16 sectors of the trailing copy of the region before:
-    two metadata blocks for 116 chunks, the second padded. Group 1 is the same from 32768.
+    two metadata blocks for 116 chunks, the second padded. Group 1 is the same from 32768. The interleave unit is
+    the whole region, so the logical chunks fill region after region (D45).
 
     Regions 0 to 29 of a group hold the data, the logical chunks 0 to 3479, 27840 sectors, and regions 30 and
     31 the parity: slot 3480, the first of region 30 at 30848, is the first one of parity, of stripe 0. Logical sector
@@ -73,6 +75,28 @@ def test_layout_of_the_chunks_at_the_borders(stack):
     assert sector[:METADATA_ENTRY_SIZE] != bytes(METADATA_ENTRY_SIZE), "the leading entry of region 63"
     assert sector[METADATA_ENTRY_SIZE:] == bytes(SECTOR_SIZE - METADATA_ENTRY_SIZE), "the leading entry of region 63"
     assert stack.lower.read(34816) == sector, "trailing copy of region 63, of parity"
+
+
+def test_layout_of_interleaved_chunks(make_stack):
+    """The positions spelled out, apart from harness.py, with an interleave unit of 3 slots (D45), in the groups of
+    16 MiB of the test above: a region of 116 slots is 38 units of 3 and a shorter last one of 2. Logical chunks 0 to 2
+    are slots 0 to 2 of region 0, chunks 3 to 5 those of region 1, and so on to chunk 89 in region 29; chunk 90 is
+    slot 3 of region 0 again. The 30 × 114 = 3420 chunks of the whole units come first, then the last units: chunks
+    3420 and 3421 are slots 114 and 115 of region 0, chunk 3422 slot 114 of region 1, chunk 3479 slot 115 of region
+    29, the last of group 0. Slot s of region r lies at 2048 + 960 r + 32 + 8 s."""
+    stack = make_stack(interleave=3)
+    chunks = {0: (0, 0), 1: (0, 1), 3: (1, 0), 89: (29, 2), 90: (0, 3), 3419: (29, 113), 3420: (0, 114),
+              3421: (0, 115), 3422: (1, 114), 3479: (29, 115)}
+    for chunk in chunks:
+        stack.upper.write(chunk * DATA_SECTORS, pattern(chunk, DATA_SECTORS))
+    stack.upper.flush_settled()
+    for chunk, (region, slot) in chunks.items():
+        physical = 2048 + 960 * region + 32 + 8 * slot
+        assert stack.lower.read(physical, DATA_SECTORS) == pattern(chunk, DATA_SECTORS), f"chunk {chunk}"
+    # Chunks 0 and 3 are members of stripe 0, in columns 0 and 1, the others zeros: its first parity is in slot 0 of
+    # region 30.
+    data = [pattern(0, DATA_SECTORS), pattern(3, DATA_SECTORS)] + [bytes(CHUNK_SIZE)] * 28
+    assert stack.lower.read(2048 + 960 * 30 + 32, DATA_SECTORS) == stripe_parity(data, 2)[0], "the first slot of parity"
 
 
 def test_fresh_device_reads_zeros(stack):

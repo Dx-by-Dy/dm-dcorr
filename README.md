@@ -93,7 +93,8 @@ sudo mkfs.ext4 /dev/mapper/dcorr
 
 `dcorrsetup format` refuses a device in use or one that already holds a valid superblock, unless given
 `--force`; `--group-size` chooses the size of a group, `1G` by default; `--columns` and `--redundancy` the width of a
-stripe and the share of it kept for parity, `32` and `6.25%` by default. The device need
+stripe and the share of it kept for parity, `32` and `6.25%` by default; `--interleave` how many chunks the logical
+order puts in one column before the next, `128` by default. The device need
 not be zeroed: chunks never written read as zeros. The lower device must have logical blocks of 512 bytes or 4 KiB; the device on top
 has those of the lower device.
 
@@ -109,7 +110,7 @@ sudo dmsetup remove dcorr
 
 | Stage | What | State |
 | --- | --- | --- |
-| Test base | 590 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
+| Test base | 612 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
 | Cache | A write back cache of its own, flushes and FUA | Done |
 | Integrity and format | Groups and superblocks, two copies of the CRCs, the bitmap of written chunks, discard | Done |
 | Device mapper integration | Counters, the event, the table, queue limits, write zeroes; this documentation | Done |

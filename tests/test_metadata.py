@@ -8,8 +8,9 @@ and writes the trailing copies by itself.
 
 udev reads the start and the end of a device when it is created and after each resume, which reads
 the metadata of the first and the last region. So the tests that count reads of metadata use the
-regions between them. A chunk never written reads as zeros without its metadata, so they write the
-chunks they read first.
+regions between them, in the order of regions (D45), so that the chunks of a region are neighbours
+and no other region holds a chunk udev reads. A chunk never written reads as zeros without its
+metadata, so they write the chunks they read first.
 """
 
 import os
@@ -30,6 +31,8 @@ from harness import (
     pattern,
     quiet_region_sector,
 )
+
+pytestmark = pytest.mark.region_order
 
 METADATA_AREAS = POOLS.metadata_areas
 # METADATA_CROWDED in src/metadata.h.

@@ -651,6 +651,14 @@ void cache_take_for_street(struct cache *cache, struct cache_entry *entry) __mus
 /// taken wait until they leave CACHE_WRITING, so their masks and pages do not
 /// change while they are written back.
 ///
+/// Chunks of data are gathered inside the interleave unit of the entry only
+/// (D45): the next units of its column are its neighbours too, but they hold
+/// logical chunks k units further on, and taken with it they would run that
+/// column ahead of the others, its stripes filling the parity pool with the
+/// delta of one member each. Bounded so, the write backs go unit by unit in
+/// their order of age, which a write in a row makes the logical order, and the
+/// k units of one index bring their deltas to the same parity entries.
+///
 /// The first write back of a chunk, whose bit in the bitmap of written chunks is
 /// clear, writes it whole, the sectors not written from above as zeros: once
 /// the bit is set they are read from the lower device, where they hold
@@ -669,12 +677,21 @@ void cache_take_for_street(struct cache *cache, struct cache_entry *entry) __mus
 unsigned int cache_gather(struct cache *cache, struct cache_entry *entry, struct cache_entry **gather,
                           u8 *masks)
 {
+    const struct dcorr_layout *layout = &cache->dc->sb.layout;
     struct cache_entry *first = entry;
     struct cache_entry *next;
     unsigned int nr = 0;
+    u64 low = 0;
+    u64 high = U64_MAX;
+
+    if (!layout_slot_parity(layout, entry->slot))
+    {
+        low = layout_unit_first(layout, entry->slot);
+        high = entry->slot + layout_unit_left(layout, entry->slot) - 1;
+    }
 
     spin_lock(&cache->lock);
-    while (first->slot > 0 && cache_joinable(next = cache_find(cache, first->slot - 1)) &&
+    while (first->slot > low && cache_joinable(next = cache_find(cache, first->slot - 1)) &&
            cache_streets_join(cache, next, first))
         first = next;
 
@@ -682,8 +699,10 @@ unsigned int cache_gather(struct cache *cache, struct cache_entry *entry, struct
     {
         cache_take_for_street(cache, entry);
         gather[nr++] = entry;
+        if (nr == DCORR_MAX_REGION_CHUNKS || entry->slot == high)
+            break;
         next = cache_find(cache, entry->slot + 1);
-        if (nr == DCORR_MAX_REGION_CHUNKS || !cache_joinable(next) || !cache_streets_join(cache, entry, next))
+        if (!cache_joinable(next) || !cache_streets_join(cache, entry, next))
             break;
     }
     spin_unlock(&cache->lock);

@@ -21,6 +21,7 @@ from harness import (
     BlockDevice,
     capacity,
     format_device,
+    layout,
     pattern,
     physical_sector,
     queue_limit,
@@ -196,8 +197,9 @@ def test_target_may_start_after_sector_0(lower):
 
 
 def test_the_limits_are_those_of_a_chunk_over_the_lower_device(lower):
-    """Sectors of 512 bytes, a chunk as the physical block and the minimal I/O; the limits of the lower
-    device that do not depend on the layout stacked; no polling and no stable pages."""
+    """Sectors of 512 bytes, a chunk as the physical block and the minimal I/O, the k interleave units of one
+    index as the optimal I/O (D45); the limits of the lower device that do not depend on the layout stacked; no
+    polling and no stable pages."""
     path, sectors = lower
     assert create(f"0 {capacity(sectors)} dcorr {path}").returncode == 0
     upper = f"/dev/mapper/{UPPER_NAME}"
@@ -205,7 +207,8 @@ def test_the_limits_are_those_of_a_chunk_over_the_lower_device(lower):
     assert queue_limit(upper, "logical_block_size") == SECTOR_SIZE
     assert queue_limit(upper, "physical_block_size") == chunk
     assert queue_limit(upper, "minimum_io_size") == chunk
-    assert queue_limit(upper, "optimal_io_size") == 0
+    device = layout(sectors)
+    assert queue_limit(upper, "optimal_io_size") == (device.columns - device.parity_columns) * device.unit * chunk
     assert queue_limit(upper, "max_hw_sectors_kb") == queue_limit(path, "max_hw_sectors_kb")
     assert queue_limit(upper, "io_poll") == 0
     assert queue_limit(upper, "stable_writes") == 0

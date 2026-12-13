@@ -16,11 +16,12 @@ with and without a flush between them.
     tools/write-cost.py report RESULTS.jsonl...      # the tables again, from the results of runs
     tools/write-cost.py stop                         # shut the VM down
 
-A configuration is K+M/GROUP/D, as 30+2/1G/0 or 4+2/32M/m (D a number or m). The workloads: one (a single chunk,
-to check the counting by eye), seq (a first write in a row, its rewrite, then small random rewrites over it), rand
-(small random first writes), seq-fsync (a first write in a row with a flush every --fsync-mib). The results go to
-~/.cache/dcorr-cost/<time>/results.jsonl, one line per phase. The bytes do not depend on the kernel; the times do,
-and on the debug kernel of the VM they are only relative. See docs/en/DEPLOY.md.
+A configuration is K+M/GROUP/D[/U], as 30+2/1G/0, 4+2/32M/m or 4+2/1G/0/1024 (D a number or m, U the interleave unit
+of D45, 128 if not given). The workloads: one (a single chunk, to check the counting by eye), seq (a first write in a
+row, its rewrite, then small random rewrites over it), rand (small random first writes), seq-fsync (a first write in a
+row with a flush every --fsync-mib). The results go to ~/.cache/dcorr-cost/<time>/results.jsonl, one line per phase.
+The bytes do not depend on the kernel; the times do, and on the debug kernel of the VM they are only relative. See
+docs/en/DEPLOY.md.
 """
 
 import argparse
@@ -44,6 +45,8 @@ DEV_VM_DIR = Path(os.environ.get("CORRDM_VM_DIR", Path.home() / "vms" / "corrdm"
 COST_VM_DIR = Path.home() / "vms" / "corrdm-cost"
 COST_PORT = 2226
 RESULTS_DIR = Path.home() / ".cache" / "dcorr-cost"
+# DEFAULT_INTERLEAVE_CHUNKS of src/dcorr-format.h, the default of dcorrsetup
+DEFAULT_INTERLEAVE = 128
 DEFAULT_CONFIGS = ("30+2/1G/0", "30+2/1G/m", "30+2/32M/0", "30+2/32M/m",
                    "4+2/1G/0", "4+2/1G/m", "4+2/32M/0", "4+2/32M/m")
 WORKLOADS = {
@@ -82,17 +85,21 @@ def log(text):
 
 
 def parse_config(text):
-    """K+M/GROUP/D into a dict; GROUP in M or G, D a number or m."""
-    match = re.fullmatch(r"(\d+)\+(\d+)/(\d+)([MG])/(\d+|m)", text)
+    """K+M/GROUP/D[/U] into a dict; GROUP in M or G, D a number or m, U the interleave unit (D45), 128 if not given."""
+    match = re.fullmatch(r"(\d+)\+(\d+)/(\d+)([MG])/(\d+|m)(?:/(\d+))?", text)
     if not match:
-        raise argparse.ArgumentTypeError(f"a configuration is K+M/GROUP/D, as 30+2/1G/m, not {text}")
-    k, m, size, unit, d = match.groups()
+        raise argparse.ArgumentTypeError(
+            f"a configuration is K+M/GROUP/D[/U], as 30+2/1G/m or 4+2/1G/0/1024, not {text}")
+    k, m, size, unit, d, interleave = match.groups()
+    interleave = int(interleave) if interleave else DEFAULT_INTERLEAVE
+    if not 1 <= interleave <= 1024:
+        raise argparse.ArgumentTypeError(f"U must be from 1 to 1024 in {text}")
     k, m = int(k), int(m)
     group_mib = int(size) * (1024 if unit == "G" else 1)
     defer = m if d == "m" else int(d)
     if not 0 <= defer <= m:
         raise argparse.ArgumentTypeError(f"D must be from 0 to m in {text}")
-    return {"name": text, "k": k, "m": m, "group_mib": group_mib, "defer": defer}
+    return {"name": text, "k": k, "m": m, "group_mib": group_mib, "defer": defer, "interleave": interleave}
 
 
 # ---------------------------------------------------------------- the guest
@@ -132,14 +139,14 @@ def create_device(config):
     columns = config["k"] + config["m"]
     redundancy = repr(config["m"] / columns)
     harness.format_device(LOWER, force=True, group_sectors=config["group_mib"] * 2048, columns=columns,
-                          redundancy=redundancy)
+                          redundancy=redundancy, interleave=config["interleave"])
     table = harness.table_line(LOWER).strip()
     if config["defer"]:
         assert len(table.split()) == 4, f"the table line has optional arguments already: {table}"
         table += f" 2 defer_parity {config['defer']}"
     subprocess.run(["dmsetup", "create", NAME], input=table + "\n", text=True, check=True)
     lower_sectors = int(sh("blockdev", "--getsz", LOWER))
-    layout = harness.layout(lower_sectors, config["group_mib"] * 2048, columns, config["m"])
+    layout = harness.layout(lower_sectors, config["group_mib"] * 2048, columns, config["m"], config["interleave"])
     capacity = int(table.split()[1])
     assert layout is not None and layout.capacity == capacity, f"the layout of the tests gives {layout}, not {table}"
     return layout
@@ -431,7 +438,7 @@ def run_phase(config, phase, places, args):
     result = analyse(trace, places, config["m"])
     result.update({
         "config": config["name"], "k": config["k"], "m": config["m"], "group_mib": config["group_mib"],
-        "defer": config["defer"], "phase": phase, "user_bytes": user_bytes,
+        "defer": config["defer"], "interleave": config["interleave"], "phase": phase, "user_bytes": user_bytes,
         "upper_write_bytes": (upper_after["write_sectors"] - upper_before["write_sectors"]) * 512,
         "lower_write_bytes": (lower_after["write_sectors"] - lower_before["write_sectors"]) * 512,
         "lower_read_bytes": (lower_after["read_sectors"] - lower_before["read_sectors"]) * 512,
@@ -624,7 +631,8 @@ def main():
         command.add_argument("--fsync-mib", type=int, default=16, help="MiB between flushes in seq-fsync (default 16)")
         command.add_argument("-c", "--config", type=parse_config, nargs="+",
                              default=[parse_config(c) for c in DEFAULT_CONFIGS],
-                             help="K+M/GROUP/D, as 30+2/1G/m (default: 30+2 and 4+2, 1G and 32M, D 0 and m)")
+                             help="K+M/GROUP/D[/U], as 30+2/1G/m or 4+2/1G/0/1024, U the interleave unit, 128 if "
+                                  "not given (default: 30+2 and 4+2, 1G and 32M, D 0 and m)")
         command.add_argument("-w", "--workload", nargs="+", choices=WORKLOADS, default=list(DEFAULT_WORKLOADS))
 
     command = commands.add_parser("setup", help="copy the image of the development VM into the VM of this tool")

@@ -167,7 +167,9 @@ PDF. Marked otherwise:
 - **[abstract]**: the claim is in the abstract, the full text was not opened;
 - **[slides]**: from the slides of the talk, not from the paper;
 - **[press]**: a quote of the source known only through the press;
-- **[not opened]**: the full text could not be opened.
+- **[not opened]**: the full text could not be opened;
+- **[to check]**: claimed by an outside review of 2026-12-13, not read by us yet, see [Claimed by an outside review,
+  to be checked](#claimed-by-an-outside-review-to-be-checked).
 
 Sources: [Pinheiro et al., FAST'07][pinheiro] (Google, over 100 000 consumer HDDs), [Backblaze][bb-smart] (SMART of 67
 814 HDDs), [Schroeder et al., FAST'16][schroeder] (Google, SSDs of ten models over 6 years),
@@ -470,6 +472,31 @@ By frequency in the field, from the most common:
 Apart from these, **power faults**, under which unserializable and shorn writes are the norm on SSDs without
 protection against power loss, and **corruption in memory**, which no check on the disk sees.
 
+### Claimed by an outside review, to be checked
+
+An outside review of the layout against the failures of drives, on 2026-12-13, cited the papers below, which we have
+not read; each claim is the review's, with the section it gave, all **[to check]** before anything rests on them. The
+papers it cited that are above already (Cai, Ahmadian, Schroeder FAST'16 and FAST'10, Bairavasundaram SIGMETRICS'07
+and FAST'08, Meza, Zheng FAST'13) are not repeated; its readings of them are to be checked against ours too.
+
+- **[Tseng, Grupp, Swanson, DAC'11][tseng]** (power cut during program on MLC chips, 4.1.2): a power cut while the
+  second page of a pair is programmed can damage the first, written before. If so, it is the paper missing from
+  [Where an SSD puts the data](#where-an-ssd-puts-the-data), which knows the paired pages from patents only.
+- **[Zheng et al., ACM TOCS 2016][zheng-tocs]** (the journal version of Zheng FAST'13, 5.5.2, 5.11): a fix of the flush
+  in the kernel removed part of the reordering seen; one of five SSDs with power loss protection still reordered.
+- **[Chen, Hou, Lee, ACM TOS 2016][chen-tos]** (internal parallelism of SSDs, 5.4): one SSD laid data out by the order
+  of the writes; others may by the LBA.
+- **[Kang et al., HotStorage'14][kang]** (the multi-streamed SSD): data of separate streams placed apart, so the
+  stream, not only the time, decides what lands together.
+- **[Schlosser et al., FAST'05][schlosser]** (multidimensional data on disks, figure 4): the sectors of a track depend
+  on the zone; for the serpentine layout of an HDD, where a head goes over several tracks before the surface changes.
+- **[Huang and Shin, MSST'07][huang]** (4): regular defects on neighbouring tracks of HDDs. The review gave no more,
+  and we are not sure of this paper.
+- **[Aghayev and Desnoyers, FAST'15][aghayev]** (Skylight, drive-managed SMR): on the two SMR disks studied part of the
+  writes went first to a cache on the disk.
+- **[Bjørling, Gonzalez, Bonnet, FAST'17][lightnvm]** (LightNVM, open-channel SSDs): the physical addresses of the
+  flash seen by the host, the way to measure where the members of a stripe land.
+
 ### What follows for this driver
 
 1. **ECC between blocks, not inside a sector.** It corrects erasures: chunks that failed to read or did not match
@@ -628,6 +655,14 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 [gunawi-tos]: https://ucare.cs.uchicago.edu/pdf/tos18-failSlowHw.pdf
 [hpe]: https://www.hpe.com/us/en/services/sas-ssd-advisory.html
 [ahmadian]: https://arxiv.org/abs/1805.00140
+[tseng]: https://cseweb.ucsd.edu/~swanson/papers/DAC2011PowerCut.pdf
+[zheng-tocs]: https://www.ece.iastate.edu/~mai/docs/papers/2016TOCS-SSDFault.pdf
+[chen-tos]: https://rubaolee.github.io/paper_pdfs/2016-ssd.pdf
+[kang]: https://files.usenix.org/s3fs-public/cdn/hotstorage14-paper-kang.pdf
+[schlosser]: https://www.usenix.org/legacy/event/fast05/tech/schlosser/schlosser_html/
+[huang]: https://msstconference.org/MSST-history/2007/Papers/14.Huang.pdf
+[aghayev]: https://www.usenix.org/system/files/conference/fast15/fast15-paper-aghayev.pdf
+[lightnvm]: https://www.usenix.org/conference/fast17/technical-sessions/presentation/bjorling
 [btrfs-mkfs]: https://btrfs.readthedocs.io/en/stable/mkfs.btrfs.html
 [bcachefs]: https://lwn.net/Articles/1040120/
 [int-seed]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/md/dm-integrity.c?h=v7.2#n1668

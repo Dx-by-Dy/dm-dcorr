@@ -37,6 +37,13 @@ CHUNKS_PER_METADATA_BLOCK = METADATA_BLOCK_SECTORS * CHUNKS_PER_METADATA_SECTOR
 # comes from the size of a group and the number of columns, see Layout; the last metadata block of a copy is padded.
 # The trailing copy of the last region of a group is in the first region of the group.
 MAX_REGION_CHUNKS = 1024
+# The interleave unit u of D45, in slots: its range and the default of dcorrsetup; the tests take INTERLEAVE, below.
+MIN_INTERLEAVE = 1
+MAX_INTERLEAVE = 1024
+DEFAULT_INTERLEAVE = 128
+# A unit of a whole region: the logical chunks of a region are neighbours, region after region of a band, for the
+# tests about regions, streets and metadata blocks that address them by logical sectors.
+REGION_ORDER = MAX_INTERLEAVE
 # The lower device is a sequence of groups: [header of 1 MiB | c columns of L whole regions | unused]. The last
 # group may be short, with c columns of fewer regions. The first c - m columns hold the data, in order, the last m
 # are kept for parity. A copy of src/dcorr-format.h of its own, so that the tests check the layout of the driver.
@@ -117,6 +124,17 @@ class Layout:
     capacity: int
     bitmap_blocks: int
     dirty_blocks: int
+    interleave: int
+
+    @property
+    def interleave_chunks(self):
+        """u, as the superblock names it."""
+        return self.interleave
+
+    @property
+    def unit(self):
+        """Slots of a whole interleave unit, U = min(u, R)."""
+        return min(self.interleave, self.region_chunks)
 
     @property
     def region_metadata_sectors(self):
@@ -157,27 +175,60 @@ class Layout:
         group, index = divmod(region, self.group_regions)
         return group * self.group_regions + (index + 1) % self.regions_of_group(group)
 
+    def column_slots(self, group):
+        """Slots of a column of a group, L x R, or fewer in a short last group."""
+        return self.regions_of_group(group) // self.columns * self.region_chunks
+
     def slot(self, logical):
-        """The slot of the chunk of a logical sector, numbered across the regions of the device."""
+        """The slot of the chunk of a logical sector, numbered across the regions of the device: band by band, and
+        in a band unit by unit over the data columns (D45), as dcorr_chunk_slot."""
         group, in_group = divmod(logical, self.group_capacity)
-        return group * self.group_regions * self.region_chunks + in_group // DATA_SECTORS
+        index = in_group // DATA_SECTORS
+        data = self.columns - self.parity_columns
+        region, unit = self.region_chunks, self.unit
+        whole = region // unit * unit
+        band, in_band = divmod(index, data * region)
+        if in_band < data * whole:
+            column = in_band % (data * unit) // unit
+            offset = in_band // (data * unit) * unit + in_band % unit
+        else:
+            column, rest = divmod(in_band - data * whole, region - whole)
+            offset = whole + rest
+        return group * self.group_slots() + column * self.column_slots(group) + band * region + offset
+
+    def unit_left(self, slot):
+        """Slots from a slot to the end of its interleave unit, itself included: the logical chunks that follow
+        that of the slot are its neighbouring slots this far."""
+        whole = self.region_chunks // self.unit * self.unit
+        offset = slot % self.region_chunks
+        return self.unit - offset % self.unit if offset < whole else self.region_chunks - offset
 
     def data_slots(self, group):
         """Slots of a group in its data columns, its first ones."""
         return self.regions_of_group(group) // self.columns * (self.columns - self.parity_columns) * self.region_chunks
 
     def region_logical(self, region):
-        """The logical sector of the first chunk of a region, None if the region holds only parity."""
+        """The logical sector of the first chunk of a region, None if the region holds only parity. The chunks
+        of the region that follow are the logical ones that follow only within its first interleave unit."""
         group, index = divmod(region, self.group_regions)
         if index * self.region_chunks >= self.data_slots(group):
             return None
-        return group * self.group_capacity + index * self.region_chunks * DATA_SECTORS
+        return self.logical(region * self.region_chunks)
 
     def logical(self, slot):
-        """The logical sector of a slot of data."""
+        """The logical sector of a slot of data, as dcorr_slot_logical."""
         group, in_group = divmod(slot, self.group_slots())
         assert in_group < self.data_slots(group), f"slot {slot} holds parity"
-        return group * self.group_capacity + in_group * DATA_SECTORS
+        data = self.columns - self.parity_columns
+        region, unit = self.region_chunks, self.unit
+        whole = region // unit * unit
+        column, rest = divmod(in_group, self.column_slots(group))
+        band, offset = divmod(rest, region)
+        if offset < whole:
+            index = band * data * region + offset // unit * data * unit + column * unit + offset % unit
+        else:
+            index = band * data * region + data * whole + column * (region - whole) + offset - whole
+        return group * self.group_capacity + index * DATA_SECTORS
 
     def slot_sector(self, slot):
         """First sector of a slot on the lower device."""
@@ -248,10 +299,18 @@ class Layout:
         return group * self.group_slots() + offset
 
 
+def layout(lower_sectors, group_sectors=GROUP_SECTORS, columns=COLUMNS, parity_columns=PARITY_COLUMNS,
+           interleave=None):
+    """The layout of a lower device, None if it holds fewer than MIN_GROUPS groups; the interleave unit INTERLEAVE
+    unless told otherwise."""
+    interleave = INTERLEAVE if interleave is None else interleave
+    return _layout(lower_sectors, group_sectors, columns, parity_columns, interleave)
+
+
 @functools.cache
-def layout(lower_sectors, group_sectors=GROUP_SECTORS, columns=COLUMNS, parity_columns=PARITY_COLUMNS):
-    """The layout of a lower device, None if it holds fewer than MIN_GROUPS groups."""
+def _layout(lower_sectors, group_sectors, columns, parity_columns, interleave):
     assert group_sectors in GROUP_SIZES, f"{group_sectors} is not a size of a group"
+    assert MIN_INTERLEAVE <= interleave <= MAX_INTERLEAVE, f"{interleave} is not an interleave unit"
     column_regions, region_chunks = group_shape(group_sectors, columns)
     full, rest = divmod(lower_sectors, group_sectors)
     regions = columns * column_regions
@@ -278,6 +337,7 @@ def layout(lower_sectors, group_sectors=GROUP_SECTORS, columns=COLUMNS, parity_c
         capacity,
         bitmap_blocks,
         dirty_blocks,
+        interleave,
     )
 
 
@@ -302,9 +362,12 @@ def lower_mib_for_regions(regions, group_sectors=GROUP_SECTORS):
 
 
 # udev reads the first 2.5 MiB of a device and some of its last MiB when it is created and after each resume,
-# which loads the metadata areas of the regions there. The regions of data from QUIET_REGION on, in groups of
-# GROUP_SECTORS, start past the first 4 MiB, and those QUIET_MARGIN_REGIONS from the end are kept away from its
-# last 4 MiB: no one reads them but a test.
+# which loads the metadata areas of the regions there. The logical chunks from QUIET_SECTOR on lie past the first
+# 4 MiB, so udev never reads them. In the order of regions (REGION_ORDER, or any unit of R slots or more, as the
+# default in groups of GROUP_SECTORS) the regions of data from QUIET_REGION on hold only such chunks, and those
+# QUIET_MARGIN_REGIONS from the end are kept away from its last 4 MiB: no one reads them but a test. With a smaller
+# unit a region holds chunks from all over its band, which in band 0 takes in the first 4 MiB: a test that needs
+# its region unread is marked region_order.
 QUIET_REGION = -(-(4 << 11) // REGION_DATA_SECTORS)
 QUIET_MARGIN_REGIONS = QUIET_REGION
 QUIET_SECTOR = QUIET_REGION * REGION_DATA_SECTORS
@@ -414,10 +477,11 @@ def queue_limit(path, name):
         return int(limit.read())
 
 
-def format_device(path, force=False, group_sectors=GROUP_SECTORS, columns=None, redundancy=None):
+def format_device(path, force=False, group_sectors=GROUP_SECTORS, columns=None, redundancy=None, interleave=None):
     """Writes a fresh superblock to a device with dcorrsetup, with groups of the size given, and the columns
-    and the redundancy given, or those of dcorrsetup by default."""
+    and the redundancy given, or those of dcorrsetup by default, and the interleave unit given, or INTERLEAVE."""
     options = ["--force"] if force else []
+    options += ["--interleave", str(INTERLEAVE if interleave is None else interleave)]
     if columns is not None:
         options += ["--columns", str(columns)]
     if redundancy is not None:
@@ -454,7 +518,7 @@ DIRTY_TRAIL = 3
 SALT_OFFSET = 48
 SALT_SIZE = 16
 # Where the CRC of the superblock lies; it is taken over the whole superblock with this field zeroed.
-SUPERBLOCK_CRC_OFFSET = 160
+SUPERBLOCK_CRC_OFFSET = 168
 
 
 def data_crc(salt, logical, data):
@@ -563,9 +627,10 @@ class BitmapBlock:
 
 
 def bitmap_place(layout, logical):
-    """The group of the chunk of a logical sector, its block of the bitmap and its bit in the block."""
-    group, in_group = divmod(logical, layout.group_capacity)
-    index, bit = divmod(in_group // DATA_SECTORS, BITMAP_BLOCK_BITS)
+    """The group of the chunk of a logical sector, its block of the bitmap and its bit in the block: the bitmap
+    has a bit per slot of a group."""
+    group, in_group = divmod(layout.slot(logical), layout.group_slots())
+    index, bit = divmod(in_group, BITMAP_BLOCK_BITS)
     return group, index, bit
 
 
@@ -742,6 +807,11 @@ def read_pools(parameters="/sys/module/dm_dcorr/parameters"):
 
 # Read once: the module the tests run against is loaded before them, and a reload keeps its sizes.
 POOLS = read_pools()
+
+# The interleave unit the tests format with, unless one asks for another: that of dcorrsetup on the ordinary pools,
+# 1 on the smallest, where each chunk of a write in a row goes to another column, so to another region and another
+# metadata area, and the few entries of the cache are members of one stripe.
+INTERLEAVE = 1 if POOLS.small_pools else DEFAULT_INTERLEAVE
 
 # On the smallest pools a write back of a stripe takes more metadata areas than there are, and the parity pool holds
 # one stripe, so the driver writes back about 600 KiB/s; the tests that write much write this many times less there.

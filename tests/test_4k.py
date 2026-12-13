@@ -150,6 +150,7 @@ def test_a_metadata_block_failed_in_one_copy_is_read_from_the_other(stack4k, cop
     assert not [message for message in messages if "one copy of its metadata" in message]
 
 
+@pytest.mark.region_order
 def test_a_metadata_block_failed_in_both_copies_fails_its_chunks(stack4k):
     """Exactly the chunks the block covers fail, and they read again once the block does."""
     for sector in stack4k.copies(BAD_CHUNK):

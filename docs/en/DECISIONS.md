@@ -664,7 +664,7 @@ the stage are in [ECC.md](ECC.md#requirements).
 **Why.**
 
 - On an SSD the LBA says nothing about where the data lies, so only more members lost per stripe help (point 1 of
-  [What follows for this driver](RESEARCH.md#what-follows-for-this-driver-1)); P+Q loses a stripe to 3 at any level.
+  [What the failures mean for this driver](RESEARCH.md#what-the-failures-mean-for-this-driver)); P+Q loses a stripe to 3 at any level.
 - Against a burst in LBA every split of the same redundancy survives the same length, about r times the size of a
   group, so the width is free to trade the cost of a write against scattered damage, and the user keeps it open.
 - At a fixed share of the space a wider MDS stripe protects better (Schroeder FAST'10, 4.1.2).

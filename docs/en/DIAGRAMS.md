@@ -274,6 +274,39 @@ The same sync runs for a barrier, when half the metadata areas are busy, and on 
 fails, the flushes from above fail and no trailing copy is written; the chunks written back stay pinned for the
 next sync: [A failed flush of the lower device](#a-failed-flush-of-the-lower-device).
 
+## The log of dirty stripes
+
+When is the bit of a stripe set and cleared in the log, and what does a crash find? The stripe S of 2 + 1, its data
+members A and B and its parity P, as in [the rules](PROTOCOL.md).
+
+```mermaid
+stateDiagram-v2
+    [*] --> Clear
+    Clear --> SetInRam: a write back to S is due
+    SetInRam --> Set: the block of the log written with FUA
+    Set --> Set: write backs of A, B and P
+    Set --> Clear: a sync, S waiting for nothing
+    Set --> Marked: crash, then the first resume
+    Set --> Marked: a write back fails
+    Clear --> Clear: crash: P matches A and B
+    SetInRam --> Clear: crash: nothing of S was written
+    Marked --> Set: S recomputed
+    Marked --> Stuck: a member fails, beyond the parity
+    Stuck --> Marked: a member written
+    Clear: Clear, on the device too
+    SetInRam: Set in RAM only
+    Set: Set on the device
+    Marked: Marked for its resync
+    Stuck: Stuck, its bit kept
+```
+
+The rules: [The bit before the write](PROTOCOL.md#the-bit-before-the-write), [The clear after the
+parity](PROTOCOL.md#the-clear-after-the-parity), [The resync at the first resume](PROTOCOL.md#the-resync-at-the-first-resume).
+Covered by [`test_log.py`](../../tests/test_log.py) (all) and [`test_crash.py`](../../tests/test_crash.py):
+`test_a_stripe_clear_in_the_log_has_its_parity_at_any_point`,
+`test_the_first_resume_after_a_crash_recomputes_the_dirty_stripes`. In the driver: `src/stripe_log.c`:
+`stripe_log_set`, `stripe_log_clear`; `src/parity.c`: `cache_clear_log`, `cache_resync_logged`.
+
 ## A failed flush of the lower device
 
 ```mermaid

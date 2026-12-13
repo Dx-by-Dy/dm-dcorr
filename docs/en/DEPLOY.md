@@ -275,12 +275,16 @@ The file is kept in git, so a clean run and what it accepts go into the next com
 The documents live in `docs/en/`, and in Russian in `docs/ru/`. Before a commit, run on the host:
 
 ```bash
-tools/check-docs.py              # links and anchors, tests named, pairs of languages, mermaid diagrams
+tools/check-docs.py              # everything below, and the mermaid diagrams
 tools/check-docs.py --no-mermaid # without the mermaid CLI, which npx fetches on its first run
 ```
 
-It needs Python 3 and, for the diagrams, Node.js with `npx`. That the documents say the same as the code and as
-each other is checked by hand.
+It checks the links and their anchors, that no two headings of a document share an anchor, the tests named, the
+pairs of languages, the excerpts of TLA+ (blocks marked `tla`) line for line against `model/`, the mutations named
+against `model/MUTATIONS` with their invariants, the functions named as `src/FILE`: `function` against their file,
+and that each requirement of [REQUIREMENTS.md](REQUIREMENTS.md) has the state of its row in the table, and, if done,
+a mechanism or a decision and a test. It needs Python 3 and, for the diagrams, Node.js with `npx`. That the documents
+say the same as the code and as each other is checked by hand.
 
 ## Checking the model
 

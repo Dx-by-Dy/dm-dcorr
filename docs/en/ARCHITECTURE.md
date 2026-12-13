@@ -19,6 +19,8 @@ leading one for a chunk written back since the last sync.
 Performance is a main criterion, on a par with integrity: a design that is correct but makes large sequential
 I/O much slower than the lower device is not acceptable.
 
+What it gives, each requirement with its state and its limits, is in [REQUIREMENTS.md](REQUIREMENTS.md).
+
 ## Glossary
 
 The terms of the project, in the order they build on each other. The source files are in `src/`.
@@ -109,6 +111,15 @@ The terms of the project, in the order they build on each other. The source file
 | Interface guarantee | What a mechanism promises the others, stated over the history of the contract monitor: as, a copy of a CRC accepts only a value the history allows for its slot (D48) | Lets a model of one mechanism stand on its neighbours without modelling them, and shows a promise too weak where a fault hides |
 | Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48) | Checks where the models of the mechanisms meet |
 
+**Documentation**
+
+| Term | What it is | What it is for |
+| --- | --- | --- |
+| Requirement | What the driver gives its user, in a sentence that says what, not how, with a number for good (FR1, ...), its state, its limits, and links to its mechanisms, decisions and tests, in [REQUIREMENTS.md](REQUIREMENTS.md) | The rest of the documentation hangs on it, so that a requirement with no check and a mechanism that serves none show |
+| Quality | A requirement on how the driver does what it does, not what: speed, memory, that every request completes (Q1, ...) | Holds the mechanisms that serve no function of their own |
+| Rule | A point of the protocol as the model states it, with its excerpt of `model/Parity.tla`, the invariants it keeps, the mutations that break it, the tests of the driver and the functions that carry it out, in [PROTOCOL.md](PROTOCOL.md) | Ties a decision to the model, the tests and the code in one place |
+| Counter-diagram | The story of a rule broken, as a mutation of the model breaks it, up to the damage the user would see, in [PROTOCOL.md](PROTOCOL.md) | Shows why a rule is there, and which tests would see it broken |
+
 ## Threat model
 
 The frequencies are from the field studies quoted in [RESEARCH.md](RESEARCH.md#drive-failures); "Now" is what the
@@ -133,22 +144,8 @@ A crash or a power loss is not a threat to the data by itself, but a requirement
 business of the filesystem journal, which relies on flushes and FUA. The driver must not turn a write cut short
 by the crash into a read error, see the contract.
 
-Out of scope:
-
-- **Deliberate modification.** CRC64 is not a cryptographic hash. That is the task of `dm-verity` or of
-  `dm-integrity` with an HMAC.
-- **Loss of the whole device.** That takes redundancy across devices, as in RAID.
-- **Loss of a head or a surface of an HDD.** A surface holds ranges of LBAs all over the disk, in the serpentine
-  layout of the drive, so it may take up to ⌈c / N⌉ members of a stripe, N the surfaces; at the default redundancy,
-  m = c / 16, that is more than m unless the drive has 16 surfaces or more, which few have. Like the loss of the
-  device, it takes redundancy across devices. From an outside review of 2026-12-13.
-- **Memory errors** in the host.
-- **A drive that ignores flushes.** No layer above it can make data durable. The driver detects what it can as
-  lost writes.
-- **A drive that hangs** on access to a range, as one SSD did after power faults. Timeouts are the business of the
-  block layer.
-- **A drive that deduplicates** could keep the two equal copies of the metadata once. Rare today; mixing the
-  number of the copy into its contents would answer it.
+What the driver does not protect from, and where data is lost all the same within what it does, is in
+[REQUIREMENTS.md](REQUIREMENTS.md#what-the-driver-does-not-protect-from).
 
 ## Contract with the layer above
 
@@ -548,6 +545,9 @@ The bitmap of dirty stripes is the log of D32, kept by the order of D37, points 
 
 A rebuilt chunk will be checked by the CRC of the lost member, so a stripe left stale by the log could only turn a
 rebuildable chunk into a detected error, never return wrong data (D32).
+
+The life of the bit of a stripe is drawn in [The log of dirty stripes](DIAGRAMS.md#the-log-of-dirty-stripes); its
+rules, with the model, the tests and the code, are in [PROTOCOL.md](PROTOCOL.md#the-bit-before-the-write).
 
 ### Metadata in RAM
 

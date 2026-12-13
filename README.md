@@ -70,7 +70,8 @@ flowchart LR
     rebuild -- no --> eio["EIO for that sector, counted, logged, an event if first"]
 ```
 
-More situations, each with the tests that cover it, are in [DIAGRAMS.md](docs/en/DIAGRAMS.md).
+More situations, each with the tests that cover it, are in [DIAGRAMS.md](docs/en/DIAGRAMS.md); every requirement,
+with its state and its limits, in [REQUIREMENTS.md](docs/en/REQUIREMENTS.md).
 
 ## Quick start
 
@@ -130,8 +131,10 @@ in [its documentation](docs/ru/archive/full_docs.pdf), in Russian. The details o
 
 | Document | What is in it |
 | --- | --- |
+| [REQUIREMENTS.md](docs/en/REQUIREMENTS.md) | What it gives: each requirement with its state, its limits, its mechanisms and tests; what it does not protect from |
 | [ARCHITECTURE.md](docs/en/ARCHITECTURE.md) | How it works: a glossary, the threat model, the contract, the format, the I/O path, the interface |
 | [DIAGRAMS.md](docs/en/DIAGRAMS.md) | Its situations as pictures, with the tests that cover them |
+| [PROTOCOL.md](docs/en/PROTOCOL.md) | The rules of the protocol of parity and of the log, with the model, the tests and the code, and the stories of them broken |
 | [DECISIONS.md](docs/en/DECISIONS.md) | Why it is built this way: each choice, the options, the reasons |
 | [ECC.md](docs/en/ECC.md) | The code of the correction stage: requirements, options with tables, what is chosen and open |
 | [RESEARCH.md](docs/en/RESEARCH.md) | The reading behind it: how drives fail, how other targets do it |

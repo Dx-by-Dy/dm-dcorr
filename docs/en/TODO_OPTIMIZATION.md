@@ -293,7 +293,7 @@ baseline on both kinds. How the driver learns the kind of a drive is in [TODO.md
   the delta is the better one on an HDD nearly always, a read of the stripe may be on an SSD when many members of
   it are dirty. Fix: choose by a count, as md raid5 does between rmw and rcw, with the kind of drive in it.
 - **The members of a stripe may be written together.** On an SSD what is written together may land in one page or
-  superpage and be lost with it ([RESEARCH.md](RESEARCH.md#what-follows-for-this-driver-1), point 12). The parity
+  superpage and be lost with it ([RESEARCH.md](RESEARCH.md#what-the-failures-mean-for-this-driver), point 12). The parity
   follows its data by age, or when its pool runs short, but at a flush right after it. No paper read gives how far apart
   they must be, the drive may move them later, and whether it helps cannot be measured on an ordinary drive, only how
   far apart they are written, which the correction stage counts. Counted on 2026-12-12 by `tools/write-cost.py`, from a

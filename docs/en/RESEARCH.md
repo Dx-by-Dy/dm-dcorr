@@ -497,7 +497,7 @@ and FAST'08, Meza, Zheng FAST'13) are not repeated; its readings of them are to 
 - **[Bjørling, Gonzalez, Bonnet, FAST'17][lightnvm]** (LightNVM, open-channel SSDs): the physical addresses of the
   flash seen by the host, the way to measure where the members of a stripe land.
 
-### What follows for this driver
+### What the failures mean for this driver
 
 1. **ECC between blocks, not inside a sector.** It corrects erasures: chunks that failed to read or did not match
    their CRC, whose place is known. Mismatches come in consecutive blocks and SSD errors cluster, so a stripe must not
@@ -548,7 +548,7 @@ Sources: the documentation of [`dm-integrity`][int-doc], [`dm-verity`][verity-do
 block layer][bi-doc] in Linux v7.2, [`lvmraid(7)`][lvmraid], [`zfsprops(7)`][zfsprops] and [the checksums of
 OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [par2cmdline][par2].
 
-### Comparison
+### Comparison of the ways on one drive
 
 | System | Level | Detects | Corrects on one drive | Cost |
 | --- | --- | --- | --- | --- |
@@ -571,10 +571,10 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
   themselves.
 - **`dm-verity` is the closest model for the correction stage**: it corrects with Reed-Solomon over blocks
   interleaved across the device, and uses its hashes for the places of the erasures, as point 1 of
-  [the section above](#what-follows-for-this-driver-1) plans with the CRCs. It is read only, so it never updates
+  [the section above](#what-the-failures-mean-for-this-driver) plans with the CRCs. It is read only, so it never updates
   its parity, which is the hard thing for us.
 - **Copies on one drive share its fate.** btrfs warns that an SSD may deduplicate the copies or keep them in one
-  unit, as point 9 of [the section above](#what-follows-for-this-driver-1) says for our metadata; and nothing on
+  unit, as point 9 of [the section above](#what-the-failures-mean-for-this-driver) says for our metadata; and nothing on
   one drive survives the loss of the whole drive.
 - **Crash consistency without a journal** sets the driver apart from `dm-integrity`, which [either journals
   every write or, with a bitmap, loses detection in the regions dirty at a crash][int-bitmap]: two copies of the

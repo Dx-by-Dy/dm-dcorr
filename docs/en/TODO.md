@@ -308,16 +308,18 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   matching rows of tables, and of matching paragraphs, and names those found in one language only.
 - **`TESTS.md` grows with the history of the breakages**, about 930 lines. Fix, if it reads better: the tables of
   "Do the tests catch bugs?" in a document of their own, `TESTS.md` keeping the tests as they are.
-- **The functional requirements are scattered over the documents.** What the driver can do, for whom and within which
-  limits is in `README.md`, `ARCHITECTURE.md`, `DECISIONS.md` and here, so nobody sees the whole, nor which
-  requirement has no test. Fix, by decision of the user on 2026-12-10, in the correction stage, before the site: one
-  list of them, each with its state and its limits, and the rest of the documentation hung on it: from a requirement to
-  its mechanisms, with their diagrams and decisions, and from them to the checks, the invariants and the mutations of
-  the model and the tests, and to the functions of the driver; `tools/check-docs.py` names what hangs on nothing.
+- **The documentation hangs on the requirements only in part.** [REQUIREMENTS.md](REQUIREMENTS.md) lists them,
+  each with its state, its limits, its mechanisms, decisions and tests, and `tools/check-docs.py` checks that one done
+  has a mechanism or a decision, and a test; [PROTOCOL.md](PROTOCOL.md) takes the rules of the log from a decision to
+  the model, its mutations, the tests and the functions of the driver. Fix, in the correction stage, before the site:
+  the other rules, the invariants and the diagrams of the mechanisms hung the same way, and `tools/check-docs.py`
+  naming what hangs on nothing: a mechanism that serves no requirement, an invariant, a mutation or a file of tests
+  that no rule or requirement reaches.
 - **The messages and the failures have no reference.** A user who finds a line of the driver in the kernel log cannot
   look up whether the data is whole and what to do, and the threat model names each failure alone, not two at once.
   Fix, with the site: a page of the messages, checked against `src/`, and a table of the failures: what breaks, how it is
-  detected, what the user sees, what becomes of the data, which test; with it, how data can be lost all the same.
+  detected, what the user sees, what becomes of the data, which test; with it the failures that come together, added
+  to [Where data is lost all the same](REQUIREMENTS.md#where-data-is-lost-all-the-same).
 - **The commands in the documents are not run.** They go out of date unseen. Fix, with the site: a test runs those of
   the quick start in the VM and compares their output; the guides as they are written.
 - **Claims from outside are not always next to their source.** Fix, with the site: where the documents say why the

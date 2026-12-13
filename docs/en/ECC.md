@@ -13,7 +13,7 @@ Chosen by the user on 2026-12-01:
 - **Erasures between chunks.** The code rebuilds a chunk whose place is known to be bad: a read error of the lower
   device, a sector that fails its CRC, or metadata that reads in neither copy. A drive returns an error rather than
   damaged bits, and the CRC tells which chunk is wrong, so nothing needs to locate an error (point 1 of
-  [What follows for this driver](RESEARCH.md#what-follows-for-this-driver-1)).
+  [What the failures mean for this driver](RESEARCH.md#what-the-failures-mean-for-this-driver)).
 - **Written from scratch.** Nothing is taken over from the first version of the project.
 - **The redundancy is chosen per device at the format**, from about 10% to 50%. It counts the ECC alone, the share
   of parity among the slots: the metadata, about 3%, and the header of a group come on top.

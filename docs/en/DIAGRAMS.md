@@ -274,6 +274,106 @@ The same sync runs for a barrier, when half the metadata areas are busy, and on 
 fails, the flushes from above fail and no trailing copy is written; the chunks written back stay pinned for the
 next sync: [A failed flush of the lower device](#a-failed-flush-of-the-lower-device).
 
+## The life of a stripe
+
+What happens to a stripe between two writes from above, and what takes it back to a parity that matches its data?
+The stripe S of 2 + 1, its data members A and B and its parity P, as in [the rules](PROTOCOL.md).
+
+```mermaid
+stateDiagram-v2
+    [*] --> Matches
+    Matches --> Dirty: a write from above to A
+    Dirty --> Delta: read-modify-write of A
+    Delta --> ParityDirty: the write of A succeeds
+    ParityDirty --> Matches: P written back, then a sync
+    Dirty --> Deferred: A deferred, D above 0
+    Deferred --> Matches: the catch-up, then a sync
+    Delta --> Marked: a write fails, old data fails its CRC
+    ParityDirty --> Marked: P fails to write or its CRC
+    Marked --> Matches: recomputed by a stripe operation
+    Marked --> Stuck: more members fail than P covers
+    Stuck --> Marked: a member written
+    Matches: P matches A and B, nothing pending
+    Dirty: A dirty in the cache
+    Delta: the delta of A pending in the entry of P
+    ParityDirty: the entry of P dirty
+    Deferred: A on the device, its change in the parity of new data
+    Marked: Marked for its resync
+    Stuck: Stuck, its bit kept
+```
+
+Which way a write back goes is drawn [below](#which-way-a-write-back-goes); read-modify-write in [Read-modify-write
+and the parity entry](#read-modify-write-and-the-parity-entry); the bit of S in the log, which every state but the
+first keeps set, in [The log of dirty stripes](#the-log-of-dirty-stripes). The rules: [Only verified old
+data](PROTOCOL.md#only-verified-old-data), [The delta after the write](PROTOCOL.md#the-delta-after-the-write), [The
+old parity verified](PROTOCOL.md#the-old-parity-verified), [Recomputed, never repaired by a
+delta](PROTOCOL.md#recomputed-never-repaired-by-a-delta). Covered by [`test_parity.py`](../../tests/test_parity.py)
+(all) and [`test_defer.py`](../../tests/test_defer.py) (all).
+
+## Which way a write back goes
+
+Which way does the worker write back a member of a stripe? The choice is made for each stripe of a batch, and a batch
+holds stripes that go one way only.
+
+```mermaid
+flowchart TD
+    start(["A member of S to write back"]) --> marked{"S marked for its resync?"}
+    marked -- yes --> stuck{"Stuck?"}
+    stuck -- yes --> plain["Data alone, no parity"]
+    stuck -- no --> op["Stripe operation: S recomputed"]
+    marked -- no --> pool{"D above 0?"}
+    pool -- no --> rmw["Read-modify-write"]
+    pool -- yes --> may{"May S defer one more?"}
+    may -- no --> has{"S has deferred members?"}
+    has -- yes --> catch["Stripe operation: the catch-up"]
+    has -- no --> rmw
+    may -- yes --> room{"S has an entry of the parity of new data, or one is free?"}
+    room -- yes --> defer["Deferred: data alone, its change in the parity of new data"]
+    room -- no --> rmw
+```
+
+S may defer one more member while its deferred members, this one with them, are at most D, its group is not under
+guard, and no parity entry of S holds anything, so that nothing but deferred write backs is in flight on it. The
+rules: [Parity entries from a pool of their own](PROTOCOL.md#parity-entries-from-a-pool-of-their-own),
+[Recomputed, never repaired by a delta](PROTOCOL.md#recomputed-never-repaired-by-a-delta). Covered by
+[`test_parity.py`](../../tests/test_parity.py): `test_a_rewrite_over_old_data_that_fails_its_crc_recomputes_the_stripe`,
+`test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written`;
+[`test_defer.py`](../../tests/test_defer.py) (all); [`test_cost.py`](../../tests/test_cost.py):
+`test_a_deferred_member_costs_its_data_then_a_catch_up_of_the_other_members`. In the driver: `src/parity.c`:
+`cache_stripe_kind`, `cache_write_back_stripes`.
+
+## Read-modify-write and the parity entry
+
+In what order does a read-modify-write of A update P, and what does a failure do?
+
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant E as Entry of P
+    participant Low as Lower device
+    W->>E: taken from the parity pool
+    W->>Low: read old A, check its CRC
+    Note over W: zeros, no read, if the bit of A is clear
+    W->>E: delta of A pending
+    W->>Low: write A
+    Low-->>W: written
+    W->>E: delta added, entry dirty
+    Note over W,Low: later, by age, at a flush or a pool short
+    W->>Low: read old P, check its CRC
+    W->>Low: write P plus the deltas
+    Note over W,Low: a failure anywhere marks S, deltas dropped
+```
+
+The deltas of writes that come while P is written back gather in its entry for the next one, so many writes of
+members cost one write of P. The rules: [Parity entries from a pool of their
+own](PROTOCOL.md#parity-entries-from-a-pool-of-their-own), [Only verified old data](PROTOCOL.md#only-verified-old-data),
+[The delta after the write](PROTOCOL.md#the-delta-after-the-write), [The old parity
+verified](PROTOCOL.md#the-old-parity-verified), [Recomputed, never repaired by a
+delta](PROTOCOL.md#recomputed-never-repaired-by-a-delta). Covered by [`test_parity.py`](../../tests/test_parity.py)
+(all); [`test_cost.py`](../../tests/test_cost.py): `test_a_rewrite_reads_its_old_data_and_the_old_parity_only`,
+`test_the_deltas_of_many_writes_go_into_one_write_of_each_parity`. In the driver: `src/parity.c`:
+`cache_write_back_rmw`, `cache_parity_settle`, `cache_write_back_parity`, `cache_finish_parity`.
+
 ## The log of dirty stripes
 
 When is the bit of a stripe set and cleared in the log, and what does a crash find? The stripe S of 2 + 1, its data

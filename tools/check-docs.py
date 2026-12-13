@@ -7,7 +7,7 @@
 - every test named in the documents, as `test_...`, is defined in tests/;
 - every mermaid block parses, with the mermaid CLI through npx (skipped with --no-mermaid);
 - no two headings of a document have one anchor, as GitHub and the site would number them apart;
-- every block of TLA+ (```tla) is found line for line in a file of model/;
+- every block of TLA+ (```tla) is found line for line in a file of model/, a line \\* ... alone in it skipping lines;
 - every mutation named as a link to model/MUTATIONS is there, with the invariant named after it in brackets;
 - every function named as `src/FILE`: `function`, ... is defined in that file;
 - every requirement of docs/en/REQUIREMENTS.md has the state of its row in the table, and one done links to a
@@ -143,14 +143,40 @@ def model_lines(root):
     return result
 
 
+TLA_GAP = "\\* ..."
+
+
+def tla_parts(block):
+    """The runs of lines of a block of TLA+, cut at the lines that are a gap, \\* ... alone."""
+    parts, part = [], []
+    for line in block:
+        if line.strip() == TLA_GAP:
+            parts.append(part)
+            part = []
+        else:
+            part.append(line.rstrip())
+    return [run for run in parts + [part] if run]
+
+
+def found_in_order(parts, text):
+    at = 0
+    for lines in parts:
+        for i in range(at, len(text) - len(lines) + 1):
+            if lines == text[i:i + len(lines)]:
+                at = i + len(lines)
+                break
+        else:
+            return False
+    return True
+
+
 def check_tla(path, blocks, model):
-    """Each block of TLA+ is a run of lines of a file of the model, word for word."""
+    """Each block of TLA+ is a run of lines of a file of the model, word for word; a line \\* ... alone in it skips
+    lines of the model, the runs around it found in that order in one file."""
     errors = []
     for start, block in blocks:
-        lines = [line.rstrip() for line in block]
-        found = any(lines == text[i:i + len(lines)]
-                    for text in model.values() for i in range(len(text) - len(lines) + 1))
-        if not found:
+        parts = tla_parts(block)
+        if not parts or not any(found_in_order(parts, text) for text in model.values()):
             errors.append(f"{path}:{start}: block of TLA+ not found line for line in model/")
     return errors
 

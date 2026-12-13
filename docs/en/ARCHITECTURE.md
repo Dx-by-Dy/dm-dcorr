@@ -417,6 +417,11 @@ of a stripe marked meanwhile, by a failed write of its data or of its parity in 
 a parity entry whose write back has not started (D40).
 A stripe operation does not take the members dirty in the cache; the stripe cache would (D35), postponed by D39.
 
+Drawn in [The life of a stripe](DIAGRAMS.md#the-life-of-a-stripe), [Which way a write back
+goes](DIAGRAMS.md#which-way-a-write-back-goes) and [Read-modify-write and the parity
+entry](DIAGRAMS.md#read-modify-write-and-the-parity-entry); the rules, with the model, the tests and the code, from
+[Parity entries from a pool of their own](PROTOCOL.md#parity-entries-from-a-pool-of-their-own) on.
+
 **Deferred parity** ([D39](DECISIONS.md#d39-deferred-parity)). With D above 0, a batch whose stripes may each take
 one more deferred member goes without parity: D allows it, no parity entry of the stripe holds anything, so that
 nothing but deferred write backs is in flight on it, and the stripe has an entry in the pool of the parity of new

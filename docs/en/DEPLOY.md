@@ -280,7 +280,7 @@ tools/check-docs.py --no-mermaid # without the mermaid CLI, which npx fetches on
 ```
 
 It checks the links and their anchors, that no two headings of a document share an anchor, the tests named, the
-pairs of languages, the excerpts of TLA+ (blocks marked `tla`) line for line against `model/`, the mutations named
+pairs of languages, the excerpts of TLA+ (blocks marked `tla`) line for line against `model/`, a line `\* ...` in one skipping lines, the mutations named
 against `model/MUTATIONS` with their invariants, the functions named as `src/FILE`: `function` against their file,
 and that each requirement of [REQUIREMENTS.md](REQUIREMENTS.md) has the state of its row in the table, and, if done,
 a mechanism or a decision and a test. It needs Python 3 and, for the diagrams, Node.js with `npx`. That the documents

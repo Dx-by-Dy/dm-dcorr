@@ -27,89 +27,94 @@ The terms of the project, in the order they build on each other. The source file
 
 **Layout**
 
-| Term | What it is | What it is for |
-| --- | --- | --- |
-| Lower device | The block device under the driver, formatted by `dcorrsetup` | Holds the data, its metadata and the headers |
-| Logical sector | A sector of 512 bytes of the device on top, as the layer above sees it | Addresses the data; goes into the seed of its CRC |
-| Chunk | 8 logical sectors, 4 KiB | The unit of the cache, of the metadata and of the bitmap |
-| Slot | The place of one chunk on the lower device | A chunk of data or of parity lives in a slot |
-| Slot number | The number of a slot on the device: the group times the slots of a group, plus its index in the group, parity slots included; the slots of a group run across its regions | Below the entry points everything goes by it: the cache, the tree of reads, the metadata and the bitmap of written chunks; a logical sector becomes a slot number once, as it comes in |
-| Region | R slots with two copies of metadata in front of them, R at most 1024, chosen at the format from the size of a group: 991 slots, 4 MiB on the lower device, in a group of 1 GiB | Keeps the metadata near its data; the unit of the metadata in RAM |
-| Group | A header of 1 MiB and c columns of whole regions, 1 GiB by default | A superblock in every group survives a lost range; the unit of the bitmap and of parity |
-| Header | The first 1 MiB of a group | Holds the superblock, the bitmap of written chunks and the bitmap of dirty stripes |
-| Superblock | 4 KiB at the start of every header: the version, the layout, a UUID, the salt, a generation, a CRC | Lets the driver find and check the format |
-| Column, parity column, stripe | The regions of a group cut into c columns of L whole regions, c from 3 to 64, 32 by default; the last m are kept for parity; a stripe is the same offset in every column | Room for parity, far from its data, so that a damaged range takes at most m members of a stripe |
-| Redundancy | The share r of the columns kept for parity, given to `dcorrsetup format`: m is r × c rounded, at least 1, 6.25% by default, so 2 of 32 | Chooses the space given to parity per device |
-| Band | The c regions of one index in their columns, one in each | Holds whole stripes: the unit of the stripe cache, of the locks of a stripe and of the scrub to come |
-| Interleave unit | u neighbouring slots of a region in one column, counted from its start, 128 by default, the last of a region shorter: the logical chunks of a band fill unit j of each data column in turn, then unit j + 1 (D45) | A write in a row fills whole stripes, k × u chunks at a time, while the physical layout of D31 stays |
-| Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap with roles of their own, in the header; the log | The log of the stripes whose parity may not match their data: a bit is set on the device before a write back to its stripe or a discard of a member written, and cleared by the sync once its parity is durable (D32, D37) |
-| Dirty stripe | A stripe whose bit is set in the bitmap of dirty stripes, in RAM or on the device | Recomputed at the first resume of a table, as its parity on the device may not match its data |
-| Stripe cache | The policies of D35 over the cache: a stripe whose data members are all dirty is written with parity computed in RAM, a partial one by read-modify-write or reconstruct-write, whichever reads less, written back by bands | Brings down the cost of a write to a wide stripe; postponed until a measurement asks for it (D35, D39) |
-| Stripe operation | Computing the whole parity of a stripe from its data members, those dirty in the cache from there and the others read and checked by their CRCs, with nothing else of the stripe in flight | The resync of a stripe marked after a failure, a CRC mismatch or a discard, its members read from the device only; the catch-up of deferred parity (D37, D39) |
-| Code | Reed-Solomon over GF(2⁸) with the polynomial 0x11d, the parity rows a Cauchy matrix scaled so that the first is all ones; byte b of parity i is the sum of its coefficients times byte b of the data, a chunk never written counting as zeros | Any m members lost of a stripe can be rebuilt, and one of them by XOR (D38) |
-| Stale stripe | A stripe whose parity on the lower device does not match its data, as a member failed its CRC or its read in a stripe operation and could not be rebuilt, or a write back of parity failed | Counted, and marked for its resync; becomes stuck (D37, point 7) |
-| Stuck stripe | A stripe marked for its resync, or caught up and marked then, that a stripe operation found stale, a bit in a second bitmap of the stripes in RAM | Its data is written back without parity, and no stripe operation tries it again until a write back of one of its members succeeds or a discard clears one (D37, point 7) |
-| Resync | Recomputing the parity of a stripe by a stripe operation, for the stripes marked in a bitmap in RAM: the dirty stripes at the first resume of a table, as after a crash; those after a failure, a CRC mismatch of the old data or the old parity, or a discard, which no delta can follow | Brings the parity back to its data; at once after the first resume, at the next write back of a member of a marked stripe and at each flush or suspend (D32, D37) |
-| Deferred parity | A write back of a data member that leaves the parity of its stripe to a later stripe operation, the bit of the stripe kept set in the log; at most D members of a stripe, D from 0 to m set at run time, 0 in a group after its first error | A write of one chunk costs one lower write instead of 1 + m reads and 1 + m writes (D39) |
-| Parity of new data | The m parities computed over the deferred members of a stripe alone, kept in RAM, m pages for each such stripe in a pool of its own; with the pool full, a write back goes by read-modify-write | Keeps the new data protected until the catch-up, and gives it the deferred members without a read (D39) |
-| Catch-up | The stripe operation of a stripe with deferred members: the others read and checked by their CRCs, the deferred ones taken from the parity of new data | Brings the parity of the stripe to its data in the background, the oldest stripe first (D39) |
-| Group under guard | A group where an error was met since the table was created, a bit in a bitmap of the groups in RAM; every group after a failed flush | No member of its stripes is deferred until the table is replaced, and those deferred already are caught up first, so that a drive that began to fail keeps the full protection (D39, point 5) |
-| Strict protection | m − D: the members of a stripe that can be lost and rebuilt, for the data it held before its deferred writes; its new data protected by the parity of new data while RAM lives | What a stripe is sure of while its parity is deferred (D39) |
-| Eventual protection | m, once the stripe is caught up | What a stripe gets back once deferral ends (D39) |
-| Erasure | A data member of a stripe that fails its lower read or its CRC, counted per sector by its offset in the chunk | What the code rebuilds: up to m at each offset (D42) |
-| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation, or by a resync or a catch-up for a member it reads; in a stripe marked for its resync, the members a discard cleared tried as zeros, then as unknowns, then each by its entry, with its data below where a copy of its CRC accepts it or unchecked with a tombstone, then with the tombstones as unknowns too (D44); the value taken only if it passes the CRC of the member | Gives a read or a stripe operation its data and writes it in place, without parity; checked by TLC (D42) |
+| Term | What it is | What it is for | Drawn in |
+| --- | --- | --- | --- |
+| Lower device | The block device under the driver, formatted by `dcorrsetup` | Holds the data, its metadata and the headers | [The stack](DIAGRAMS.md#the-stack) |
+| Logical sector | A sector of 512 bytes of the device on top, as the layer above sees it | Addresses the data; goes into the seed of its CRC |  |
+| Chunk | 8 logical sectors, 4 KiB | The unit of the cache, of the metadata and of the bitmap | [The layout](DIAGRAMS.md#the-layout) |
+| Slot | The place of one chunk on the lower device | A chunk of data or of parity lives in a slot | [The layout](DIAGRAMS.md#the-layout) |
+| Slot number | The number of a slot on the device: the group times the slots of a group, plus its index in the group, parity slots included; the slots of a group run across its regions | Below the entry points everything goes by it: the cache, the tree of reads, the metadata and the bitmap of written chunks; a logical sector becomes a slot number once, as it comes in |  |
+| Region | R slots with two copies of metadata in front of them, R at most 1024, chosen at the format from the size of a group: 991 slots, 4 MiB on the lower device, in a group of 1 GiB | Keeps the metadata near its data; the unit of the metadata in RAM | [The layout](DIAGRAMS.md#the-layout) |
+| Group | A header of 1 MiB and c columns of whole regions, 1 GiB by default | A superblock in every group survives a lost range; the unit of the bitmap and of parity | [The layout](DIAGRAMS.md#the-layout) |
+| Header | The first 1 MiB of a group | Holds the superblock, the bitmap of written chunks and the bitmap of dirty stripes | [The layout](DIAGRAMS.md#the-layout) |
+| Superblock | 4 KiB at the start of every header: the version, the layout, a UUID, the salt, a generation, a CRC | Lets the driver find and check the format | [Choosing the superblock](DIAGRAMS.md#choosing-the-superblock) |
+| Column, parity column, stripe | The regions of a group cut into c columns of L whole regions, c from 3 to 64, 32 by default; the last m are kept for parity; a stripe is the same offset in every column | Room for parity, far from its data, so that a damaged range takes at most m members of a stripe | [The layout](DIAGRAMS.md#the-layout) |
+| Redundancy | The share r of the columns kept for parity, given to `dcorrsetup format`: m is r × c rounded, at least 1, 6.25% by default, so 2 of 32 | Chooses the space given to parity per device | [The layout](DIAGRAMS.md#the-layout) |
+| Band | The c regions of one index in their columns, one in each | Holds whole stripes: the unit of the stripe cache, of the locks of a stripe and of the scrub to come | [The layout](DIAGRAMS.md#the-layout) |
+| Interleave unit | u neighbouring slots of a region in one column, counted from its start, 128 by default, the last of a region shorter: the logical chunks of a band fill unit j of each data column in turn, then unit j + 1 (D45) | A write in a row fills whole stripes, k × u chunks at a time, while the physical layout of D31 stays | [The layout](DIAGRAMS.md#the-layout) |
+| Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap with roles of their own, in the header; the log | The log of the stripes whose parity may not match their data: a bit is set on the device before a write back to its stripe or a discard of a member written, and cleared by the sync once its parity is durable (D32, D37) | [The log of dirty stripes](DIAGRAMS.md#the-log-of-dirty-stripes) |
 
 **Metadata**
 
-| Term | What it is | What it is for |
-| --- | --- | --- |
-| CRC | `crc64_be` of a data sector, 8 bytes | Detects damage of the sector |
-| Salt | 16 random bytes in the superblock | Makes the CRCs of one device differ from those of another |
-| Seed | Where the CRC of a sector starts: the CRC of the salt and of the logical sector | Data in the wrong place, from another device, or zeros with zeroed metadata fail their CRC |
-| Entry | The 8 CRCs of a chunk, 64 bytes | The metadata of one chunk |
-| Tombstone | A value of an entry that matches no data, `0xC1A0DE5ADEADDA7A` in each CRC, put by the sync that makes the clear of a discard durable while the parity of its stripe on the device may still encode the data below (D44); zeros replace it once the parity recomputed is durable | Tells that the parity may still encode the data below of the chunk, to rebuild another member with it; the old data passes no read, as with zeros (D26) |
-| Metadata block | 4 KiB of one copy of a metadata area: the entries of 64 neighbouring slots of a region, 8 sectors of 512 bytes | The unit in which metadata is read and written, so that a lower device with logical blocks of 4 KiB takes it |
-| Metadata area | The metadata blocks of one region, in one copy: 16 at most, the last one padded | Read whole into RAM the first time the region is used |
-| Leading copy | The copy of the metadata of a region right before its slots | Gets the CRC of new data before the data is written |
-| Trailing copy | The copy of the metadata of a region in the next region of the group | Keeps the CRC of the durable data until a flush makes the new data durable |
-| Bitmap of written chunks | One bit per slot, set once the chunk is written back and durable | Tells a chunk never written, read as zeros, from one that holds data |
-| Block of the bitmap | 4 KiB: a header of 32 bytes (CRC, generation, group, index, role) and 32512 bits | The unit in which the bitmap is written, in a leading and a trailing copy |
-| Generation | A counter in a superblock and in a block of the bitmap | Of two valid copies, the newer is taken |
-| Read only range | The chunks of a block of the bitmap invalid in both copies | Never read as zeros: their CRC decides, and writes there fail |
+| Term | What it is | What it is for | Drawn in |
+| --- | --- | --- | --- |
+| CRC | `crc64_be` of a data sector, 8 bytes | Detects damage of the sector |  |
+| Salt | 16 random bytes in the superblock | Makes the CRCs of one device differ from those of another |  |
+| Seed | Where the CRC of a sector starts: the CRC of the salt and of the logical sector | Data in the wrong place, from another device, or zeros with zeroed metadata fail their CRC |  |
+| Entry | The 8 CRCs of a chunk, 64 bytes | The metadata of one chunk | [The layout](DIAGRAMS.md#the-layout) |
+| Tombstone | A value of an entry that matches no data, `0xC1A0DE5ADEADDA7A` in each CRC, put by the sync that makes the clear of a discard durable while the parity of its stripe on the device may still encode the data below (D44); zeros replace it once the parity recomputed is durable | Tells that the parity may still encode the data below of the chunk, to rebuild another member with it; the old data passes no read, as with zeros (D26) | [The tries with discarded members](DIAGRAMS.md#the-tries-with-discarded-members), [Discard and its trap](DIAGRAMS.md#discard-and-its-trap) |
+| Metadata block | 4 KiB of one copy of a metadata area: the entries of 64 neighbouring slots of a region, 8 sectors of 512 bytes | The unit in which metadata is read and written, so that a lower device with logical blocks of 4 KiB takes it | [The layout](DIAGRAMS.md#the-layout) |
+| Metadata area | The metadata blocks of one region, in one copy: 16 at most, the last one padded | Read whole into RAM the first time the region is used |  |
+| Leading copy | The copy of the metadata of a region right before its slots | Gets the CRC of new data before the data is written | [The write path](DIAGRAMS.md#the-write-path), [A crash between the two copies](DIAGRAMS.md#a-crash-between-the-two-copies) |
+| Trailing copy | The copy of the metadata of a region in the next region of the group | Keeps the CRC of the durable data until a flush makes the new data durable | [The sync](DIAGRAMS.md#the-sync), [A crash between the two copies](DIAGRAMS.md#a-crash-between-the-two-copies) |
+| Bitmap of written chunks | One bit per slot, set once the chunk is written back and durable | Tells a chunk never written, read as zeros, from one that holds data | [The bitmap: choosing a copy of a block](DIAGRAMS.md#the-bitmap-choosing-a-copy-of-a-block) |
+| Block of the bitmap | 4 KiB: a header of 32 bytes (CRC, generation, group, index, role) and 32512 bits | The unit in which the bitmap is written, in a leading and a trailing copy | [The bitmap: choosing a copy of a block](DIAGRAMS.md#the-bitmap-choosing-a-copy-of-a-block) |
+| Generation | A counter in a superblock and in a block of the bitmap | Of two valid copies, the newer is taken | [The bitmap: choosing a copy of a block](DIAGRAMS.md#the-bitmap-choosing-a-copy-of-a-block) |
+| Read only range | The chunks of a block of the bitmap invalid in both copies | Never read as zeros: their CRC decides, and writes there fail |  |
 
 **Mechanisms**
 
-| Term | What it is | What it is for |
-| --- | --- | --- |
-| Cache | 64 MiB of RAM per device, an entry per chunk, a tree by slot number and a list by age | Every write is copied there and completes at once; aggregation, and pages that cannot change under their CRC |
-| Entry of the cache | A chunk in the cache: a page, a mask of the sectors written, a state (dirty, writing, failed) | Holds the data until it is written back |
-| Parity entry | An entry of the parity pool for a parity slot: a page with the delta of its parity or a whole parity, and a page with the deltas of the writes of data in flight, added once they have succeeded | Gathers the deltas of a stripe into one read-modify-write of each parity (D35, D37) |
-| Parity pool | The parity entries of a device, apart from the entries of the cache: 1024 entries of two pages, 8 MiB, and never fewer than m | Writes from above never take one, so the worker always gets the parity entries of a stripe once it writes the dirty ones back (D37, point 2) |
-| Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits |
-| Write back | Writing an entry to the lower device: the bit of its stripe in the log with FUA if clear, the leading metadata block with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new |
-| Street | A run of dirty sectors of neighbouring chunks of one region, at most 128 chunks and `max_sectors` of the lower device, cut by that limit at the border of a metadata block, written below as one FUA write of its leading metadata blocks, then one data bio | Aggregation: neighbouring dirty sectors cost one pair of lower writes |
-| Job | `struct cache_job`: the lower writes of a street, its leading metadata blocks with FUA, then its data | The unit the worker sends; jobs whose metadata blocks overlap go one at a time |
-| Lower read | `struct lower_read`: a read of the lower device for a read from above that the cache does not serve, with the check of its CRCs | Lives in the per-bio data of the read, so nothing on the I/O path allocates |
-| In flight | At most 4096 lower reads and jobs per device | Bounds the load, as a bio-based device has no request queue |
-| First write back | The write back of a chunk whose bit is clear | Writes the whole chunk, zeros around what was written, and does not settle |
-| Settle | A read of a chunk whose two copies differ: before its write back, in the sectors to be written, or after a read that matched only the leading copy | Puts the CRC that matches the data into the trailing copy, so that a second crash leaves a readable chunk |
-| Barrier | A sync before the write back of a chunk written back since the last flush, or of a chunk whose bit is clear while a clear of a discard is not yet synced | A completed write is not durable: two write backs between flushes would leave three versions for two copies |
-| Sync | `cache_sync`: flush, the first copy of the changed blocks of the bitmap, flush, the flushes from above completed, the trailing metadata and the other copy of the blocks, flush; a flush after writes only if there were any | Makes data durable, then its bits, then its trailing copy |
-| Ack window | From the completion of the flushes from above in a sync to the flush after its trailing copies: the data is durable and acknowledged, while the trailing copies may still hold the CRCs of the data before | A crash inside it leaves those CRCs on the device, see [TODO.md](TODO.md#integrity-and-durability) |
-| Generation of clears | A counter of the discards that cleared a bit, and the value the last sync made durable | A first write back after a discard not yet synced syncs first |
-| Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write |
-| Pin | An area with chunks written back, or discarded, since the last flush stays in RAM | Its trailing copy is written after the flush, and the entries of the discarded chunks zeroed or given the tombstone |
-| Crowded flush | A sync the worker makes by itself when half the areas are held or pinned | Lets pinned areas go, so that a write back never waits for ever |
-| Tree of reads | The reads of the lower device in flight, by slot number | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions |
-| Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device |
-| Event of the first error | A device mapper event raised once per table, at the first error counted | Wakes `dmsetup wait` or `dmeventd`, so that the user moves the data off a failing drive |
-| Trace | The events of the protocol of parity and of the log that a run of the driver gives through its tracepoints, each the step of an action of the TLA+ model, one JSON object a line; projected on each stripe apart (D40) | The model checker checks that each projection is a behaviour of the model, so that the code cannot drift from the model unseen |
-| Cost test | A test that checks what a mechanism costs below, in bytes and requests of the lower device or by the counters of the driver, against what its design says, exactly (D47) | Finds a mechanism that works but not as it is understood, in seconds, which neither the model nor the tests of correctness see |
-| Benchmark | A measurement of the speed, the latency or the memory of the driver, with no answer that is right, at the baselines (D47) | Compares versions and drives, and sets the budget of the cost at the baseline of stage 3 |
-| Clean run | A run of `tools/write-cost.py clean` on a committed version, whose rows join the statistics of their series in `tools/write-cost.json`; a series starts anew where a change of the cost is accepted (D47) | Tells a change of the cost from the usual distance between the counts and the paper |
-| Contract monitor | A part of the models that keeps the history of the writes acknowledged by a flush or FUA, the values a sector may read after a crash and the value a read has fixed, with the invariant that no read from above succeeds with another value (D48) | The contract with the layer above as the specification every model is checked against |
-| Interface guarantee | What a mechanism promises the others, stated over the history of the contract monitor: as, a copy of a CRC accepts only a value the history allows for its slot (D48) | Lets a model of one mechanism stand on its neighbours without modelling them, and shows a promise too weak where a fault hides |
-| Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48) | Checks where the models of the mechanisms meet |
+| Term | What it is | What it is for | Drawn in |
+| --- | --- | --- | --- |
+| Cache | 64 MiB of RAM per device, an entry per chunk, a tree by slot number and a list by age | Every write is copied there and completes at once; aggregation, and pages that cannot change under their CRC | [The stack](DIAGRAMS.md#the-stack) |
+| Entry of the cache | A chunk in the cache: a page, a mask of the sectors written, a state (dirty, writing, failed) | Holds the data until it is written back | [An entry of the cache](DIAGRAMS.md#an-entry-of-the-cache) |
+| Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits | [The stack](DIAGRAMS.md#the-stack) |
+| Write back | Writing an entry to the lower device: the bit of its stripe in the log with FUA if clear, the leading metadata block with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new | [The write path](DIAGRAMS.md#the-write-path) |
+| Street | A run of dirty sectors of neighbouring chunks of one region, at most 128 chunks and `max_sectors` of the lower device, cut by that limit at the border of a metadata block, written below as one FUA write of its leading metadata blocks, then one data bio | Aggregation: neighbouring dirty sectors cost one pair of lower writes |  |
+| Job | `struct cache_job`: the lower writes of a street, its leading metadata blocks with FUA, then its data | The unit the worker sends; jobs whose metadata blocks overlap go one at a time |  |
+| Lower read | `struct lower_read`: a read of the lower device for a read from above that the cache does not serve, with the check of its CRCs | Lives in the per-bio data of the read, so nothing on the I/O path allocates | [The read path](DIAGRAMS.md#the-read-path) |
+| In flight | At most 4096 lower reads and jobs per device | Bounds the load, as a bio-based device has no request queue |  |
+| First write back | The write back of a chunk whose bit is clear | Writes the whole chunk, zeros around what was written, and does not settle | [The story of one chunk](DIAGRAMS.md#the-story-of-one-chunk) |
+| Settle | A read of a chunk whose two copies differ: before its write back, in the sectors to be written, or after a read that matched only the leading copy | Puts the CRC that matches the data into the trailing copy, so that a second crash leaves a readable chunk | [Before a write back: barrier and settle](DIAGRAMS.md#before-a-write-back-barrier-and-settle) |
+| Barrier | A sync before the write back of a chunk written back since the last flush, or of a chunk whose bit is clear while a clear of a discard is not yet synced | A completed write is not durable: two write backs between flushes would leave three versions for two copies | [Before a write back: barrier and settle](DIAGRAMS.md#before-a-write-back-barrier-and-settle) |
+| Sync | `cache_sync`: flush, the first copy of the changed blocks of the bitmap, flush, the flushes from above completed, the trailing metadata and the other copy of the blocks, flush; a flush after writes only if there were any | Makes data durable, then its bits, then its trailing copy | [The sync](DIAGRAMS.md#the-sync) |
+| Ack window | From the completion of the flushes from above in a sync to the flush after its trailing copies: the data is durable and acknowledged, while the trailing copies may still hold the CRCs of the data before | A crash inside it leaves those CRCs on the device, see [TODO.md](TODO.md#integrity-and-durability) |  |
+| Generation of clears | A counter of the discards that cleared a bit, and the value the last sync made durable | A first write back after a discard not yet synced syncs first | [Discard and its trap](DIAGRAMS.md#discard-and-its-trap) |
+| Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write |  |
+| Pin | An area with chunks written back, or discarded, since the last flush stays in RAM | Its trailing copy is written after the flush, and the entries of the discarded chunks zeroed or given the tombstone | [A failed flush of the lower device](DIAGRAMS.md#a-failed-flush-of-the-lower-device) |
+| Crowded flush | A sync the worker makes by itself when half the areas are held or pinned | Lets pinned areas go, so that a write back never waits for ever |  |
+| Tree of reads | The reads of the lower device in flight, by slot number | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions |  |
+| Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device | [The read path](DIAGRAMS.md#the-read-path) |
+| Event of the first error | A device mapper event raised once per table, at the first error counted | Wakes `dmsetup wait` or `dmeventd`, so that the user moves the data off a failing drive | [Every error is a signal](DIAGRAMS.md#every-error-is-a-signal) |
+| Trace | The events of the protocol of parity and of the log that a run of the driver gives through its tracepoints, each the step of an action of the TLA+ model, one JSON object a line; projected on each stripe apart (D40) | The model checker checks that each projection is a behaviour of the model, so that the code cannot drift from the model unseen |  |
+| Cost test | A test that checks what a mechanism costs below, in bytes and requests of the lower device or by the counters of the driver, against what its design says, exactly (D47) | Finds a mechanism that works but not as it is understood, in seconds, which neither the model nor the tests of correctness see |  |
+| Benchmark | A measurement of the speed, the latency or the memory of the driver, with no answer that is right, at the baselines (D47) | Compares versions and drives, and sets the budget of the cost at the baseline of stage 3 |  |
+| Clean run | A run of `tools/write-cost.py clean` on a committed version, whose rows join the statistics of their series in `tools/write-cost.json`; a series starts anew where a change of the cost is accepted (D47) | Tells a change of the cost from the usual distance between the counts and the paper |  |
+| Contract monitor | A part of the models that keeps the history of the writes acknowledged by a flush or FUA, the values a sector may read after a crash and the value a read has fixed, with the invariant that no read from above succeeds with another value (D48) | The contract with the layer above as the specification every model is checked against |  |
+| Interface guarantee | What a mechanism promises the others, stated over the history of the contract monitor: as, a copy of a CRC accepts only a value the history allows for its slot (D48) | Lets a model of one mechanism stand on its neighbours without modelling them, and shows a promise too weak where a fault hides |  |
+| Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48) | Checks where the models of the mechanisms meet |  |
+
+**Parity**
+
+| Term | What it is | What it is for | Drawn in |
+| --- | --- | --- | --- |
+| Dirty stripe | A stripe whose bit is set in the bitmap of dirty stripes, in RAM or on the device | Recomputed at the first resume of a table, as its parity on the device may not match its data | [The log of dirty stripes](DIAGRAMS.md#the-log-of-dirty-stripes) |
+| Stripe cache | The policies of D35 over the cache: a stripe whose data members are all dirty is written with parity computed in RAM, a partial one by read-modify-write or reconstruct-write, whichever reads less, written back by bands | Brings down the cost of a write to a wide stripe; postponed until a measurement asks for it (D35, D39) |  |
+| Stripe operation | Computing the whole parity of a stripe from its data members, those dirty in the cache from there and the others read and checked by their CRCs, with nothing else of the stripe in flight | The resync of a stripe marked after a failure, a CRC mismatch or a discard, its members read from the device only; the catch-up of deferred parity (D37, D39) | [The stripe operation](DIAGRAMS.md#the-stripe-operation) |
+| Code | Reed-Solomon over GF(2⁸) with the polynomial 0x11d, the parity rows a Cauchy matrix scaled so that the first is all ones; byte b of parity i is the sum of its coefficients times byte b of the data, a chunk never written counting as zeros | Any m members lost of a stripe can be rebuilt, and one of them by XOR (D38) |  |
+| Stale stripe | A stripe whose parity on the lower device does not match its data, as a member failed its CRC or its read in a stripe operation and could not be rebuilt, or a write back of parity failed | Counted, and marked for its resync; becomes stuck (D37, point 7) | [The life of a stripe](DIAGRAMS.md#the-life-of-a-stripe) |
+| Stuck stripe | A stripe marked for its resync, or caught up and marked then, that a stripe operation found stale, a bit in a second bitmap of the stripes in RAM | Its data is written back without parity, and no stripe operation tries it again until a write back of one of its members succeeds or a discard clears one (D37, point 7) | [The life of a stripe](DIAGRAMS.md#the-life-of-a-stripe), [The stripe operation](DIAGRAMS.md#the-stripe-operation) |
+| Resync | Recomputing the parity of a stripe by a stripe operation, for the stripes marked in a bitmap in RAM: the dirty stripes at the first resume of a table, as after a crash; those after a failure, a CRC mismatch of the old data or the old parity, or a discard, which no delta can follow | Brings the parity back to its data; at once after the first resume, at the next write back of a member of a marked stripe and at each flush or suspend (D32, D37) | [The stripe operation](DIAGRAMS.md#the-stripe-operation), [The log of dirty stripes](DIAGRAMS.md#the-log-of-dirty-stripes) |
+| Deferred parity | A write back of a data member that leaves the parity of its stripe to a later stripe operation, the bit of the stripe kept set in the log; at most D members of a stripe, D from 0 to m set at run time, 0 in a group after its first error | A write of one chunk costs one lower write instead of 1 + m reads and 1 + m writes (D39) | [Deferred parity and the catch-up](DIAGRAMS.md#deferred-parity-and-the-catch-up) |
+| Parity of new data | The m parities computed over the deferred members of a stripe alone, kept in RAM, m pages for each such stripe in a pool of its own; with the pool full, a write back goes by read-modify-write | Keeps the new data protected until the catch-up, and gives it the deferred members without a read (D39) | [Deferred parity and the catch-up](DIAGRAMS.md#deferred-parity-and-the-catch-up) |
+| Catch-up | The stripe operation of a stripe with deferred members: the others read and checked by their CRCs, the deferred ones taken from the parity of new data | Brings the parity of the stripe to its data in the background, the oldest stripe first (D39) | [Deferred parity and the catch-up](DIAGRAMS.md#deferred-parity-and-the-catch-up) |
+| Group under guard | A group where an error was met since the table was created, a bit in a bitmap of the groups in RAM; every group after a failed flush | No member of its stripes is deferred until the table is replaced, and those deferred already are caught up first, so that a drive that began to fail keeps the full protection (D39, point 5) | [Deferred parity and the catch-up](DIAGRAMS.md#deferred-parity-and-the-catch-up), [Failures of the lower device](DIAGRAMS.md#failures-of-the-lower-device) |
+| Strict protection | m − D: the members of a stripe that can be lost and rebuilt, for the data it held before its deferred writes; its new data protected by the parity of new data while RAM lives | What a stripe is sure of while its parity is deferred (D39) | [Deferred parity and the catch-up](DIAGRAMS.md#deferred-parity-and-the-catch-up) |
+| Eventual protection | m, once the stripe is caught up | What a stripe gets back once deferral ends (D39) | [Deferred parity and the catch-up](DIAGRAMS.md#deferred-parity-and-the-catch-up) |
+| Erasure | A data member of a stripe that fails its lower read or its CRC, counted per sector by its offset in the chunk | What the code rebuilds: up to m at each offset (D42) | [The rebuild at a read](DIAGRAMS.md#the-rebuild-at-a-read) |
+| Rebuild | Solving the code for the erasures of a stripe from its other members and its parities, the deferred members taken as unknowns, by the worker as a stripe operation, or by a resync or a catch-up for a member it reads; in a stripe marked for its resync, the members a discard cleared tried as zeros, then as unknowns, then each by its entry, with its data below where a copy of its CRC accepts it or unchecked with a tombstone, then with the tombstones as unknowns too (D44); the value taken only if it passes the CRC of the member | Gives a read or a stripe operation its data and writes it in place, without parity; checked by TLC (D42) | [The rebuild at a read](DIAGRAMS.md#the-rebuild-at-a-read), [The tries with discarded members](DIAGRAMS.md#the-tries-with-discarded-members) |
+| Parity entry | An entry of the parity pool for a parity slot: a page with the delta of its parity or a whole parity, and a page with the deltas of the writes of data in flight, added once they have succeeded | Gathers the deltas of a stripe into one read-modify-write of each parity (D35, D37) | [Read-modify-write and the parity entry](DIAGRAMS.md#read-modify-write-and-the-parity-entry) |
+| Parity pool | The parity entries of a device, apart from the entries of the cache: 1024 entries of two pages, 8 MiB, and never fewer than m | Writes from above never take one, so the worker always gets the parity entries of a stripe once it writes the dirty ones back (D37, point 2) | [Read-modify-write and the parity entry](DIAGRAMS.md#read-modify-write-and-the-parity-entry) |
 
 **Documentation**
 
@@ -419,8 +424,8 @@ A stripe operation does not take the members dirty in the cache; the stripe cach
 
 Drawn in [The life of a stripe](DIAGRAMS.md#the-life-of-a-stripe), [Which way a write back
 goes](DIAGRAMS.md#which-way-a-write-back-goes) and [Read-modify-write and the parity
-entry](DIAGRAMS.md#read-modify-write-and-the-parity-entry); the rules, with the model, the tests and the code, from
-[Parity entries from a pool of their own](PROTOCOL.md#parity-entries-from-a-pool-of-their-own) on.
+entry](DIAGRAMS.md#read-modify-write-and-the-parity-entry), [The stripe operation](DIAGRAMS.md#the-stripe-operation);
+the rules, with the model, the tests and the code: [Parity entries from a pool of their own](PROTOCOL.md#parity-entries-from-a-pool-of-their-own), [Only verified old data](PROTOCOL.md#only-verified-old-data), [The delta after the write](PROTOCOL.md#the-delta-after-the-write), [The old parity verified](PROTOCOL.md#the-old-parity-verified), [Recomputed, never repaired by a delta](PROTOCOL.md#recomputed-never-repaired-by-a-delta), [Alone on its stripe](PROTOCOL.md#alone-on-its-stripe), [Only verified members](PROTOCOL.md#only-verified-members) and [A stripe that cannot be recomputed](PROTOCOL.md#a-stripe-that-cannot-be-recomputed).
 
 **Deferred parity** ([D39](DECISIONS.md#d39-deferred-parity)). With D above 0, a batch whose stripes may each take
 one more deferred member goes without parity: D allows it, no parity entry of the stripe holds anything, so that
@@ -446,9 +451,7 @@ Before the next picked entry, the worker catches up at once the stripes of a gro
 message has lowered D, those with more deferred members than D, in the order of the stripes and whatever their age
 (D39, point 3).
 
-Drawn in [The stripe operation](DIAGRAMS.md#the-stripe-operation) and [Deferred parity and the
-catch-up](DIAGRAMS.md#deferred-parity-and-the-catch-up); the rules from [Alone on its
-stripe](PROTOCOL.md#alone-on-its-stripe) on.
+Drawn in [Deferred parity and the catch-up](DIAGRAMS.md#deferred-parity-and-the-catch-up); the rules: [At most D deferred members](PROTOCOL.md#at-most-d-deferred-members), [The catch-up from the parity of new data](PROTOCOL.md#the-catch-up-from-the-parity-of-new-data), [A deferred member read before it is written again](PROTOCOL.md#a-deferred-member-read-before-it-is-written-again) and [Every deferred stripe caught up](PROTOCOL.md#every-deferred-stripe-caught-up).
 
 The parity pool holds 1024 parity entries of two pages, 8 MiB, beside the 64 MiB of the cache, and never fewer than
 m; writes from above never take one. With none free, the worker writes back the dirty ones, which needs no entry, and
@@ -513,8 +516,7 @@ decided, with the other members it found erased, those a discard cleared that we
 them, and `RepairDone` after the write in place.
 
 Drawn in [The rebuild at a read](DIAGRAMS.md#the-rebuild-at-a-read) and [The tries with discarded
-members](DIAGRAMS.md#the-tries-with-discarded-members); the rules from [The rebuild waits for the
-parity](PROTOCOL.md#the-rebuild-waits-for-the-parity) on.
+members](DIAGRAMS.md#the-tries-with-discarded-members); the rules: [The rebuild waits for the parity](PROTOCOL.md#the-rebuild-waits-for-the-parity), [A value only as its CRC accepts](PROTOCOL.md#a-value-only-as-its-crc-accepts), [The deferred members unknown](PROTOCOL.md#the-deferred-members-unknown) and [The discarded members tried](PROTOCOL.md#the-discarded-members-tried).
 
 A stripe operation, a resync or a catch-up, rebuilds the same way a data member it reads that fails its read or its
 CRC (D42, point 4): the stripe has nothing in flight, and no parity entry of it holds anything, as a marked stripe
@@ -560,7 +562,7 @@ A rebuilt chunk will be checked by the CRC of the lost member, so a stripe left 
 rebuildable chunk into a detected error, never return wrong data (D32).
 
 The life of the bit of a stripe is drawn in [The log of dirty stripes](DIAGRAMS.md#the-log-of-dirty-stripes); its
-rules, with the model, the tests and the code, are in [PROTOCOL.md](PROTOCOL.md#the-bit-before-the-write).
+rules, with the model, the tests and the code: [The bit before the write](PROTOCOL.md#the-bit-before-the-write), [The clear after the parity](PROTOCOL.md#the-clear-after-the-parity) and [The resync at the first resume](PROTOCOL.md#the-resync-at-the-first-resume).
 
 ### Metadata in RAM
 

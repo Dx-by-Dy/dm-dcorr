@@ -4,6 +4,44 @@ The situations of [ARCHITECTURE.md](ARCHITECTURE.md) as pictures, each with the 
 in the [glossary](ARCHITECTURE.md#glossary); the tests are described in [TESTS.md](TESTS.md), and live in
 [`tests/`](../../tests). `tools/check-docs.py` checks that every diagram here parses.
 
+## The story of one chunk
+
+What does the device hold at each step of the life of a chunk, and what does a crash there leave? The chunk A of the
+stripe S of 2 + 1, with B and its parity P, D = 0, B written and synced before. Each row of the table is the state
+on the lower device after its step.
+
+1. Before: A never written.
+2. A1 written from above, completed at once in the cache ([The write path](#the-write-path)).
+3. A1 written back: the bit of S set in the log, the leading copy, then the data; old A taken as zeros, not read
+   ([Read-modify-write and the parity entry](#read-modify-write-and-the-parity-entry)).
+4. P written back, by age or for a flush.
+5. A sync ([The sync](#the-sync)): the bit of A, the trailing copy, the bit of S cleared.
+6. A2 written over A1 and written back: the bit of S set, A1 read and checked, the leading copy, then the data.
+7. A crash before P. At the first resume S is marked and recomputed: A2 read and checked by its leading copy, P
+   computed and written ([The log of dirty stripes](#the-log-of-dirty-stripes), [The stripe
+   operation](#the-stripe-operation)); the next sync clears the bit of S.
+8. B damaged: a read of B rebuilds B0 from A2 and P, the CRC of B accepts it, the read gets it, and B0 is written in
+   place ([The rebuild at a read](#the-rebuild-at-a-read)).
+
+| Step | A | Leading copy | Trailing copy | Bit of A | Bit of S | P encodes | A after a crash here |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1. Never written | Nothing | Zeros | Zeros | Clear | Clear | Zeros, B0 | Zeros |
+| 2. In the cache | Nothing | Zeros | Zeros | Clear | Clear | Zeros, B0 | Zeros |
+| 3. Written back | A1 | A1 | Zeros | Clear, set in RAM | Set | Zeros, B0; the delta of A1 in its entry | Zeros, as its bit is clear; S recomputed |
+| 4. P written back | A1 | A1 | Zeros | Clear | Set | A1, B0 | Zeros; S recomputed |
+| 5. Synced | A1 | A1 | A1 | Set | Clear | A1, B0 | A1 |
+| 6. Rewritten | A2 | A2 | A1 | Set | Set | A1, B0; the delta of A2 in its entry | A1 or A2, each sector as a copy accepts it |
+| 7. Crash, resync | A2 | A2 | A1 | Set | Set, then clear | A2, B0 | A2 |
+| 8. B rebuilt | A2 | A2 | A1 | Set | Clear | A2, B0 | A2 |
+
+At no step is a parity that does not match its data left with the bit of its stripe clear: after step 3 and step 6
+the log covers S until P follows. Without the bit set before the write of step 6, the crash of step 7 would leave P
+of A1 with S clear, and step 8 would rebuild a wrong B, which its CRC rejects: [the
+counter-diagram](PROTOCOL.md#the-write-back-before-the-log).
+Had B been damaged between the crash and the resync, P still of A1 would give a wrong B, which both copies of its CRC
+reject: the read fails, and the resync, which meets B damaged, leaves S stuck. With one parity, a crash and damage in
+one stripe before its resync are two failures; the resync runs at once at the first resume to keep that time short.
+
 ## The stack
 
 ```mermaid
@@ -12,9 +50,10 @@ flowchart TB
     subgraph driver["dm-dcorr"]
         map["dcorr_map: waits if it must, never for its own lower bio"]
         cache["Cache: 64 MiB of dirty chunks"]
-        worker["Worker: write back, flushes, discards"]
+        worker["Worker: write back, parity, flushes, discards, rebuilds"]
+        ppool["Parity pool and parity of new data"]
         meta["Metadata in RAM: 32 areas, both copies"]
-        bitmap["Bitmap of written chunks, whole in RAM"]
+        bitmaps["Bitmaps in RAM: of written chunks, of dirty stripes"]
         reads["io_wq: lower reads and jobs, CRC work"]
     end
     lower["Lower device, formatted by dcorrsetup"]
@@ -22,13 +61,15 @@ flowchart TB
     map -- "writes, completed at once" --> cache
     map -- "reads of chunks not in the cache" --> reads
     map -- "flushes, FUA, discards" --> worker
+    reads -- "an erasure: to rebuild" --> worker
     worker --> cache
+    worker --> ppool
     worker -- "jobs" --> reads
     reads --> meta
-    worker --> bitmap
-    map -. "chunk never written: zeros" .-> bitmap
-    reads -- "data and leading metadata" --> lower
-    worker -- "flushes, trailing metadata, bitmap" --> lower
+    worker --> bitmaps
+    map -. "chunk never written: zeros" .-> bitmaps
+    reads -- "data, parity and leading metadata" --> lower
+    worker -- "flushes, trailing metadata, bitmaps, log" --> lower
 ```
 
 Covered by the whole suite; end to end by [`test_data.py`](../../tests/test_data.py) (`test_roundtrip`,
@@ -37,29 +78,73 @@ Covered by the whole suite; end to end by [`test_data.py`](../../tests/test_data
 
 ## The layout
 
-Behind the code since D45: the data columns do not hold the logical chunks in order, but band by band, in interleave
-units of u slots of a region taken from each data column in turn.
+How does the lower device hold the data, its parity and its metadata? Level by level, at the default: groups of
+1 GiB, c = 32 columns, m = 2 of them parity, u = 128.
+
+The device: groups of one size, a header at the start of each.
 
 ```mermaid
-flowchart TB
-    subgraph device["Lower device: groups of one size, 1 GiB by default"]
-        direction LR
-        g0["group 0"] --- g1["group 1"] --- gdots["..."] --- glast["group G-1, may be short"]
-    end
-    subgraph group["Group of 1 GiB"]
-        direction LR
-        header["header, 1 MiB: superblock, leading bitmap of this group, trailing bitmap of the group before, dirty stripes"] --- r0["region 0"] --- rdots["..."] --- r255["region 255"]
-    end
-    subgraph region["Region i of a group of 1 GiB, 4 MiB"]
-        direction LR
-        trail["trailing copy of region i-1, 128 sectors"] --- lead["leading copy of region i, 128 sectors"] --- slots["991 slots of 8 sectors"]
-    end
-    subgraph columns["The regions of a group in 32 columns of 8, by default"]
-        direction LR
-        data["columns 0 to 29, regions 0 to 239: data, in logical order"] --- parity["columns 30 and 31, regions 240 to 255: P and Q parity, reserved"]
-    end
-    device --> group --> region
-    group --> columns
+block-beta
+    columns 4
+    g0["group 0"] g1["group 1"] gd["..."] gl["group G - 1, may be short"]
+```
+
+A group: its header, then c columns of L = 8 whole regions each; the last m columns hold the parity.
+
+```mermaid
+block-beta
+    columns 6
+    h["header, 1 MiB: superblock, bitmaps of written chunks and of dirty stripes"]:6
+    c0["column 0: regions 0 to 7"] c1["column 1: regions 8 to 15"] cd["..."] c29["column 29: regions 232 to 239"] p0["column 30: parity"] p1["column 31: parity"]
+```
+
+A region: the trailing copy of the metadata of the region before, its own leading copy, then its R slots, which
+the interleave units cut from its start: R = 991 is 7 units of 128 and a last one of 95 (R mod u). A unit never
+crosses a region, nor a metadata block.
+
+```mermaid
+block-beta
+    columns 5
+    t["trailing copy of region i - 1, 128 sectors"] l["leading copy of region i, 128 sectors"] u0["unit 0: slots 0 to 127"] ud["units 1 to 6"] u7["unit 7: slots 896 to 990"]
+```
+
+A band: the regions of one index, one in each column. This is where checking and rebuilding meet. Read down a
+column, a region: its slots, checked by its own metadata. Read across a row, a stripe: the slots of one offset in every
+region of the band, rebuilt from each other. So a region holds one member of each of its R stripes, and a stripe has
+one member in each of the c regions of its band, each checked by the metadata of its own region.
+
+The logical chunks fill a band unit by unit, an interleave unit in each data column in turn (D45), so k × u
+neighbouring logical chunks fill u whole stripes.
+
+```mermaid
+block-beta
+    columns 6
+    space h0["region of column 0"] h1["region of column 1"] hd["..."] h29["region of column 29"] hp["regions of columns 30, 31"]
+    m["metadata"] m0["its CRCs, 2 copies"] m1["its CRCs, 2 copies"] md["..."] m29["its CRCs, 2 copies"] mp["their CRCs, 2 copies"]
+    u0["unit 0: stripes 0 to 127"] a0["chunks 0 to 127"] a1["chunks 128 to 255"] ad["..."] a29["chunks 3712 to 3839"] ap["P and Q"]
+    u1["unit 1: stripes 128 to 255"] b0["chunks 3840 to 3967"] b1["chunks 3968 to 4095"] bd["..."] b29["chunks 7552 to 7679"] bp["P and Q"]
+    un["units 2 to 6"] n0["..."] n1["..."] nd["..."] n29["..."] np["..."]
+    u7["unit 7: stripes 896 to 990"] c0["chunks 26880 to 26974"] c1["chunks 26975 to 27069"] cd["..."] c29["chunks 29635 to 29729"] cp["P and Q"]
+```
+
+Why u is not R: a write in a row fills whole stripes only once it has written k × u chunks, and their parity gathers
+only if those fit the cache and the parity pool between two syncs. At u = R a band is 116 MiB of data at 30 + 2, more
+than the cache of 64 MiB, and a write in a row still cost 3.1 times its data, as with no interleave; at u = 128 it is
+15 MiB, and the cost fell to 1.13 (D45, measured). Regions of u slots would do it too, but would bring the two copies
+of the metadata of a region within 0.5 MiB of each other instead of 4 MiB, so that one damaged range takes both. The
+price of a small u is that a read in a row changes column every u chunks, a seek on an HDD, to be measured at the first
+baseline. R is not a multiple of u, as R is the most slots a region of the column takes: regions of 896 slots, 7
+units, would leave a tenth of the group unused. With 31 columns, 29 + 2, R would be 1024, 8 units, and nothing unused;
+the choice of c is for stage 2 (D46).
+
+A metadata block: 4 KiB of one copy, the entries of 64 neighbouring slots, 8 to a sector; an entry is the 8 CRCs of
+a chunk, one per sector.
+
+```mermaid
+block-beta
+    columns 4
+    e0["entry of slot 0, 64 bytes"] e1["entry of slot 1"] ed["..."] e63["entry of slot 63"]
+    crc["an entry: CRC of sector 0, CRC of sector 1, ..., CRC of sector 7, 8 bytes each"]:4
 ```
 
 Covered by [`test_data.py`](../../tests/test_data.py): `test_capacity_excludes_metadata_and_parity`,
@@ -67,7 +152,8 @@ Covered by [`test_data.py`](../../tests/test_data.py): `test_capacity_excludes_m
 `test_metadata_is_written_outside_the_data`; [`test_superblock.py`](../../tests/test_superblock.py):
 `test_dcorrsetup_gives_the_layout_of_the_tests`, `test_every_region_lies_where_the_layout_says`,
 `test_data_never_lands_in_the_parity_columns_nor_outside_the_regions`,
-`test_the_header_of_every_group_holds_its_superblock_and_bitmaps`.
+`test_the_header_of_every_group_holds_its_superblock_and_bitmaps`. In the driver: `src/dcorr-format.h`:
+`dcorr_layout_compute`; `src/layout.h`: `layout_slot`, `layout_slot_logical`.
 
 ## Choosing the superblock
 
@@ -107,24 +193,27 @@ sequenceDiagram
     participant Map as dcorr_map
     participant Cache as Cache
     participant W as Worker
-    participant Meta as Metadata area in RAM
     participant Low as Lower device
     Up->>Map: write of a chunk or of some of its sectors
     Map->>Cache: copy into the entry of the chunk
     Map-->>Up: complete at once
-    Note over W: later - by age, under pressure, or for a flush, a FUA write, a suspend
-    W->>Cache: pick the entry, now under write back
-    W->>W: wait for the reads in flight on the chunk
-    W->>W: barrier and settle if needed, see below
-    W->>Meta: put the new CRCs into the leading copy
-    W->>Low: leading metadata block with FUA
-    Low-->>W: durable
-    W->>Low: the data
-    Low-->>W: done
-    W->>Cache: free the entry, set the bit in RAM on a first write back
-    Note over W,Low: the trailing copy and the bit follow with the next sync
+    Note over W: later: by age, under pressure, for a flush, a FUA write, a suspend
+    W->>Cache: pick the entry and its neighbours, now under write back
+    W->>W: wait for the reads in flight, barrier and settle if needed
+    W->>W: choose the way of each stripe
+    opt the bit of the stripe clear in the log
+        W->>Low: block of the log with FUA, waited for
+    end
+    W->>Low: read-modify-write, a deferred write or a stripe operation
+    Note over W,Low: each: leading metadata block with FUA, then the data
+    W->>Cache: free the entry, set its bit in RAM on a first write back
+    Note over W,Low: the parity follows by its entry, the trailing copy and the bit with the next sync
 ```
 
+The parity of a write back: [Which way a write back goes](#which-way-a-write-back-goes), [Read-modify-write and the
+parity entry](#read-modify-write-and-the-parity-entry), [The stripe operation](#the-stripe-operation), [Deferred
+parity and the catch-up](#deferred-parity-and-the-catch-up); the log: [The log of dirty
+stripes](#the-log-of-dirty-stripes).
 Covered by [`test_cache.py`](../../tests/test_cache.py): `test_a_write_reaches_the_lower_device_on_a_flush`,
 `test_dirty_data_is_written_back_by_age`, `test_a_partial_chunk_writes_only_its_sectors`,
 `test_writes_larger_than_the_cache_wait_for_free_entries`, `test_a_write_back_waits_for_a_read_in_flight`;
@@ -274,23 +363,24 @@ Covered by [`test_cache.py`](../../tests/test_cache.py): `test_a_suspend_writes_
 sequenceDiagram
     participant Up as Flushes from above
     participant W as Worker
-    participant Bm as Bitmap
     participant Low as Lower device
     Up->>W: empty flush or FUA write
-    W->>Low: write back everything dirty, wait
+    W->>Low: write back every dirty entry, of data, then of parity
+    W->>Low: recompute the stripes left marked for their resync
     W->>Low: flush
-    Note over Low: the data written back is durable
-    W->>Bm: next generation of each changed block
-    W->>Low: first copy of each changed block
+    Note over Low: the data and the parity written back are durable
+    W->>Low: first copy of each block of the bitmap with new bits
     opt a block was written
         W->>Low: flush
     end
     Note over Low: a bit on the device means durable data
     W-->>Up: complete, with an error if an entry or a block failed
-    W->>Low: trailing metadata of the chunks written back
-    W->>Low: second copy of each changed block
-    opt a trailing metadata block or a block of the bitmap was written
+    W->>W: clear in the log the stripes waiting for nothing
+    W->>Low: trailing metadata, zeros or the tombstone for chunks discarded
+    W->>Low: second copy of the bitmap, first copy of the log
+    opt anything was written
         W->>Low: flush
+        W->>Low: second copy of the log with FUA
     end
     Note over Low: both copies durable before the next write back
 ```
@@ -707,11 +797,20 @@ flowchart LR
         wt["trailing metadata"] --> wto["counted, the leading copy carries on"]
         wb["first copy of a bitmap block"] --> wbo["the flush fails, the block stays dirty"]
     end
+    subgraph parity["Parity and the log"]
+        wp["write back of parity, old data or old parity fails its read or CRC"] --> wpo["the stripe marked, its deltas dropped, recomputed"]
+        wl["first copy of a block of the log"] --> wlo["its write backs kept in RAM, the flushes fail"]
+        any["any error of a group"] --> anyo["the group under guard: D = 0 there"]
+    end
 ```
 
 Covered by [`test_lower_errors.py`](../../tests/test_lower_errors.py) (all);
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write`,
-`test_a_second_copy_that_fails_to_write_is_counted`. A metadata block failed in one copy after a crash: [A
+`test_a_second_copy_that_fails_to_write_is_counted`; [`test_parity.py`](../../tests/test_parity.py):
+`test_a_failed_write_of_parity_has_its_stripe_recomputed_at_a_flush`, `test_a_failed_write_of_data_drops_its_delta`;
+[`test_log.py`](../../tests/test_log.py): `test_a_failed_write_of_the_log_keeps_the_write_back_in_ram`;
+[`test_defer.py`](../../tests/test_defer.py): `test_an_error_puts_its_group_under_guard_until_the_table_is_replaced`.
+A metadata block failed in one copy after a crash: [A
 metadata block rebuilt from one copy](#a-metadata-block-rebuilt-from-one-copy); a failed flush: [A failed
 flush of the lower device](#a-failed-flush-of-the-lower-device).
 

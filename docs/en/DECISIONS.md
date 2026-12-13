@@ -1615,6 +1615,50 @@ parity, the size of a group by default, the interleave unit (D45), the place of 
 measures the format of the release, and the optimization changes no format unless that baseline asks for it, by a
 decision of its own. Inside correction only D45, and the stripe cache decided after it.
 
+**A criterion for these choices**, found on 2026-12-14 at a question of the user while the layout was drawn: a region
+of whole interleave units. Today R = 991 at 1 GiB with c = 32, 7 units of 128 and a last one of 95, so `io_opt`,
+k × u, no longer falls on the borders of the units after the first band; what that costs a filesystem aligned to it
+is not measured. 64 slots with their metadata take 66 blocks of 4 KiB, 2 × 3 × 11, and a column of a group of 1 GiB
+(1023 MiB) / c, with 1023 = 3 × 11 × 31, so a column holds whole regions of 64·n slots only for some c:
+
+| Columns, group of 1 GiB | R | Units of 128 in a region | Unused |
+| --- | --- | --- | --- |
+| c = 32, as now | 991 | 7 and 95 slots | 0 |
+| c = 32, R a multiple of 128 | 896 | 7 | 9.7% |
+| c = 32, R a multiple of 64 | 960 | u = 128 impossible; 64, 192 or 320 | 3.2% |
+| c = 32, small regions | 256 | 2 | 0, the two copies of the metadata 1 MiB apart instead of 4 |
+| c = 31 or 62 | 1024 | 8 | 0 |
+
+At 4 GiB R = 1024 for c = 31 to 33 already. A group of 1 GiB with its header of 1 MiB outside, 1025 MiB, does not
+help: a column of a power of two never holds whole packs of 66 blocks, and at c = 32 R would be 992, 7.75 units; the
+header inside the group is what puts 3 × 11 into the column. So the choice of c and m by default weighs 29 + 2 and the
+multiples of 31 too.
+
+**The metadata: how far apart, and in what unit**, reasoned on 2026-12-14 with the user, from the plain idea of all
+the metadata in two copies, cut into pieces large enough to read at once and small enough not to be lost together.
+Two questions, not one:
+
+1. *How far apart the two copies lie* is what protects them from a range damaged as a whole. The natural bound is the
+   distance between the members of a stripe, G / c, 32 MiB by default: a range longer than that takes more than m
+   members, and the data is lost whatever the metadata. Today the copies of a region are about 4 MiB apart, so the
+   metadata is the weak point for ranges of 4 to 32 MiB, see [Integrity and durability](TODO.md#integrity-and-durability).
+   The trailing copy is written by the sync, in a batch, so its distance costs a seek a sync, not a write; the leading
+   copy, written with FUA before the data, is best beside it.
+2. *The unit read at once into RAM* is a matter of speed, not of damage: one damage cannot take both copies of a unit if
+   they are far enough apart, and metadata lost in both copies describes one member of each of its stripes, so the
+   parity can still check those members against the others (the scrub, K11). The unit is bounded below by the cost of a
+   read, a seek on an HDD for anything up to some hundreds of KiB, and above by the RAM a load keeps in use: a write in
+   a row holds c units at once, 2c across the border of two bands. With the cache of 32 areas, both copies, that is at
+   most 32 KiB a copy; an area today is a region, 64 KiB a copy, and a write in a row fills the cache with one band.
+   Counted on 2026-12-13 at 30 + 2, groups of 1 GiB, D = 0: 2 GiB written in a row made 277 crowded flushes, two a row
+   of units, and 836 loads of areas for the 576 regions it touched, 104 MiB of metadata read. The metadata of an
+   interleave unit lies in u / 64 neighbouring blocks of each copy, 8 KiB at u = 128: an area in RAM per unit, or a few,
+   fits what a write in a row touches; so does reading the leading copy alone and the trailing one only where they
+   differ. Then the bound of 1024 slots on a region is no longer one of RAM, and regions may grow.
+
+So the place of the trailing copy is a choice of the format, for stage 2, and the unit of the metadata cache a change
+of RAM only, for stage 4, whose conclusion stage 2 needs.
+
 **Why.** The format is settled once, before the numbers that tune the driver over it, and its choices come with the
 requirements that change it, as both need the same steps: the format, `dcorrsetup`, the tests of the layout. The
 first baseline stays after correction: the steps left in it, the scrub, the models checked whole, the tests, the

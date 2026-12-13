@@ -134,7 +134,8 @@ in a run, **From reading** means it was only found in the code.
   group of 1 GiB, 3.94 MiB from the start of the leading copy to the end of the trailing one; a range of zeros over
   it fails the chunk though the other members of its stripe could rebuild it, as no CRC is left to check the value
   (D42, point 6). Its idea: the trailing copy of region i in region (i + 128) mod 256 of a full group, about 511 MiB
-  away, with the cost of the seeks measured; a short group keeps its own limit.
+  away, with the cost of the seeks measured; a short group keeps its own limit. The bound, reasoned on 2026-12-14
+  (D46): the copies no closer than the members of a stripe, G / c, as a longer range loses the data anyway.
 - **A failed copy of a metadata block is put right only by the next write of that block.** By decision, for
   simplicity: until a chunk of the block is written back, it stays with one copy, and a warning is logged at
   every access, rate-limited. That write reads the failed copy again first, and while it fails writes the
@@ -308,13 +309,12 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   matching rows of tables, and of matching paragraphs, and names those found in one language only.
 - **`TESTS.md` grows with the history of the breakages**, about 930 lines. Fix, if it reads better: the tables of
   "Do the tests catch bugs?" in a document of their own, `TESTS.md` keeping the tests as they are.
-- **The documentation hangs on the requirements only in part.** [REQUIREMENTS.md](REQUIREMENTS.md) lists them,
-  each with its state, its limits, its mechanisms, decisions and tests, and `tools/check-docs.py` checks that one done
-  has a mechanism or a decision, and a test; [PROTOCOL.md](PROTOCOL.md) takes the rules of the log from a decision to
-  the model, its mutations, the tests and the functions of the driver. Fix, in the correction stage, before the site:
-  the other rules, the invariants and the diagrams of the mechanisms hung the same way, and `tools/check-docs.py`
-  naming what hangs on nothing: a mechanism that serves no requirement, an invariant, a mutation or a file of tests
-  that no rule or requirement reaches.
+- **Some mechanisms have no diagram yet.** [REQUIREMENTS.md](REQUIREMENTS.md) lists the requirements, each with its
+  mechanisms, decisions and tests; the mechanisms of parity and of the log have their diagrams, and their rules in
+  [PROTOCOL.md](PROTOCOL.md) go to the model, its invariants and mutations, the tests and the functions of the driver;
+  `tools/check-docs.py --tree` prints the tree and what hangs on nothing. Fix, in the correction stage, before the
+  site: the diagrams of a pass of the worker, of streets and jobs, of a metadata area in RAM and of who waits for
+  whom.
 - **The messages and the failures have no reference.** A user who finds a line of the driver in the kernel log cannot
   look up whether the data is whole and what to do, and the threat model names each failure alone, not two at once.
   Fix, with the site: a page of the messages, checked against `src/`, and a table of the failures: what breaks, how it is
@@ -509,7 +509,8 @@ until the release (D30).
    With them the choices of the format, guided by that baseline and by the bytes counted below (D46): the CRC, the
    proportions of the metadata, the unit of the log and how long its bits stay set, the copies of the metadata of
    parity, the size of a group by default, the interleave unit (D45), the place of the log, and c and m by default,
-   30 + 2 against 60 + 4 at the same redundancy and 28 + 4 at twice it, as an outside review of 2026-12-13 proposed.
+   30 + 2 against 60 + 4 at the same redundancy and 28 + 4 at twice it, as an outside review of 2026-12-13 proposed,
+   and 29 + 2 or a multiple of 31 columns, whose regions hold whole interleave units at 1 GiB (D46).
 3. **Baseline.** The benchmarks of the first baseline again, on what stage 2 left, and the budget of the cost set; on
    a non-debug kernel, with the memory a load takes through the driver against the lower device: on the debug kernel
    KASAN and kmemleak hold freed bios back, 100 to 535 MiB under `fio` with 1 MiB requests, as device mapper makes a

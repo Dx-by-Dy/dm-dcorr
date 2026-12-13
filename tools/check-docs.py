@@ -13,6 +13,9 @@
 - every requirement of docs/en/REQUIREMENTS.md has the state of its row in the table, and one done links to a
   mechanism or a decision, and to a test.
 
+With --tree it prints instead the tree the documentation hangs on, from each requirement to its mechanisms, their
+diagrams and rules, and from a rule to its invariants, mutations, tests and functions, then what hangs on nothing.
+
 The rest, that the documents say the same as the code and as each other, is checked by hand before a commit.
 Runs on the host, from anywhere in the repository; exits with 1 if anything is wrong.
 """
@@ -257,6 +260,95 @@ def check_requirements(root):
     return errors
 
 
+def sections(text, level):
+    """The sections of a document at a level of heading, by anchor: (title, text)."""
+    result = {}
+    parts = re.split(rf"^({'#' * level} .*)$", text, flags=re.M)
+    for heading, body in zip(parts[1::2], parts[2::2]):
+        title = heading[level + 1:].strip()
+        body = re.split(rf"^#{{1,{level}}} ", body, maxsplit=1, flags=re.M)[0]
+        result[slug(title)] = (title, body)
+    return result
+
+
+def field(body, name):
+    """The text of an item - **name:** of a list, its lines joined."""
+    match = re.search(rf"^- \*\*{name}:\*\*(.*?)(?=^- \*\*|\Z)", body, re.M | re.S)
+    return " ".join(match.group(1).split()) if match else ""
+
+
+def links_to(text, document):
+    return re.findall(rf"\]\({re.escape(document)}#([^)]+)\)", text)
+
+
+def test_files(text):
+    return sorted(set(re.findall(r"\[`(test_\w+\.py)`\]", text)))
+
+
+def print_tree(root):
+    def read(path):
+        with open(os.path.join(root, path), encoding="utf-8") as file:
+            return file.read()
+    requirements = sections(read("docs/en/REQUIREMENTS.md"), 3)
+    architecture = {}
+    for level in (2, 3):
+        architecture.update(sections(read("docs/en/ARCHITECTURE.md"), level))
+    diagrams = sections(read("docs/en/DIAGRAMS.md"), 2)
+    protocol_text = read("docs/en/PROTOCOL.md")
+    rules = sections(protocol_text.split("## Invariants")[0], 3)
+    invariants = sections(protocol_text.split("## Invariants")[1].split("## Counter-diagrams")[0], 3)
+    reached = {"mechanisms": set(), "rules": set(), "invariants": set(), "tests": set()}
+    for anchor, (title, body) in requirements.items():
+        if not re.match(r"(FR|Q)\d+\.", title):
+            continue
+        state = (re.search(r"^- \*\*State:\*\* (\w+)", body, re.M) or [None, "?"])[1]
+        print(f"{title} [{state}]")
+        tests = test_files(field(body, "Tests"))
+        reached["tests"].update(tests)
+        if tests:
+            print(f"  tests {', '.join(tests)}")
+        for mechanism in links_to(field(body, "Mechanisms"), "ARCHITECTURE.md"):
+            reached["mechanisms"].add(mechanism)
+            name, text = architecture.get(mechanism, (mechanism, ""))
+            print(f"  mechanism {name}")
+            for diagram in links_to(text, "DIAGRAMS.md"):
+                print(f"    diagram {diagrams.get(diagram, (diagram,))[0]}")
+            for rule in links_to(text, "PROTOCOL.md"):
+                if rule not in rules:
+                    continue
+                reached["rules"].add(rule)
+                rule_title, rule_body = rules[rule]
+                print(f"    rule {rule_title}")
+                kept = [i for i in links_to(field(rule_body, "Keeps"), "") if i in invariants]
+                kept += [i for i in re.findall(r"\]\(#([^)]+)\)", field(rule_body, "Keeps")) if i in invariants]
+                kept = sorted(set(kept))
+                reached["invariants"].update(kept)
+                if kept:
+                    print(f"      keeps {', '.join(invariants[i][0] for i in kept)}")
+                mutations = re.findall(r"\[`([^`]+)`\]\([^)]*MUTATIONS\)", field(rule_body, "Broken by"))
+                print(f"      broken by {', '.join(mutations) if mutations else 'no mutation'}")
+                rule_tests = test_files(field(rule_body, "Tests of the driver"))
+                reached["tests"].update(rule_tests)
+                print(f"      tests {', '.join(rule_tests) if rule_tests else 'none'}")
+                functions = re.findall(r"`(\w+)`", re.sub(r"`src/[^`]+`", "", field(rule_body, "In the driver")))
+                print(f"      code {', '.join(functions) if functions else 'none'}")
+    print()
+    print("Hangs on nothing:")
+    io_path = sections(read("docs/en/ARCHITECTURE.md").split("## I/O path")[1].split("\n## ")[0], 3)
+    loose = [title for anchor, (title, _) in io_path.items()
+             if anchor not in reached["mechanisms"] and anchor != "rules"]
+    print(f"  mechanisms of the I/O path no requirement reaches: {', '.join(loose) or 'none'}")
+    print(f"  rules no mechanism reaches: {', '.join(t for a, (t, _) in rules.items() if a not in reached['rules']) or 'none'}")
+    print(f"  invariants no rule reached keeps: "
+          f"{', '.join(t for a, (t, _) in invariants.items() if a not in reached['invariants']) or 'none'}")
+    named = set(re.findall(r"\[`([^`]+)`\]\([^)]*MUTATIONS\)", protocol_text))
+    mutations = re.findall(r"^## (\S+) ", read("model/MUTATIONS"), re.M)
+    print(f"  mutations PROTOCOL.md does not name: {', '.join(m for m in mutations if m not in named) or 'none'}")
+    files = sorted(name for name in os.listdir(os.path.join(root, "tests")) if re.match(r"test_\w+\.py$", name))
+    print(f"  files of tests no requirement or rule reaches: "
+          f"{', '.join(f for f in files if f not in reached['tests']) or 'none'}")
+
+
 def check_pairs(files):
     russian = [path for path in files if path.startswith("docs/ru/") and "/archive/" not in path]
     if not russian:
@@ -316,9 +408,13 @@ def check_mermaid(blocks):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--no-mermaid", action="store_true", help="do not run the mermaid CLI")
+    parser.add_argument("--tree", action="store_true", help="print the tree of the documentation and what hangs on nothing")
     args = parser.parse_args()
 
     root = repository_root()
+    if args.tree:
+        print_tree(root)
+        return 0
     files = markdown_files(root)
     model = model_lines(root)
     errors, blocks = [], []

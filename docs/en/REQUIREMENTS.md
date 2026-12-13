@@ -229,11 +229,11 @@ of writes, discard and write zeroes. Filesystems run on the driver unchanged.
 - **Limits:** write zeroes only over a lower device that has it, see [Integrity and
   durability](TODO.md#integrity-and-durability).
 - **Mechanisms:** [Contract with the layer above](ARCHITECTURE.md#contract-with-the-layer-above),
-  [Flushes](ARCHITECTURE.md#flushes), [Discard](ARCHITECTURE.md#discard).
+  [Write path](ARCHITECTURE.md#write-path), [Flushes](ARCHITECTURE.md#flushes), [Discard](ARCHITECTURE.md#discard).
 - **Decisions:** [D2](DECISIONS.md#d2-device-mapper-splits-requests-at-chunk-boundaries),
   [D23](DECISIONS.md#d23-the-limits-of-the-lower-device-and-write-zeroes),
   [D43](DECISIONS.md#d43-discard-and-write-zeroes-with-parity).
-- **Tests:** [`test_durability.py`](../../tests/test_durability.py),
+- **Tests:** [`test_durability.py`](../../tests/test_durability.py), [`test_cache.py`](../../tests/test_cache.py),
   [`test_discard.py`](../../tests/test_discard.py), [`test_filesystem.py`](../../tests/test_filesystem.py),
   [`test_crash.py`](../../tests/test_crash.py).
 
@@ -355,7 +355,7 @@ says.
 - **Mechanisms:** [Parity](ARCHITECTURE.md#parity).
 - **Decisions:** [D45](DECISIONS.md#d45-the-logical-chunks-interleaved-by-stripes),
   [D47](DECISIONS.md#d47-what-a-mechanism-costs-is-tested-the-benchmark-only-measures).
-- **Tests:** [`test_cost.py`](../../tests/test_cost.py).
+- **Tests:** [`test_cost.py`](../../tests/test_cost.py), [`test_streets.py`](../../tests/test_streets.py).
 
 ### Q2. Memory known in advance
 
@@ -377,8 +377,9 @@ drive itself hangs: the driver never waits for something only it could free.
 - **Mechanisms:** [Synchronization](ARCHITECTURE.md#synchronization), [Memory](ARCHITECTURE.md#memory).
 - **Decisions:** [D3](DECISIONS.md#d3-nothing-on-the-io-path-can-fail-to-allocate),
   [D36](DECISIONS.md#d36-tools-against-deadlocks), [D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log).
-- **Tests:** [`test_stress.py`](../../tests/test_stress.py), [`test_memory.py`](../../tests/test_memory.py), the
-  whole suite on the smallest pools.
+- **Tests:** [`test_stress.py`](../../tests/test_stress.py), [`test_memory.py`](../../tests/test_memory.py),
+  [`test_fio.py`](../../tests/test_fio.py), [`test_lifecycle.py`](../../tests/test_lifecycle.py), the whole suite on
+  the smallest pools.
 
 ## What the driver does not protect from
 
@@ -415,6 +416,10 @@ Within what the driver protects from, the states in which data is lost, or reads
   superblock lost leaves the device unable to start. See [Integrity and
   durability](TODO.md#integrity-and-durability).
 - **A crash together with a lost metadata block of the other copy** fails the chunks that were in flight.
+- **Damage in a stripe written at a crash, before its resync**: its parity may be behind its data, so a member lost
+  then is rebuilt only if a value both copies of its CRC accept comes out, which a parity behind does not give; the
+  resync runs at once at the first resume to keep that time short. See
+  [FR11](#fr11-a-crash-leaves-no-protection-wrong) and [the story of one chunk](DIAGRAMS.md#the-story-of-one-chunk).
 - **A lost write** before the sync after its write back, and after a crash in the ack window, passes as the old
   data. See [FR3](#fr3-a-lost-write-is-caught).
 - **A write the drive refuses**, if the power goes before it is written. See

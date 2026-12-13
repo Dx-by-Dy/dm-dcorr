@@ -17,7 +17,8 @@ of 2 + 1, its data members A and B and its parity P.
 Before the first write back to a stripe whose bit is clear in the log of dirty stripes, of data or of parity, the
 worker sets the bit in RAM, writes its block of the log with FUA and waits for it
 ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log), point 1). Reads may come first: the old data of a
-read-modify-write is read before the bit is on the device, the write only after it.
+read-modify-write is read before the bit is on the device, the write only after it. A block of the log has one write
+at a time, and one whose write failed is written again by the next sync.
 
 ```tla
 SetLog(st) ==
@@ -37,8 +38,10 @@ old data waits for it before the write:
             /\ job' = [job EXCEPT ![d].phase = "write", ![d].old = r]
 ```
 
-- **Keeps:** [LogCovers](#logcovers).
-- **Broken by:** [`writeback-before-log`](../../model/MUTATIONS) (LogCovers), see [the counter-diagram](#the-write-back-before-the-log).
+- **Keeps:** [LogCovers](#logcovers), [LogKnownDurable](#logknowndurable), [LogFresh](#logfresh).
+- **Broken by:** [`writeback-before-log`](../../model/MUTATIONS) (LogCovers), see [the
+  counter-diagram](#the-write-back-before-the-log); [`two-log-writes`](../../model/MUTATIONS) (LogKnownDurable);
+  [`log-failure-forgotten`](../../model/MUTATIONS) (LogFresh).
 - **Tests of the driver** that a change of the driver breaking it failed ([Do the tests catch
   bugs?](TESTS.md#do-the-tests-catch-bugs)): [`test_log.py`](../../tests/test_log.py):
   `test_a_write_back_waits_for_the_bit_of_its_stripe_on_the_device`,
@@ -381,9 +384,11 @@ Rebuilt(d) == {r \in Rebuilds(d) : Accept(d, r)}
 ```
 
 - **Keeps:** [RebuildRight](#rebuildright), and with it
-  [FR1](REQUIREMENTS.md#fr1-damaged-data-is-never-given-as-good).
+  [FR1](REQUIREMENTS.md#fr1-damaged-data-is-never-given-as-good); [FreshRight](#freshright): a sector counts as
+  written back since the last sync only if its write succeeded, and no longer after a crash.
 - **Broken by:** [`rebuild-unchecked`](../../model/MUTATIONS) (RebuildRight),
-  [`rebuild-ambiguous-crc`](../../model/MUTATIONS) (RebuildRight).
+  [`rebuild-ambiguous-crc`](../../model/MUTATIONS) (RebuildRight), [`fresh-kept-at-crash`](../../model/MUTATIONS)
+  (FreshRight), [`fresh-at-failed-write`](../../model/MUTATIONS) (FreshRight).
 - **Tests of the driver:** [`test_corruption.py`](../../tests/test_corruption.py): `test_crc_corruption_fails_only_that_sector`
   and the other tests whose data and CRC disagree for good; [`test_rebuild.py`](../../tests/test_rebuild.py):
   `test_a_stripe_to_recompute_is_rebuilt_only_where_both_copies_of_the_crc_accept`,
@@ -724,6 +729,7 @@ With no write of the log in flight and none failed since the last that succeeded
 LogFresh == Up /\ logIO = <<>> /\ ~logStale => logDur = logRam
 ```
 
+- **Kept by:** [The bit before the write](#the-bit-before-the-write).
 - **Broken by:** [`log-failure-forgotten`](../../model/MUTATIONS) (LogFresh).
 
 ### LogCovers
@@ -757,6 +763,7 @@ The worker relies on a bit of the log only once it is on the device.
 LogKnownDurable == Up => \A st \in Stripes : logKnown[st] => logDur[st]
 ```
 
+- **Kept by:** [The bit before the write](#the-bit-before-the-write).
 - **Broken by:** [`two-log-writes`](../../model/MUTATIONS) (LogKnownDurable).
 
 ## Counter-diagrams

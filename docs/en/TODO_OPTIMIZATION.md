@@ -141,12 +141,23 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 - **The regions are aligned to 4 KiB only.** The header is 1 MiB and a region 8184 sectors in a group of 1 GiB, as
   the regions fill the group (D31), so a filesystem block of 4 KiB stays aligned but larger units of an SSD may not.
   Fix, if measured to matter: pad the regions, for fewer slots.
+- **The metadata cache works by region, a write in a row by interleave unit.** Since D45 a row of units, k × u chunks,
+  touches a region in every column, so all 32 areas of the metadata cache at c = 32, and a crowded flush comes when half
+  of them are held or pinned. Counted by the first clean run (2026-12-13, 30 + 2, groups of 1 GiB, D = 0): 2 GiB written
+  in a row made 277 crowded flushes, about two a row of units, and 836 loads of areas for the 576 regions it touched,
+  104 MiB of metadata read and 72 MiB written; the cost in bytes, 1.13 times the data, does not show it. Fix: an area in
+  RAM for the metadata of an interleave unit, or a few, which lies in u / 64 neighbouring blocks of each copy, 8 KiB at
+  u = 128, so that the cache holds several rows of units; the leading copy read alone, the trailing one only where they
+  differ; the crowded flush counted against the band. A cost test can pin the crowded flushes and the loads of a write
+  in a row (D47). The unit and the distance of the copies are reasoned in D46.
 - **A region holds at most 1024 slots.** By decision on 2026-12-01 (D31): the format takes the largest region that
-  fits up to that bound, which is the size of a metadata area in RAM today, 64 KiB for both copies. A larger region
+  fits up to that bound, which is the size of a metadata area in RAM today, 64 KiB a copy. A larger region
   puts the trailing copy of its metadata farther from the leading one, but takes more RAM per area, and reads more
   metadata at the first access of a region and while a block failed in both copies; a smaller one the reverse. Fix:
   choose the bound on the baseline, by the RAM, the delay of the first read of a region and the metadata read, for
-  example with 1024, 2048 and 4096 slots.
+  example with 1024, 2048 and 4096 slots. The bound gives the regions of a column: at 1 GiB with c = 32 a column of
+  32 MiB takes at least 8 regions of 1024 slots, 7 would need 1133; with 2048, 4 regions of 1984. With the number of
+  columns it also decides whether a region holds whole interleave units (D46).
 
 ## CRC
 

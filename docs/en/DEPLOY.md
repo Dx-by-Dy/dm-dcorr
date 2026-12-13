@@ -277,6 +277,7 @@ The documents live in `docs/en/`, and in Russian in `docs/ru/`. Before a commit,
 ```bash
 tools/check-docs.py              # everything below, and the mermaid diagrams
 tools/check-docs.py --no-mermaid # without the mermaid CLI, which npx fetches on its first run
+tools/check-docs.py --tree       # the tree from each requirement to the code, and what hangs on nothing
 ```
 
 It checks the links and their anchors, that no two headings of a document share an anchor, the tests named, the

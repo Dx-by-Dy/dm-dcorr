@@ -446,6 +446,10 @@ Before the next picked entry, the worker catches up at once the stripes of a gro
 message has lowered D, those with more deferred members than D, in the order of the stripes and whatever their age
 (D39, point 3).
 
+Drawn in [The stripe operation](DIAGRAMS.md#the-stripe-operation) and [Deferred parity and the
+catch-up](DIAGRAMS.md#deferred-parity-and-the-catch-up); the rules from [Alone on its
+stripe](PROTOCOL.md#alone-on-its-stripe) on.
+
 The parity pool holds 1024 parity entries of two pages, 8 MiB, beside the 64 MiB of the cache, and never fewer than
 m; writes from above never take one. With none free, the worker writes back the dirty ones, which needs no entry, and
 else waits for the jobs in flight, whose deltas make entries dirty or free them. A crash between the data and its

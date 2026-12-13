@@ -374,6 +374,78 @@ delta](PROTOCOL.md#recomputed-never-repaired-by-a-delta). Covered by [`test_pari
 `test_the_deltas_of_many_writes_go_into_one_write_of_each_parity`. In the driver: `src/parity.c`:
 `cache_write_back_rmw`, `cache_parity_settle`, `cache_write_back_parity`, `cache_finish_parity`.
 
+## The stripe operation
+
+How does a stripe operation compute the whole parity of S, and what if a member fails? The same operation is the
+resync of a stripe marked and the catch-up of deferred parity, and takes with it the members of S due to be written
+back.
+
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant E as Entry of P
+    participant Low as Lower device
+    Note over W: waits until nothing of S is in flight
+    W->>E: taken from the parity pool
+    W->>Low: read B, check its CRC
+    Note over W: A from the cache, a deferred member from the parity of new data
+    alt B fails, a resync or a catch-up
+        W->>Low: B rebuilt from P, written in place
+    else B cannot be rebuilt
+        Note over W: S stuck, its data written back alone
+    end
+    W->>E: P computed whole
+    W->>Low: write A
+    W->>Low: write P
+    Note over W: S no longer marked, parity of new data given back
+```
+
+Read-modify-write of a member of S waits for the stripe operation, and the stripe operation for every write back of
+S, so no delta lands on a parity computed whole. The rules: [Alone on its stripe](PROTOCOL.md#alone-on-its-stripe),
+[Only verified members](PROTOCOL.md#only-verified-members), [A stripe that cannot be
+recomputed](PROTOCOL.md#a-stripe-that-cannot-be-recomputed). Covered by [`test_parity.py`](../../tests/test_parity.py):
+`test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write`,
+`test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written`;
+[`test_rebuild.py`](../../tests/test_rebuild.py): `test_a_catch_up_rebuilds_a_member_not_deferred_and_writes_it_in_place`,
+`test_a_resync_rebuilds_a_member_only_where_both_copies_of_the_crc_accept`. In the driver: `src/parity.c`:
+`cache_stripes_ready`, `cache_stripe_compute`, `cache_write_back_op`, `cache_write_back_plain`.
+
+## Deferred parity and the catch-up
+
+What does a deferred write of A leave behind, and how is S caught up? S of 2 + 1 with D = 1.
+
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant N as Parity of new data
+    participant Low as Lower device
+    W->>Low: bit of S set, log with FUA
+    W->>N: the change of A
+    W->>Low: write A alone, no read
+    Note over Low: P still encodes old A: B keeps m - D
+    opt A written again
+        W->>Low: read A, check its CRC
+        W->>N: the old value of A out, the new in
+        W->>Low: write A
+    end
+    Note over W: idle, pool half full, or a suspend
+    W->>Low: catch-up: read B
+    W->>N: A taken from it, not read
+    W->>Low: write P
+    W->>N: given back
+```
+
+The catch-up runs the oldest stripe first, with the neighbours that have deferred members too; at once for the
+stripes of a group gone under guard, where an error put D to 0, and for those over a D lowered. A write back that
+would take S over D goes by the catch-up. The rules: [At most D deferred members](PROTOCOL.md#at-most-d-deferred-members),
+[The catch-up from the parity of new data](PROTOCOL.md#the-catch-up-from-the-parity-of-new-data), [A deferred member
+read before it is written again](PROTOCOL.md#a-deferred-member-read-before-it-is-written-again), [Every deferred
+stripe caught up](PROTOCOL.md#every-deferred-stripe-caught-up). Covered by [`test_defer.py`](../../tests/test_defer.py)
+(all); [`test_cost.py`](../../tests/test_cost.py):
+`test_a_deferred_member_costs_its_data_then_a_catch_up_of_the_other_members`,
+`test_a_write_in_a_row_with_d_equal_to_m_catches_up_once_for_every_d_plus_1_members`. In the driver: `src/parity.c`:
+`cache_stripe_kind`, `cache_write_back_defer`, `cache_catch_up`, `cache_catch_up_first`.
+
 ## The log of dirty stripes
 
 When is the bit of a stripe set and cleared in the log, and what does a crash find? The stripe S of 2 + 1, its data

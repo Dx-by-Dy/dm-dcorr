@@ -205,6 +205,150 @@ DropPar(st, jb) ==
   `test_old_parity_that_fails_its_crc_has_its_stripe_recomputed`, `test_a_failed_write_of_data_drops_its_delta`.
 - **In the driver:** `src/parity.c`: `cache_mark_resync`, `cache_finish_parity`.
 
+### Alone on its stripe
+
+The stripe operation computes the whole parity of a stripe from its data members: those dirty in the cache from
+there, the others read and checked by their CRCs. Nothing else of the stripe is in flight meanwhile: it waits for
+the write backs of the stripe, and they wait for it. The whole parity goes into the parity entries, then the members
+taken from the cache are written back, and the parity with them
+([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log), point 5).
+
+```tla
+StartRMW(d) ==
+    LET st == d[1] IN
+    /\ Worker /\ dent[d] # None /\ ~dent[d].wb /\ job[d] = None
+    /\ bitRam[d] \/ logKnown[st]
+    /\ ~resync[st] /\ op[st] = None /\ nent[st] = None
+\* ...
+StartOp(st, D) ==
+    /\ Worker /\ op[st] = None /\ ~InFlight(st) /\ ~stuck[st]
+```
+
+- **Keeps:** [OpDataRight](#opdataright), [NoGarbage](#nogarbage).
+- **Broken by:** [`rmw-during-recompute`](../../model/MUTATIONS) (OpDataRight), see [the
+  counter-diagram](#a-delta-during-a-recompute).
+- **Tests of the driver:** [`test_parity.py`](../../tests/test_parity.py):
+  `test_a_stripe_operation_takes_no_neighbour_that_goes_by_read_modify_write`. A read-modify-write sent during a stripe
+  operation of its stripe would be a step the model refuses in the trace of any test (D40).
+- **In the driver:** `src/parity.c`: `cache_stripes_ready`, `cache_write_back_op`.
+
+### Only verified members
+
+A stripe operation computes the parity only from members that passed their CRCs. One that fails is rebuilt from the
+parity on the device and written in place first, in a resync or a catch-up; else the stripe cannot be recomputed
+(D37, point 5; [D42](DECISIONS.md#d42-the-rebuild-at-a-read), point 4).
+
+```tla
+       ELSE IF r = Bad
+       THEN /\ job' = [job EXCEPT ![d] = None]
+            /\ op' = [op EXCEPT ![st] = None]
+```
+
+- **Keeps:** [OpDataRight](#opdataright), [NoBadInParity](#nobadinparity).
+- **Broken by:** [`unverified-member`](../../model/MUTATIONS) (OpDataRight).
+- **Tests of the driver:** [`test_parity.py`](../../tests/test_parity.py):
+  `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written`;
+  [`test_rebuild.py`](../../tests/test_rebuild.py): `test_a_catch_up_rebuilds_a_member_not_deferred_and_writes_it_in_place`.
+- **In the driver:** `src/parity.c`: `cache_stripe_compute`, `cache_member_valid`.
+
+### A stripe that cannot be recomputed
+
+A stripe whose member fails and cannot be rebuilt writes its data back without parity, keeps its bit set, and is
+tried again after one of its members is written ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log),
+point 7).
+
+```tla
+StartPlain(d) ==
+    LET st == d[1] IN
+    /\ Worker /\ resync[st] /\ dent[d] # None /\ ~dent[d].wb /\ job[d] = None
+```
+
+- **Keeps:** no deadlock: the data of a stuck stripe still reaches the device.
+- **Broken by:** [`stuck-blocks-data`](../../model/MUTATIONS) (deadlock), [`recompute-again`](../../model/MUTATIONS)
+  (temporal), see [Liveness](#liveness).
+- **Tests of the driver:** [`test_parity.py`](../../tests/test_parity.py):
+  `test_a_member_that_fails_its_crc_leaves_its_stripe_stuck_until_a_member_is_written`;
+  [`test_defer.py`](../../tests/test_defer.py):
+  `test_members_that_fail_their_crc_at_the_catch_up_beyond_m_minus_d_leave_the_stripe_stuck`.
+- **In the driver:** `src/parity.c`: `cache_write_back_plain`.
+
+### At most D deferred members
+
+A stripe holds at most D deferred members, D in force when the last was deferred; a group where an error was met goes
+under guard, with D = 0, until the table is replaced ([D39](DECISIONS.md#d39-deferred-parity), points 1, 3 and 5).
+
+```tla
+DNow == IF guard THEN 0 ELSE dlim
+\* ...
+    /\ Cardinality(Deferred(st) \cup {i}) <= DNow
+```
+
+- **Keeps:** [DeferWithinD](#deferwithind), and with it the strict protection of [DeferTracked](#defertracked).
+- **Broken by:** [`defer-over-d`](../../model/MUTATIONS) (DeferWithinD), [`defer-under-guard`](../../model/MUTATIONS)
+  (DeferWithinD).
+- **Tests of the driver:** [`test_defer.py`](../../tests/test_defer.py): `test_d_bounds_the_deferred_members_of_a_stripe`,
+  `test_an_error_puts_its_group_under_guard_until_the_table_is_replaced`,
+  `test_the_deferred_stripes_of_a_group_gone_under_guard_are_caught_up_first`,
+  `test_a_lower_d_has_the_stripes_over_it_caught_up_first`.
+- **In the driver:** `src/parity.c`: `cache_stripe_kind`, `cache_guarded`.
+
+### The catch-up from the parity of new data
+
+The catch-up reads the members not deferred, checked by their CRCs, and takes the deferred ones from the parity of new
+data, without reading them. A stripe marked for its resync reads them all: what failed or was discarded since is not
+in the parity of new data ([D39](DECISIONS.md#d39-deferred-parity), points 1 and 7).
+
+```tla
+                 got |-> [i \in DataIdx |->
+                            IF <<st, i>> \in D THEN dent[<<st, i>>].v
+                            ELSE IF i \in Deferred(st) /\ ~resync[st] THEN nent[st][i]
+                            ELSE IF bitRam[<<st, i>>] THEN None ELSE Zero]]]
+```
+
+- **Keeps:** [OpDataRight](#opdataright).
+- **Broken by:** [`catch-up-without-new-data`](../../model/MUTATIONS) (OpDataRight),
+  [`resync-from-new-data`](../../model/MUTATIONS) (OpDataRight).
+- **Tests of the driver:** [`test_defer.py`](../../tests/test_defer.py):
+  `test_the_catch_up_takes_the_deferred_members_from_the_parity_of_new_data`,
+  `test_a_failed_deferred_write_has_its_stripe_recomputed`, `test_a_discard_of_a_deferred_member_has_its_stripe_recomputed`.
+- **In the driver:** `src/parity.c`: `cache_stripe_compute`.
+
+### A deferred member read before it is written again
+
+A member deferred already is read first when written again, checked by its CRC, so that its previous value is taken
+out of the parity of new data; one that fails marks the stripe for its resync
+([D39](DECISIONS.md#d39-deferred-parity), points 1 and 7).
+
+```tla
+            /\ nent' = IF nent[st] = None THEN nent
+                       ELSE [nent EXCEPT ![st][d[2]] = IF r = nent[st][d[2]] THEN job[d].val ELSE Garbage]
+```
+
+- **Keeps:** [NewMatches](#newmatches).
+- **Broken by:** [`rewrite-keeps-new-data`](../../model/MUTATIONS) (NewMatches).
+- **Tests of the driver:** [`test_defer.py`](../../tests/test_defer.py):
+  `test_a_member_deferred_already_is_read_before_it_changes_the_parity_of_new_data`,
+  `test_a_deferred_member_that_fails_its_crc_when_read_again_has_its_stripe_recomputed`,
+  `test_a_chunk_written_in_part_is_read_before_it_is_deferred`.
+- **In the driver:** `src/parity.c`: `cache_write_back_defer`.
+
+### Every deferred stripe caught up
+
+A stripe with deferred members is caught up even with nothing to write back: no bound in time, but the worker runs it
+when it has nothing else to do, at once while half the pool of the parity of new data is in use, and for every
+stripe at a suspend ([D39](DECISIONS.md#d39-deferred-parity), point 6).
+
+```tla
+    /\ resync[st] \/ nent[st] # None \/ (D # {} /\ ~rmwOnly[st])
+```
+
+- **Keeps:** [Liveness](#liveness): the device settles, every bit of the log clear.
+- **Broken by:** [`never-catch-up`](../../model/MUTATIONS) (temporal).
+- **Tests of the driver:** [`test_defer.py`](../../tests/test_defer.py):
+  `test_a_deferred_write_back_leaves_the_parity_to_the_catch_up` and the other tests that wait for a catch-up when the
+  worker is idle, 9 in all.
+- **In the driver:** `src/parity.c`: `cache_catch_up`.
+
 ## Invariants
 
 ### NoGarbage
@@ -259,6 +403,87 @@ AtRestConsistent ==
 - **Tests of the driver:** those of [`test_parity.py`](../../tests/test_parity.py) and
   [`test_log.py`](../../tests/test_log.py) that compare the parity with the data on the device after a flush.
 
+### OpDataRight
+
+While a stripe operation runs, each member it has taken holds the data the device or the cache holds for it, so the
+parity it computes is that of the stripe.
+
+```tla
+OpDataRight ==
+    Up => \A st \in Stripes : op[st] # None =>
+        \A i \in DataIdx : LET g == op[st].got[i] IN
+            g = None \/ <<st, i>> \in op[st].D \/ g = Want(<<st, i>>)
+```
+
+- **Kept by:** [Alone on its stripe](#alone-on-its-stripe), [Only verified members](#only-verified-members), [The
+  catch-up from the parity of new data](#the-catch-up-from-the-parity-of-new-data).
+- **Broken by:** [`rmw-during-recompute`](../../model/MUTATIONS) (OpDataRight),
+  [`unverified-member`](../../model/MUTATIONS) (OpDataRight), [`catch-up-without-new-data`](../../model/MUTATIONS)
+  (OpDataRight), [`resync-from-new-data`](../../model/MUTATIONS) (OpDataRight).
+
+### DeferWithinD
+
+No stripe holds more deferred members than the D in force when the last of them was deferred: none at all after an
+error.
+
+```tla
+DeferWithinD == \A st \in Stripes : Cardinality(Deferred(st)) <= dcap[st]
+```
+
+- **Kept by:** [At most D deferred members](#at-most-d-deferred-members).
+- **Broken by:** [`defer-over-d`](../../model/MUTATIONS) (DeferWithinD), [`defer-under-guard`](../../model/MUTATIONS)
+  (DeferWithinD).
+
+### DeferTracked
+
+Strict protection: in a stripe with nothing but deferred writes pending, every data member that differs from what its
+parity encodes is deferred, so the others keep m − D.
+
+```tla
+DeferTracked ==
+    Up => \A st \in Stripes : OnlyDeferred(st) =>
+        LET data == DataView(st, bitRam, [s \in Slots |-> View(s)]) IN
+        \A p \in ParOf(st) :
+            LET par == ParView(p, bitRam, [s \in Slots |-> View(s)]) IN
+            par # Garbage /\ {i \in DataIdx : par[i] # data[i]} \subseteq Deferred(st)
+```
+
+- **Kept by:** [At most D deferred members](#at-most-d-deferred-members) and the rules of read-modify-write.
+- **Broken by:** no mutation of the model on its own.
+
+### NewMatches
+
+The protection of new data: the parity of new data holds what was written to each deferred member, even if the device
+has lost it since.
+
+```tla
+NewMatches ==
+    Up => \A st \in Stripes : nent[st] # None /\ ~resync[st] =>
+        \A i \in Deferred(st) : nent[st][i] = Written(<<st, i>>)
+```
+
+- **Kept by:** [A deferred member read before it is written again](#a-deferred-member-read-before-it-is-written-again).
+- **Broken by:** [`rewrite-keeps-new-data`](../../model/MUTATIONS) (NewMatches).
+
+### Liveness
+
+Under the fairness of the worker and of the device, every write back ends, and once writes from above stop the
+device settles, every entry written back and every bit of the log clear but those of stripes that cannot be
+recomputed. Checked by `Live.cfg`, and with deferred parity by `Lived.cfg`, which TLC only simulates until a host
+with more memory checks it whole.
+
+```tla
+WritebackEnds ==
+    \A d \in DataSlots : (dent[d] # None /\ dent[d].wb) ~> (dent[d] = None \/ ~dent[d].wb)
+Settles == <>[]Quiet
+```
+
+- **Kept by:** [A stripe that cannot be recomputed](#a-stripe-that-cannot-be-recomputed), [Every deferred stripe
+  caught up](#every-deferred-stripe-caught-up).
+- **Broken by:** [`recompute-again`](../../model/MUTATIONS) (temporal), [`never-catch-up`](../../model/MUTATIONS)
+  (temporal); no deadlock: [`parity-from-data-entries`](../../model/MUTATIONS) (deadlock),
+  [`stuck-blocks-data`](../../model/MUTATIONS) (deadlock).
+
 ### LogCovers
 
 After a crash, each stripe whose bit is clear in the log on the device has the parity of its data there: the log
@@ -293,6 +518,35 @@ LogKnownDurable == Up => \A st \in Stripes : logKnown[st] => logDur[st]
 - **Broken by:** [`two-log-writes`](../../model/MUTATIONS) (LogKnownDurable).
 
 ## Counter-diagrams
+
+### A delta during a recompute
+
+The rule [Alone on its stripe](#alone-on-its-stripe) broken: a read-modify-write of B runs while a stripe operation
+recomputes S. Mutation [`rmw-during-recompute`](../../model/MUTATIONS), which breaks OpDataRight.
+
+```mermaid
+sequenceDiagram
+    participant Up as From above
+    participant W as Worker
+    participant Low as Lower device
+    Note over W: S marked, a stripe operation starts
+    W->>Low: read B0 for the recompute
+    Up->>W: write B1 over B0
+    W->>Low: read-modify-write of B: B1 written
+    Note over W,Low: broken: S is under its operation
+    W->>Low: P computed from A and B0, written
+    Note over W: the delta of B lost under the whole parity
+    Note over Low: P encodes B0, B holds B1, S clear at the sync
+    Note over Low: A damaged later
+    Up->>W: read A
+    W->>Low: A rebuilt from B1 and P
+    Note over W: fails the CRC of A
+    W-->>Up: EIO
+```
+
+The damage: A lost within the redundancy of S, and P wrong with nothing to mark S. Only the order of the steps is
+wrong: no test of the driver is known to catch it by what it finds at its end; the model does, and the trace of a
+test that met this order would be refused by it (D40).
 
 ### The delta on damaged old data
 

@@ -512,6 +512,10 @@ in `rebuild_failed`; the erasure is an error either way, see [Errors](#errors). 
 decided, with the other members it found erased, those a discard cleared that were unknowns of the third try among
 them, and `RepairDone` after the write in place.
 
+Drawn in [The rebuild at a read](DIAGRAMS.md#the-rebuild-at-a-read) and [The tries with discarded
+members](DIAGRAMS.md#the-tries-with-discarded-members); the rules from [The rebuild waits for the
+parity](PROTOCOL.md#the-rebuild-waits-for-the-parity) on.
+
 A stripe operation, a resync or a catch-up, rebuilds the same way a data member it reads that fails its read or its
 CRC (D42, point 4): the stripe has nothing in flight, and no parity entry of it holds anything, as a marked stripe
 drops what they hold and a stripe with deferred members takes no delta. Once the column read has gone into the
@@ -652,6 +656,10 @@ cache, as a write would be; its whole chunks go to the worker as a discard and r
 cleared, without counting as a discard. `REQ_NOUNMAP` changes nothing. Like a write it is durable after the next
 flush, and with FUA it completes after the worker has flushed. One that touches a read only range fails. Where
 the device below has no write zeroes, the kernel zeroes with ordinary writes.
+
+Drawn in [Discard and its trap](DIAGRAMS.md#discard-and-its-trap); the rules: [A discard marks its stripe, after the
+log](PROTOCOL.md#a-discard-marks-its-stripe-after-the-log), [The tombstone until the parity
+follows](PROTOCOL.md#the-tombstone-until-the-parity-follows).
 
 ### Synchronization
 

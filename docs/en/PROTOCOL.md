@@ -349,6 +349,144 @@ stripe at a suspend ([D39](DECISIONS.md#d39-deferred-parity), point 6).
   worker is idle, 9 in all.
 - **In the driver:** `src/parity.c`: `cache_catch_up`.
 
+### The rebuild waits for the parity
+
+A rebuild at a read waits until nothing of the stripe is in flight and writes back its dirty parity entries first,
+so that the parity on the device encodes the data there ([D42](DECISIONS.md#d42-the-rebuild-at-a-read)).
+
+```tla
+Rebuild(d) ==
+    LET st == d[1] IN
+    /\ Worker /\ dent[d] = None /\ job[d] = None /\ bitRam[d] /\ ReadOf(d) = Bad
+    /\ op[st] = None /\ ~InFlight(st) /\ NoPar(st) /\ PlaceFree
+```
+
+- **Keeps:** [RebuildRight](#rebuildright).
+- **Broken by:** [`rebuild-with-pending-parity`](../../model/MUTATIONS) (RebuildRight), see [the
+  counter-diagram](#a-rebuild-before-the-parity).
+- **Tests of the driver:** [`test_rebuild.py`](../../tests/test_rebuild.py):
+  `test_a_chunk_with_new_data_in_the_cache_is_rebuilt_after_its_write_back`.
+- **In the driver:** `src/rebuild.c`: `cache_rebuild_ready`.
+
+### A value only as its CRC accepts
+
+A value rebuilt is taken only if the CRC of the member accepts it. In a stripe marked for its resync, whose parity may
+be behind its data while the trailing copy still accepts the data before the last write, only if both copies do, or
+the leading one for a sector written back since the last sync ([D42](DECISIONS.md#d42-the-rebuild-at-a-read),
+[D44](DECISIONS.md#d44-the-rebuild-with-a-discarded-member)).
+
+```tla
+Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r} \/ fresh[d] = r)
+Rebuilt(d) == {r \in Rebuilds(d) : Accept(d, r)}
+```
+
+- **Keeps:** [RebuildRight](#rebuildright), and with it
+  [FR1](REQUIREMENTS.md#fr1-damaged-data-is-never-given-as-good).
+- **Broken by:** [`rebuild-unchecked`](../../model/MUTATIONS) (RebuildRight),
+  [`rebuild-ambiguous-crc`](../../model/MUTATIONS) (RebuildRight).
+- **Tests of the driver:** [`test_corruption.py`](../../tests/test_corruption.py): `test_crc_corruption_fails_only_that_sector`
+  and the other tests whose data and CRC disagree for good; [`test_rebuild.py`](../../tests/test_rebuild.py):
+  `test_a_stripe_to_recompute_is_rebuilt_only_where_both_copies_of_the_crc_accept`,
+  `test_a_member_written_back_since_the_sync_is_rebuilt_by_its_leading_copy`,
+  `test_a_stripe_to_recompute_does_not_rebuild_a_chunk_with_a_copy_of_its_crc_lost`.
+- **In the driver:** `src/rebuild.c`: `cache_rebuild_take`.
+
+### The deferred members unknown
+
+The parity on the device encodes the old data of the deferred members, so a member not deferred is solved with them
+among its unknowns, within the strict protection m − D; a deferred member is solved from the parity of new data
+([D42](DECISIONS.md#d42-the-rebuild-at-a-read), [D39](DECISIONS.md#d39-deferred-parity)).
+
+```tla
+        U == LostData(st) \cup Deferred(st)
+\* ...
+    IF d[2] \in Deferred(st) THEN {FromNew(d)}
+    ELSE Solve(U, zeros)
+```
+
+- **Keeps:** [StrictRebuild](#strictrebuild).
+- **Broken by:** [`rebuild-deferred-from-parity`](../../model/MUTATIONS) (StrictRebuild), see [the
+  counter-diagram](#a-deferred-member-from-the-parity-on-the-device); [`deferred-not-erased`](../../model/MUTATIONS)
+  (StrictRebuild).
+- **Tests of the driver:** [`test_rebuild.py`](../../tests/test_rebuild.py):
+  `test_a_deferred_member_is_rebuilt_from_the_parity_of_new_data`,
+  `test_a_member_not_deferred_has_the_deferred_ones_among_its_unknowns`.
+- **In the driver:** `src/rebuild.c`: `cache_rebuild_chunk`.
+
+### The discarded members tried
+
+In a stripe marked for its resync, the parity may still encode the data of members a discard cleared since. A sector
+the first try does not rebuild is tried with all of them among the unknowns, then each by its entry, then with those
+holding the tombstone among the unknowns too ([D44](DECISIONS.md#d44-the-rebuild-with-a-discarded-member)).
+
+```tla
+         \cup (IF resync[st]
+               THEN Solve(U \cup C, zeros) \cup Solve(U \cup Damaged, below)
+                    \cup Solve(U \cup Damaged \cup Tombs, below)
+               ELSE {})
+```
+
+- **Keeps:** [DiscardRebuild](#discardrebuild).
+- **Broken by:** [`discarded-not-read`](../../model/MUTATIONS) (DiscardRebuild),
+  [`damaged-below-known`](../../model/MUTATIONS) (DiscardRebuild), [`tombstones-never-unknown`](../../model/MUTATIONS)
+  (DiscardRebuild).
+- **Tests of the driver:** [`test_rebuild.py`](../../tests/test_rebuild.py):
+  `test_a_member_is_rebuilt_with_the_discarded_ones_its_parity_still_encodes`, `test_a_discarded_member_is_read_quietly`,
+  `test_a_sync_before_the_resync_leaves_a_tombstone_the_rebuild_takes`.
+- **In the driver:** `src/rebuild.c`: `cache_rebuild_cleared`.
+
+### A discard marks its stripe, after the log
+
+A discard of a member written sets the bit of its stripe in the log on the device first, then clears the bit of the
+member and marks its stripe for its resync, which takes the member as zeros; the copies of its CRC stay until the sync
+that makes the clear durable ([D43](DECISIONS.md#d43-discard-and-write-zeroes-with-parity)).
+
+```tla
+    /\ bitRam[d] => logKnown[st]
+    /\ disc' = disc \ {d}
+    /\ dent' = [dent EXCEPT ![d] = None]
+    /\ IF bitRam[d]
+       THEN /\ bitRam' = [bitRam EXCEPT ![d] = FALSE]
+            /\ resync' = [resync EXCEPT ![st] = TRUE]
+```
+
+- **Keeps:** [LogCovers](#logcovers), [AtRestConsistent](#atrestconsistent), [CrcCovers](#crccovers),
+  [DiscardRebuild](#discardrebuild).
+- **Broken by:** [`discard-before-log`](../../model/MUTATIONS) (LogCovers), [`discard-unmarked`](../../model/MUTATIONS)
+  (AtRestConsistent), [`discard-zeroes-crc`](../../model/MUTATIONS) (CrcCovers),
+  [`discard-drops-new-data`](../../model/MUTATIONS) (DiscardRebuild).
+- **Tests of the driver:** [`test_parity.py`](../../tests/test_parity.py):
+  `test_a_discard_has_its_stripe_recomputed_at_the_next_write_back`,
+  `test_a_discard_alone_has_its_stripe_recomputed_at_the_next_flush`; [`test_log.py`](../../tests/test_log.py):
+  `test_a_discard_logs_the_stripes_of_the_members_written_alone`; [`test_crash.py`](../../tests/test_crash.py):
+  `test_a_stripe_with_a_member_discarded_is_dirty_until_its_parity_follows`.
+- **In the driver:** `src/cache.c`: `cache_discard_part`.
+
+### The tombstone until the parity follows
+
+The sync that makes the clear of a discard durable gives the entry of the member the tombstone, not zeros, while the
+parity of its stripe on the device may still encode its data; a later sync replaces it by zeros once the parity
+recomputed is durable, or the stripe has no data left ([D44](DECISIONS.md#d44-the-rebuild-with-a-discarded-member)).
+
+```tla
+Recomputed(st) == ~resync[st] /\ op[st] = None /\ NoPar(st)
+Zeroable(st) == Recomputed(st) \/ Cleared(st) = DataIdx
+Zeroing == {d \in DataSlots : ~bitRam[d] /\ crc[d] # {} /\ Zeroable(d[1])}
+Synced(clean) ==
+    [d \in DataSlots |-> IF bitRam[d] THEN {dur[d]}
+                         ELSE IF crc[d] = {} \/ d \in clean THEN {}
+                         ELSE {Tomb}]
+```
+
+- **Keeps:** [DiscardRebuild](#discardrebuild).
+- **Broken by:** [`no-tombstone`](../../model/MUTATIONS) (DiscardRebuild), see [the
+  counter-diagram](#zeros-instead-of-the-tombstone); [`tombstone-dropped-early`](../../model/MUTATIONS)
+  (DiscardRebuild).
+- **Tests of the driver:** [`test_rebuild.py`](../../tests/test_rebuild.py):
+  `test_a_sync_before_the_resync_leaves_a_tombstone_the_rebuild_takes`,
+  `test_the_tombstones_go_once_the_stripe_has_no_data_left`.
+- **In the driver:** `src/parity.c`: `cache_tomb`, `cache_zero_tombs`.
+
 ## Invariants
 
 ### NoGarbage
@@ -484,6 +622,110 @@ Settles == <>[]Quiet
   (temporal); no deadlock: [`parity-from-data-entries`](../../model/MUTATIONS) (deadlock),
   [`stuck-blocks-data`](../../model/MUTATIONS) (deadlock).
 
+### RebuildRight
+
+A value rebuilt at a read, which it writes in place, is the data of the member.
+
+```tla
+RebuildRight ==
+    Up => \A d \in DataSlots : job[d] # None /\ job[d].kind = "repair" => job[d].val = View(d)
+```
+
+- **Kept by:** [The rebuild waits for the parity](#the-rebuild-waits-for-the-parity), [A value only as its CRC
+  accepts](#a-value-only-as-its-crc-accepts).
+- **Broken by:** [`rebuild-with-pending-parity`](../../model/MUTATIONS) (RebuildRight),
+  [`rebuild-unchecked`](../../model/MUTATIONS) (RebuildRight), [`rebuild-ambiguous-crc`](../../model/MUTATIONS)
+  (RebuildRight).
+
+### StrictRebuild
+
+Strict protection: a lost data member of a stripe with nothing pending but deferred writes is rebuilt, as long as its
+erasures, the lost parities and the deferred members are at most m; a deferred member always, from the parity of new
+data.
+
+```tla
+StrictRebuild ==
+    Up => \A d \in DataSlots :
+        LET st == d[1] IN
+        (/\ bitRam[d] /\ ReadOf(d) = Bad /\ ~resync[st]
+         /\ op[st] = None /\ ~InFlight(st) /\ NoPar(st)
+         /\ WithinProtection(d)) => View(d) \in Rebuilt(d)
+```
+
+- **Kept by:** [The deferred members unknown](#the-deferred-members-unknown).
+- **Broken by:** [`rebuild-deferred-from-parity`](../../model/MUTATIONS) (StrictRebuild),
+  [`deferred-not-erased`](../../model/MUTATIONS) (StrictRebuild).
+
+### DiscardRebuild
+
+The rebuild with a discarded member: in a stripe that met nothing but discards since it was at rest, or had only
+deferred writes pending, a lost data member whose copies of the CRC agree is rebuilt, also after a sync or a crash,
+as long as the parities suffice for the unknowns of one of the tries.
+
+```tla
+DiscardRebuild ==
+    Up => \A d \in DataSlots :
+        LET st == d[1]
+            U == LostData(st) \cup Deferred(st)
+            C == Cleared(st) \ U
+            Lost == {j \in C : j \in held[st] /\ ReadOf(<<st, j>>) = Bad}
+            Tombs == {j \in C : crc[<<st, j>>] = {Tomb}}
+            good == Cardinality(GoodPar(st)) IN
+        (/\ bitRam[d] /\ ReadOf(d) = Bad /\ crc[d] = {View(d)}
+         /\ resync[st] /\ held[st] # None
+         /\ op[st] = None /\ ~InFlight(st) /\ NoPar(st)
+         /\ \/ d[2] \in Deferred(st)
+            \/ Cardinality(U \cup C) <= good
+            \/ /\ \A j \in C \ held[st] : crc[<<st, j>>] = {}
+               /\ \/ Lost \cap Tombs = {} /\ Cardinality(U \cup Lost) <= good
+                  \/ Cardinality(U \cup Lost \cup Tombs) <= good)
+        => View(d) \in Rebuilt(d)
+```
+
+- **Kept by:** [The discarded members tried](#the-discarded-members-tried), [The tombstone until the parity
+  follows](#the-tombstone-until-the-parity-follows), [A discard marks its stripe, after the
+  log](#a-discard-marks-its-stripe-after-the-log).
+- **Broken by:** [`discarded-not-read`](../../model/MUTATIONS) (DiscardRebuild),
+  [`damaged-below-known`](../../model/MUTATIONS) (DiscardRebuild), [`tombstones-never-unknown`](../../model/MUTATIONS)
+  (DiscardRebuild), [`no-tombstone`](../../model/MUTATIONS) (DiscardRebuild),
+  [`tombstone-dropped-early`](../../model/MUTATIONS) (DiscardRebuild), [`discard-drops-new-data`](../../model/MUTATIONS)
+  (DiscardRebuild).
+
+### CrcCovers
+
+The copies of the CRC of a member accept its data, but while a write to it is in flight; a member whose bit is clear
+reads as zeros unchecked.
+
+```tla
+CrcCovers == Up => \A d \in DataSlots : job[d] = None /\ bitRam[d] => View(d) \in crc[d]
+```
+
+- **Kept by:** [A discard marks its stripe, after the log](#a-discard-marks-its-stripe-after-the-log).
+- **Broken by:** [`discard-zeroes-crc`](../../model/MUTATIONS) (CrcCovers).
+
+### FreshRight
+
+A data member written back since the last sync holds that value, which lets the leading copy of its CRC decide a
+rebuild in a stripe marked.
+
+```tla
+FreshRight == Up => \A d \in DataSlots : fresh[d] # None => fresh[d] = View(d)
+```
+
+- **Kept by:** [A value only as its CRC accepts](#a-value-only-as-its-crc-accepts).
+- **Broken by:** [`fresh-kept-at-crash`](../../model/MUTATIONS) (FreshRight),
+  [`fresh-at-failed-write`](../../model/MUTATIONS) (FreshRight).
+
+### LogFresh
+
+With no write of the log in flight and none failed since the last that succeeded, the device holds the log of RAM.
+
+```tla
+LogFresh == Up /\ logIO = <<>> /\ ~logStale => logDur = logRam
+```
+
+- **Broken by:** [`log-failure-forgotten`](../../model/MUTATIONS) (LogFresh).
+
 ### LogCovers
 
 After a crash, each stripe whose bit is clear in the log on the device has the parity of its data there: the log
@@ -518,6 +760,92 @@ LogKnownDurable == Up => \A st \in Stripes : logKnown[st] => logDur[st]
 - **Broken by:** [`two-log-writes`](../../model/MUTATIONS) (LogKnownDurable).
 
 ## Counter-diagrams
+
+### A rebuild before the parity
+
+The rule [The rebuild waits for the parity](#the-rebuild-waits-for-the-parity) broken: a rebuild of A does not wait
+for the parity entry of S. Mutation [`rebuild-with-pending-parity`](../../model/MUTATIONS), which breaks RebuildRight.
+
+```mermaid
+sequenceDiagram
+    participant Up as From above
+    participant W as Worker
+    participant Low as Lower device
+    Note over Low: A0, B, P of A0 and B, synced
+    Up->>W: write A1 over A0
+    W->>Low: A1 written, its leading CRC with it
+    Note over W: P waits in its entry
+    Note over Low: A1 damaged
+    Up->>W: read A
+    W->>Low: A rebuilt from B and P at once
+    Note over W,Low: broken: P still encodes A0
+    Note over W: A0 passes the trailing copy of its CRC
+    W-->>Up: A0, the old data, as good
+```
+
+The damage: the read gets the data before the last write as good data, which breaks
+[FR1](REQUIREMENTS.md#fr1-damaged-data-is-never-given-as-good). With the rule, the worker writes P back first, and
+the rebuild gives A1.
+
+### A deferred member from the parity on the device
+
+The rule [The deferred members unknown](#the-deferred-members-unknown) broken: a deferred member is rebuilt from the
+parity on the device. Mutation [`rebuild-deferred-from-parity`](../../model/MUTATIONS), which breaks StrictRebuild.
+
+```mermaid
+sequenceDiagram
+    participant Up as From above
+    participant W as Worker
+    participant Low as Lower device
+    Note over Low: A0, B, P of A0 and B
+    Up->>W: write A1 over A0
+    W->>Low: A1 written alone, deferred
+    Note over W: the parity of new data holds A1
+    Note over Low: A1 damaged
+    Up->>W: read A
+    W->>Low: A rebuilt from B and P
+    Note over W,Low: broken: P encodes A0
+    alt before the next sync
+        Note over W: A0 passes the trailing copy
+        W-->>Up: A0, the old data, as good
+    else after it
+        Note over W: both copies reject A0
+        W-->>Up: EIO
+    end
+```
+
+The damage: before the next sync the read gets the old data as good, which breaks
+[FR1](REQUIREMENTS.md#fr1-damaged-data-is-never-given-as-good); after it A is lost, though a deferred member is
+always within reach of the parity of new data. With the rule, A is solved from the parity of new data and is A1.
+
+### Zeros instead of the tombstone
+
+The rule [The tombstone until the parity follows](#the-tombstone-until-the-parity-follows) broken: the sync that makes
+the clear of a discard durable zeroes the entry of the member though its stripe is not recomputed. Mutation
+[`no-tombstone`](../../model/MUTATIONS), which breaks DiscardRebuild.
+
+```mermaid
+sequenceDiagram
+    participant Up as From above
+    participant W as Worker
+    participant Low as Lower device
+    Note over Low: A, B0, P of A and B0, synced
+    Up->>W: discard B
+    W->>Low: bit of S set in the log, B cleared, S marked
+    Note over W: a sync of crowded areas, before the resync
+    W->>Low: zeros in the entry of B
+    Note over W,Low: broken: P still encodes B0
+    Note over Low: A damaged
+    Up->>W: read A
+    W->>Low: try 1, B as zeros: rejected
+    W->>Low: try 2, B unknown: two unknowns, one parity
+    W->>Low: try 3, B by its entry: zeros, rejected
+    W-->>Up: EIO
+```
+
+The damage: A lost, though B0 is still below and P encodes it. With the rule, the entry of B holds the tombstone,
+try 3 takes B0 unchecked, and A is rebuilt. The resync that would recompute S meets the same damaged A and leaves S
+stuck.
 
 ### A delta during a recompute
 

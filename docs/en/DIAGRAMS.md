@@ -168,45 +168,76 @@ Covered by [`test_cache.py`](../../tests/test_cache.py): `test_a_read_of_a_partl
 
 ## The rebuild at a read
 
-Behind the code since D44: in a stripe marked for its resync a sector that both copies reject is tried again with the
-members a discard cleared among the unknowns, then each by its entry, with its data below, unchecked with a tombstone or
-among the unknowns, then with those with a tombstone among the unknowns too; a
-deferred member has the deferred ones cleared since among its unknowns; a value the CRC rejects is solved again with
-each other choice of the parities; and the leading copy alone decides for a sector written back since the last sync.
-
-A read whose lower read fails, or with a sector that fails its CRC: an erasure, rebuilt by the worker from the other
-members of the stripe and its parity (D42), the deferred members among the unknowns, or a deferred member from the
-parity of new data; in a stripe marked for its resync only a value both copies of the CRC accept. A resync or a
-catch-up rebuilds a member not deferred it reads the same way, from the step that reads every member not deferred
-again on, before it computes the parity; one it cannot rebuild leaves the stripe stale instead of the error.
+What happens to a read of A whose lower read fails, or with a sector that fails its CRC? Such a read has an erasure,
+and the worker rebuilds it from the other members of S and its parity (D42).
 
 ```mermaid
 flowchart TD
-    erasure(["A read with an erasure"]) --> worker["The worker takes it at the start of a pass"]
-    worker --> entry{"The chunk has an entry in the cache?"}
-    entry -- "yes, failed to write back" --> eio["BLK_STS_IOERR, rebuild_failed grows"]
-    entry -- yes --> later["Left for a pass after its write back"] --> worker
-    entry -- no --> ready["Wait for the jobs on the stripe, write back its dirty parity entries"]
-    ready --> deferred{"The member read is deferred?"}
-    deferred -- yes --> fromnew["Read the deferred members again, solve from the parity of new data in RAM"] --> marked
-    deferred -- no --> reread["Read every member not deferred again: the sectors of the read that fail their read or their CRC are the erasures"]
-    reread --> solve{"At each offset, no more data members lost or deferred than parities left?"}
-    solve -- no --> eio
-    solve -- yes --> marked{"The stripe marked for its resync?"}
-    marked -- no --> crc{"A copy of the CRC of the chunk accepts each value solved?"}
-    marked -- yes --> both{"Both copies of the CRC, neither lost, accept each value solved?"}
-    crc -- no --> eio
-    both -- no --> eio
-    crc -- yes --> give(["The read gets the data; the sectors rebuilt are written in place, rebuilt counts them"])
-    both -- yes --> give
+    erasure(["A read of A with an erasure"]) --> entry{"A has an entry in the cache?"}
+    entry -- "yes, failed to write back" --> eio["EIO for those sectors, rebuild_failed grows"]
+    entry -- yes --> later["Left for a pass after its write back"] --> entry
+    entry -- no --> ready["Wait until nothing of S is in flight, write back its dirty parity entries"]
+    ready --> deferred{"A deferred?"}
+    deferred -- yes --> fromnew["Solve A from the parity of new data"] --> take
+    deferred -- no --> solve["Read the others again; the erasures and the deferred members are the unknowns"]
+    solve --> enough{"At each offset, unknowns no more than the parities left?"}
+    enough -- no --> eio
+    enough -- yes --> take{"The CRC of A accepts the value?"}
+    take -- yes --> give(["The read gets it, written in place, rebuilt grows"])
+    take -- no --> again{"Another choice of the parities, or another try in a stripe marked?"}
+    again -- yes --> solve
+    again -- no --> eio
 ```
 
+The CRC of A accepts a value if a copy of it does; in a stripe marked for its resync, whose parity may be behind its
+data, only if both copies do, or the leading one for a sector written back since the last sync. The tries of a
+stripe marked with members a discard cleared are drawn in [The tries with discarded
+members](#the-tries-with-discarded-members). A resync or a catch-up rebuilds a member it reads the same way, before it
+computes the parity; one it cannot rebuild leaves its stripe stuck instead of the error. The rules: [The rebuild waits
+for the parity](PROTOCOL.md#the-rebuild-waits-for-the-parity), [A value only as its CRC
+accepts](PROTOCOL.md#a-value-only-as-its-crc-accepts), [The deferred members unknown](PROTOCOL.md#the-deferred-members-unknown).
 Covered by [`test_rebuild.py`](../../tests/test_rebuild.py) (all);
 [`test_corruption.py`](../../tests/test_corruption.py): `test_data_corruption_is_rebuilt_and_written_in_place`,
 `test_data_corruption_beyond_the_parity_fails_only_that_sector`, `test_crc_corruption_fails_only_that_sector`;
 [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_failed_data_sector_is_rebuilt_and_written_in_place`,
 `test_a_failed_write_in_place_leaves_the_sector_to_rebuild_again`;
-[`test_cache.py`](../../tests/test_cache.py): `test_a_dirty_sector_reads_while_a_clean_one_is_damaged`.
+[`test_cache.py`](../../tests/test_cache.py): `test_a_dirty_sector_reads_while_a_clean_one_is_damaged`. In the
+driver: `src/rebuild.c`: `cache_rebuild_ready`, `cache_rebuild_chunk`, `cache_rebuild_take`.
+
+## The tries with discarded members
+
+In a stripe marked for its resync, the parity on the device may still encode the data of a member a discard cleared
+since (D44), as B here. How is A rebuilt, when the first try, with B as zeros, gives nothing its CRC accepts?
+
+```mermaid
+flowchart TD
+    one["Try 1: B as zeros"] -- rejected --> two["Try 2: B unknown too, if the parities suffice"]
+    two -- rejected --> three["Try 3: B by its entry, its data below read"]
+    three -- rejected --> four["Try 4: B unknown too where it has the tombstone"]
+    four -- rejected --> eio["EIO"]
+    one -- accepted --> give(["A rebuilt"])
+    two -- accepted --> give
+    three -- accepted --> give
+    four -- accepted --> give
+```
+
+At try 3 B is taken by the copies of its CRC:
+
+| The copies of the CRC of B | B at try 3 |
+| --- | --- |
+| Zeros in both | Zeros |
+| A copy accepts its data below | Known: its data below |
+| The tombstone | Known unchecked: its data below |
+| None accepts, as when it is damaged below, fails its read or has its metadata lost | Unknown |
+
+A try is accepted only if the CRC of A accepts the value it gives, so a wrong try is safe. Try 1 is that of any
+stripe. B is read quietly: nobody asks for its data any more, so its errors are not counted. The rules: [The discarded members
+tried](PROTOCOL.md#the-discarded-members-tried), [The tombstone until the parity
+follows](PROTOCOL.md#the-tombstone-until-the-parity-follows). Covered by [`test_rebuild.py`](../../tests/test_rebuild.py):
+`test_a_member_is_rebuilt_with_the_discarded_ones_its_parity_still_encodes`, `test_a_discarded_member_is_read_quietly`,
+`test_a_sync_before_the_resync_leaves_a_tombstone_the_rebuild_takes`,
+`test_a_member_is_rebuilt_once_a_deferred_one_of_its_stripe_is_discarded`. In the driver: `src/rebuild.c`:
+`cache_rebuild_chunk`, `cache_rebuild_cleared`.
 
 ## An entry of the cache
 
@@ -617,8 +648,9 @@ sequenceDiagram
     Note over Low: the bit is still set on the device until the next sync
     Up->>Map: flush
     W->>Low: sync - flush, first copies of the bitmap, flush
-    W->>Low: zeros into the entries of the marked chunks, both copies, then flush
+    W->>Low: zeros into the entries of the marked chunks, or the tombstone while the parity of their stripe may still encode them
     Note over Low: no data matches the entries: in a read only range the chunk fails its CRC
+    W->>Low: a later sync, once the stripe is recomputed - zeros in place of the tombstone
     Up->>Map: write to a discarded chunk
     W->>W: first write back while a clear is not synced
     W->>Low: barrier - sync, the cleared bit reaches the device
@@ -632,7 +664,12 @@ Covered by [`test_discard.py`](../../tests/test_discard.py) (all); [`test_crash.
 `test_a_discard_logs_the_stripes_of_the_members_written_alone`,
 `test_a_discard_whose_write_of_the_log_fails_clears_nothing_more`;
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_discard_touching_a_read_only_block_fails_whole`,
-`test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`.
+`test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`; [`test_rebuild.py`](../../tests/test_rebuild.py):
+`test_a_sync_before_the_resync_leaves_a_tombstone_the_rebuild_takes`,
+`test_the_tombstones_go_once_the_stripe_has_no_data_left`. The rules: [A discard marks its stripe, after the
+log](PROTOCOL.md#a-discard-marks-its-stripe-after-the-log), [The tombstone until the parity
+follows](PROTOCOL.md#the-tombstone-until-the-parity-follows). In the driver: `src/cache.c`: `cache_discard_part`;
+`src/parity.c`: `cache_tomb`, `cache_zero_tombs`.
 
 ## Write zeroes
 

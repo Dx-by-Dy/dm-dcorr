@@ -1638,10 +1638,13 @@ multiples of 31 too.
 the metadata in two copies, cut into pieces large enough to read at once and small enough not to be lost together.
 Two questions, not one:
 
-1. *How far apart the two copies lie* is what protects them from a range damaged as a whole. The natural bound is the
-   distance between the members of a stripe, G / c, 32 MiB by default: a range longer than that takes more than m
-   members, and the data is lost whatever the metadata. Today the copies of a region are about 4 MiB apart, so the
-   metadata is the weak point for ranges of 4 to 32 MiB, see [Integrity and durability](TODO.md#integrity-and-durability).
+1. *How far apart the two copies lie* is what protects them from a range damaged as a whole. The bound is m times
+   the distance P between neighbouring members of a stripe, P = G / c: a range of P + 1 takes two members, which
+   m = 2 still rebuilds, and only a range longer than m × P takes more than m, the data then lost whatever the
+   metadata; so the copies should lie at least m × P apart, 64 MiB by default (at first written here as P, corrected
+   by the outside review of 2026-12-14; with unequal distances, the smallest span of m + 1 members of a stripe). Today
+   the copies of a region are about 4 MiB apart, so the metadata is the weak point for ranges of 4 to 64 MiB, see
+   [Integrity and durability](TODO.md#integrity-and-durability).
    The trailing copy is written by the sync, in a batch, so its distance costs a seek a sync, not a write; the leading
    copy, written with FUA before the data, is best beside it.
 2. *The unit read at once into RAM* is a matter of speed, not of damage: one damage cannot take both copies of a unit if
@@ -1658,6 +1661,33 @@ Two questions, not one:
 
 So the place of the trailing copy is a choice of the format, for stage 2, and the unit of the metadata cache a change
 of RAM only, for stage 4, whose conclusion stage 2 needs.
+
+**Three layouts for stage 2**, from the outside review of 2026-12-14 (its answer and its script, which we ran, are
+kept outside the repository), at 1 GiB, 30 + 2, u = 128, a write in a row of 2 GiB counted by the script:
+
+- **A**, today: regions of 991 slots, the trailing copy in the next region.
+- **B**, a region is an interleave unit: R = u = 128, its leading copy of 2 blocks in front of it, 61 regions to a
+  column, and the trailing copies of half a band together at the start of a column far away, 8 P or more; the metadata
+  cache by region, 16 KiB both copies. The review would take it.
+- **C**, both copies of a band together, at the start of other columns; the leading copy leaves its data; the cache by
+  band, 512 KiB both copies.
+
+| Layout | The copies apart | Unused | Data a group | Loads, metadata read | Crowded flushes | Seeks on an HDD, a write back hit / miss; ranges of trailing copies a sync |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | 4 MiB | 0 | 929 MiB | 836 measured (576 counted), 104 MiB | 277 measured (264 counted) | 1 / 3; 18 |
+| B | 284 MiB or more | 1.6% | 915 MiB | 4370, 68 MiB | 32 | 0 / 2; 2 to 5 |
+| C | 480 to 512 MiB | 0 | 930 MiB | 137, 68.5 MiB | 45 | 1 / 3; 3 to 4 |
+
+Both B and C change D9, D31 and D45, and give up the short last group for a longer last full group, which keeps P at
+G / c or more. The review takes B: the copies far apart, the leading copy beside its data, the cache by unit, 8 times
+fewer crowded flushes, a miss of a random read 16 KiB; and it would take C if, on a home HDD, 2 GiB in a row then 4096
+random rewrites of 4 KiB, with a flush every 32, took at least 10% less time in the median of seven runs. Its
+loads, 4370, read as many bytes as the others in more requests, about 8700 of 8 KiB, and each reaches the trailing
+copy far away: on an HDD some 35 to 45 s of seeks for a write that takes 10 to 15 s. So B is to be weighed with two
+changes of the cache that take that away, ours of 2026-12-14: the trailing copies of a row of units read at once, as
+in B those of half a band lie together, 2 reads a row instead of 32; and no read of the metadata blocks a write back
+rewrites whole, as a unit is u / 64 whole blocks and a first write of a whole unit checks no old CRC. Decided in
+stage 2, on the first baseline.
 
 **Why.** The format is settled once, before the numbers that tune the driver over it, and its choices come with the
 requirements that change it, as both need the same steps: the format, `dcorrsetup`, the tests of the layout. The

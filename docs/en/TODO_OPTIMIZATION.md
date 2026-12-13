@@ -149,7 +149,9 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   RAM for the metadata of an interleave unit, or a few, which lies in u / 64 neighbouring blocks of each copy, 8 KiB at
   u = 128, so that the cache holds several rows of units; the leading copy read alone, the trailing one only where they
   differ; the crowded flush counted against the band. A cost test can pin the crowded flushes and the loads of a write
-  in a row (D47). The unit and the distance of the copies are reasoned in D46.
+  in a row (D47). The unit and the distance of the copies are reasoned in D46. Not explained yet: a count of the
+  same write by an outside review (2026-12-14) loads each of the 576 regions once, so 260 of the 836 loads measured
+  are of areas evicted and needed again; a trace of one write in a row would tell which.
 - **A region holds at most 1024 slots.** By decision on 2026-12-01 (D31): the format takes the largest region that
   fits up to that bound, which is the size of a metadata area in RAM today, 64 KiB a copy. A larger region
   puts the trailing copy of its metadata farther from the leading one, but takes more RAM per area, and reads more

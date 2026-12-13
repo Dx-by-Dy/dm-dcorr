@@ -130,8 +130,9 @@ block-beta
 Why u is not R: a write in a row fills whole stripes only once it has written k × u chunks, and their parity gathers
 only if those fit the cache and the parity pool between two syncs. At u = R a band is 116 MiB of data at 30 + 2, more
 than the cache of 64 MiB, and a write in a row still cost 3.1 times its data, as with no interleave; at u = 128 it is
-15 MiB, and the cost fell to 1.13 (D45, measured). Regions of u slots would do it too, but would bring the two copies
-of the metadata of a region within 0.5 MiB of each other instead of 4 MiB, so that one damaged range takes both. The
+15 MiB, and the cost fell to 1.13 (D45, measured). Regions of u slots would do it too, but with the trailing copy in
+the next region they would bring the two copies of the metadata within 0.5 MiB of each other instead of 4 MiB, so that
+one damaged range takes both; the layouts for stage 2 that place the trailing copy apart are in D46. The
 price of a small u is that a read in a row changes column every u chunks, a seek on an HDD, to be measured at the first
 baseline. R is not a multiple of u, as R is the most slots a region of the column takes: regions of 896 slots, 7
 units, would leave a tenth of the group unused. With 31 columns, 29 + 2, R would be 1024, 8 units, and nothing unused;

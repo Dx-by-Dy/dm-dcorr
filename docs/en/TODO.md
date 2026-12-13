@@ -59,7 +59,8 @@ in a run, **From reading** means it was only found in the code.
   2026-12-13: the last group, cut into c columns of fewer regions, may hold one region in each, so its members lie
   about 4 MiB apart instead of 32 MiB in a group of 1 GiB, and a burst of bad sectors over about 8 MiB, not 64 MiB,
   takes more than m of them at m = 2. Fix, if a single bound is wanted: tell the bound of the last group, or leave
-  it out of the data.
+  it out of the data, or, as the outside review of 2026-12-14 proposes with its layouts B and C (D46), no short group:
+  the last full group made longer, up to twice, so that the distance of its members stays G / c or more.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector
@@ -135,7 +136,8 @@ in a run, **From reading** means it was only found in the code.
   it fails the chunk though the other members of its stripe could rebuild it, as no CRC is left to check the value
   (D42, point 6). Its idea: the trailing copy of region i in region (i + 128) mod 256 of a full group, about 511 MiB
   away, with the cost of the seeks measured; a short group keeps its own limit. The bound, reasoned on 2026-12-14
-  (D46): the copies no closer than the members of a stripe, G / c, as a longer range loses the data anyway.
+  and corrected by an outside review the same day (D46): the copies no closer than m × G / c, 64 MiB by default, as
+  only a longer range takes more than m members of a stripe; three layouts for stage 2 in D46.
 - **A failed copy of a metadata block is put right only by the next write of that block.** By decision, for
   simplicity: until a chunk of the block is written back, it stays with one copy, and a warning is logged at
   every access, rate-limited. That write reads the failed copy again first, and while it fails writes the

@@ -55,6 +55,26 @@ in a run, **From reading** means it was only found in the code.
   Fix, for the correction stage: parity computed from the data in RAM, not from what is read back, would make
   such a stripe disagree, and P+Q can tell which member is wrong, so a scrub could find the chunk and rebuild
   it.
+- **A drive that acknowledges every write and makes none is not found out.** From reading, 2026-12-15; not run. Such a
+  drive keeps a state of before, whole and consistent: the old data, CRCs, parity and bitmaps. While the device runs, a
+  read finds it only where the driver still holds in RAM what it wrote: the new CRCs of a region whose area was not
+  dropped, after the sync, or the set bit of a chunk first written. The parity is not written either, so nothing is
+  rebuilt and the read fails. Once the table is replaced, nothing tells that state from a good one: what was rewritten
+  reads old, what was first written reads as zeros. An idea of the user: a generation written to the superblock once
+  in a while, or at a flush from above. What it gives depends on what it is compared with:
+  - read back, against the one in RAM: finds the drive while the device runs, unless the drive answers from its own
+    cache; reading the one written before, not the one just written, gives that cache time to lose it;
+  - at the next start, against the rest of the device: finds a drive that lost only a part of its writes, if the blocks
+    of the bitmaps and of the log say at which generation they were written; not one that lost them all, as the
+    generation is old too;
+  - at the next start, against a copy off the drive, in the kernel log, a file on another drive or a TPM, given to the
+    table: the only one that finds a drive gone back whole.
+
+  To decide: the driver never writes a superblock today, and refuses a copy of another generation in any other group
+  (`superblock_verify`), so either the copies of groups 0 and 1 alone carry a counter of their own, or it gets a block of
+  its own in the header, a change of the format; how often, as each write at a flush moves the head of an HDD to the
+  header; and what follows a mismatch: an event and a counter, writes refused, or a table refused. Its test: `dm-flakey`
+  dropping every write of the lower device.
 - **The members of a stripe of the short last group lie closer.** By design (D31), counted by an outside review on
   2026-12-13: the last group, cut into c columns of fewer regions, may hold one region in each, so its members lie
   about 4 MiB apart instead of 32 MiB in a group of 1 GiB, and a burst of bad sectors over about 8 MiB, not 64 MiB,

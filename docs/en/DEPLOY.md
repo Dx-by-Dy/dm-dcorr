@@ -358,7 +358,7 @@ dies of an exception would leave TLC waiting for it for ever: `tools/tlc.py` sto
 | `R3.cfg` | one stripe of 3 + 2, two members damaged, no crash: the tries by the entries of D44 | 29,722,185 | 63 s |
 | `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 5 min |
 
-Each of the 41 mutations of `model/MUTATIONS` gives the violation it expects, in about a minute for all of them with
+Each of the 40 mutations of `model/MUTATIONS` gives the violation it expects, in about a minute for all of them with
 tlx.
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

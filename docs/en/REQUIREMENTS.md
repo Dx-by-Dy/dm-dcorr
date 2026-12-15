@@ -42,6 +42,7 @@ back keeps its number, marked as such. The state is one of:
 | [Q1](#q1-speed) | Speed | Partly |
 | [Q2](#q2-memory-known-in-advance) | Memory known in advance | Done |
 | [Q3](#q3-every-request-completes) | Every request completes | Done |
+| [Q4](#q4-the-promises-hold-whatever-happens) | The promises hold whatever happens | Partly |
 
 What the driver does not protect from is [below](#what-the-driver-does-not-protect-from), and so are [what becomes of
 each failure](#what-becomes-of-each-failure) and [the states in which data is lost all the
@@ -382,6 +383,22 @@ drive itself hangs: the driver never waits for something only it could free.
   [`test_fio.py`](../../tests/test_fio.py), [`test_lifecycle.py`](../../tests/test_lifecycle.py), the whole suite on
   the smallest pools.
 
+### Q4. The promises hold whatever happens
+
+Reliability: every requirement above holds in whatever order the requests, the failures of the drive and the crashes
+come, not only in the runs somebody tried, and it comes before speed where the two meet.
+
+- **State:** Partly.
+- **Limits:** the states [below](#where-data-is-lost-all-the-same) and the faults known and open in
+  [Integrity and durability](TODO.md#integrity-and-durability) and [Correction](TODO.md#correction); the model of the
+  protocol is checked whole only for small devices, which is no proof for a large one.
+- **Mechanisms:** the rules and the invariants of [PROTOCOL.md](PROTOCOL.md).
+- **Decisions:** [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log),
+  [D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log).
+- **Tests:** [`test_crash.py`](../../tests/test_crash.py), [`test_lower_errors.py`](../../tests/test_lower_errors.py),
+  [`test_stress.py`](../../tests/test_stress.py); the model, its mutations and the traces of the driver checked against
+  it, see [TESTS.md](TESTS.md).
+
 ## What the driver does not protect from
 
 - **Deliberate modification.** CRC64 is not a cryptographic hash. That is the task of `dm-verity` or of
@@ -399,6 +416,11 @@ drive itself hangs: the driver never waits for something only it could free.
 - **A drive that ignores flushes**, as 8 of 15 SSDs and 1 of 2 HDDs seemed to under [power
   faults](RESEARCH.md#power-faults). No layer above it can make data durable. The driver detects what it can as lost
   writes.
+- **A drive that acknowledges writes and makes none of them.** It keeps a state of before, consistent in itself, and
+  after a restart nothing on the drive tells it from a good one: the old data reads as good, and what was first written
+  since as zeros. The driver may find it while it runs, not for certain. A single write lost is another matter, see
+  [FR3](#fr3-a-lost-write-is-caught); an idea against the whole case is in
+  [TODO.md](TODO.md#integrity-and-durability).
 - **A drive that hangs** on access to a range, as one SSD did after [power faults](RESEARCH.md#power-faults). Timeouts are the business of the
   block layer.
 - **A drive that deduplicates** could keep the two equal copies of the metadata once ([btrfs warns of
@@ -442,6 +464,7 @@ Failures that come together, those the driver passes over without a word in bold
 | A block of the log invalid in both copies | `log_errors`; all its stripes recomputed | Whole | [`test_log.py`](../../tests/test_log.py): `test_a_block_of_the_log_with_a_copy_invalid` |
 | The superblocks of groups 0 and 1 | The device is refused | Below, out of reach | [`test_superblock.py`](../../tests/test_superblock.py): `test_both_damaged_copies_are_refused` |
 | The drive refuses every write | New writes fail once the cache is full of them, reads go on | On the device as it was; the new in RAM | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_cache_full_of_failed_chunks_refuses_writes` |
+| The drive acknowledges every write and makes none | `crc_mismatches` and failed reads at most, while the device runs; **nothing** once the table is replaced | **As it was before: old data as good, what was first written since as zeros** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A write refused, then a power loss or a removal | The flushes had failed; a removal names the chunks in the kernel log | That write lost | Not tested |
 | A flush refused at a suspend, then a removal | The kernel log says how many blocks of the bitmap are lost | The chunks first written since the last good flush read as zeros | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_removal_after_a_failed_suspend_says_the_bits_are_lost` |
 | A write lost with both copies of its metadata | **Nothing** | **The old data reads as good** | [`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_data_lost_with_both_copies_of_its_metadata_passes_as_old` |

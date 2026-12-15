@@ -572,7 +572,7 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 | btrfs, data in `DUP` | Filesystem | crc32c by default, see [Other systems](#other-systems) | Yes, from the other copy | Space ×2; [an SSD may keep the two copies once, or in one unit that dies with both][btrfs-mkfs] |
 | ReFS, integrity streams | Filesystem | A checksum of the data of a file | [Only on a mirror or parity space; on a bare drive an error][refs] | [Every write is allocated anew, so files fragment][refs] |
 | par2 | Files, by hand | Its own checksums | Yes: [Reed-Solomon recovery files of the size chosen][par2] | The size chosen; made and used by hand, over files that no longer change |
-| `dm-dcorr` | Block device | CRC64 per 512 B sector, two copies, with the place and the salt | Not yet: ECC between chunks, in the correction stage | About 3% for the metadata and 6.25% reserved for the parity |
+| `dm-dcorr` | Block device | CRC64 per 512 B sector, two copies, with the place and the salt | Yes: [Reed-Solomon between chunks of one stripe far apart, the CRCs give the places of the erasures](ARCHITECTURE.md#rebuild) | By default about 3% for the metadata and 6.25% for the parity |
 
 ### What follows
 

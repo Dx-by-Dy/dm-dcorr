@@ -358,6 +358,165 @@ Covered by [`test_cache.py`](../../tests/test_cache.py): `test_a_suspend_writes_
 `test_writes_fail_while_reads_go_on`, `test_a_cache_full_of_failed_chunks_refuses_writes`;
 [`test_discard.py`](../../tests/test_discard.py): `test_data_in_the_cache_is_dropped_by_a_discard`.
 
+## A pass of the worker
+
+In what order does the worker do what waits for it, and what does it leave for its next pass? One pass, from its
+wake up to the time it sets itself for the next.
+
+```mermaid
+flowchart TD
+    wake(["Woken: by age, under pressure, a flush, a discard, a settle, a rebuild, a suspend"]) --> disc["Discards, once no write back is in flight"]
+    disc --> settle["Chunks that reads handed over: settled"]
+    settle --> reb["Reads with an erasure: rebuilt"]
+    reb --> pick["Takes the flushes, the dirty entries due and the parity entries due"]
+    pick --> par["Writes back the parity entries"]
+    par --> first["Catches up the stripes under guard or over a lowered D"]
+    first --> data["Writes back the next entry with its neighbours, in streets"]
+    data --> half["Catches up while half of the pool of new parity is in use"]
+    half -- "entries left" --> data
+    half -- "none left" --> all{"A flush or a suspend?"}
+    all -- yes --> par2["Waits for the data, writes back the parity entries it dirtied"]
+    par2 --> res["Recomputes the stripes marked"]
+    all -- no --> logged["After the first resume: recomputes the stripes of the log"]
+    res --> sync["For a flush: waits for every write back, syncs, completes it"]
+    logged --> idle["Nothing else waiting, or a suspend: catches up, the oldest stripe first"]
+    sync --> idle
+    idle --> next(["Sets itself for the next entry to come of age"])
+```
+
+Due are the entries older than 1 second and as many as keep enough free, or all of them for a flush or a suspend. Once
+a sync or a write of the log fails, the entries taken and not yet sent fail without I/O and keep their data, the
+flushes fail, and nothing is caught up until the next pass. The parity goes first, so that no entry taken waits while
+the data is written back. Covered by [`test_cache.py`](../../tests/test_cache.py):
+`test_dirty_data_is_written_back_by_age`, `test_a_write_reaches_the_lower_device_on_a_flush`,
+`test_a_suspend_writes_back`, `test_writes_larger_than_the_cache_wait_for_free_entries`;
+[`test_defer.py`](../../tests/test_defer.py) (all); [`test_lower_errors.py`](../../tests/test_lower_errors.py):
+`test_a_chunk_whose_barrier_fails_is_not_written_back`. In the driver: `src/writeback.c`: `cache_worker`,
+`cache_settle_reads`; `src/cache.c`: `cache_discard_bios`; `src/sync.c`: `cache_complete_flushes`.
+
+## Streets and jobs
+
+Which lower writes do neighbouring dirty chunks become, and when does one job wait for another? Slots 62 to 65 of one
+interleave unit, all written before, 62 to 64 dirty whole, sectors 0 to 3 and 6 to 7 of 65 dirty. Slot 64 is the
+first of metadata block 1.
+
+```mermaid
+flowchart LR
+    subgraph dirty["Dirty entries"]
+        e62["62: sectors 0 to 7"]
+        e63["63: sectors 0 to 7"]
+        e64["64: sectors 0 to 7"]
+        e65a["65: sectors 0 to 3"]
+        e65b["65: sectors 6 to 7"]
+    end
+    s1["Street 1: 28 sectors"]
+    s2["Street 2: 2 sectors"]
+    e62 --> s1
+    e63 --> s1
+    e64 --> s1
+    e65a --> s1
+    e65b --> s2
+    s1 --> j1["Job 1: metadata blocks 0 and 1 with FUA, then one data bio"]
+    s2 --> j2["Job 2: metadata block 1 with FUA, then one data bio"]
+```
+
+A street ends at a clean sector, at the end of the interleave unit for data, of the region for parity, and at the
+limit, 128 chunks or `max_sectors` of the lower device, where it is cut back to the border of a metadata block. Both
+jobs write metadata block 1 from the same memory, so job 2 waits on job 1:
+
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant J1 as Job 1
+    participant J2 as Job 2
+    participant Low as Lower device
+    W->>Low: bits of the stripes in the log, with FUA, where clear
+    W->>J1: sent
+    W->>J2: sent, block 1 taken: waits on job 1
+    J1->>J1: CRCs into the leading copy in RAM
+    J1->>Low: metadata blocks 0 and 1 with FUA
+    J1->>Low: then data, 28 sectors
+    Note over J1: ends: 62 to 64 free, the area pinned
+    J1->>J2: placed again, starts
+    J2->>J2: CRCs into the leading copy in RAM
+    J2->>Low: metadata block 1 with FUA
+    J2->>Low: then data, 2 sectors
+    Note over J2: ends: 65 free, its last job done
+```
+
+An entry is free once all its jobs have succeeded; a job that fails fails every entry of its street. Streets that
+share no metadata block go at once, up to 256 jobs. Covered by [`test_streets.py`](../../tests/test_streets.py)
+(all); [`test_cache.py`](../../tests/test_cache.py):
+`test_the_write_backs_of_chunks_sharing_a_metadata_block_wait_for_its_metadata`. In the driver: `src/writeback.c`:
+`cache_gather`, `cache_next_street`, `cache_submit_job`, `cache_place_job`, `cache_job_submit`, `cache_job_end`.
+
+## A metadata area in RAM
+
+When is the metadata of a region read, and when may it be dropped? One of the 32 areas, which holds both copies of the
+metadata of one region.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Free
+    Free --> Loading: a region needs an area
+    Loading --> Held: both copies read
+    Held --> Unused: the last holder lets it go
+    Unused --> Held: its region needed again
+    Held --> Pinned: a write back ended, or a discard
+    Pinned --> Unused: a sync wrote the trailing copy
+    Unused --> Loading: another region needs it
+    Unused --> Free: a suspend
+    Held: Held by a read or a job
+    Unused: Unused, in the LRU
+    Pinned: Pinned, its trailing copy behind
+    note right of Loading
+        whoever needs the region
+        waits, dcorr_map included
+    end note
+    note right of Pinned
+        reads and jobs hold it too;
+        with 16 areas held or pinned,
+        a crowded flush comes first
+    end note
+```
+
+Another region takes the area unused longest. An area with a metadata block that failed in both copies is read again
+by the next to need it once it is unused. The worker syncs before a street once half of the areas are busy, so a read
+always finds one that is not pinned. Covered by [`test_metadata.py`](../../tests/test_metadata.py) (all);
+[`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_device_works_again_once_the_sector_reads`. In the
+driver: `src/metadata.c`: `metadata_get`, `metadata_load`, `metadata_crowded`, `metadata_drop`;
+`src/metadata_trail.c`: `metadata_written`, `metadata_write_trails`; `src/sync.c`: `cache_crowded_flush`.
+
+## Who waits for whom
+
+Can the driver wait for something only the waiter could give? An arrow goes from who waits to who ends the wait; with
+no way back along the arrows, every wait ends once the lower device answers.
+
+```mermaid
+flowchart TD
+    susp["A suspend"] -- "everything written back" --> worker
+    map["A bio in dcorr_map, before the tree of reads"] -- "a free entry, an entry under write back" --> worker
+    worker["Worker"] -- "reads of a chunk to write back or discard" --> tree["A read in the tree of reads"]
+    worker -- "a job, a place in flight, the end of jobs" --> wq["io_wq: ends of reads and jobs"]
+    worker -- "an area" --> load["Loads of the metadata areas"]
+    tree -- "a place in flight" --> wq
+    tree -- "an area" --> load
+    wq -- "wait for nothing but the bio" --> low["Lower device"]
+    load -- "their own reads" --> low
+    worker -- "flushes, log, bitmaps, reads for parity" --> low
+```
+
+Two things keep the arrows from closing a circle. A read enters the tree of reads only once it needs nothing more of
+the cache, so the worker never waits for a read that waits for it. And the areas a sync of the worker alone would let
+go never run out: the worker syncs once half of them are busy, before it takes one more, which is a matter of counts
+that lockdep cannot see. The parity pool has no arrow, as the worker empties it by itself, with write backs that need
+no new parity entry. Covered by [`test_memory.py`](../../tests/test_memory.py):
+`test_reads_and_jobs_in_flight_stay_under_the_limit`; [`test_stress.py`](../../tests/test_stress.py) (all);
+[`test_metadata.py`](../../tests/test_metadata.py):
+`test_the_driver_flushes_by_itself_when_half_the_areas_are_pinned`; and by the whole suite on the smallest pools with
+the pseudo-locks of lockdep on. In the driver: `src/waits.h`: `dcorr_might_wait_completion`,
+`dcorr_might_wait_worker`; `src/cache.c`: `cache_take_entry`; `src/parity.c`: `cache_stripes_ready`.
+
 ## The sync
 
 ```mermaid
@@ -823,7 +982,7 @@ flowchart TD
     due --> again{"The failed copy reads again?"}
     again -- yes --> take["Taken into RAM, the block written as usual"]
     again -- no --> check["Each chunk of the block read and compared with the copy that reads"]
-    check --> match{"All match? Left out: what the write covers, chunks written since the flush, never written, parity"}
+    check --> match{"All match? Left out: what the write covers, chunks written since the flush, never written"}
     match -- yes --> wr["The block written from RAM"]
     match -- no --> which{"Which copy?"}
     which -- leading --> fail["The write back fails, its entry kept; the neighbours wait until the block reads or the chunk is rewritten whole"]

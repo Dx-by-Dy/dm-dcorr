@@ -54,7 +54,7 @@ The terms of the project, in the order they build on each other. The source file
 | Entry | The 8 CRCs of a chunk, 64 bytes | The metadata of one chunk | [The layout](DIAGRAMS.md#the-layout) |
 | Tombstone | A value of an entry that matches no data, `0xC1A0DE5ADEADDA7A` in each CRC, put by the sync that makes the clear of a discard durable while the parity of its stripe on the device may still encode the data below (D44); zeros replace it once the parity recomputed is durable | Tells that the parity may still encode the data below of the chunk, to rebuild another member with it; the old data passes no read, as with zeros (D26) | [The tries with discarded members](DIAGRAMS.md#the-tries-with-discarded-members), [Discard and its trap](DIAGRAMS.md#discard-and-its-trap) |
 | Metadata block | 4 KiB of one copy of a metadata area: the entries of 64 neighbouring slots of a region, 8 sectors of 512 bytes | The unit in which metadata is read and written, so that a lower device with logical blocks of 4 KiB takes it | [The layout](DIAGRAMS.md#the-layout) |
-| Metadata area | The metadata blocks of one region, in one copy: 16 at most, the last one padded | Read whole into RAM the first time the region is used |  |
+| Metadata area | The metadata blocks of one region, in one copy: 16 at most, the last one padded | Read whole into RAM the first time the region is used | [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram) |
 | Leading copy | The copy of the metadata of a region right before its slots | Gets the CRC of new data before the data is written | [The write path](DIAGRAMS.md#the-write-path), [A crash between the two copies](DIAGRAMS.md#a-crash-between-the-two-copies) |
 | Trailing copy | The copy of the metadata of a region in the next region of the group | Keeps the CRC of the durable data until a flush makes the new data durable | [The sync](DIAGRAMS.md#the-sync), [A crash between the two copies](DIAGRAMS.md#a-crash-between-the-two-copies) |
 | Bitmap of written chunks | One bit per slot, set once the chunk is written back and durable | Tells a chunk never written, read as zeros, from one that holds data | [The bitmap: choosing a copy of a block](DIAGRAMS.md#the-bitmap-choosing-a-copy-of-a-block) |
@@ -68,22 +68,22 @@ The terms of the project, in the order they build on each other. The source file
 | --- | --- | --- | --- |
 | Cache | 64 MiB of RAM per device, an entry per chunk, a tree by slot number and a list by age | Every write is copied there and completes at once; aggregation, and pages that cannot change under their CRC | [The stack](DIAGRAMS.md#the-stack) |
 | Entry of the cache | A chunk in the cache: a page, a mask of the sectors written, a state (dirty, writing, failed) | Holds the data until it is written back | [An entry of the cache](DIAGRAMS.md#an-entry-of-the-cache) |
-| Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits | [The stack](DIAGRAMS.md#the-stack) |
+| Worker | The work item of the cache, on an ordered workqueue of its own | Writes back, carries out flushes and discards; the only place besides `dcorr_map` that waits | [A pass of the worker](DIAGRAMS.md#a-pass-of-the-worker), [Who waits for whom](DIAGRAMS.md#who-waits-for-whom) |
 | Write back | Writing an entry to the lower device: the bit of its stripe in the log with FUA if clear, the leading metadata block with FUA, then the data | Moves data from RAM to the device so that a crash leaves each sector old or new | [The write path](DIAGRAMS.md#the-write-path) |
-| Street | A run of dirty sectors of neighbouring chunks of one region, at most 128 chunks and `max_sectors` of the lower device, cut by that limit at the border of a metadata block, written below as one FUA write of its leading metadata blocks, then one data bio | Aggregation: neighbouring dirty sectors cost one pair of lower writes |  |
-| Job | `struct cache_job`: the lower writes of a street, its leading metadata blocks with FUA, then its data | The unit the worker sends; jobs whose metadata blocks overlap go one at a time |  |
+| Street | A run of dirty sectors of neighbouring chunks of one region, for data of one interleave unit, at most 128 chunks and `max_sectors` of the lower device, cut by that limit at the border of a metadata block, written below as one FUA write of its leading metadata blocks, then one data bio | Aggregation: neighbouring dirty sectors cost one pair of lower writes | [Streets and jobs](DIAGRAMS.md#streets-and-jobs) |
+| Job | `struct cache_job`: the lower writes of a street, its leading metadata blocks with FUA, then its data | The unit the worker sends; jobs whose metadata blocks overlap go one at a time | [Streets and jobs](DIAGRAMS.md#streets-and-jobs) |
 | Lower read | `struct lower_read`: a read of the lower device for a read from above that the cache does not serve, with the check of its CRCs | Lives in the per-bio data of the read, so nothing on the I/O path allocates | [The read path](DIAGRAMS.md#the-read-path) |
-| In flight | At most 4096 lower reads and jobs per device | Bounds the load, as a bio-based device has no request queue |  |
+| In flight | At most 4096 lower reads and jobs per device | Bounds the load, as a bio-based device has no request queue | [Who waits for whom](DIAGRAMS.md#who-waits-for-whom) |
 | First write back | The write back of a chunk whose bit is clear | Writes the whole chunk, zeros around what was written, and does not settle | [The story of one chunk](DIAGRAMS.md#the-story-of-one-chunk) |
 | Settle | A read of a chunk whose two copies differ: before its write back, in the sectors to be written, or after a read that matched only the leading copy | Puts the CRC that matches the data into the trailing copy, so that a second crash leaves a readable chunk | [Before a write back: barrier and settle](DIAGRAMS.md#before-a-write-back-barrier-and-settle) |
 | Barrier | A sync before the write back of a chunk written back since the last flush, or of a chunk whose bit is clear while a clear of a discard is not yet synced | A completed write is not durable: two write backs between flushes would leave three versions for two copies | [Before a write back: barrier and settle](DIAGRAMS.md#before-a-write-back-barrier-and-settle) |
 | Sync | `cache_sync`: flush, the first copy of the changed blocks of the bitmap, flush, the flushes from above completed, the trailing metadata and the other copy of the blocks, flush; a flush after writes only if there were any | Makes data durable, then its bits, then its trailing copy | [The sync](DIAGRAMS.md#the-sync) |
 | Ack window | From the completion of the flushes from above in a sync to the flush after its trailing copies: the data is durable and acknowledged, while the trailing copies may still hold the CRCs of the data before | A crash inside it leaves those CRCs on the device, see [TODO.md](TODO.md#integrity-and-durability) |  |
 | Generation of clears | A counter of the discards that cleared a bit, and the value the last sync made durable | A first write back after a discard not yet synced syncs first | [Discard and its trap](DIAGRAMS.md#discard-and-its-trap) |
-| Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write |  |
-| Pin | An area with chunks written back, or discarded, since the last flush stays in RAM | Its trailing copy is written after the flush, and the entries of the discarded chunks zeroed or given the tombstone | [A failed flush of the lower device](DIAGRAMS.md#a-failed-flush-of-the-lower-device) |
-| Crowded flush | A sync the worker makes by itself when half the areas are held or pinned | Lets pinned areas go, so that a write back never waits for ever |  |
-| Tree of reads | The reads of the lower device in flight, by slot number | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions |  |
+| Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write | [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram) |
+| Pin | An area with chunks written back, or discarded, since the last flush stays in RAM | Its trailing copy is written after the flush, and the entries of the discarded chunks zeroed or given the tombstone | [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram), [A failed flush of the lower device](DIAGRAMS.md#a-failed-flush-of-the-lower-device) |
+| Crowded flush | A sync the worker makes by itself when half the areas are held or pinned | Lets pinned areas go, so that a write back never waits for ever | [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram) |
+| Tree of reads | The reads of the lower device in flight, by slot number | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions | [Who waits for whom](DIAGRAMS.md#who-waits-for-whom) |
 | Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device | [The read path](DIAGRAMS.md#the-read-path) |
 | Event of the first error | A device mapper event raised once per table, at the first error counted | Wakes `dmsetup wait` or `dmeventd`, so that the user moves the data off a failing drive | [Every error is a signal](DIAGRAMS.md#every-error-is-a-signal) |
 | Trace | The events of the protocol of parity and of the log that a run of the driver gives through its tracepoints, each the step of an action of the TLA+ model, one JSON object a line; projected on each stripe apart (D40) | The model checker checks that each projection is a behaviour of the model, so that the code cannot drift from the model unseen |  |
@@ -333,9 +333,9 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
 1. A write is copied into the entry of its chunk in the cache and completes at once. It waits in `dcorr_map` while
    the entry is under write back, or while no entry is free. A write to a read only range fails.
 2. The worker writes the entry back later: by age, under pressure, or for a flush, a FUA write or a suspend. It
-   takes its dirty neighbours in the region with it, before they are due, as long as a street goes on across the
-   border of two chunks, and cuts the run into streets: a clean sector, the border of the region and the limit,
-   128 chunks and `max_sectors` of the lower device, end one. A chunk whose bit is clear is written whole, zeros
+   takes its dirty neighbours in the interleave unit with it, those of a parity entry in the region, before they are
+   due, as long as a street goes on across the border of two chunks, and cuts the run into streets: a clean sector,
+   the end of the unit or of the region and the limit, 128 chunks and `max_sectors` of the lower device, end one. A chunk whose bit is clear is written whole, zeros
    around what was written from above, so it never breaks a street.
 3. Before the first street of each chunk, the worker waits until no read of the chunk is in flight. If a chunk of
    the street was written back since the last flush, or its bit is clear while a clear of a discard is not yet
@@ -349,6 +349,8 @@ one chunk. A discard is not split at chunks, only by the limits of the queue.
 5. Once a job succeeds, the bit of a first write back is set in RAM. After the next flush of the lower device the
    bit and the trailing copy follow, see [Flushes](#flushes). Until then the trailing copy has the CRC of the old
    data and the leading one that of the new, so after a crash each sector reads its old or its new data.
+
+Drawn in [The write path](DIAGRAMS.md#the-write-path) and [Streets and jobs](DIAGRAMS.md#streets-and-jobs).
 
 ### Read path
 
@@ -383,6 +385,9 @@ every entry has failed, new writes fail. A suspend writes back everything, so a 
 nothing, except chunks that still fail to write: they are named in the kernel log. If its sync fails, a reload
 hands the bitmap to the new table, and a removal loses the bits not written, see
 [Bitmap of written chunks](#bitmap-of-written-chunks).
+
+Drawn in [An entry of the cache](DIAGRAMS.md#an-entry-of-the-cache) and [A pass of the
+worker](DIAGRAMS.md#a-pass-of-the-worker).
 
 ### Parity
 
@@ -590,6 +595,9 @@ wait until the block reads again or that chunk is rewritten whole; a trailing bl
 the next request that finds it unused. A trailing block that fails to write is counted, and its chunks go on with
 the leading copy.
 
+Drawn in [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram) and [A metadata block rebuilt from one
+copy](DIAGRAMS.md#a-metadata-block-rebuilt-from-one-copy).
+
 ### Flushes
 
 The device reports a write cache with FUA. An empty flush and a FUA write go to the worker, which writes back
@@ -706,7 +714,11 @@ locking, and a lock held across a wait that a section takes, as a circular depen
 take only `dcorr_completion`: the worker may wait there for an area that others give back, and that it never waits
 for one only it can free is a matter of counts (`METADATA_CROWDED`), which lockdep cannot see. A wait for a lower bio
 of the driver goes through `dcorr_submit_bio_wait`, which warns when `current->bio_list` is set, as it is in
-`dcorr_map`, where the bio would never be sent.
+`dcorr_map`, where the bio would never be sent. A write or a read in `dcorr_map` that waits for an entry under write
+back waits for the worker too, as the worker may not have sent it yet, but takes only `dcorr_completion`, see
+[TODO.md](TODO.md#testing).
+
+Drawn in [Who waits for whom](DIAGRAMS.md#who-waits-for-whom).
 
 ### Memory
 

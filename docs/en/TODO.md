@@ -311,12 +311,6 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   matching rows of tables, and of matching paragraphs, and names those found in one language only.
 - **`TESTS.md` grows with the history of the breakages**, about 930 lines. Fix, if it reads better: the tables of
   "Do the tests catch bugs?" in a document of their own, `TESTS.md` keeping the tests as they are.
-- **Some mechanisms have no diagram yet.** [REQUIREMENTS.md](REQUIREMENTS.md) lists the requirements, each with its
-  mechanisms, decisions and tests; the mechanisms of parity and of the log have their diagrams, and their rules in
-  [PROTOCOL.md](PROTOCOL.md) go to the model, its invariants and mutations, the tests and the functions of the driver;
-  `tools/check-docs.py --tree` prints the tree and what hangs on nothing. Fix, in the correction stage, before the
-  site: the diagrams of a pass of the worker, of streets and jobs, of a metadata area in RAM and of who waits for
-  whom.
 - **The messages and the failures have no reference.** A user who finds a line of the driver in the kernel log cannot
   look up whether the data is whole and what to do, and the threat model names each failure alone, not two at once.
   Fix, with the site: a page of the messages, checked against `src/`, and a table of the failures: what breaks, how it is
@@ -396,6 +390,13 @@ the tests we have leave out is in [TESTS.md](TESTS.md#what-is-not-tested-yet).
 - **Which actions of the model the traces reach is not known.** A trace shows that what a test did is a behaviour of
   the model, not which steps of the model no test makes. Fix: `tools/tlc.py --trace` gathers the actions seen over
   all the traces of a run and names those never seen, each a test to write or a reason in `TESTS.md`. In T6.
+- **Lockdep does not see that a wait for an entry under write back waits for the worker.** From reading, on
+  2026-12-15, while drawing [Who waits for whom](DIAGRAMS.md#who-waits-for-whom): the worker marks every entry it
+  picks as under write back before it sends the first, so a write to such an entry, or a read of its clean sectors, waits in
+  `dcorr_map` for the worker as well as for the jobs, but takes only the map `dcorr_completion` (`cache_take_entry`,
+  `cache_read`). No deadlock is known: `dcorr_map` holds no lock of the driver there. But one held across that wait and taken
+  by the worker would not be reported. Fix: these two waits take `dcorr_worker` too, as the wait for a free entry
+  does, with a positive control.
 - **Data races are not looked for.** KASAN finds memory used wrongly and lockdep locks taken wrongly, neither a field
   read without the lock that another CPU writes. Fix: KCSAN, in a debug kernel of its own, as it does not go together with
   KASAN, and the tests run on it, the load first; each report either fixed or annotated with its reason.

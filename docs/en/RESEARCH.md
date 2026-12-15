@@ -396,6 +396,18 @@ power, failures on 13 of 15. The full text and [the extended version in ACM TOCS
   LBA from the place on the flash, so neither the errors at the start of the LBA nor neighbours in LBA carry over;
   clustering in time does (Schroeder FAST'16, 5.6).
 
+### Parity put off
+
+Arrays of disks, not one drive; added on 2026-12-15 as the sources of deferred parity
+([D39](DECISIONS.md#d39-deferred-parity)), both from their abstracts alone, as a search engine retold them:
+
+- **[AFRAID][afraid]** (Savage and Wilkes, USENIX 1996) [abstract]: a RAID 5 that writes the data at once and its parity
+  in the idle time of the array; 42% better performance for 10% less availability, up to 4.1 times for less than half
+  of it given up.
+- **[Parity logging][paritylog]** (Stodolsky, Gibson and Holland, ISCA 1993) [abstract]: the updates of the parity
+  gathered in a log, many small writes made into few large ones in a row; about the performance of a mirror at nearly
+  the space of RAID 5.
+
 ### Other systems
 
 - **btrfs** checks all data, with crc32c by default, and [keeps metadata in two copies on a single device by default
@@ -643,6 +655,8 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 [bairava07]: https://pages.cs.wisc.edu/~remzi/Classes/739/Fall2015/Papers/latent-sigmetrics07.pdf
 [schroeder10]: https://static.usenix.org/events/fast10/tech/full_papers/schroeder.pdf
 [iron]: https://research.cs.wisc.edu/wind/Publications/iron-sosp05.html
+[afraid]: https://www.usenix.org/conference/usenix-1996-annual-technical-conference/afraid-frequently-redundant-array-independent
+[paritylog]: https://pdl.cmu.edu/PDL-FTP/ParityLogging/ISCA93.abstract.shtml
 [schroeder07]: https://www.cs.utoronto.ca/~bianca/papers/fast07.pdf
 [jiang]: https://www.usenix.org/legacy/events/fast08/tech/full_papers/jiang/jiang_html/paper.html
 [han]: https://www.usenix.org/conference/fast21/presentation/han

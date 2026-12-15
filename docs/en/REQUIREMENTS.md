@@ -43,8 +43,9 @@ back keeps its number, marked as such. The state is one of:
 | [Q2](#q2-memory-known-in-advance) | Memory known in advance | Done |
 | [Q3](#q3-every-request-completes) | Every request completes | Done |
 
-What the driver does not protect from is [below](#what-the-driver-does-not-protect-from), and so are [the states in
-which data is lost all the same](#where-data-is-lost-all-the-same).
+What the driver does not protect from is [below](#what-the-driver-does-not-protect-from), and so are [what becomes of
+each failure](#what-becomes-of-each-failure) and [the states in which data is lost all the
+same](#where-data-is-lost-all-the-same).
 
 ## Detection
 
@@ -387,19 +388,65 @@ drive itself hangs: the driver never waits for something only it could free.
   `dm-integrity` with an HMAC.
 - **Loss of the whole device.** That takes redundancy across devices, as in RAID.
 - **Loss of a head or a surface of an HDD.** A surface holds ranges of LBAs all over the disk, in the serpentine
-  layout of the drive, so it may take up to ⌈c / N⌉ members of a stripe, N the surfaces; at the default redundancy,
-  m = c / 16, that is more than m unless the drive has 16 surfaces or more, which few have. Like the loss of the
-  device, it takes redundancy across devices. From an outside review of 2026-12-13.
+  layout of the drive ([to check](RESEARCH.md#claimed-by-an-outside-review-to-be-checked)), so it may take up to ⌈c /
+  N⌉ members of a stripe, N the surfaces; at the default redundancy, m = c / 16, that is more than m unless the drive
+  has 16 surfaces or more, which few have. Like the loss of the device, it takes redundancy across devices. From an
+  outside review of 2026-12-13.
 - **Errors of the memory of the host.** The driver checks data only on its way between the driver and the drive. A
   bit that flips in RAM before the driver writes the data, in the page cache or in the cache of the driver before
   its write back, is written with a CRC that matches it, and reads back later as good data; one that flips after a
   read is checked is not seen either. Memory with ECC is the answer.
-- **A drive that ignores flushes.** No layer above it can make data durable. The driver detects what it can as
-  lost writes.
-- **A drive that hangs** on access to a range, as one SSD did after power faults. Timeouts are the business of the
+- **A drive that ignores flushes**, as 8 of 15 SSDs and 1 of 2 HDDs seemed to under [power
+  faults](RESEARCH.md#power-faults). No layer above it can make data durable. The driver detects what it can as lost
+  writes.
+- **A drive that hangs** on access to a range, as one SSD did after [power faults](RESEARCH.md#power-faults). Timeouts are the business of the
   block layer.
-- **A drive that deduplicates** could keep the two equal copies of the metadata once. Rare today; mixing the
-  number of the copy into its contents would answer it.
+- **A drive that deduplicates** could keep the two equal copies of the metadata once ([btrfs warns of
+  it](RESEARCH.md#what-follows)). Rare today; mixing the number of the copy into its contents would answer it.
+
+## What becomes of each failure
+
+With D = 0 one failure at a time costs no data that was flushed. What the user sees is a counter of `dmsetup status`, see
+[Interface](ARCHITECTURE.md#interface); a line in the kernel log and, for the first error of a table, a device mapper
+event come with it ([FR20](#fr20-the-driver-is-observable)). What each threat is and how common is in the [threat
+model](ARCHITECTURE.md#threat-model).
+
+| What fails | Found by | What the user sees | The data | Tests |
+| --- | --- | --- | --- | --- |
+| A sector of data does not read | The error of the drive | `read_errors`, `rebuilt` | Whole: rebuilt, given to the read, written in place | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_failed_data_sector_is_rebuilt_and_written_in_place` |
+| Data damaged, or that of another place | Its CRC, at a read | `crc_mismatches`, `rebuilt` | Whole, as above | [`test_corruption.py`](../../tests/test_corruption.py): `test_data_corruption_is_rebuilt_and_written_in_place`, `test_a_region_shifted_whole_with_its_metadata_is_rebuilt` |
+| A write of data lost by the drive | Its CRC, at a read after the sync that follows; at once for a first write | `crc_mismatches`, `rebuilt` | Whole, as above; before that sync the old data reads | [`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_lost_data_of_a_rewrite_reads_old_until_the_flush_then_is_rebuilt`, `test_lost_data_of_a_first_write_is_rebuilt_at_once` |
+| A parity slot damaged | Its CRC, at the next write of its stripe or rebuild in it | `crc_mismatches`, `stale_stripes` | Whole: the parity recomputed | [`test_parity.py`](../../tests/test_parity.py): `test_old_parity_that_fails_its_crc_has_its_stripe_recomputed` |
+| A metadata block does not read in one copy | The error of the drive | `metadata_read_errors`, a warning for each chunk read so | Whole: checked by the other copy | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_metadata_block_failed_in_one_copy_fails_nothing_and_warns` |
+| A block of the bitmap of written chunks invalid in one copy | Its CRC, at the first resume | `single_blocks` | Whole: repaired by the next flush | [`test_bitmap.py`](../../tests/test_bitmap.py): `test_one_damaged_copy_is_covered_and_repaired` |
+| A block of the log invalid in one copy | Its CRC, at the first resume | `log_errors` | Whole: repaired by the next sync | [`test_log.py`](../../tests/test_log.py): `test_a_block_of_the_log_with_a_copy_invalid` |
+| A superblock damaged | Its CRC, as the device is created | A warning; `bad_superblocks` for the groups after the first two | Whole: another copy taken, the damaged one not repaired | [`test_superblock.py`](../../tests/test_superblock.py): `test_one_damaged_copy_is_covered_by_the_other`; [`test_bitmap.py`](../../tests/test_bitmap.py): `test_the_superblock_of_every_other_group_is_checked` |
+| The drive refuses a write of data or of its leading metadata | The error of the drive | `write_errors`, `failed`; the flushes fail | In RAM, tried again at each flush | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_failed_write_is_reported`, `test_writes_fail_while_reads_go_on` |
+| It refuses a write of parity | The error of the drive | `write_errors`, `stale_stripes`, `resync_pending` | Whole, without protection until its stripe is recomputed | [`test_parity.py`](../../tests/test_parity.py): `test_a_failed_write_of_parity_has_its_stripe_recomputed_at_a_flush` |
+| It refuses a write of the trailing metadata | The error of the drive | `trail_errors` | Whole, its metadata in one copy until the chunk is written again | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_failed_trailing_write_is_counted_and_warned` |
+| It refuses a write of a bitmap or of the log | The error of the drive | `bitmap_write_errors` or `log_errors`; for a first copy the flushes fail | Whole, tried again at the next flush | [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write`; [`test_log.py`](../../tests/test_log.py): `test_a_failed_write_of_the_log_keeps_the_write_back_in_ram` |
+| It refuses a flush | The error of the drive | `flush_errors`, every group under guard; the flushes fail | In RAM or in the cache of the drive, not yet durable | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_failed_flush_is_counted`, `test_a_chunk_whose_barrier_fails_is_not_written_back` |
+| A crash or a power loss | The log, at the first resume | The stripes to recompute in the kernel log | Each sector old or new, what was flushed kept | [`test_crash.py`](../../tests/test_crash.py) (all) |
+
+Failures that come together, those the driver passes over without a word in bold:
+
+| What fails | What the user sees | The data | Tests |
+| --- | --- | --- | --- |
+| At most m members of a stripe damaged at one offset, parity included | Rebuilt | Whole | [`test_rebuild.py`](../../tests/test_rebuild.py): `test_up_to_m_data_members_lost_at_one_offset_are_rebuilt`, `test_a_lost_parity_is_an_erasure_too` |
+| More than m of them | The reads over those sectors fail, `rebuild_failed` | Lost there | [`test_rebuild.py`](../../tests/test_rebuild.py): `test_more_erasures_at_one_offset_than_parities_fail_only_that_sector` |
+| Damage in a stripe with deferred members, D above 0 | Rebuilt up to m − D members not deferred, and any deferred one; beyond that the reads fail | Whole, or lost | [`test_rebuild.py`](../../tests/test_rebuild.py): `test_a_member_not_deferred_has_the_deferred_ones_among_its_unknowns`, `test_a_deferred_member_is_rebuilt_from_the_parity_of_new_data`; [`test_defer.py`](../../tests/test_defer.py): `test_members_that_fail_their_crc_at_the_catch_up_beyond_m_minus_d_leave_the_stripe_stuck` |
+| A crash, and damage in a stripe written at it | Rebuilt only if both copies of the CRC accept the value; else the reads fail | Whole, or lost | [`test_rebuild.py`](../../tests/test_rebuild.py): `test_a_resync_rebuilds_a_member_only_where_both_copies_of_the_crc_accept` |
+| A crash, and a metadata block that then fails in one copy | The reads of a chunk in flight at the crash fail if its data matches only that copy | Kept below: it reads again once the block does | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable` |
+| A metadata block that fails in both copies | The reads and the write backs of its 64 chunks fail | Below, with nothing to check it, until the block reads again | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_failed_metadata_sector_fails_only_the_chunks_of_its_block`, `test_write_fails_when_its_metadata_block_does_not_read` |
+| A block of the bitmap of written chunks invalid in both copies | `read_only_blocks`; the writes there fail, `refused_writes` | Whole, its range read only | [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_block_invalid_in_both_copies_makes_its_range_read_only` |
+| A block of the log invalid in both copies | `log_errors`; all its stripes recomputed | Whole | [`test_log.py`](../../tests/test_log.py): `test_a_block_of_the_log_with_a_copy_invalid` |
+| The superblocks of groups 0 and 1 | The device is refused | Below, out of reach | [`test_superblock.py`](../../tests/test_superblock.py): `test_both_damaged_copies_are_refused` |
+| The drive refuses every write | New writes fail once the cache is full of them, reads go on | On the device as it was; the new in RAM | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_cache_full_of_failed_chunks_refuses_writes` |
+| A write refused, then a power loss or a removal | The flushes had failed; a removal names the chunks in the kernel log | That write lost | Not tested |
+| A flush refused at a suspend, then a removal | The kernel log says how many blocks of the bitmap are lost | The chunks first written since the last good flush read as zeros | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_removal_after_a_failed_suspend_says_the_bits_are_lost` |
+| A write lost with both copies of its metadata | **Nothing** | **The old data reads as good** | [`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_data_lost_with_both_copies_of_its_metadata_passes_as_old` |
+| A write lost, and a crash in the ack window | **Nothing** | **Data older than the last flush may read as good** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| A crash between the two copies of a block of the bitmap of written chunks, the newer then unreadable | `single_blocks` alone | **Data flushed may read as zeros, data discarded as it was** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 
 ## Where data is lost all the same
 
@@ -412,16 +459,21 @@ Within what the driver protects from, the states in which data is lost, or reads
   of those is protected by the parity of new data while RAM lives, after a crash only detected by its CRC until the
   resync recomputes the stripe. See [D39](DECISIONS.md#d39-deferred-parity), point 4.
 - **Both copies of a piece of metadata**: a metadata block failed in both copies fails the chunks it describes; a
-  block of the bitmap of written chunks invalid in both copies makes its range read only; every copy of the
-  superblock lost leaves the device unable to start. See [Integrity and
+  block of the bitmap of written chunks invalid in both copies makes its range read only; the superblocks of groups 0
+  and 1 both lost leave the device unable to start. See [Integrity and
   durability](TODO.md#integrity-and-durability).
 - **A crash together with a lost metadata block of the other copy** fails the chunks that were in flight.
 - **Damage in a stripe written at a crash, before its resync**: its parity may be behind its data, so a member lost
   then is rebuilt only if a value both copies of its CRC accept comes out, which a parity behind does not give; the
   resync runs at once at the first resume to keep that time short. See
   [FR11](#fr11-a-crash-leaves-no-protection-wrong) and [the story of one chunk](DIAGRAMS.md#the-story-of-one-chunk).
-- **A lost write** before the sync after its write back, and after a crash in the ack window, passes as the old
-  data. See [FR3](#fr3-a-lost-write-is-caught).
+- **A lost write** before the sync after its write back, after a crash in the ack window, or lost together with both
+  copies of its metadata, passes as the old data. See [FR3](#fr3-a-lost-write-is-caught).
+- **A crash between the two copies of a block of the bitmap of written chunks, the newer then unreadable**: the older
+  is taken, so a chunk written and flushed may read as zeros, and one discarded as its old data. See [Integrity and
+  durability](TODO.md#integrity-and-durability).
+- **A removal after a suspend whose flush failed**: the chunks first written since the last good flush read as zeros
+  under the next table, though their data is below; the flush had failed, and the kernel log says so.
 - **A write the drive refuses**, if the power goes before it is written. See
   [FR13](#fr13-a-write-the-drive-refuses-is-not-lost-while-the-device-runs).
 - **The places where a rebuild fails though what the driver trusts is enough**, until they are closed. See

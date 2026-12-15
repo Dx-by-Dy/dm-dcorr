@@ -123,6 +123,7 @@ The terms of the project, in the order they build on each other. The source file
 | Requirement | What the driver gives its user, in a sentence that says what, not how, with a number for good (FR1, ...), its state, its limits, and links to its mechanisms, decisions and tests, in [REQUIREMENTS.md](REQUIREMENTS.md) | The rest of the documentation hangs on it, so that a requirement with no check and a mechanism that serves none show |
 | Quality | A requirement on how the driver does what it does, not what: speed, memory, that every request completes (Q1, ...) | Holds the mechanisms that serve no function of their own |
 | Rule | A point of the protocol as the model states it, with its excerpt of `model/Parity.tla`, the invariants it keeps, the mutations that break it, the tests of the driver and the functions that carry it out, in [PROTOCOL.md](PROTOCOL.md) | Ties a decision to the model, the tests and the code in one place |
+| Finding | An error found in the protocol, its model, the driver or what checks them, with a number for good: what it would have done to the data, what found it and whether another way of checking would have, in [FINDINGS.md](FINDINGS.md) | Shows which errors each way of checking met, and what it passed over |
 | Counter-diagram | The story of a rule broken, as a mutation of the model breaks it, up to the damage the user would see, in [PROTOCOL.md](PROTOCOL.md) | Shows why a rule is there, and which tests would see it broken |
 
 ## Threat model
@@ -149,7 +150,8 @@ A crash or a power loss is not a threat to the data by itself, but a requirement
 business of the filesystem journal, which relies on flushes and FUA. The driver must not turn a write cut short
 by the crash into a read error, see the contract.
 
-What the driver does not protect from, and where data is lost all the same within what it does, is in
+What the driver does not protect from, [what becomes of each failure](REQUIREMENTS.md#what-becomes-of-each-failure),
+two at once among them, and where data is lost all the same, is in
 [REQUIREMENTS.md](REQUIREMENTS.md#what-the-driver-does-not-protect-from).
 
 ## Contract with the layer above

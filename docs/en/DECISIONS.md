@@ -379,8 +379,8 @@ Details agreed the same day:
   constructor, as on a reload the constructor of the new table runs while the old one still writes, found by
   `test_table_reload_under_load`;
 - the CRC of a block does not take its place: group, index and role under a CRC from the salt are enough;
-- the first copies are written without FUA and flushed once: libata turns FUA off by default, and an emulated FUA
-  costs a flush per block.
+- the first copies are written without FUA and flushed once: libata turns FUA off by default (its parameter
+  `fua`, 0 in Linux 7.1 as well), and an emulated FUA costs a flush per block.
 
 **Why.** A bit on the device then means durable data, so a fresh device needs no zeroing, and a crash leaves a
 first write as zeros or new data. Lying apart from the data, the bitmap still says a chunk held data when its
@@ -1090,7 +1090,8 @@ or misdirected write, an SSD page that fails soon after it was written; the pari
 lives. It does not weaken the protection against decay at rest, which comes long after the catch-up. A write lost at
 a power fault takes RAM with it, so the new data is only detected there, as in point 4. The idea is that of AFRAID
 (Savage and Wilkes, 1996), which defers parity to idle time; the parity of new data keeps the new data protected
-meanwhile, as parity logging (Stodolsky, Gibson and Holland, 1993) keeps its updates apart.
+meanwhile, as parity logging (Stodolsky, Gibson and Holland, 1993) keeps its updates apart; both in
+[RESEARCH.md](RESEARCH.md#parity-put-off).
 
 **What the model checks.** `model/Parity.tla` holds the deferred writes, the rewrite read of a member deferred
 already, the parity of new data in a pool of its own, D set at run time and the group at D = 0 after an error until

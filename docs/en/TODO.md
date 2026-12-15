@@ -311,16 +311,11 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   matching rows of tables, and of matching paragraphs, and names those found in one language only.
 - **`TESTS.md` grows with the history of the breakages**, about 930 lines. Fix, if it reads better: the tables of
   "Do the tests catch bugs?" in a document of their own, `TESTS.md` keeping the tests as they are.
-- **The messages and the failures have no reference.** A user who finds a line of the driver in the kernel log cannot
-  look up whether the data is whole and what to do, and the threat model names each failure alone, not two at once.
-  Fix, with the site: a page of the messages, checked against `src/`, and a table of the failures: what breaks, how it is
-  detected, what the user sees, what becomes of the data, which test; with it the failures that come together, added
-  to [Where data is lost all the same](REQUIREMENTS.md#where-data-is-lost-all-the-same).
+- **The messages have no reference.** A user who finds a line of the driver in the kernel log cannot look up whether the
+  data is whole and what to do; [What becomes of each failure](REQUIREMENTS.md#what-becomes-of-each-failure) goes by
+  the failure, not by the message. Fix, with the site: a page of the messages, checked against `src/`.
 - **The commands in the documents are not run.** They go out of date unseen. Fix, with the site: a test runs those of
   the quick start in the VM and compares their output; the guides as they are written.
-- **Claims from outside are not always next to their source.** Fix, with the site: where the documents say why the
-  driver is needed or why a decision was made, a link to the source through [RESEARCH.md](RESEARCH.md), which keeps
-  each once.
 - **No site of the documentation.** Fix: the Markdown of `docs/` stays the only source, read on GitHub as now; a
   script, `tools/build-site.py`, makes the pages of the site from it outside the tree: the long documents cut into a
   page per decision or mechanism, the decisions, tests, mutations, invariants and functions named in the text turned
@@ -357,6 +352,11 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   generations, the sync, the superblock and the resume; slices across them, the one of the review first; the traces
   of each. The models of the driver as it is reproduce the faults found, and those configurations fail until the
   step that fixes them. The scrub gets its model in its own step, on the same frame.
+- **Four points of the protocol have no mutation of their own.** Found on 2026-12-13 as [PROTOCOL.md](PROTOCOL.md) was
+  written: none breaks the resync at the first resume, as `LogCovers` is checked at the crash, before it, nor the check
+  of the old parity, nor `NoBadInParity` or `DeferTracked` alone, so it is not shown that the model would see them
+  broken. Fix, with the models of D48: a mutation for each, as a resume without the resync, with an invariant after
+  it, or the reason none can be.
 - **Two configurations are only simulated.** Since D40 lets more steps interleave, `M2d.cfg` takes hours whole: TLC did
   not end it in 10 h (see [DEPLOY](DEPLOY.md#checking-the-model)); the other three simulated until then, `M2.cfg`,
   `Live.cfg` and `Lived.cfg`, are checked whole by tlx since 2026-12-08. `M2d.cfg` is checked whole once, at the end of

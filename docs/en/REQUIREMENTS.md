@@ -450,7 +450,8 @@ model](ARCHITECTURE.md#threat-model).
 | It refuses a flush | The error of the drive | `flush_errors`, every group under guard; the flushes fail | In RAM or in the cache of the drive, not yet durable | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_failed_flush_is_counted`, `test_a_chunk_whose_barrier_fails_is_not_written_back` |
 | A crash or a power loss | The log, at the first resume | The stripes to recompute in the kernel log | Each sector old or new, what was flushed kept | [`test_crash.py`](../../tests/test_crash.py) (all) |
 
-Failures that come together, those the driver passes over without a word in bold:
+Failures that come together, those the driver passes over without a word in bold; which of them it is to stand is in
+[D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands):
 
 | What fails | What the user sees | The data | Tests |
 | --- | --- | --- | --- |

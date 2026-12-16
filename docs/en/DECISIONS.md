@@ -55,6 +55,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D46](#d46-the-choices-of-the-format-with-the-requirements-that-change-it) | 2026-12-12 | The choices of the format taken with the requirements that change it, in stage 2, after the first baseline | In force |
 | [D47](#d47-what-a-mechanism-costs-is-tested-the-benchmark-only-measures) | 2026-12-13 | What a mechanism costs in bytes and requests below is tested as its correctness is, against what its design says; a benchmark only measures | In force since K10g |
 | [D48](#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them) | 2026-12-13 | The models: the contract on top as a monitor of the history, a model per mechanism with interface guarantees stated over that history, slices across the mechanisms | Chosen; to be done in K10h |
+| [D49](#d49-how-many-faults-at-once-the-driver-stands) | 2026-12-16 | How many faults at once the driver stands: one with any crashes, two of one cause without silent wrong data, more only where it is cheap | In force; the faults open today are measured by it in K10i |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1842,3 +1843,61 @@ pools stay with the tests.
 **Why.** It keeps each model small enough to check whole, puts the contract where every model answers to it, and
 states each boundary in the one language in which the faults found are visible, the history of what was
 acknowledged. The slices pay for the gaps a decomposition leaves, at a small cost.
+
+## D49. How many faults at once the driver stands
+
+**Why a choice was needed.** The models find what goes wrong under any faults they are given, and with each fault more
+they find more: on 2026-12-16 those of D48 gave five new faults of the driver, each of a fault of the drive or two
+together with a crash. The threat model names the faults, not how many of them at once the driver answers for, so
+nothing said which of these are to be fixed, and at what cost.
+
+**Options.** Stand whatever a model finds; stand one fault and leave every two as a limit; or go by whether faults that
+come together have a cause in common, as that, not their number, decides how often they do.
+
+**What the odds are.** Our estimate for one drive and one year, good to an order of magnitude at best. The rates of the
+first kind are from [RESEARCH.md](RESEARCH.md#drive-failures); assumed by us, not measured: 10 crashes a year, an ack
+window of 30 ms, a write refused on 0.1% of drives, 5 s from a write back to the flush after it.
+
+| What | A year |
+| --- | --- |
+| A sector does not read | 1.5 to 3% of HDDs, 5 to 22% of SSDs |
+| The whole drive dies | 2 to 4% of HDDs |
+| A lost write | up to 0.03% of HDDs |
+| A lost write and, independently, a crash in the ack window after it | about 10⁻¹² |
+| The same, the write lost by the power fault itself | 10⁻⁴ to 10⁻² on a bad SSD, a guess: 8 of 15 SSDs lost or reordered completed writes under power faults in a laboratory, under load |
+| A write of metadata refused and, independently, a crash in the next write back | about 10⁻⁹ |
+| The same on a dying drive that hangs the machine | about 10⁻⁵, if 1 in 100 does so then |
+
+Independent faults all but never meet; faults of one cause, a power fault or a dying drive, do, 4 to 10 orders of
+magnitude more often.
+
+**Chosen**, on 2026-12-16, the user's choice. A crash is no fault here, but an ordinary event, which comes with any of
+the points:
+
+1. **One fault, with any crashes:** no data a flush acknowledged is lost, and no wrong data is read.
+2. **Two faults of one cause**, as a power fault or a dying drive: a read may fail, but no wrong data is read without
+   an error.
+3. **Two independent faults:** closed where that is cheap, else written down as a limit.
+4. **Three and more:** not looked for. One found all the same is weighed by its cost: closed where that is cheap, else
+   written down as a limit.
+
+Two things the count does not show:
+
+- A fault nobody has seen waits for the next one for months, so the two need not meet in a moment: that is what the
+  scrub is for.
+- Whatever the count, the driver must not lose what the bare drive would have kept, without weighing it.
+
+**What follows for the faults open today**, in [Integrity and durability](TODO.md#integrity-and-durability), by their
+numbers in [FINDINGS.md](FINDINGS.md):
+
+- 45, 46, 47 and 49 are one fault with a crash, point 1: to be fixed. So is the ack window, 36.
+- 48 is two refused writes, as of a dying drive, and can read wrong data, point 2: to be fixed.
+- The fix of the ack window is the dear one: four flushes before a flush from above completes instead of two. A drive
+  that loses what it acknowledged at a power fault likely ignores flushes too, and then more of them may not help:
+  before that fix is chosen, the orders weighed and versions in the format are to be tried on a model of such a drive.
+- Limits decided earlier fall short of point 1: a crash and a metadata block lost for good in the other copy fail the
+  chunks in flight, and damage in a stripe a crash caught being written is not always rebuilt (D42, point 4). They
+  stay limits until K10i weighs them again.
+
+**Why.** The models cost seconds and go on giving what they are asked; the fixes, and the code they leave, are what
+costs. The rule spends them where faults do meet, and keeps the rest written down instead of forgotten.

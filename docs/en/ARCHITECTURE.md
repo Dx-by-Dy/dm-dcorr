@@ -152,6 +152,12 @@ A crash or a power loss is not a threat to the data by itself, but a requirement
 business of the filesystem journal, which relies on flushes and FUA. The driver must not turn a write cut short
 by the crash into a read error, see the contract.
 
+How many of these faults at once the driver answers for goes by whether they have a cause in common, a power fault or a
+dying drive, not by their number alone: one fault with any crashes loses nothing a flush acknowledged and gives no wrong
+data, two of one cause give no wrong data without an error, and more are closed only where that is cheap
+([D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands)). The driver falls short of that in places today, each in
+[TODO.md](TODO.md#integrity-and-durability).
+
 What the driver does not protect from, [what becomes of each failure](REQUIREMENTS.md#what-becomes-of-each-failure),
 two at once among them, and where data is lost all the same, is in
 [REQUIREMENTS.md](REQUIREMENTS.md#what-the-driver-does-not-protect-from).

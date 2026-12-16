@@ -1075,3 +1075,58 @@ Served == Whole /\ n.unread = 0 /\ Idle => \A c \in Chunks : Below(c) /\ View("d
 
 Served: with every copy readable too, a read does not fail while a copy on the device accepts the data, once the worker
 has tried it again. No mutation breaks it alone: `KnownRefusedCopy.cfg`, the driver as it is, does.
+
+## The bitmaps
+
+`model/Bitmaps.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the bitmaps:
+one block of the bitmap of written chunks, or of the bitmap of dirty stripes, the log, in two copies with generations, each
+written in its own order, and the choice of a copy at the first resume. A crash may tear a copy under way. The copies of
+the metadata, the parity and the order of the sync are their interface guarantees. Besides [NoSilent](#nosilent) it keeps
+the invariants below; where the driver as it is breaks them are its known faults, in
+[DEPLOY](DEPLOY.md#checking-the-model).
+
+```tla
+WrittenSound ==
+    Kind = "written" /\ Up => \A b \in Bits \ ram.cache :
+        IF b \in ram.bits THEN Gives(b) = Data => Data \in Allowed(hist[b]) ELSE Zero \in Allowed(hist[b])
+```
+
+WrittenSound: a bit clear in the bitmap of written chunks only where the contract allows zeros, and one set only where it
+allows the data its chunk still gives. Broken by [`ack-after-a-refused-flush`](../../model/MUTATIONS) (WrittenSound),
+[`older-copy-left`](../../model/MUTATIONS) (WrittenSound), [`newer-copy-first`](../../model/MUTATIONS) (WrittenSound) and
+[`generation-not-raised`](../../model/MUTATIONS) (WrittenSound).
+
+```tla
+Backed == Kind = "written" /\ Up /\ ~ram.ro => \A b \in ram.bits \ ram.cache : Gives(b) = Data
+```
+
+Backed: a bit set has data a read can take. Broken by [`bits-before-the-flush`](../../model/MUTATIONS) (Backed) and
+[`refused-trail-not-first`](../../model/MUTATIONS) (Backed).
+
+```tla
+LogSound ==
+    Kind = "log" /\ Up => \A b \in Bits : /\ low[b].d # "safe" => b \in ram.bits
+                                          /\ low[b].d = "cut" => b \in ram.marked
+```
+
+LogSound: a stripe whose parity may not be that of its data has its bit set, and waits for its resync if a crash cut it.
+Broken by [`write-before-the-log`](../../model/MUTATIONS) (LogSound), [`refused-log-taken`](../../model/MUTATIONS) (LogSound),
+[`log-not-written-again`](../../model/MUTATIONS) (LogSound), [`log-cleared-before-parity`](../../model/MUTATIONS) (LogSound),
+[`log-cleared-before-the-resync`](../../model/MUTATIONS) (LogSound), [`log-cleared-before-the-flush`](../../model/MUTATIONS) (LogSound) and
+[`older-log-chosen`](../../model/MUTATIONS) (LogSound).
+
+```tla
+NoFault == n.failures = 0 /\ n.losses = 0 /\ n.unread = 0
+CopyLeft == NoFault => \E i \in Copy : dev[i] # Torn
+```
+
+CopyLeft: crashes alone never leave a block without a valid copy. Broken by
+[`second-copy-before-the-flush`](../../model/MUTATIONS) (CopyLeft), [`torn-copy-not-first`](../../model/MUTATIONS) (CopyLeft) and
+[`log-copies-at-once`](../../model/MUTATIONS) (CopyLeft).
+
+```tla
+Newest == Up /\ ~ram.ro /\ ~ram.dirty => \A i \in Copy : dev[i] # Torn => dev[i].gen <= ram.gen
+```
+
+Newest: once the block in RAM has been written, no copy on the device has a larger generation, which the next resume would
+take for the newer one. No mutation breaks it alone: `KnownRestart.cfg`, the driver as it is, does.

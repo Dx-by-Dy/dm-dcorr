@@ -169,7 +169,42 @@ in a run, **From reading** means it was only found in the code.
   stripes; for the bitmap of written chunks to find, as a bit set wrongly reads data and one clear wrongly zeros.
   Another way, from a second review of the same day: the flushes from above completed only once both copies of the
   changed blocks are durable, at the price of one flush more before them, as the two copies go in order. It changes
-  the same order of `cache_sync` as the fix of the ack window, so both are decided together.
+  the same order of `cache_sync` as the fix of the ack window, so both are decided together. The model of the bitmaps adds
+  a case with every copy readable (`model/KnownTornWritten.cfg`, `model/KnownTornLog.cfg`): the write of the trailing copy
+  lost, unseen, and a crash that tears the leading one at the next change of the block. For the log it passed with a fix of
+  two parts (run on a copy of the model): one valid copy taken as all set, and a write to a stripe that waits for both
+  copies of its bit; the first part alone did not.
+- **The second copy of the bitmap of written chunks is taken as written though the flush after it failed.** From
+  reading on 2026-12-16, reproduced in the model of the bitmaps (`model/KnownDroppedWritten.cfg`); not run in the VM.
+  When the last flush of a sync fails, `cache_sync` has the blocks of the log written again (`stripe_log_abort`), not
+  those of this bitmap. A drive that drops what it failed to flush then holds an old second copy, and the next change
+  of the block goes over the first, the only good one: a crash that tears it leaves the old copy alone, and a chunk
+  whose data a flush acknowledged reads as zeros, without an error. Fix: the block dirty again, with the copy of
+  unknown fate written first; with that the model passes, with any two requests refused; with the block dirty alone,
+  or the trailing copy always first, it does not (run).
+- **A block of the log invalid in both copies starts its generation again.** A doubt of the slice, reproduced on
+  2026-12-16 in the model of the bitmaps (`model/KnownRestart.cfg`), confirmed by reading; not run in the VM.
+  `bitmap_blocks_choose` takes all its bits as set and generation 0. If a copy only did not read for a while, it comes
+  back with a larger generation than the new one, and after a crash before the second copy is written the next resume
+  takes it: a stripe written to since is not marked, and has lost its protection, unseen. One copy unread is enough
+  where a crash tore the other. Fix: a write to a stripe that waits for both copies of its bit, as in the item before,
+  or a generation that starts far above any other; with either, and one valid copy taken as all set, the model passes
+  with one or two copies unread (run).
+- **A failed flush is taken to leave its writes in the cache of the drive.** From reading on 2026-12-16; not run.
+  Manuals of drives say otherwise: on an unrecoverable error FLUSH CACHE drops the sector from the cache, and the next
+  one goes on without it ([Fujitsu
+  MPG3xxxAH](https://www.manualsdir.com/manuals/101166/fujitsu-mpg3xxxah.html?page=123),
+  [MHV2160BT](https://www.manualsdir.com/manuals/102359/fujitsu-mhv2160bt.html?page=178); the text of ACS not
+  checked). The driver has dropped the data from RAM by then, so after the next flush that succeeds it counts as
+  durable: a lost write the drive did tell of. A sector of data is found by its CRC and rebuilt; one of parity leaves
+  its stripe clean in the log with a parity behind its data, the protection lost unseen. Fix, to weigh with the order
+  of the sync: after a failed flush the stripes written back since the last good one marked for a resync, which reads
+  their data and writes their parity.
+- **A copy of a block of a bitmap the drive refuses for good stops the flushes.** By decision on 2026-12-16: the copy
+  to be written first is the one not known to be good, so when the drive never takes it, every sync that changes the
+  block fails, and the flushes from above with it. Writing the other copy instead would risk the only good one.
+  Nothing is lost: the reads go on, which is what counts, as the data is to be moved off such a drive, while the
+  device runs, since the bits of the chunks first written meanwhile are only in RAM.
 - **A table that may not write marks no stripe of the log.** From reading, by the same review: `cache_resync_logged`
   returns on such a table, as it cannot run the resync, so after a crash the stripes dirty in the log are not
   marked, and a rebuild in one of them takes what either copy of the CRC accepts, as in the item before. A table
@@ -402,8 +437,8 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
 - **Not every mechanism has a model of its own.** `model/Parity.tla` (D37, D39, with the rebuild at a read of D42 and
   discard of D43) is checked whole by the model checker within small bounds, and the traces of the tests of parity
   against it (D40); of the others where the order of the writes to the device and a crash meet, the copies of the
-  metadata have theirs since 2026-12-16, `model/Copies.tla`, the bitmaps, the sync and the change of the table not
-  yet. What `model/Parity.tla` assumes of its neighbours is too coarse, "a read checked by its CRCs tells damaged data
+  metadata and the bitmaps have theirs since 2026-12-16, `model/Copies.tla` and `model/Bitmaps.tla`, the sync and the
+  change of the table not yet. What `model/Parity.tla` assumes of its neighbours is too coarse, "a read checked by its CRCs tells damaged data
   from good": two outside reviews of 2026-12-13 found faults between the mechanisms that no model alone could see (see
   [Integrity and durability](#integrity-and-durability)); its other assumptions hide them too: no write is lost, the
   CRCs of a chunk are one set, not two copies written apart, `Synced` writes the trailing copies at once, and

@@ -1833,6 +1833,13 @@ small scale to check where they meet.
   holds also where any one request is refused; `Kept` and `Served` do not, and four faults came out of that and of a
   lost write after a discard. The tombstone counts as zeros there: what it tells a rebuild of another member is in
   `model/Parity.tla` (D44).
+- The model of the bitmaps (2026-12-16), `model/Bitmaps.tla`: one block of either bitmap, its two copies with generations,
+  in the order each bitmap writes them, and the choice of a copy at the first resume; with it what the slice leaves out, a
+  copy torn by a crash and a refused write. A refused flush may drop what it was to make durable, the next one succeeding
+  without it, as the manuals of some drives say. The bitmaps answer with `WrittenSound` and `LogSound`, with `Backed`, that
+  a bit set has data, with `CopyLeft`, that crashes alone leave a valid copy, and with `Newest`, that no copy on the
+  device has a larger generation than the block in RAM. All hold where any two requests are refused, but for a refused last
+  flush that drops a copy of the bitmap of written chunks. Two faults of the driver came out of it.
 - A fault the models reproduce and the driver still has is a known fault: a configuration that names the invariant it
   breaks, and passes only while it is broken.
 
@@ -1892,6 +1899,9 @@ numbers in [FINDINGS.md](FINDINGS.md):
 
 - 45, 46, 47 and 49 are one fault with a crash, point 1: to be fixed. So is the ack window, 36.
 - 48 is two refused writes, as of a dying drive, and can read wrong data, point 2: to be fixed.
+- 51, found after this decision, is one refused flush with a crash, and reads wrong data, point 1: to be fixed. 52 is one
+  copy unread with two crashes: it loses no data by itself, but the protection of a stripe, unseen; it goes with the fix of
+  37, as both are the choice of a copy. 53 is weighed in K10i, with the order of the sync.
 - The fix of the ack window is the dear one: four flushes before a flush from above completes instead of two. A drive
   that loses what it acknowledged at a power fault likely ignores flushes too, and then more of them may not help:
   before that fix is chosen, the orders weighed and versions in the format are to be tried on a model of such a drive.

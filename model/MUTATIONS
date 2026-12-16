@@ -1,7 +1,7 @@
 Mutations of the models, each a break of one rule of the protocol (D37), of deferred parity, of the rebuild, of discard,
-of the reads and flushes from above, of the slice or of the copies of the metadata, and what the model checker must find
-on it: the positive control of the models. A text to replace is of the module its configuration checks or of one under
-it. `tools/tlc.py --mutations` checks them all.
+of the reads and flushes from above, of the slice, of the copies of the metadata or of the bitmaps, and what the model
+checker must find on it: the positive control of the models. A text to replace is of the module its configuration checks
+or of one under it. `tools/tlc.py --mutations` checks them all.
 
 ## clear-before-parity M1.cfg LogCovers
 The sync clears the bit of a stripe whose parity entries are not written back yet.
@@ -732,4 +732,137 @@ A sync leaves the entries of the chunks discarded as they were.
        THEN LET entries == [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE ram.L[c]] IN
 ===
        THEN LET entries == ram.L IN
+>>>
+
+## bits-before-the-flush BitmapsWritten.cfg Backed
+The first copy of the bitmap of written chunks is written before the flush that makes its data durable.
+<<<
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = IF Kind = "log" THEN "rest" ELSE "bits"] /\ UNCHANGED hist
+===
+    /\ \/ UNCHANGED <<dev, vol, low, n>> /\ ram' = [ram EXCEPT !.pc = IF Kind = "log" THEN "rest" ELSE "bits"] /\ UNCHANGED hist
+>>>
+
+## second-copy-before-the-flush BitmapsWritten.cfg CopyLeft
+The second copy of the bitmap of written chunks is written before a flush has made the first durable.
+<<<
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+===
+    /\ \/ UNCHANGED <<dev, vol, low, n>> /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+>>>
+
+## ack-after-a-refused-flush BitmapsWrittenFails.cfg WrittenSound
+The flushes from above are acknowledged though the flush after the bitmap of written chunks was refused.
+<<<
+!.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+       \/ FlushFails /\ GivesUp
+===
+!.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+       \/ FlushFails /\ hist' = Answer(TRUE) /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.pend = FALSE]
+>>>
+
+## refused-trail-not-first BitmapsWrittenFails.cfg Backed
+After a trailing copy was refused the next change of the block goes over the leading one, the only good copy.
+<<<
+FirstAfter(i, end) == IF end = "fails" /\ i = 2 THEN 2 ELSE 1
+===
+FirstAfter(i, end) == 1
+>>>
+
+## older-copy-left BitmapsWritten.cfg WrittenSound
+A resume that finds the trailing copy older does not have it written again.
+<<<
+Start(lead.gen, lead.bits, IF trail.gen < lead.gen THEN 2 ELSE 1, trail.gen < lead.gen,
+                                      FALSE)
+===
+Start(lead.gen, lead.bits, 1, FALSE, FALSE)
+>>>
+
+## newer-copy-first BitmapsWritten.cfg WrittenSound
+A resume that finds the trailing copy older has the leading one, the only newer, written first.
+<<<
+IF trail.gen < lead.gen THEN 2 ELSE 1, trail.gen < lead.gen
+===
+1, trail.gen < lead.gen
+>>>
+
+## torn-copy-not-first BitmapsWritten.cfg CopyLeft
+A resume that finds the trailing copy torn has the leading one, the only good, written first.
+<<<
+Start(lead.gen, lead.bits, 2, TRUE, FALSE)
+===
+Start(lead.gen, lead.bits, 1, TRUE, FALSE)
+>>>
+
+## generation-not-raised BitmapsWritten.cfg WrittenSound
+A sync writes a block with the generation it had.
+<<<
+              /\ Written(ram.first, Block(ram.gen + 1, ram.bits), end)
+              /\ ram' = [ram EXCEPT !.gen = @ + 1, !.pend
+===
+              /\ Written(ram.first, Block(ram.gen, ram.bits), end)
+              /\ ram' = [ram EXCEPT !.pend
+>>>
+
+## write-before-the-log BitmapsLog.cfg LogSound
+A stripe is written to while the write of its bit is in flight.
+<<<
+    /\ Kind = "log" /\ Idle /\ b \in ram.cache /\ Known(b)
+===
+    /\ Kind = "log" /\ ram.pc \in {"idle", "set"} /\ b \in ram.cache /\ Known(b)
+>>>
+
+## log-copies-at-once BitmapsLog.cfg CopyLeft
+A change of the log does not wait for the write of the second copy of the change before.
+<<<
+    /\ Kind = "log" /\ Idle /\ ram.second = None
+===
+    /\ Kind = "log" /\ Idle
+>>>
+
+## refused-log-taken BitmapsLogFails.cfg LogSound
+A stripe is written to though the write of its bit was refused.
+<<<
+THEN [ram EXCEPT !.pc = "idle", !.dirty = TRUE]
+===
+THEN [ram EXCEPT !.pc = "idle", !.dirty = FALSE]
+>>>
+
+## log-not-written-again BitmapsLogFails.cfg LogSound
+A sync whose last flush was refused does not have the block of the log written again.
+<<<
+       \/ FlushFails /\ ram' = [ram EXCEPT !.pc = "idle", !.pend = FALSE]
+===
+       \/ FlushFails /\ ram' = [ram EXCEPT !.pc = "idle", !.pend = FALSE, !.dirty = FALSE]
+>>>
+
+## log-cleared-before-parity BitmapsLog.cfg LogSound
+A sync clears the bit of a stripe whose parity entry is not written back.
+<<<
+Clearable == {b \in ram.bits \ (ram.cache \cup ram.marked) : low[b].d # "sent"}
+===
+Clearable == ram.bits \ (ram.cache \cup ram.marked)
+>>>
+
+## log-cleared-before-the-resync BitmapsLog.cfg LogSound
+A sync clears the bit of a stripe that waits for its resync.
+<<<
+(ram.cache \cup ram.marked) : low
+===
+ram.cache : low
+>>>
+
+## log-cleared-before-the-flush BitmapsLog.cfg LogSound
+A sync clears the bits of the log though nothing has made the parity durable.
+<<<
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = IF Kind = "log" THEN "rest" ELSE "bits"] /\ UNCHANGED hist
+===
+    /\ \/ UNCHANGED <<dev, vol, low, n>> /\ ram' = [ram EXCEPT !.pc = IF Kind = "log" THEN "rest" ELSE "bits"] /\ UNCHANGED hist
+>>>
+
+## older-log-chosen BitmapsLog.cfg LogSound
+Of two valid copies the one of the smaller generation is taken.
+<<<
+IF trail.gen > lead.gen THEN Start(trail.gen
+===
+IF trail.gen < lead.gen THEN Start(trail.gen
 >>>

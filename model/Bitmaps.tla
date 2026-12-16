@@ -1,0 +1,384 @@
+------------------------------ MODULE Bitmaps ------------------------------
+(***************************************************************************)
+(* The model of the bitmaps (D48): one block of the bitmap of written      *)
+(* chunks or of the bitmap of dirty stripes, the log, in its leading and   *)
+(* its trailing copy, with generations, as src/bitmap.c, src/written.c and *)
+(* src/stripe_log.c keep them today: what is written first, what a refused *)
+(* write leaves, and the choice of a copy at the first resume. A write of  *)
+(* the block writes the bits of all its neighbours, and a crash may tear   *)
+(* it, which the slice of one chunk leaves out.                            *)
+(*                                                                         *)
+(* The neighbours are their guarantees:                                    *)
+(* - the copies of the metadata: a chunk whose bit is set gives its data,  *)
+(*   Data here whatever was written, or fails its read, once its entries   *)
+(*   are zeroed (low);                                                     *)
+(* - the parity: a stripe written to may not have the parity of its data   *)
+(*   until both are written and a flush has made them durable, and after a *)
+(*   crash before that until it is written whole again (low);              *)
+(* - the sync: the order of its flushes, with the copies between them.     *)
+(* A flush that succeeds makes durable all that was written before it, but *)
+(* for a copy of the block the device has dropped, see FlushFails.         *)
+(*                                                                         *)
+(* A write without FUA completes into the volatile cache of the device,    *)
+(* vol, one with FUA is there while in flight; a crash leaves the old      *)
+(* copy, the new one, or a torn one, whose CRC fails.                      *)
+(***************************************************************************)
+EXTENDS Naturals, FiniteSets, TLC
+
+CONSTANTS
+    Kind,           \* "written" or "log"
+    Bits,           \* the chunks, or the stripes, of the block
+    Seed,           \* those whose bit is set at the start: of chunks, written; of stripes, none
+    Failing,        \* the requests that may fail: of "first", "second", the copies in the order written, and "flush"
+    Drops,          \* whether a flush that fails may drop copies of the block from the cache of the device
+    Losing,         \* the copies whose writes the device may lose: of 1, the leading, and 2, the trailing
+    Unreading,      \* the copies that may not read at a resume
+    Discards,       \* whether discards come from above
+    Flushes,        \* whether flushes do
+    MaxWrites, MaxCrashes, MaxFailures, MaxLosses, MaxUnread,
+    None, Torn      \* model values: nothing, a copy whose CRC fails
+
+INSTANCE Contract
+
+Zero == 0
+Data == 1
+Copy == {1, 2}
+Other(i) == 3 - i
+
+VARIABLES
+    dev,    \* what is durable: the two copies of the block
+    vol,    \* what the volatile cache of the device holds over them, or None
+    low,    \* what the neighbours hold, of each chunk or stripe, see Init
+    ram,    \* what the driver holds, see Start
+    n,      \* how often each fault came
+    hist    \* the history of the contract, of each chunk
+
+vars == <<dev, vol, low, ram, n, hist>>
+
+Block(gen, bits) == [gen |-> gen, bits |-> bits]
+NoVol == [i \in Copy |-> None]
+
+(* pc: what the worker is at; "down" after a crash. gen, bits: the block in  *)
+(* RAM. first: the copy written first. dirty: to be written. pend: its first *)
+(* copy went in this sync. second: the second copy of the log in flight.     *)
+(* ro: the range read only. cache: what waits for its write back. zero: the  *)
+(* chunks discarded whose entries wait to be zeroed. marked: the stripes     *)
+(* that wait for their resync. serving: the sync completes the flush from    *)
+(* above.                                                                    *)
+Start(gen, bits, first, dirty, ro) ==
+    [pc |-> "idle", gen |-> gen, bits |-> bits, first |-> first, dirty |-> dirty, pend |-> FALSE, second |-> None,
+     ro |-> ro, cache |-> {}, zero |-> {}, marked |-> IF Kind = "log" THEN bits ELSE {}, serving |-> FALSE]
+
+(* low, of a chunk: what its data and its entries give a read, durable (d)   *)
+(* and in the cache of the device (v): Data, or None for a read that fails.  *)
+(* Of a stripe, in d: "safe", its parity is that of its data, both durable;  *)
+(* "sent", written to, its parity entry waits; "done", both written; "cut",  *)
+(* a crash came before a flush.                                              *)
+Init ==
+    /\ dev = [i \in Copy |-> Block(1, Seed)]
+    /\ vol = NoVol
+    /\ low = [b \in Bits |-> [d |-> IF Kind = "log" THEN "safe" ELSE IF b \in Seed THEN Data ELSE None, v |-> Zero]]
+    /\ ram = Start(1, Seed, 1, FALSE, FALSE)
+    /\ n = [writes |-> 0, crashes |-> 0, failures |-> 0, losses |-> 0, unread |-> 0]
+    /\ hist = [b \in Bits |-> NewHistory(IF b \in Seed THEN Data ELSE Zero)]
+
+-----------------------------------------------------------------------------
+Up == ram.pc # "down"
+Idle == ram.pc = "idle"
+(* v is Zero while the cache of the device holds nothing over d. *)
+Gives(b) == IF low[b].v # Zero THEN low[b].v ELSE low[b].d
+
+(* How a write of copy i ends, as the first or the second: "ok"; "lost",     *)
+(* which the driver takes for ok; or "fails", and the copy may then be the   *)
+(* old one, the new one or torn.                                             *)
+Ends(i, which) == {"ok"} \cup (IF i \in Losing /\ n.losses < MaxLosses THEN {"lost"} ELSE {})
+                         \cup (IF which \in Failing /\ n.failures < MaxFailures THEN {"fails"} ELSE {})
+Count(end) == CASE end = "ok" -> n
+                [] end = "lost" -> [n EXCEPT !.losses = @ + 1]
+                [] end = "fails" -> [n EXCEPT !.failures = @ + 1]
+Left(old, new, end) == CASE end = "ok" -> {new} [] end = "lost" -> {old} [] end = "fails" -> {old, new, Torn}
+
+(* A write of copy i without FUA. *)
+Written(i, block, end) == \E left \in Left(vol[i], block, end) : vol' = [vol EXCEPT ![i] = left]
+(* The end of a write of copy i with FUA, in flight since it is in vol. *)
+Landed(i, end) ==
+    /\ \E left \in Left(dev[i], vol[i], end) : dev' = [dev EXCEPT ![i] = left]
+    /\ vol' = [vol EXCEPT ![i] = None]
+
+FlushOk ==
+    /\ dev' = [i \in Copy |-> IF vol[i] # None THEN vol[i] ELSE dev[i]]
+    /\ vol' = NoVol
+    /\ low' = [b \in Bits |-> IF Kind = "log" THEN [low[b] EXCEPT !.d = IF @ = "done" THEN "safe" ELSE @]
+                              ELSE [d |-> Gives(b), v |-> Zero]]
+    /\ UNCHANGED n
+(* A flush that fails leaves the cache of the device as it was, or, if      *)
+(* Drops, without some copies: the next flush then succeeds without them.   *)
+FlushFails ==
+    /\ "flush" \in Failing /\ n.failures < MaxFailures
+    /\ \E dropped \in IF Drops THEN SUBSET Copy ELSE {{}} :
+         vol' = [i \in Copy |-> IF i \in dropped THEN None ELSE vol[i]]
+    /\ n' = [n EXCEPT !.failures = @ + 1]
+    /\ UNCHANGED <<dev, low>>
+
+-----------------------------------------------------------------------------
+(* From above. In a range read only a write or a discard fails. *)
+WriteAbove(b) ==
+    /\ Up /\ ~ram.ro /\ n.writes < MaxWrites /\ b \notin ram.cache
+    /\ ram' = [ram EXCEPT !.cache = @ \cup {b}]
+    /\ n' = [n EXCEPT !.writes = @ + 1]
+    /\ hist' = IF Kind = "written" THEN [hist EXCEPT ![b] = Stored(@, Data)] ELSE hist
+    /\ UNCHANGED <<dev, vol, low>>
+
+(* A discard drops the data in the cache; of a chunk written it clears the  *)
+(* bit in RAM, and has the next sync zero the entries.                      *)
+Discard(b) ==
+    /\ Kind = "written" /\ Discards /\ Idle /\ ~ram.ro /\ n.writes < MaxWrites
+    /\ ram' = IF b \in ram.bits
+              THEN [ram EXCEPT !.cache = @ \ {b}, !.bits = @ \ {b}, !.dirty = TRUE, !.zero = @ \cup {b}]
+              ELSE [ram EXCEPT !.cache = @ \ {b}]
+    /\ n' = [n EXCEPT !.writes = @ + 1]
+    /\ hist' = [hist EXCEPT ![b] = Stored(@, Zero)]
+    /\ UNCHANGED <<dev, vol, low>>
+
+(* One flush from above, of all the chunks, at a time. *)
+NoFlush == \A b \in Bits : hist[b].flush = None
+FlushAbove ==
+    /\ Kind = "written" /\ Flushes /\ Up /\ NoFlush
+    /\ hist' = [b \in Bits |-> FlushSubmitted(hist[b])]
+    /\ UNCHANGED <<dev, vol, low, ram, n>>
+
+ReadAbove(b) ==
+    /\ Kind = "written" /\ Up
+    /\ \E v \in {Zero, Data} :
+         /\ v = IF b \in ram.cache THEN Data ELSE IF b \notin ram.bits THEN Zero ELSE Gives(b)
+         /\ hist' = [hist EXCEPT ![b] = Returned(@, v)]
+    /\ UNCHANGED <<dev, vol, low, ram, n>>
+
+-----------------------------------------------------------------------------
+(* The bitmap of written chunks: a write back sets the bit in RAM once the  *)
+(* data is written (written_set), for the next sync. Not before a clear of  *)
+(* the bit is durable, the barrier, so its zeroed entries come first.       *)
+WriteBack(b) ==
+    /\ Kind = "written" /\ Idle /\ b \in ram.cache /\ b \notin ram.zero
+    /\ low' = [low EXCEPT ![b].v = Data]
+    /\ ram' = [ram EXCEPT !.cache = @ \ {b}, !.bits = @ \cup {b}, !.dirty = @ \/ b \notin ram.bits]
+    /\ UNCHANGED <<dev, vol, n, hist>>
+
+-----------------------------------------------------------------------------
+(* The log, stripe_log_set: before a write to stripes whose bits are not    *)
+(* known to be on the device, the first copy with FUA, waited for, then the *)
+(* second with FUA, which the next change of the block waits for.           *)
+Known(b) == b \in ram.bits /\ ~ram.dirty
+LogSet(S) ==
+    /\ Kind = "log" /\ Idle /\ ram.second = None
+    /\ S \subseteq ram.cache /\ \E b \in S : ~Known(b)
+    /\ ram' = [ram EXCEPT !.pc = "set", !.bits = @ \cup S, !.gen = @ + 1]
+    /\ vol' = [vol EXCEPT ![ram.first] = Block(ram.gen + 1, ram.bits \cup S)]
+    /\ UNCHANGED <<dev, low, n, hist>>
+
+LogSetDone ==
+    /\ ram.pc = "set"
+    /\ \E end \in Ends(ram.first, "first") :
+         /\ \E left \in Left(dev[ram.first], vol[ram.first], end) : dev' = [dev EXCEPT ![ram.first] = left]
+         /\ vol' = [i \in Copy |-> IF i = ram.first THEN None
+                                   ELSE IF end = "fails" THEN vol[i] ELSE Block(ram.gen, ram.bits)]
+         /\ ram' = IF end = "fails" THEN [ram EXCEPT !.pc = "idle", !.dirty = TRUE]
+                   ELSE [ram EXCEPT !.pc = "idle", !.dirty = FALSE, !.second = Other(ram.first)]
+         /\ n' = Count(end)
+    /\ UNCHANGED <<low, hist>>
+
+(* bitmap_blocks_second_done: a trailing copy refused is written first with *)
+(* the next change of the block.                                            *)
+FirstAfter(i, end) == IF end = "fails" /\ i = 2 THEN 2 ELSE 1
+LogSecondDone ==
+    /\ Up /\ ram.second # None
+    /\ \E end \in Ends(ram.second, "second") :
+         /\ Landed(ram.second, end)
+         /\ ram' = [ram EXCEPT !.second = None, !.first = FirstAfter(ram.second, end)]
+         /\ n' = Count(end)
+    /\ UNCHANGED <<low, hist>>
+
+(* The data and the parity of a stripe, written once its bit is known; a    *)
+(* stripe marked is written whole. ParityDone: its parity entry too.        *)
+StripeWrite(b) ==
+    /\ Kind = "log" /\ Idle /\ b \in ram.cache /\ Known(b)
+    /\ low' = [low EXCEPT ![b].d = "sent"]
+    /\ ram' = [ram EXCEPT !.cache = @ \ {b}, !.marked = @ \ {b}]
+    /\ UNCHANGED <<dev, vol, n, hist>>
+ParityDone(b) ==
+    /\ Kind = "log" /\ Idle /\ low[b].d = "sent"
+    /\ low' = [low EXCEPT ![b].d = "done"]
+    /\ UNCHANGED <<dev, vol, ram, n, hist>>
+Resync(b) ==
+    /\ Kind = "log" /\ Idle /\ b \in ram.marked
+    /\ low' = [low EXCEPT ![b].d = IF @ = "safe" THEN "safe" ELSE "done"]
+    /\ ram' = [ram EXCEPT !.marked = @ \ {b}]
+    /\ UNCHANGED <<dev, vol, n, hist>>
+
+-----------------------------------------------------------------------------
+(* The sync, src/sync.c, as the bitmaps see it: a flush; the first copy of   *)
+(* the bitmap of written chunks; a flush; the flushes from above completed;  *)
+(* the entries zeroed, the second copy of that bitmap, the first of the log  *)
+(* cleared; a flush; the second copy of the log with FUA.                    *)
+Drained == ram.cache = {}
+Clearable == {b \in ram.bits \ (ram.cache \cup ram.marked) : low[b].d # "sent"}
+SyncDue == IF Kind = "log" THEN ram.dirty \/ Clearable # {}
+           ELSE ram.dirty \/ ram.zero # {} \/ vol # NoVol \/ ~NoFlush \/ \E b \in Bits : low[b].v # Zero
+Answer(ok) == IF ram.serving THEN [b \in Bits |-> Completed(hist[b], ok)] ELSE hist
+
+SyncStart ==
+    /\ Idle /\ ram.second = None /\ SyncDue
+    /\ ram' = [ram EXCEPT !.pc = "flush1", !.serving = ~NoFlush /\ Drained]
+    /\ UNCHANGED <<dev, vol, low, n, hist>>
+
+GivesUp == ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.pend = FALSE] /\ hist' = Answer(FALSE)
+
+SyncFlush1 ==
+    /\ ram.pc = "flush1"
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = IF Kind = "log" THEN "rest" ELSE "bits"] /\ UNCHANGED hist
+       \/ FlushFails /\ GivesUp
+
+(* bitmap_blocks_write_first. *)
+SyncBits ==
+    /\ ram.pc = "bits"
+    /\ IF ram.dirty
+       THEN \E end \in Ends(ram.first, "first") :
+              /\ Written(ram.first, Block(ram.gen + 1, ram.bits), end)
+              /\ ram' = [ram EXCEPT !.gen = @ + 1, !.pend = end # "fails", !.serving = @ /\ end # "fails",
+                                    !.pc = IF end = "fails" THEN "idle" ELSE "flush2"]
+              /\ hist' = IF end = "fails" THEN Answer(FALSE) ELSE hist
+              /\ n' = Count(end)
+       ELSE ram' = [ram EXCEPT !.pc = "ack"] /\ UNCHANGED <<vol, n, hist>>
+    /\ UNCHANGED <<dev, low>>
+
+SyncFlush2 ==
+    /\ ram.pc = "flush2"
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+       \/ FlushFails /\ GivesUp
+
+SyncAck ==
+    /\ ram.pc = "ack"
+    /\ ram' = [ram EXCEPT !.pc = "rest", !.serving = FALSE]
+    /\ hist' = Answer(TRUE)
+    /\ UNCHANGED <<dev, vol, low, n>>
+
+(* The entries of the chunks discarded, and bitmap_blocks_write_second. *)
+SyncRestWritten ==
+    /\ ram.pc = "rest" /\ Kind = "written"
+    /\ low' = [b \in Bits |-> IF b \in ram.zero THEN [low[b] EXCEPT !.v = None] ELSE low[b]]
+    /\ IF ram.pend
+       THEN \E end \in Ends(Other(ram.first), "second") :
+              /\ Written(Other(ram.first), Block(ram.gen, ram.bits), end)
+              /\ ram' = [ram EXCEPT !.pc = "flush3", !.zero = {}, !.pend = FALSE,
+                                    !.first = FirstAfter(Other(ram.first), end)]
+              /\ n' = Count(end)
+       ELSE /\ ram' = [ram EXCEPT !.pc = IF ram.zero = {} THEN "idle" ELSE "flush3", !.zero = {}]
+            /\ UNCHANGED <<vol, n>>
+    /\ UNCHANGED <<dev, hist>>
+
+(* cache_clear_log and stripe_log_write_first: the bits of the stripes that *)
+(* wait for nothing. A first copy refused leaves the block to be written.   *)
+SyncRestLog ==
+    /\ ram.pc = "rest" /\ Kind = "log"
+    /\ IF ram.dirty \/ Clearable # {}
+       THEN \E end \in Ends(ram.first, "first") :
+              /\ Written(ram.first, Block(ram.gen + 1, ram.bits \ Clearable), end)
+              /\ ram' = [ram EXCEPT !.pc = IF end = "fails" THEN "idle" ELSE "flush3", !.gen = @ + 1,
+                                    !.bits = @ \ Clearable, !.dirty = TRUE, !.pend = end # "fails"]
+              /\ n' = Count(end)
+       ELSE ram' = [ram EXCEPT !.pc = "idle"] /\ UNCHANGED <<vol, n>>
+    /\ UNCHANGED <<dev, low, hist>>
+
+(* The last flush. If it fails, the block of the log is to be written again *)
+(* (stripe_log_abort); that of the bitmap of written chunks is not.         *)
+SyncFlush3 ==
+    /\ ram.pc = "flush3"
+    /\ \/ /\ dev' = [i \in Copy |-> IF vol[i] # None THEN vol[i] ELSE dev[i]]
+          /\ vol' = IF ram.pend THEN [NoVol EXCEPT ![Other(ram.first)] = Block(ram.gen, ram.bits)] ELSE NoVol
+          /\ low' = [b \in Bits |-> IF Kind = "log" THEN [low[b] EXCEPT !.d = IF @ = "done" THEN "safe" ELSE @]
+                                    ELSE [d |-> Gives(b), v |-> Zero]]
+          /\ ram' = [ram EXCEPT !.pc = "idle", !.dirty = @ /\ ~ram.pend, !.pend = FALSE,
+                                !.second = IF ram.pend THEN Other(ram.first) ELSE None]
+          /\ UNCHANGED n
+       \/ FlushFails /\ ram' = [ram EXCEPT !.pc = "idle", !.pend = FALSE]
+    /\ hist' = [b \in Bits |-> SyncEnded(hist[b])]
+
+-----------------------------------------------------------------------------
+(* Faults. *)
+(* What a crash may leave of copy i. *)
+After(i) == IF vol[i] = None THEN {dev[i]} ELSE {dev[i], vol[i], Torn}
+Crash ==
+    /\ Up /\ n.crashes < MaxCrashes
+    /\ \E left1 \in After(1), left2 \in After(2) : dev' = [i \in Copy |-> IF i = 1 THEN left1 ELSE left2]
+    /\ vol' = NoVol
+    /\ IF Kind = "log"
+       THEN low' = [b \in Bits |-> [low[b] EXCEPT !.d = IF @ = "safe" THEN "safe" ELSE "cut"]]
+       ELSE \E kept \in SUBSET {b \in Bits : low[b].v # Zero} :
+              low' = [b \in Bits |-> [d |-> IF b \in kept THEN low[b].v ELSE low[b].d, v |-> Zero]]
+    /\ ram' = [Start(0, {}, 1, FALSE, FALSE) EXCEPT !.pc = "down"]
+    /\ n' = [n EXCEPT !.crashes = @ + 1]
+    /\ hist' = [b \in Bits |-> PowerLost(hist[b])]
+
+(* bitmap_blocks_choose, on a table that may write: of two valid copies the *)
+(* one of the larger generation, the leading one if they are equal, the     *)
+(* older to be written first; one alone as it is, the other to be written   *)
+(* first; with none every bit set, and the range read only, or, for the     *)
+(* log, the block to be written from generation 0.                          *)
+Chosen(valid) ==
+    LET lead == dev[1]
+        trail == dev[2] IN
+    CASE valid = {1, 2} -> IF trail.gen > lead.gen THEN Start(trail.gen, trail.bits, 1, TRUE, FALSE)
+                           ELSE Start(lead.gen, lead.bits, IF trail.gen < lead.gen THEN 2 ELSE 1, trail.gen < lead.gen,
+                                      FALSE)
+      [] valid = {1} -> Start(lead.gen, lead.bits, 2, TRUE, FALSE)
+      [] valid = {2} -> Start(trail.gen, trail.bits, 1, TRUE, FALSE)
+      [] valid = {} -> Start(0, Bits, 1, Kind = "log", Kind = "written")
+
+Resume ==
+    /\ ram.pc = "down"
+    /\ \E out \in SUBSET Unreading :
+         /\ n.unread + Cardinality(out) <= MaxUnread
+         /\ ram' = Chosen({i \in Copy \ out : dev[i] # Torn})
+         /\ n' = [n EXCEPT !.unread = @ + Cardinality(out)]
+    /\ UNCHANGED <<dev, vol, low, hist>>
+
+-----------------------------------------------------------------------------
+(* Once nothing is left to do, the state repeats: no deadlock. *)
+Next ==
+    \/ \E b \in Bits : \/ WriteAbove(b) \/ Discard(b) \/ ReadAbove(b) \/ WriteBack(b)
+                       \/ StripeWrite(b) \/ ParityDone(b) \/ Resync(b)
+    \/ \E S \in (SUBSET Bits) \ {{}} : LogSet(S)
+    \/ FlushAbove \/ LogSetDone \/ LogSecondDone
+    \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRestWritten \/ SyncRestLog \/ SyncFlush3
+    \/ Crash \/ Resume
+    \/ UNCHANGED vars
+
+-----------------------------------------------------------------------------
+(* No read from above succeeds with a value the contract does not allow. *)
+NoSilent == \A b \in Bits : NoSilentIn(hist[b])
+
+(* The guarantee of the bitmap of written chunks: a bit clear only where    *)
+(* the contract allows zeros, and one set only where it allows the data its *)
+(* chunk still gives.                                                       *)
+WrittenSound ==
+    Kind = "written" /\ Up => \A b \in Bits \ ram.cache :
+        IF b \in ram.bits THEN Gives(b) = Data => Data \in Allowed(hist[b]) ELSE Zero \in Allowed(hist[b])
+
+(* And a bit set has data a read can take, unless the range is read only.   *)
+Backed == Kind = "written" /\ Up /\ ~ram.ro => \A b \in ram.bits \ ram.cache : Gives(b) = Data
+
+(* The guarantee of the log: a stripe whose parity may not be that of its   *)
+(* data has its bit set, and waits for its resync if a crash cut it.        *)
+LogSound ==
+    Kind = "log" /\ Up => \A b \in Bits : /\ low[b].d # "safe" => b \in ram.bits
+                                          /\ low[b].d = "cut" => b \in ram.marked
+
+(* With no fault but crashes a copy of the block is always valid on the     *)
+(* device, so that no range becomes read only.                              *)
+NoFault == n.failures = 0 /\ n.losses = 0 /\ n.unread = 0
+CopyLeft == NoFault => \E i \in Copy : dev[i] # Torn
+
+(* Once the block in RAM has been written, no copy on the device has a      *)
+(* larger generation, which the next resume would take for the newer one.   *)
+Newest == Up /\ ~ram.ro /\ ~ram.dirty => \A i \in Copy : dev[i] # Torn => dev[i].gen <= ram.gen
+=============================================================================

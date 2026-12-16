@@ -476,6 +476,9 @@ Failures that come together, those the driver passes over without a word in bold
 | Both copies of a metadata block refused | `write_errors`, `trail_errors`; the reads and the write backs of its 64 chunks fail | Kept below, as before; **but for a chunk in flight at a crash before, whose CRC may be replaced by a wrong one** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A crash just after a discard, then the next write of data there lost | **Nothing** | **The data discarded may read as good** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A crash between the two copies of a block of the bitmap of written chunks, the newer then unreadable | `single_blocks` alone | **Data flushed may read as zeros, data discarded as it was** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| The second copy of such a block lost, or dropped by the drive at a refused last flush of a sync, then a crash that tears the first at its next write | `flush_errors` for the flush, `single_blocks` | **The same** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| A block of the log torn by a crash in one copy and unread for a while in the other, then another crash | `log_errors` | Whole; **a stripe written to may be left without protection** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| The drive refuses a copy of a block of a bitmap for good | `bitmap_write_errors` or `log_errors`; the flushes fail, reads go on | Whole while the device runs, to be moved off; the chunks first written since the last good flush read as zeros under the next table but one that takes over the bitmap | [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write` |
 
 ## Where data is lost all the same
 
@@ -502,7 +505,8 @@ Within what the driver protects from, the states in which data is lost, or reads
 - **A lost write** before the sync after its write back, after a crash in the ack window, or lost together with both
   copies of its metadata, passes as the old data; after a crash just after a discard, as the data discarded. See [FR3](#fr3-a-lost-write-is-caught).
 - **A crash between the two copies of a block of the bitmap of written chunks, the newer then unreadable**: the older
-  is taken, so a chunk written and flushed may read as zeros, and one discarded as its old data. See [Integrity and
+  is taken, so a chunk written and flushed may read as zeros, and one discarded as its old data. So it goes when the
+  second copy never reached the device, unseen or at a refused flush, and a crash tears the first. See [Integrity and
   durability](TODO.md#integrity-and-durability).
 - **A removal after a suspend whose flush failed**: the chunks first written since the last good flush read as zeros
   under the next table, though their data is below; the flush had failed, and the kernel log says so.

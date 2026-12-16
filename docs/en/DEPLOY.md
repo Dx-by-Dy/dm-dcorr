@@ -401,6 +401,16 @@ each (2026-12-16):
 | `CopiesLost.cfg` | a write lost, two crashes, no discard and no flush from above; of no wrong data only | 74,548 | under 1 s |
 | `CopiesLostDiscard.cfg` | a write lost beside discards, no crash and no flush from above; of no wrong data only | 89,290 | under 1 s |
 
+The model of the bitmaps, `model/Bitmaps.tla`, one block of either bitmap with the bits of two chunks or two stripes, takes
+seconds on each (2026-12-16); TLC gives the same states:
+
+| Configuration | What | Distinct states | tlx |
+| ------------- | ---- | --------------- | --- |
+| `BitmapsWritten.cfg` | the bitmap of written chunks: four writes or discards, two crashes | 562,222 | under 1 s |
+| `BitmapsWrittenFails.cfg` | three writes or discards, two crashes, any two requests refused, a refused flush dropping nothing | 2,483,871 | 2 s |
+| `BitmapsLog.cfg` | the log: four writes, two crashes | 57,168 | under 1 s |
+| `BitmapsLogFails.cfg` | three writes, two crashes, any two requests refused, a refused flush dropping copies of the block or not | 489,403 | under 1 s |
+
 A configuration with a line `\* Known fault: NoSilent` reproduces a fault the driver has today: it passes while the
 checker finds that invariant broken, and fails once it does not, when the fault is fixed and the line has to go. Each
 passes as an ordinary one with its fault of the device taken out. The faults are in
@@ -423,15 +433,21 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownRefusedCopy.cfg` | a crash, then a write of a copy of the block refused: the chunk only that copy accepts fails its reads | Served |
 | `KnownSwapped.cfg` | both copies of a block refused: a settle writes the wrong CRC into the trailing one | NoSilent |
 | `KnownOldEntries.cfg` | a crash before the entries of a chunk discarded are zeroed, its next data lost: the data discarded reads again | NoSilent |
+| `KnownDroppedWritten.cfg` | the last flush of a sync refused and the second copy of the bitmap of written chunks dropped with it, then a crash tears the first: zeros for data a flush acknowledged | NoSilent |
+| `KnownTornWritten.cfg` | the write of the trailing copy of that bitmap lost, then a crash tears the leading one: the same | NoSilent |
+| `KnownTornLog.cfg` | the same of the log: a stripe written to before the crash is not marked | LogSound |
+| `KnownRestart.cfg` | a crash tears a copy of the log, the other does not read at the resume: the generation starts again below that of the old copy, which the next resume takes | Newest |
 
-The last five rows are of the model of the copies, the others of the slice.
+The last four rows are of the model of the bitmaps, the five before them of the model of the copies, the others of the
+slice.
 
 The slice writes a block of a bitmap whole or not at all, and leaves out a lost write of the parity, the CRCs of the
 parity, failed writes other than a flush, and unread metadata blocks; the last two are in the model of the copies. That
 leaves out the parity and the bitmaps themselves, a write back of a part of a chunk, and the tombstone, which counts as
-zeros there.
+zeros there. The model of the bitmaps has the torn blocks and the refused writes of both bitmaps; it leaves out a table
+that may not write, which the slice has, and a bitmap taken over by the next table (D27).
 
-Each of the 71 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
+Each of the 87 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
 tlx.
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

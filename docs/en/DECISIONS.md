@@ -1847,6 +1847,10 @@ small scale to check where they meet.
   of it, passes its CRC or is rebuilt. Two faults of the driver came out of it. Its device also writes its cache to the
   medium when it likes, which the other models leave out: without that a missing barrier went unseen. With that step added
   the slice, the models of the copies and of the bitmaps pass all the same (run).
+- The model of the change of the table (2026-12-16), `model/Table.tla`, takes the steps of the model of the sync as they
+  are, and adds the suspend, the same table resumed, a reload and a removal. What a table that failed to sync loses with it
+  is no loss of power: the next table gives an older value, one a crash could have left, and it is no more durable than
+  before. One fault of the driver came out of it. With it every mechanism of point 3 has its model but the scrub.
 - A fault the models reproduce and the driver still has is a known fault: a configuration that names the invariant it
   breaks, and passes only while it is broken.
 
@@ -1911,6 +1915,8 @@ numbers in [FINDINGS.md](FINDINGS.md):
   37, as both are the choice of a copy. 53 is weighed in K10i, with the order of the sync.
 - 54, a refused write with a crash, and 55, a lost write beside a discard, are one fault each and lose what a flush
   acknowledged, point 1: to be fixed. Both fixes are cheap, and that of 55 closes the ack window where there is no crash.
+- 56, a refused flush at a suspend with a crash after the same table is resumed, is one fault and loses what a flush
+  acknowledged, point 1: to be fixed, in one line.
 - The fix of the ack window is the dear one: four flushes before a flush from above completes instead of two. A drive
   that loses what it acknowledged at a power fault likely ignores flushes too, and then more of them may not help:
   before that fix is chosen, the orders weighed and versions in the format are to be tried on a model of such a drive.

@@ -1,7 +1,7 @@
 Mutations of the models, each a break of one rule of the protocol (D37), of deferred parity, of the rebuild, of discard,
-of the reads and flushes from above, of the slice, of the copies of the metadata, of the bitmaps or of the sync, and what
-the model checker must find on it: the positive control of the models. A text to replace is of the module its
-configuration checks or of one under it. `tools/tlc.py --mutations` checks them all.
+of the reads and flushes from above, of the slice, of the copies of the metadata, of the bitmaps, of the sync or of
+the change of the table, and what the model checker must find on it: the positive control of the models. A text to
+replace is of the module its configuration checks or of one under it. `tools/tlc.py --mutations` checks them all.
 
 ## clear-before-parity M1.cfg LogCovers
 The sync clears the bit of a stripe whose parity entries are not written back yet.
@@ -968,4 +968,44 @@ A sync gives the trailing copy the CRC of a member whose write back failed.
     /\ LET trails == {c \in ram.since : Fresh(c)} \ ram.zero
 ===
     /\ LET trails == ram.since \ ram.zero
+>>>
+
+## table-bitmap-not-taken-over TableFails.cfg NoSilent
+A new table reads the bitmap of written chunks from the device though the old one failed to write it.
+<<<
+    /\ LET bit == IF ram.dirty THEN ram.bit ELSE ReadBits IN
+===
+    /\ LET bit == ReadBits IN
+>>>
+
+## table-bitmap-not-written TableFails.cfg FlushKept
+A new table that took the bitmap of the old one does not write the blocks the old one failed to write.
+<<<
+!.dirty = ram.dirty, !.clears = ram.dirty]
+===
+!.clears = ram.dirty]
+>>>
+
+## table-log-not-read TableFails.cfg ClearAfterParity
+A new table does not mark the stripe whose bit is set in the log.
+<<<
+       /\ ram' = [Start(Reads("L"), Reads("T"), bit, ReadLog) EXCEPT !.dirty
+===
+       /\ ram' = [Start(Reads("L"), Reads("T"), bit, ReadLog) EXCEPT !.marked = FALSE, !.dirty
+>>>
+
+## table-settle-without-a-flush TableFails.cfg TrailAfterData
+A new table settles before the lower device has flushed since it was created.
+<<<
+!.dirty = ram.dirty, !.clears = ram.dirty]
+===
+!.dirty = ram.dirty, !.clears = ram.dirty, !.flushed = TRUE]
+>>>
+
+## table-suspend-without-a-sync TableClean.cfg Clean
+A suspend ends once all is written back, without a sync.
+<<<
+Ended == Idle /\ ~ram.taken
+===
+Ended == Idle /\ ram.due = {}
 >>>

@@ -115,6 +115,15 @@ in a run, **From reading** means it was only found in the code.
   two parts, neither enough alone (run): a chunk written back since the last sync, whose write back did not fail, is
   accepted by its leading copy only; and a discard waits for the parity entries of its stripes. The same rule for a
   read from above closes the ack window where there is no crash, at no cost (run).
+- **A table resumed after its suspend failed to sync settles by data not durable.** From reading on 2026-12-16,
+  reproduced in the model of the change of the table (`model/KnownResumeSettle.cfg`); not run in the VM. When the sync
+  of a suspend fails, `cache_suspend` unpins the areas and drops the metadata, and with them which chunks were written
+  back since the last flush. A new table flushes before its first settle (`cache_flush_before_settle`), but
+  `lower_flushed` is never set back, so the same table, resumed, does not: it reads the chunk from the cache of the
+  drive, finds that only the leading copy accepts it, and puts that CRC into the trailing copy with FUA. A crash that
+  drops the data leaves the old data, which a flush acknowledged, with no CRC that accepts it: its reads fail, unless
+  the parity gives a value. Needs a flush refused at a suspend, as of `dmsetup suspend` and `resume` or a snapshot,
+  and a crash. Fix: `lower_flushed` cleared at each resume; with that the model passes (run).
 - **A chunk is written back with one copy of its CRC on the device.** Found on 2026-12-16 in the model of the copies
   (`model/KnownOneCopy.cfg`, `model/KnownUnreadLead.cfg`), confirmed by reading; not run in the VM. The write back
   puts the new CRC over the leading copy and relies on the trailing one for the data below until it is replaced. When
@@ -458,12 +467,13 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
 
 ## Models of the protocols
 
-- **Not every mechanism has a model of its own.** `model/Parity.tla` (D37, D39, with the rebuild at a read of D42 and
-  discard of D43) is checked whole by the model checker within small bounds, and the traces of the tests of parity
-  against it (D40); of the others where the order of the writes to the device and a crash meet, the copies of the
-  metadata and the bitmaps have theirs since 2026-12-16, `model/Copies.tla` and `model/Bitmaps.tla`, and so has
-  the sync, `model/Sync.tla`; the change of the table not yet. What `model/Parity.tla` assumes of its neighbours is too coarse, "a read checked by its CRCs tells damaged data
-  from good": two outside reviews of 2026-12-13 found faults between the mechanisms that no model alone could see (see
+- **The models of the mechanisms are not checked against the driver yet, and the scrub has none.** `model/Parity.tla`
+  (D37, D39, with the rebuild at a read of D42 and discard of D43) is checked whole by the model checker within small
+  bounds, and the traces of the tests of parity against it (D40); of the others where the order of the writes to the
+  device and a crash meet, the copies of the metadata and the bitmaps have theirs since 2026-12-16, `model/Copies.tla`
+  and `model/Bitmaps.tla`, and so have the sync and the change of the table, `model/Sync.tla` and `model/Table.tla`.
+  What `model/Parity.tla` assumes of its neighbours is too coarse, "a read checked by its CRCs tells damaged data from
+  good": two outside reviews of 2026-12-13 found faults between the mechanisms that no model alone could see (see
   [Integrity and durability](#integrity-and-durability)); its other assumptions hide them too: no write is lost, the
   CRCs of a chunk are one set, not two copies written apart, `Synced` writes the trailing copies at once, and
   `Recover` takes the one bitmap on the device, with no choice between copies. Since 2026-12-16 the contract monitor
@@ -475,9 +485,9 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them), a step of its own
   after the documentation and before the fixes of those faults: a model per mechanism, its neighbours as their
   interface guarantees over the history of the contract: the protocol of parity and of the log, the copies of the
-  metadata, the two bitmaps with their copies and generations, the sync, the change of the table; the traces of each.
-  The configurations of the known faults fail until the step that fixes them. The scrub gets its model in its own
-  step, on the same frame.
+  metadata, the two bitmaps with their copies and generations, the sync, the change of the table, all built by
+  2026-12-16; the traces of each, not yet. The configurations of the known faults fail until the step that fixes them.
+  The scrub gets its model in its own step, on the same frame.
 - **Two configurations are only simulated.** Since D40 lets more steps interleave, `M2d.cfg` takes hours whole: TLC did
   not end it in 10 h (see [DEPLOY](DEPLOY.md#checking-the-model)); the other three simulated until then, `M2.cfg`,
   `Live.cfg` and `Lived.cfg`, are checked whole by tlx since 2026-12-08. `M2d.cfg` is checked whole once, at the end of

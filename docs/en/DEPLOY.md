@@ -422,6 +422,15 @@ each (2026-12-16); TLC gives the same states:
 | `SyncRewrites.cfg` | the same, with a write over an entry that failed too, no flush from above | 480,029 | 1 s |
 | `SyncLost.cfg` | three writes, one write of data or parity lost, no discard and no crash; of the data acknowledged only | 1,804,048 | 2 s |
 
+The model of the change of the table, `model/Table.tla`, the steps of `model/Sync.tla` with a suspend and what follows it,
+takes less than a minute on each (2026-12-16); TLC gives the same states:
+
+| Configuration | What | Distinct states | tlx |
+| ------------- | ---- | --------------- | --- |
+| `TableClean.cfg` | two suspends, each with a resume, a reload or a removal after it; two writes or discards, a crash | 1,036,451 | 4 s |
+| `TableFails.cfg` | a suspend, then a reload or a removal; two writes or discards, a crash, any two refused of the writes of data and the flushes | 8,900,210 | 33 s |
+| `TableResumes.cfg` | a suspend, then the same table resumed; two writes or discards, a crash, two writes of data refused | 3,685,890 | 13 s |
+
 A configuration with a line `\* Known fault: NoSilent` reproduces a fault the driver has today: it passes while the
 checker finds that invariant broken, and fails once it does not, when the fault is fixed and the line has to go. Each
 passes as an ordinary one with its fault of the device taken out. The faults are in
@@ -452,19 +461,20 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownLostMember.cfg` | a write of a member lost, then a discard of another before the sync: the resync takes the old data into the parity, and what a flush acknowledged is gone | AckedGiven |
 | `KnownDroppedData.cfg` | a flush amid a pass refused and the data dropped with it: the flush from above is acknowledged with the parity still in RAM, then a crash | AckedGiven |
 | `KnownDroppedParity.cfg` | a flush refused and the parity dropped with it: the next sync clears the bit of the stripe | ClearAfterParity |
+| `KnownResumeSettle.cfg` | the sync of a suspend refused, the same table resumed: a settle takes the CRC of data not durable yet, then a crash: no copy of the CRC accepts the data | TGiven |
 
-The last four rows are of the model of the sync, the four before them of that of the bitmaps, the five before those of that
-of the copies, the others of the slice.
+The last row is of the model of the change of the table, the four before it of that of the sync, the four before those of
+that of the bitmaps, the five before those of that of the copies, the others of the slice.
 
 The slice writes a block of a bitmap whole or not at all, and leaves out a lost write of the parity, the CRCs of the
 parity, failed writes other than a flush, and unread metadata blocks; the last two are in the model of the copies. That
 leaves out the parity and the bitmaps themselves, a write back of a part of a chunk, and the tombstone, which counts as
 zeros there. The model of the bitmaps has the torn blocks and the refused writes of both bitmaps; it leaves out a table
-that may not write, which the slice has, and a bitmap taken over by the next table (D27). The model of the sync has one stripe with both its
+that may not write, which the slice has, and a bitmap taken over by the next table (D27), which the model of the change of the table has. The model of the sync has one stripe with both its
 members, and leaves out the deferred parity, the tombstone and the copies of the bitmaps; a last flush of a sync that fails
 is in the slice.
 
-Each of the 99 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
+Each of the 104 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
 tlx.
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

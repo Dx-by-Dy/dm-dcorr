@@ -1177,3 +1177,26 @@ AckedGiven ==
 Given: with no write lost, a member read from the device passes its CRC or is rebuilt. AckedGiven: with one lost too, for a
 member whose last value a flush acknowledged. No mutation breaks them alone: `KnownLostMember.cfg` and
 `KnownDroppedData.cfg`, the driver as it is, break the second.
+
+## The change of the table
+
+`model/Table.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the change of
+the table: the steps of `model/Sync.tla` as they are, and a suspend, also one whose sync fails, then the same table resumed,
+a reload, which takes over the bitmap the old table failed to write
+([D27](DECISIONS.md#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write)), or a removal and a table created later.
+It keeps the invariants of [the order of the sync](#the-order-of-the-sync) through all of them. Broken by
+[`table-bitmap-not-taken-over`](../../model/MUTATIONS) (NoSilent), [`table-bitmap-not-written`](../../model/MUTATIONS) (FlushKept),
+[`table-log-not-read`](../../model/MUTATIONS) (ClearAfterParity) and [`table-settle-without-a-flush`](../../model/MUTATIONS) (TrailAfterData). Given holds of a live
+table only, as a suspended one has no CRC in RAM: `TGiven`, which `KnownResumeSettle.cfg`, the driver as it is, breaks. No
+mutation shows that the barrier of D27 is needed, a first write back of a chunk with its bit clear waiting for a sync after a
+bitmap was taken over: it is there for the entries of a discard to be zeroed first, and the new table does not zero them.
+
+```tla
+Clean == table = "suspended" /\ n.failures = 0 =>
+    /\ Dirty = {} /\ ~ram.dirty /\ ram.pent = None
+    /\ dev.W = [c \in Chunks |-> c \in ram.bit] /\ (dev.G => ram.stuck)
+    /\ n.crashes = 0 => \A c \in ram.bit : dev.L[c] = dev.T[c]
+```
+
+Clean: after a suspend with nothing refused, all the next table needs is durable on the device. Broken by
+[`table-suspend-without-a-sync`](../../model/MUTATIONS) (Clean).

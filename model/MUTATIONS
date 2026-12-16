@@ -545,3 +545,90 @@ The flushes from above are acknowledged though the flush of the lower device or 
 ===
     /\ History(IF serving THEN Completed(hist, TRUE) ELSE hist)
 >>>
+
+## data-before-lead SliceOld.cfg Available
+The data of a write back is sent before the leading copy of its CRC is durable.
+<<<
+    /\ \E lost \in Lost([L |-> ram.job.val]) : Send([L |-> ram.job.val], {"L"}, lost)
+    /\ ram' = [ram EXCEPT !.l
+===
+    /\ \E lost \in Lost([L |-> ram.job.val]) : Send([L |-> ram.job.val], {}, lost)
+    /\ ram' = [ram EXCEPT !.l
+>>>
+
+## no-barrier SliceOld.cfg Available
+A chunk written back since the last flush is written back again without a sync: three versions, two copies of the CRC.
+<<<
+NoBarrier == ~ram.since /\ (ram.w.bit \/ ~ram.clears)
+===
+NoBarrier == TRUE
+>>>
+
+## no-settle SliceOld.cfg Available
+A chunk whose copies differ after a crash is written back without a settle.
+<<<
+/\ ram.g.bit /\ NoBarrier /\ ~SettleDue
+===
+/\ ram.g.bit /\ NoBarrier
+>>>
+
+## bits-before-data SliceNew.cfg Available
+The bitmap of written chunks is written before the flush that makes its data durable.
+<<<
+    /\ \/ /\ Flushed
+          /\ ram' = [ram EXCEPT !.pc = "bits"]
+===
+    /\ \/ /\ UNCHANGED <<dev, vol, n>>
+          /\ ram' = [ram EXCEPT !.pc = "bits"]
+>>>
+
+## trail-before-data SliceOld.cfg Available
+The trailing copy gets the new CRC with the leading one, before the data is durable.
+<<<
+    /\ \E lost \in Lost([L |-> ram.job.val]) : Send([L |-> ram.job.val], {"L"}, lost)
+    /\ ram' = [ram EXCEPT !.l = ram.job.val,
+===
+    /\ \E lost \in Lost([L |-> ram.job.val]) : Send([x \in {"L", "T"} |-> ram.job.val], {"L", "T"}, lost)
+    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = ram.job.val,
+>>>
+
+## zeroed-before-the-clear SliceOld.cfg Available
+A discard has the entries of its chunk zeroed with the first copy of the bitmap, before the clear is durable (trace IV of the review).
+<<<
+                ws == [x \in {first} |-> Block(ram.w.gen + 1, ram.w.bit)] IN
+===
+                ws == [x \in {first} \cup (IF ram.zero THEN {"L", "T"} ELSE {}) |->
+                         IF x = first THEN Block(ram.w.gen + 1, ram.w.bit) ELSE Empty] IN
+>>>
+
+## older-copy-chosen SliceNew.cfg LogSound
+Of two copies of a block of a bitmap the leading one is taken, whatever their generations.
+<<<
+    THEN IF c2.gen > c1.gen THEN Bit(c2.gen, c2.bit, 1, ~ro)
+===
+    THEN IF FALSE THEN Bit(c2.gen, c2.bit, 1, ~ro)
+>>>
+
+## marked-takes-the-trailing-copy SliceOld.cfg CopiesSound
+The rebuild in a stripe marked for its resync takes a value either copy of the CRC accepts.
+<<<
+Taken == IF ram.marked THEN Solved = ram.l /\ ram.l # Empty /\ (Solved = ram.t \/ ram.since) ELSE Passes(Solved)
+===
+Taken == Passes(Solved)
+>>>
+
+## log-cleared-early SliceOld.cfg LogSound
+A sync clears the bit of the log though the parity entry of the stripe is not written back.
+<<<
+Clearable == ram.g.bit /\ ~ram.marked /\ ram.pent = None /\ ram.new = None
+===
+Clearable == ram.g.bit /\ ~ram.marked /\ ram.new = None
+>>>
+
+## bit-not-written SliceNew.cfg WrittenSound
+The first write back of a chunk sets its bit in RAM, and no sync writes the block of the bitmap.
+<<<
+!.w = IF @.bit THEN @ ELSE [@ EXCEPT !.bit = TRUE, !.dirty = TRUE],
+===
+!.w = IF @.bit THEN @ ELSE [@ EXCEPT !.bit = TRUE],
+>>>

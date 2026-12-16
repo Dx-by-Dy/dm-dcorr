@@ -30,7 +30,7 @@ word. An error fixed on the way and written nowhere is not here, so the counts a
 
 ## What found them
 
-44 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
+45 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
 findings made since both did.
 
 | Way | There since | Findings | In the model | Out of it | Numbers |
@@ -42,16 +42,17 @@ findings made since both did.
 | The model checker on `model/Parity.tla`, whole or by simulation, with its own invariants | 2026-12-03 | 6 | 6 | 0 | 1 to 4, 11, 19 |
 | A mutation of the driver that no test caught | Before the model | 3 | 2 | 1 | 10, 28, 32 |
 | Drawing the diagrams and the chain from requirement to test | 2026-12-13 | 2 | 1 | 1 | 42, 44 |
+| The slice model of one chunk, `model/ChunkSlice.tla` | 2026-12-16 | 1 | 1 | 0 | 45 |
 | The same tests on the smallest pools, where the ordinary ones pass | Before the model | 1 | 0 | 1 | 5 |
 | The model checker on `model/Parity.tla` under the contract monitor, `model/ParityContract.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | Reading the driver or the protocol by itself | Before the model | 1 | 0 | 1 | 27 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
-25 are within the bounds of the model, 16 out of them; the other 3 are of the trace itself.
+26 are within the bounds of the models, 16 out of them; the other 3 are of the trace itself.
 
 | Where the error was | Findings | Numbers |
 | --- | --- | --- |
-| The driver alone | 16 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 |
+| The driver alone | 17 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44, 45 |
 | The protocol | 10 | 1 to 4, 11, 19, 34 to 37 |
 | The model, the driver right | 8 | 13, 18, 22, 24, 26, 31, 41, 42 |
 | The tests, a gap | 3 | 10, 28, 32 |
@@ -119,6 +120,7 @@ The dates are of 2026.
 | 42 | 12-13 | Model | No mutation breaks the resync at the first resume, the check of the old parity, NoBadInParity or DeferTracked alone: not shown that the model would see them broken | Drawing the documents | In | Not known | A mutation for each in `model/MUTATIONS` (2026-12-16); all were seen |
 | 43 | 12-14 | Format | The distance asked between the two copies of the metadata lacked a factor m: for m = 2, half of what protects them as the stripe is protected | An outside review | Out: the layout | Not known | `0e66739`, D46, for stage 2 |
 | 44 | 12-15 | Driver | Lockdep does not see that a wait for an entry under write back waits for the worker too. No deadlock known | Drawing the documents | Out: the locks | Its positive controls try other waits (reasoned) | Open: [Testing](TODO.md#testing) |
+| 45 | 12-16 | Driver | The last flush of a sync fails: the trailing copies may not be on the device, but count as written, so the next write back of a chunk takes no barrier; a crash in it leaves data no copy of the CRC accepts, also data a flush acknowledged. A read error, no wrong data; E9 was the same for the first flush | The slice model, after a doubt while its sync was written from the code | In | Not `model/Parity.tla`, whose trailing copies are written at once (reasoned); no test fails that flush alone (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 
 ## Before the model
 

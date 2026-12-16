@@ -1812,10 +1812,19 @@ small scale to check where they meet.
 - The superblock gets no model: the driver never writes it. In its place (the user's choice of 2026-12-16) the change of
   the table: a suspend, one that fails, a reload that takes the bitmap of the old table (D27), a removal, the first
   resume.
+- The slice of one chunk (2026-12-16), `model/ChunkSlice.tla`, comes before the models of the mechanisms, so that the
+  guarantees are tried on it first. It is written from `src/`, after the slice of the second review, and checks two
+  things of a read from above: `NoSilent`, and `Available`, that with no damage, no lost write and no unread copy of a
+  bitmap a read does not fail, which `NoSilent` cannot see. It reproduces the faults of the review that today's order
+  has, and found one more, after a failed last flush of a sync. Trace XI of the review is not among them: it needs the
+  trailing copy on the device before the bitmap of written chunks, which only the other orders weighed allow.
 - The guarantee of the copies as point 2 gives it, "only a value the history allows", does not hold in a driver that is
-  right: after a crash a read fixes the new value, and until the settle the trailing copy still accepts the old. It has
-  to speak of the versions the data or the parity may still give as well. Its wording is tried on the slice model first,
-  which so comes before the models of the mechanisms.
+  right, without any fault: in the ack window, and after a crash until the settle, the trailing copy accepts the value
+  before. What holds (`CopiesSound`): of the versions of a chunk the device can still give, in its place or by its
+  parity, a read takes only one the history allows. With it `WrittenSound`, a clear bit only where zeros are allowed,
+  and `LogSound`, a stripe whose bit is clear has the parity of its data.
+- A fault the models reproduce and the driver still has is a known fault: a configuration that names the invariant it
+  breaks, and passes only while it is broken.
 
 **What it does not change.** The models stay checked by the model checker within bounds; a proof at any bounds, an
 inductive invariant, stays for after the optimization stage (D41). The layout, the arithmetic of the code and the

@@ -8,7 +8,8 @@
     tools/tlc.py --traces [NAME...]    check the traces of model/traces: ok-* pass, bad-* fail where they say
 
 A configuration checks model/Parity.tla, or the module a line of its own names, as
-'\\* Module: ParityContract'.
+'\\* Module: ParityContract'. One with a line '\\* Known fault: NoSilent' reproduces a fault of the driver as it is, not
+fixed yet: it passes while the checker finds that invariant broken.
 
 A configuration named Sim*.cfg is too large to check whole: TLC simulates it instead, following random
 behaviours from the start to a depth, and checks the invariants and deadlock on each; --simulate does so
@@ -117,6 +118,14 @@ def module_of(cfg):
     return found[1] if found else "Parity"
 
 
+def known_fault(cfg):
+    """The invariant a configuration is known to break, as '\\* Known fault: NAME' in a line of its own, or None:
+    the model of the driver as it is reproduces a fault not fixed yet."""
+    path = MODEL / cfg
+    found = path.exists() and re.search(r"^\\\* Known fault: (\w+)$", path.read_text(), re.M)
+    return found[1] if found else None
+
+
 def modules_under(name):
     """The modules of model/ a module is made of: itself and those it extends or has an instance of."""
     path = MODEL / f"{name}.tla"
@@ -212,6 +221,14 @@ def check(configs, workers, traces, depth, memory=None):
         start = time.monotonic()
         verdict, out = run_tlc(cfg, workers, traces, depth, heap=memory)
         took = time.monotonic() - start
+        if known := known_fault(cfg):
+            found = verdict == known
+            print(f"{cfg}: {'known fault' if found else 'KNOWN FAULT NOT FOUND'}, {verdict}"
+                  f"{'' if found else f' (expected {known})'}, {checker_of(out)}, {took:.0f}s")
+            if not found:
+                failed += 1
+                print(tail(out))
+            continue
         if cfg.startswith("Sim") or cfg in SIMULATE:
             print(f"{cfg}: {verdict}, {traces_of(out)} behaviours to depth {depth}, {checker_of(out)}, {took:.0f}s")
         else:

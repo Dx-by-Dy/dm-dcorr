@@ -378,7 +378,37 @@ configuration names its module in a line of its own, `\* Module: ParityContract`
 
 On the four configurations of the review the monitor came from, it gave the states of the review to the state.
 
-Each of the 50 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
+The slice of one chunk, `model/ChunkSlice.tla`, takes seconds on each of its configurations (2026-12-16):
+
+| Configuration | What | Distinct states | tlx |
+| ------------- | ---- | --------------- | --- |
+| `SliceNew.cfg` | a chunk never written, three writes or discards, two crashes | 2,499,146 | 3 s |
+| `SliceOld.cfg` | the same, the chunk written before | 5,068,308 | 5 s |
+| `SliceFaults.cfg` | two writes, two crashes, damage and a failed flush of the lower device | 6,358,157 | 5 s |
+| `SliceTables.cfg` | two writes, two crashes, under tables that may not write too | 532,842 | 1 s |
+
+A configuration with a line `\* Known fault: NoSilent` reproduces a fault the driver has today: it passes while the
+checker finds that invariant broken, and fails once it does not, when the fault is fixed and the line has to go. Each
+passes as an ordinary one with its fault of the device taken out. The faults are in
+[Integrity and durability](TODO.md#integrity-and-durability):
+
+| Configuration | The fault | Breaks |
+| ------------- | --------- | ------ |
+| `KnownWindow.cfg` | a write of data lost: in the ack window a read takes the old data, without a crash | NoSilent |
+| `KnownLostData.cfg` | a write of data lost, a crash in the ack window: the old data reads as good | NoSilent |
+| `KnownLostLead.cfg` | a write of the leading copy lost, the parity deferred, a crash in the ack window: the old data rebuilt | NoSilent |
+| `KnownOneWritten.cfg`, `KnownLostWritten.cfg` | the newer copy of the bitmap of written chunks unread after a crash, or its write lost: zeros for data a flush acknowledged | NoSilent |
+| `KnownOldWritten.cfg` | the same after two crashes, with no flush from above: the new data, then zeros | NoSilent |
+| `KnownNoWritten.cfg` | both copies of that bitmap unread at one resume and read at the next: data, then zeros | NoSilent |
+| `KnownOneLog.cfg`, `KnownLostLog.cfg` | the newer copy of the log unread after a crash, or its write lost, then damage: the old data rebuilt | NoSilent |
+| `KnownReadOnly.cfg` | a crash, a table that may not write, then damage: the old data rebuilt | NoSilent |
+| `KnownLostTrail.cfg` | a write of the trailing copy lost, a deferred write cut by a crash, a table that may not write: data older than an acknowledged flush | NoSilent |
+| `KnownLastFlush.cfg` | the last flush of a sync fails, a write back cut by a crash: no copy of the CRC accepts the data | Available |
+
+The slice writes a block of a bitmap whole or not at all, and leaves out a lost write of the parity, the CRCs of the
+parity, failed writes other than a flush, and unread metadata blocks.
+
+Each of the 60 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
 tlx.
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

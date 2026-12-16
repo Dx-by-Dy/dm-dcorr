@@ -994,3 +994,46 @@ sequenceDiagram
 The damage is that of [the clear before the parity](#the-clear-before-the-parity): B lost within the redundancy. The
 lower device may complete the writes in any order and keep any of them at a crash, so the write of A1 may survive
 the write of the log sent before it.
+
+## The slice of one chunk
+
+`model/ChunkSlice.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) takes one chunk through all the mechanisms
+at once: the cache, the two copies of its CRC, the two bitmaps with two copies of each block, the parity and the order of
+the sync. Besides [NoSilent](#nosilent) it keeps the invariants below, the last three the interface guarantees the
+models of the mechanisms are to start from. The faults it finds in the driver as it is are its known faults, in
+[DEPLOY](DEPLOY.md#checking-the-model).
+
+```tla
+Sound == n.losses = 0 /\ n.unread = 0 /\ n.damage = 0
+Available == Sound /\ Below => DataPasses
+```
+
+Available: with no damage, no lost write and no copy of a bitmap unread, a read that goes to the device passes its CRC.
+Broken by [`data-before-lead`](../../model/MUTATIONS) (Available), [`no-barrier`](../../model/MUTATIONS) (Available), [`no-settle`](../../model/MUTATIONS) (Available),
+[`trail-before-data`](../../model/MUTATIONS) (Available), [`bits-before-data`](../../model/MUTATIONS) (Available) and
+[`zeroed-before-the-clear`](../../model/MUTATIONS) (Available).
+
+```tla
+CopiesSound ==
+    Below => /\ DataPasses => View("data") \in Allowed(hist)
+             /\ ram.pent = None /\ Taken => Solved \in Allowed(hist)
+```
+
+CopiesSound: of the versions of the chunk the device can still give, in its place or by its parity, a read takes only
+one the contract allows. Broken by [`marked-takes-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound).
+
+```tla
+WrittenSound == ram.pc # "down" /\ ram.cache = None /\ ~ram.w.bit => Zero \in Allowed(hist)
+```
+
+WrittenSound: a bit clear in the bitmap of written chunks only where the contract allows zeros. Broken by
+[`bit-not-written`](../../model/MUTATIONS) (WrittenSound).
+
+```tla
+LogSound ==
+    ram.pc # "down" /\ ~ram.g.bit /\ ram.pent = None /\ View("data") # Bad =>
+        View("par") = IF ram.w.bit THEN View("data") ELSE Zero
+```
+
+LogSound: a stripe with its bit clear in the log has the parity of its data. Broken by
+[`log-cleared-early`](../../model/MUTATIONS) (LogSound) and [`older-copy-chosen`](../../model/MUTATIONS) (LogSound).

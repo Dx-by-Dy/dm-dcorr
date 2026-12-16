@@ -86,6 +86,15 @@ in a run, **From reading** means it was only found in the code.
   [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)), but a sync completes
   the flushes from above before it writes the trailing copies, so in the ack window a read still takes the old data by
   its old CRC, without a crash. Fix: that of the next item, as each order weighed there writes the trailing copies first.
+- **A failed last flush of a sync leaves a chunk with no barrier.** Found on 2026-12-16 in the slice model
+  (`model/KnownLastFlush.cfg`), confirmed by reading; not run in the VM. A sync writes the trailing copies, takes them
+  into RAM and unpins the areas (`metadata_write_trails`), then flushes; if that flush fails, it only returns the error.
+  The drive may have dropped those copies, but the next write back of the chunk finds nothing written since the last
+  flush and both copies equal in RAM: no barrier, no settle. A crash after its leading copy leaves the data of before
+  with a newer CRC in the leading copy and an older one in the trailing: neither accepts it, the rebuild in a dirty
+  stripe takes it only if both do, and the read fails, also for data a flush acknowledged. Needs a flush that fails and
+  then a crash. Fix: keep the areas pinned and their chunks written since the last flush until that flush succeeds, as
+  after a failed first flush.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector
@@ -357,24 +366,25 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
 
 ## Models of the protocols
 
-- **Only the protocol of parity and of the log has a model.** `model/Parity.tla` (D37, D39, with the rebuild at a read
-  of D42 and discard of D43) is checked whole by the model checker within small bounds, and the traces of the tests of
-  parity against it (D40); the other mechanisms where the order of the writes to the device and a crash meet are
-  checked by tests alone. What it assumes of its neighbours is too coarse, "a read checked by its CRCs tells damaged
-  data from good": two outside reviews of 2026-12-13 found faults between the mechanisms that no model alone could see
-  (see [Integrity and durability](#integrity-and-durability)); its other assumptions hide them too: no write is lost,
-  the CRCs of a chunk are one set, not two copies written apart, `Synced` writes the trailing copies at once, and
-  `Recover` takes the one bitmap on the device, with no choice between copies. Since 2026-12-16 the contract monitor
-  of the second review is over the model, with a read from above (`model/Contract.tla`, `model/ParityContract.tla`),
-  and holds, as those faults are outside it. The second review also wrote a slice model of one chunk with the copies,
-  the bitmaps in two copies with generations and one lost write, which finds them. Fix, chosen in
+- **Only the protocol of parity and of the log has a model of its own.** `model/Parity.tla` (D37, D39, with the
+  rebuild at a read of D42 and discard of D43) is checked whole by the model checker within small bounds, and the
+  traces of the tests of parity against it (D40); the other mechanisms where the order of the writes to the device and
+  a crash meet are checked by tests alone. What it assumes of its neighbours is too coarse, "a read checked by its
+  CRCs tells damaged data from good": two outside reviews of 2026-12-13 found faults between the mechanisms that no
+  model alone could see (see [Integrity and durability](#integrity-and-durability)); its other assumptions hide them
+  too: no write is lost, the CRCs of a chunk are one set, not two copies written apart, `Synced` writes the trailing
+  copies at once, and `Recover` takes the one bitmap on the device, with no choice between copies. Since 2026-12-16
+  the contract monitor of the second review is over the model, with a read from above (`model/Contract.tla`,
+  `model/ParityContract.tla`), and holds, as those faults are outside it. A slice model of one chunk, after that of
+  the second review, `model/ChunkSlice.tla`, has the copies, the bitmaps in two copies with generations, the order of
+  the sync and lost writes, and reproduces them, each by a configuration `model/Known*.cfg` (see
+  [DEPLOY](DEPLOY.md#checking-the-model)). Fix, chosen in
   [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them), a step of its own
   after the documentation and before the fixes of those faults: a model per mechanism, its neighbours as their
   interface guarantees over the history of the contract: the protocol of parity and of the log, the copies of the
-  metadata, the two bitmaps with their copies and generations, the sync, the change of the table; slices across them,
-  the one of the review first; the traces of each. The models of the driver as it is reproduce the faults found, and
-  those configurations fail until the step that fixes them. The scrub gets its model in its own step, on the same
-  frame.
+  metadata, the two bitmaps with their copies and generations, the sync, the change of the table; the traces of each.
+  The configurations of the known faults fail until the step that fixes them. The scrub gets its model in its own
+  step, on the same frame.
 - **Two configurations are only simulated.** Since D40 lets more steps interleave, `M2d.cfg` takes hours whole: TLC did
   not end it in 10 h (see [DEPLOY](DEPLOY.md#checking-the-model)); the other three simulated until then, `M2.cfg`,
   `Live.cfg` and `Lived.cfg`, are checked whole by tlx since 2026-12-08. `M2d.cfg` is checked whole once, at the end of

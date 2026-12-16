@@ -92,7 +92,8 @@ The terms of the project, in the order they build on each other. The source file
 | Clean run | A run of `tools/write-cost.py clean` on a committed version, whose rows join the statistics of their series in `tools/write-cost.json`; a series starts anew where a change of the cost is accepted (D47) | Tells a change of the cost from the usual distance between the counts and the paper |  |
 | Contract monitor | A part of the models that keeps the history of the writes acknowledged by a flush or FUA, the values a sector may read after a crash and the value a read has fixed, with the invariant that no read from above succeeds with another value, `NoSilent` (D48); `model/Contract.tla` | The contract with the layer above as the specification every model is checked against |  |
 | Interface guarantee | What a mechanism promises the others, stated over the history of the contract monitor: as, which values a copy of a CRC may accept for its slot (D48) | Lets a model of one mechanism stand on its neighbours without modelling them, and shows a promise too weak where a fault hides |  |
-| Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48) | Checks where the models of the mechanisms meet |  |
+| Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48); `model/ChunkSlice.tla` is that of one chunk | Checks where the models of the mechanisms meet |  |
+| Known fault | A configuration of a model that names the invariant it breaks, as the driver has that fault today (D48); `model/Known*.cfg` | Keeps a fault found reproduced until it is fixed, and tells when it is gone |  |
 
 **Parity**
 
@@ -618,7 +619,8 @@ everything dirty, waits for it, and syncs:
 
 If the first flush fails, no trailing copy is written, as the data may not be on the device: the areas stay pinned
 and their chunks count as written since the last flush, so none of them is written back before a sync succeeds,
-and that sync writes their trailing copies. When the sync of a barrier or of crowded areas fails, the worker
+and that sync writes their trailing copies. If the last one fails, the trailing copies count as written though they may
+not be on the device, a known fault, see [TODO.md](TODO.md#integrity-and-durability). When the sync of a barrier or of crowded areas fails, the worker
 stops: the entries it has not written back yet fail without I/O and keep their data, and a later pass or a flush
 tries the lower device again. A suspend whose sync fails unpins the areas anyway, as it drops the metadata in RAM, and the entries of the
 discarded chunks stay as they were.

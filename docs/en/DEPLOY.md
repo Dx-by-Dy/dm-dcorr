@@ -303,11 +303,12 @@ tlx runs with `-tlc`, which gives the counts of states and the verdicts of TLC. 
 on the model of that day, it had given: the distinct states of TLC to the state for every configuration checked
 whole by both, four to five times faster; the violations TLC gives for the 22 mutations; the verdicts of TLC, with
 the line of the first event refused, for the 22 traces of `model/traces` and the 130 traces of the driver of two
-runs of `deploy/farm.py trace`, one of them with a mutant; and in simulation as many mutations caught as TLC. It has
-one fault known: in simulation it takes a behaviour that ends stuttering in a state where a property holds for ever
-for one that violates it ([tlx#190](https://github.com/tlaplus-x/tlx/issues/190)), so `tools/tlc.py` has TLC
-simulate the configurations with properties; whole, tlx checks them right. TLC stays the reference: every
-configuration is checked by TLC once more at the end of the correction stage (see
+runs of `deploy/farm.py trace`, one of them with a mutant; and in simulation as many mutations caught as TLC. That was
+tlx 0.2.1; 0.3.0 took its place on 2026-12-16, once it had given, on the model of 2026-12-11, the same distinct states
+as 0.2.1 on the five configurations checked whole, and the results expected for the 40 mutations and the 55 traces of
+`model/traces`. It simulates the configurations with properties too, which TLC did until then: in simulation 0.2.1
+judged wrongly a behaviour that ends stuttering ([tlx#190](https://github.com/tlaplus-x/tlx/issues/190)). TLC stays the
+reference: every configuration is checked by TLC once more at the end of the correction stage (see
 [TODO](TODO.md#models-of-the-protocols)).
 
 ```bash
@@ -330,17 +331,19 @@ The configurations without `d` keep D = 0, the protocol of D37; those with `d` d
 by tlx on 12 cores, on the model of D44; on 2026-12-11 the model of the leading copy of D42 and of the tries by the
 entries of D44 was checked whole on `M1.cfg`, `M1d.cfg`, `R2d.cfg`, `R3.cfg` and `Live.cfg`, whose rows give those
 results, and the others simulated, 200,000 behaviours each, all passed: by the user's choice, they are checked whole
-again after the presentation of about 2026-12-17. Every configuration is checked whole but `Sim.cfg`, `M2d.cfg` and `Lived.cfg`:
-since the model of D40 lets more steps interleave, `M2d.cfg` takes hours whole, so it is simulated (`--simulate
---behaviours 100000`). Checked whole by TLC on 2026-12-06, `M2d.cfg` was stopped after 10 h at depth 38, with
-4,817,948,853 distinct states, 644,813,912 still on the queue and 240 GB of states on the disk; it is checked whole at
-the end of the correction stage (see [TODO](TODO.md#models-of-the-protocols)). `Live.cfg` and `Lived.cfg`, simulated
-until then as TLC would have taken hours, take minutes whole with tlx. The check of liveness needs far more memory than
-that of an invariant, whose states tlx keeps on the disk: on the model of D43 `Lived.cfg` took 26 GB of a RAM of 32 GB
-with `--memory 24g`, and on that of D44 it ran out of it after 64,604,322 distinct states, so it is simulated, by TLC
-(tlx#190), until a host with more memory checks it whole. The checker writes no checkpoints (`-checkpoint 0`): nothing
-recovers from one, and one of a billion states took 100 GB and stopped the search for 6 minutes. A worker of TLC that
-dies of an exception would leave TLC waiting for it for ever: `tools/tlc.py` stops TLC then and reports an error.
+again after the presentation of about 2026-12-17. The times are of tlx 0.2.1, but for `Lived.cfg`; 0.3.0 took up to a
+fifth longer on the five configurations it checked whole. Every configuration is checked whole but `Sim.cfg`,
+`M2d.cfg` and `Lived.cfg`: since the model of D40 lets more steps interleave, `M2d.cfg` takes hours whole, so it is
+simulated (`--simulate --behaviours 100000`). Checked whole by TLC on 2026-12-06, `M2d.cfg` was stopped after 10 h at
+depth 38, with 4,817,948,853 distinct states, 644,813,912 still on the queue and 240 GB of states on the disk; it is
+checked whole at the end of the correction stage (see [TODO](TODO.md#models-of-the-protocols)). `Live.cfg` and
+`Lived.cfg`, simulated until then as TLC would have taken hours, take minutes whole with tlx. The check of liveness
+needs far more memory than that of an invariant, whose states tlx keeps on the disk: on the model of D43 `Lived.cfg`
+took 26 GB of a RAM of 32 GB with `--memory 24g`, and on that of D44 it ran out of it after 64,604,322 distinct
+states, and by tlx 0.3.0 with `--memory 21g` after 66,456,826, so it is simulated until a host with more memory checks
+it whole. The checker writes no checkpoints (`-checkpoint 0`): nothing recovers from one, and one of a billion states
+took 100 GB and stopped the search for 6 minutes. A worker of TLC that dies of an exception would leave TLC waiting
+for it for ever: `tools/tlc.py` stops TLC then and reports an error.
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
@@ -353,7 +356,7 @@ dies of an exception would leave TLC waiting for it for ever: `tools/tlc.py` sto
 | `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 55 s |
 | `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 2,730,650,793 | 165 min |
 | `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 2,492,918,460 | 87 min |
-| `Lived.cfg` | the liveness of `M1d.cfg`, simulated | 200,004 behaviours | 6 min, by TLC |
+| `Lived.cfg` | the liveness of `M1d.cfg`, simulated | 200,004 behaviours | 4 min |
 | `R2d.cfg` | one stripe of 2 + 2 with D up to 1, two members damaged, a crash and three writes | 351,847,711 | 9 min |
 | `R3.cfg` | one stripe of 3 + 2, two members damaged, no crash: the tries by the entries of D44 | 29,722,185 | 63 s |
 | `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 5 min |

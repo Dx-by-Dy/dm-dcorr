@@ -42,12 +42,12 @@ VERSION = "1.8.0"
 SHA256 = "71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7"
 URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{VERSION}/tla2tools.jar"
 
-TLX_VERSION = "0.2.1"
+TLX_VERSION = "0.3.0"
 TLX_ARCHIVE = f"tlx-x86_64-unknown-linux-gnu-v{TLX_VERSION}"
 TLX_URL = f"https://github.com/tlaplus-x/tlx/releases/download/v{TLX_VERSION}/{TLX_ARCHIVE}.tar.gz"
 # The archive as SHA256SUMS of the release gives it, and the binary in it.
-TLX_ARCHIVE_SHA256 = "a9b9bed5fa82dd88e197c327d6ac5cf5aeff41eace1dbde646c45b32b4a9e7ce"
-TLX_SHA256 = "874bdab610df32ee947b62e16ce8d718dc12f2d6e4c57ed7f2eb5e51f07d3af9"
+TLX_ARCHIVE_SHA256 = "02f8158864a0c9dd3796ba0d02ffbd37e46a3853830409ca76bb25212140c534"
+TLX_SHA256 = "9d8ee5f36185d9e112a02c1ca28a94f58c62586e138d5c7121aa5736d3fbe2d5"
 
 # The heap of a TLC run on a projected trace: the default, a quarter of the RAM, grows to 8 GB and takes
 # 15 s for a run of 1 s, and a few runs at once ran this host out of memory.
@@ -125,14 +125,7 @@ def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity
         if simulate:
             # TLC follows num behaviours in each worker: share them out.
             workers = os.cpu_count() if workers == "auto" else int(workers)
-        # tlx 0.2.1 simulates a behaviour that ends stuttering in a state where a property holds for ever as
-        # one that violates it, as x = 0, 1, 2 for <>[](x = 2) (tlaplus-x/tlx#190): TLC simulates the configurations
-        # with properties.
-        checker = CHECKER
-        if simulate and re.search(r"^PROPERT", (Path(tmp) / cfg).read_text(), re.M):
-            checker = "tlc"
-            fetch_jar()
-        if checker == "tlx":
+        if CHECKER == "tlx":
             # -tlc: the counts of states and the verdicts of TLC, without the reductions of tlx's own.
             command = [str(TLX), "check", "-tlc", *(["-interp"] if interp else []),
                        *(["-maxmem", heap.upper()] if heap else [])]

@@ -30,7 +30,7 @@ word. An error fixed on the way and written nowhere is not here, so the counts a
 
 ## What found them
 
-45 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
+50 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
 findings made since both did.
 
 | Way | There since | Findings | In the model | Out of it | Numbers |
@@ -40,21 +40,23 @@ findings made since both did.
 | The trace of a test, checked against the model | 2026-12-06 | 7 | 4 | 0 | 15 to 18, 20, 22, 26 |
 | A test of the driver, under the debug kernel with KASAN and lockdep | Before the model | 6 | 1 | 5 | 6 to 9, 12, 21 |
 | The model checker on `model/Parity.tla`, whole or by simulation, with its own invariants | 2026-12-03 | 6 | 6 | 0 | 1 to 4, 11, 19 |
+| The model of the copies of the metadata, `model/Copies.tla` | 2026-12-16 | 4 | 4 | 0 | 46 to 49 |
 | A mutation of the driver that no test caught | Before the model | 3 | 2 | 1 | 10, 28, 32 |
 | Drawing the diagrams and the chain from requirement to test | 2026-12-13 | 2 | 1 | 1 | 42, 44 |
 | The slice model of one chunk, `model/ChunkSlice.tla` | 2026-12-16 | 1 | 1 | 0 | 45 |
+| A mutation of a model that the model checker did not find | 2026-12-03 | 1 | 1 | 0 | 50 |
 | The same tests on the smallest pools, where the ordinary ones pass | Before the model | 1 | 0 | 1 | 5 |
 | The model checker on `model/Parity.tla` under the contract monitor, `model/ParityContract.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | Reading the driver or the protocol by itself | Before the model | 1 | 0 | 1 | 27 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
-26 are within the bounds of the models, 16 out of them; the other 3 are of the trace itself.
+31 are within the bounds of the models, 16 out of them; the other 3 are of the trace itself.
 
 | Where the error was | Findings | Numbers |
 | --- | --- | --- |
-| The driver alone | 17 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44, 45 |
+| The driver alone | 21 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49 |
 | The protocol | 10 | 1 to 4, 11, 19, 34 to 37 |
-| The model, the driver right | 8 | 13, 18, 22, 24, 26, 31, 41, 42 |
+| The model, the driver right | 9 | 13, 18, 22, 24, 26, 31, 41, 42, 50 |
 | The tests, a gap | 3 | 10, 28, 32 |
 | The events of the trace | 3 | 15 to 17 |
 | The protocol and the driver alike | 2 | 25, 30 |
@@ -121,6 +123,11 @@ The dates are of 2026.
 | 43 | 12-14 | Format | The distance asked between the two copies of the metadata lacked a factor m: for m = 2, half of what protects them as the stripe is protected | An outside review | Out: the layout | Not known | `0e66739`, D46, for stage 2 |
 | 44 | 12-15 | Driver | Lockdep does not see that a wait for an entry under write back waits for the worker too. No deadlock known | Drawing the documents | Out: the locks | Its positive controls try other waits (reasoned) | Open: [Testing](TODO.md#testing) |
 | 45 | 12-16 | Driver | The last flush of a sync fails: the trailing copies may not be on the device, but count as written, so the next write back of a chunk takes no barrier; a crash in it leaves data no copy of the CRC accepts, also data a flush acknowledged. A read error, no wrong data; E9 was the same for the first flush | The slice model, after a doubt while its sync was written from the code | In | Not `model/Parity.tla`, whose trailing copies are written at once (reasoned); no test fails that flush alone (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 46 | 12-16 | Driver | A chunk is written back with only one copy of its CRC on the device, the other refused by the drive or unread: a crash in that write back leaves data no copy accepts, also data a flush acknowledged. A read error, no wrong data | The model of the copies | In | Not the slice, which has no refused write (reasoned); no test has a crash after a refused write (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 47 | 12-16 | Driver | A refused write of a metadata block takes its copy in RAM out of use, though RAM holds its CRCs: a chunk only that copy accepts, as after a crash, fails its reads until the area is read again; with both copies refused all 64 chunks of the block do | The model of the copies | In | No test reads after a crash and a refused write of metadata (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 48 | 12-16 | Driver | With both copies of a block failed, a settle takes the copies swapped and writes the wrong CRC into the trailing one: data a read had returned fails, or a newer write that never was acknowledged takes its place | The model of the copies | In | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 49 | 12-16 | Driver | A crash after the clear of a discard is durable and before its entries are zeroed leaves them for good, as nothing zeroes them after a resume: when the data of the next write back is lost, the data discarded reads again, after zeros were read | The model of the copies | In | The slice finds it too, once its configuration has a discard, a write and no flush from above (run) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 50 | 12-16 | Model | After a lost first write of a chunk discarded, the slice let a read give the data discarded, not only the zeros it gave before | A mutation of the model of the copies not found | In | The slice passed (run) | The step that found it, in both models |
 
 ## Before the model
 

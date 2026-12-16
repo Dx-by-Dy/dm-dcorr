@@ -470,6 +470,10 @@ Failures that come together, those the driver passes over without a word in bold
 | A write lost with both copies of its metadata | **Nothing** | **The old data reads as good** | [`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_data_lost_with_both_copies_of_its_metadata_passes_as_old` |
 | A write lost, and a crash in the ack window | **Nothing** | **Data older than the last flush may read as good** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | The last flush of a sync refused, then a crash in the next write back of a chunk | `flush_errors`; then the reads of that chunk fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| A write of a metadata block refused, or a copy of it unread, then a crash in the next write back of a chunk of it | `trail_errors` or `metadata_read_errors`; then the reads of that chunk fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| A crash, then a write of a metadata block refused | `trail_errors` or `write_errors`; the reads of a chunk in flight at the crash fail if its data matches only that copy | Kept below: it reads again once the driver reads the block again | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| Both copies of a metadata block refused | `write_errors`, `trail_errors`; the reads and the write backs of its 64 chunks fail | Kept below, as before; **but for a chunk in flight at a crash before, whose CRC may be replaced by a wrong one** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| A crash just after a discard, then the next write of data there lost | **Nothing** | **The data discarded may read as good** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A crash between the two copies of a block of the bitmap of written chunks, the newer then unreadable | `single_blocks` alone | **Data flushed may read as zeros, data discarded as it was** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 
 ## Where data is lost all the same
@@ -487,12 +491,15 @@ Within what the driver protects from, the states in which data is lost, or reads
   and 1 both lost leave the device unable to start. See [Integrity and
   durability](TODO.md#integrity-and-durability).
 - **A crash together with a lost metadata block of the other copy** fails the chunks that were in flight.
+- **A crash in a write back of a chunk with one copy of its metadata on the device**, after a refused write of the other,
+  a refused last flush of a sync, or while the other does not read: the chunk is left with no CRC of its data. See
+  [Integrity and durability](TODO.md#integrity-and-durability).
 - **Damage in a stripe written at a crash, before its resync**: its parity may be behind its data, so a member lost
   then is rebuilt only if a value both copies of its CRC accept comes out, which a parity behind does not give; the
   resync runs at once at the first resume to keep that time short. See
   [FR11](#fr11-a-crash-leaves-no-protection-wrong) and [the story of one chunk](DIAGRAMS.md#the-story-of-one-chunk).
 - **A lost write** before the sync after its write back, after a crash in the ack window, or lost together with both
-  copies of its metadata, passes as the old data. See [FR3](#fr3-a-lost-write-is-caught).
+  copies of its metadata, passes as the old data; after a crash just after a discard, as the data discarded. See [FR3](#fr3-a-lost-write-is-caught).
 - **A crash between the two copies of a block of the bitmap of written chunks, the newer then unreadable**: the older
   is taken, so a chunk written and flushed may read as zeros, and one discarded as its old data. See [Integrity and
   durability](TODO.md#integrity-and-durability).

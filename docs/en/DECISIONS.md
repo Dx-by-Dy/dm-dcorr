@@ -1823,6 +1823,15 @@ small scale to check where they meet.
   before. What holds (`CopiesSound`): of the versions of a chunk the device can still give, in its place or by its
   parity, a read takes only one the history allows. With it `WrittenSound`, a clear bit only where zeros are allowed,
   and `LogSound`, a stripe whose bit is clear has the parity of its data.
+- The model of the copies (2026-12-16), `model/Copies.tla`: the chunks of one metadata block, its two copies, the area
+  in RAM, and what may befall a block, a copy unread for a while or for good, a write refused or lost, damage. The
+  neighbours are their guarantees: a bit of the bitmap is after a crash as the last sync made it or as one under way
+  was writing it; a stripe not marked has the parity of the last data written back, one marked may give any value at
+  all. The copies answer with `CopiesSound`, with `Kept`, that a chunk is never left without a CRC of its data on the
+  device or in RAM, and with `Served`, that its read does not fail while a copy on the device accepts it. `CopiesSound`
+  holds also where any one request is refused; `Kept` and `Served` do not, and four faults came out of that and of a
+  lost write after a discard. The tombstone counts as zeros there: what it tells a rebuild of another member is in
+  `model/Parity.tla` (D44).
 - A fault the models reproduce and the driver still has is a known fault: a configuration that names the invariant it
   breaks, and passes only while it is broken.
 

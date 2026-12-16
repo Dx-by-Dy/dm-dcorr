@@ -95,6 +95,39 @@ in a run, **From reading** means it was only found in the code.
   stripe takes it only if both do, and the read fails, also for data a flush acknowledged. Needs a flush that fails and
   then a crash. Fix: keep the areas pinned and their chunks written since the last flush until that flush succeeds, as
   after a failed first flush.
+- **A chunk is written back with one copy of its CRC on the device.** Found on 2026-12-16 in the model of the copies
+  (`model/KnownOneCopy.cfg`, `model/KnownUnreadLead.cfg`), confirmed by reading; not run in the VM. The write back
+  puts the new CRC over the leading copy and relies on the trailing one for the data below until it is replaced. When
+  the drive refused the write of the trailing block, RAM takes its new contents and marks it failed
+  (`metadata_trail_done`), `metadata_settle` counts it as equal to the leading one, and the write back goes on: a
+  crash in it leaves the data of before with a newer CRC in the leading copy and an older one in the trailing. The
+  reads fail, also of data a flush acknowledged. So it goes when, after a crash, the leading copy alone accepts a
+  chunk and does not read: a write that covers the chunk goes over it, as the check of the block leaves that chunk out
+  (`metadata_may_write`). Each needs a fault of a metadata block and a crash in the next write back. Fix: a settle
+  that writes the trailing block again first, and a write back that waits, or fails, while it cannot have the CRC of
+  the data below on the device in a copy it does not write.
+- **A refused write of a metadata block takes its copy in RAM out of use.** Found on 2026-12-16 in the model of the
+  copies (`model/KnownRefusedCopy.cfg`), confirmed by reading; not run in the VM. `bad` means both that a block did
+  not read, when RAM lacks it, and that it failed to write, when RAM holds the right entries. Reads take the other
+  copy for both (`metadata_entries_locked`), so after a crash a chunk whose data matches only the copy refused fails,
+  though that CRC is in RAM and below, until the area is dropped and read again. With both copies refused, the leading
+  one by a sync that zeroes entries, every read and write back of the 64 chunks of the block fails until then. Fix:
+  two marks, reads going on with RAM after a refused write. With that the model keeps `Served` (run).
+- **A settle of a block failed in both copies takes the copies swapped.** Found on 2026-12-16 in the model of the
+  copies (`model/KnownSwapped.cfg`), confirmed by reading; not run in the VM. `metadata_entries_locked` gives for a
+  failed copy the other one, without asking whether that failed too, and `cache_prepare_street` settles before
+  `cache_submit_job` refuses the block: the data that matches the trailing copy seems to match the leading one, whose
+  CRC then goes into the trailing copy on the device. No copy accepts the data below any more; a rebuild may give the
+  value of a write cut by the crash instead, after a read had given the one before it. Needs a crash and two refused
+  writes. Fix: no settle of such a block; with that the model passes (run).
+- **A crash just after a discard leaves its entries for good.** Found on 2026-12-16 in the model of the copies
+  (`model/KnownOldEntries.cfg`) and in the slice, confirmed by reading; not run in the VM. A sync makes the clear of
+  the bit durable and zeroes the entries after it (D26); a crash between the two leaves both copies with the CRC of
+  the data discarded, and no resume zeroes them. The chunk reads as zeros, as it should, until its next write back; if
+  the drive loses the data of that one, the trailing copy accepts the data discarded, and the read gives it without an
+  error, where a lost first write is found at once otherwise. Fix: with that of the entries a discard leaves, below,
+  or a first write back accepted by its leading copy alone until the sync, as in the order that passed the model of
+  the second review below.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector
@@ -366,18 +399,19 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
 
 ## Models of the protocols
 
-- **Only the protocol of parity and of the log has a model of its own.** `model/Parity.tla` (D37, D39, with the
-  rebuild at a read of D42 and discard of D43) is checked whole by the model checker within small bounds, and the
-  traces of the tests of parity against it (D40); the other mechanisms where the order of the writes to the device and
-  a crash meet are checked by tests alone. What it assumes of its neighbours is too coarse, "a read checked by its
-  CRCs tells damaged data from good": two outside reviews of 2026-12-13 found faults between the mechanisms that no
-  model alone could see (see [Integrity and durability](#integrity-and-durability)); its other assumptions hide them
-  too: no write is lost, the CRCs of a chunk are one set, not two copies written apart, `Synced` writes the trailing
-  copies at once, and `Recover` takes the one bitmap on the device, with no choice between copies. Since 2026-12-16
-  the contract monitor of the second review is over the model, with a read from above (`model/Contract.tla`,
-  `model/ParityContract.tla`), and holds, as those faults are outside it. A slice model of one chunk, after that of
-  the second review, `model/ChunkSlice.tla`, has the copies, the bitmaps in two copies with generations, the order of
-  the sync and lost writes, and reproduces them, each by a configuration `model/Known*.cfg` (see
+- **Not every mechanism has a model of its own.** `model/Parity.tla` (D37, D39, with the rebuild at a read of D42 and
+  discard of D43) is checked whole by the model checker within small bounds, and the traces of the tests of parity
+  against it (D40); of the others where the order of the writes to the device and a crash meet, the copies of the
+  metadata have theirs since 2026-12-16, `model/Copies.tla`, the bitmaps, the sync and the change of the table not
+  yet. What `model/Parity.tla` assumes of its neighbours is too coarse, "a read checked by its CRCs tells damaged data
+  from good": two outside reviews of 2026-12-13 found faults between the mechanisms that no model alone could see (see
+  [Integrity and durability](#integrity-and-durability)); its other assumptions hide them too: no write is lost, the
+  CRCs of a chunk are one set, not two copies written apart, `Synced` writes the trailing copies at once, and
+  `Recover` takes the one bitmap on the device, with no choice between copies. Since 2026-12-16 the contract monitor
+  of the second review is over the model, with a read from above (`model/Contract.tla`, `model/ParityContract.tla`),
+  and holds, as those faults are outside it. A slice model of one chunk, after that of the second review,
+  `model/ChunkSlice.tla`, has the copies, the bitmaps in two copies with generations, the order of the sync and lost
+  writes, and reproduces them, each by a configuration `model/Known*.cfg` (see
   [DEPLOY](DEPLOY.md#checking-the-model)). Fix, chosen in
   [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them), a step of its own
   after the documentation and before the fixes of those faults: a model per mechanism, its neighbours as their

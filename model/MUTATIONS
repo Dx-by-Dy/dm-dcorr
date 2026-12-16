@@ -1,6 +1,7 @@
-Mutations of the models, each a break of one rule of the protocol (D37), of deferred parity, of the rebuild, of discard or
-of the reads and flushes from above, and what the model checker must find on it: the positive control of the models. A text
-to replace is of the module its configuration checks or of one under it. `tools/tlc.py --mutations` checks them all.
+Mutations of the models, each a break of one rule of the protocol (D37), of deferred parity, of the rebuild, of discard,
+of the reads and flushes from above, of the slice or of the copies of the metadata, and what the model checker must find
+on it: the positive control of the models. A text to replace is of the module its configuration checks or of one under
+it. `tools/tlc.py --mutations` checks them all.
 
 ## clear-before-parity M1.cfg LogCovers
 The sync clears the bit of a stripe whose parity entries are not written back yet.
@@ -631,4 +632,104 @@ The first write back of a chunk sets its bit in RAM, and no sync writes the bloc
 !.w = IF @.bit THEN @ ELSE [@ EXCEPT !.bit = TRUE, !.dirty = TRUE],
 ===
 !.w = IF @.bit THEN @ ELSE [@ EXCEPT !.bit = TRUE],
+>>>
+
+## block-from-ram-unchecked CopiesUnread.cfg Kept
+A metadata block that failed to read is written from RAM, filled from the other copy, without a check of its chunks.
+<<<
+    x \in ram.filled =>
+        /\ x \in out
+        /\ \A c \in ram.bit \ skip : Fresh(c) \/ View("data", c) = ram[Other(x)][c]
+===
+    TRUE
+>>>
+
+## settle-takes-the-block CopiesTwo.cfg Kept
+A settle puts the whole leading block into the trailing copy, not the entry of its chunk alone.
+<<<
+    /\ LET entries == [ram.T EXCEPT ![c] = ram.L[c]] IN
+===
+    /\ LET entries == ram.L IN
+>>>
+
+## sync-takes-the-block CopiesTwo.cfg Kept
+A sync puts the whole leading block into the trailing copy, not the entries written back since the last flush.
+<<<
+       THEN LET entries == [c \in Chunks |-> IF c \in Trailing THEN ram.L[c] ELSE ram.T[c]] IN
+===
+       THEN LET entries == ram.L IN
+>>>
+
+## failed-chunk-takes-the-trail CopiesFails.cfg Kept
+A sync puts the CRC of a chunk whose write back failed into the trailing copy too.
+<<<
+Trailing == {c \in ram.since : Fresh(c)}
+===
+Trailing == ram.since
+>>>
+
+## pins-lost-after-a-failed-flush CopiesFails.cfg Kept
+A sync whose first flush failed forgets the chunks written back since the last flush (E9 of FINDINGS.md).
+<<<
+          /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
+          /\ hist' = Answer(FALSE)
+          /\ UNCHANGED env
+    /\ UNCHANGED out
+
+SyncBits ==
+===
+          /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.since = {}, !.failed = {}]
+          /\ hist' = Answer(FALSE)
+          /\ UNCHANGED env
+    /\ UNCHANGED out
+
+SyncBits ==
+>>>
+
+## pinned-area-dropped CopiesTwo.cfg Kept
+An area with chunks written back since the last flush is dropped and read again.
+<<<
+    /\ Up /\ ram.job = None /\ ram.since = {} /\ ram.zero = {}
+===
+    /\ Up /\ ram.job = None
+>>>
+
+## settle-before-a-flush CopiesFails.cfg Kept
+A settle takes the CRC of data the lower device has not flushed since the table was created.
+<<<
+    /\ Idle /\ SettleDue(c) /\ ram.flushed
+===
+    /\ Idle /\ SettleDue(c)
+>>>
+
+## no-barrier-after-a-clear CopiesTwo.cfg Kept
+A chunk discarded is written back though the clear of its bit is not durable yet.
+<<<
+Ready(c) == c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+===
+Ready(c) == c \notin ram.since /\ ~SettleDue(c)
+>>>
+
+## data-after-a-refused-lead CopiesFails.cfg CopiesSound
+The data of a write back is sent though the write of its leading metadata block failed.
+<<<
+IF end = "fails" THEN Fails(ram, ram.job.chunks) ELSE [ram EXCEPT !.job.step = "data"]
+===
+[ram EXCEPT !.job.step = "data"]
+>>>
+
+## marked-chunk-by-the-trailing-copy CopiesDamage.cfg CopiesSound
+In a stripe marked for its resync a rebuilt value is taken if either copy of the CRC accepts it.
+<<<
+    THEN "L" \in Held /\ v = ram.L[c] /\ (Fresh(c) \/ ("T" \in Held /\ v = ram.T[c]))
+===
+    THEN Accepts(v, c)
+>>>
+
+## entries-not-zeroed CopiesLostDiscard.cfg CopiesSound
+A sync leaves the entries of the chunks discarded as they were.
+<<<
+       THEN LET entries == [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE ram.L[c]] IN
+===
+       THEN LET entries == ram.L IN
 >>>

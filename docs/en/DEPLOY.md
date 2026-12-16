@@ -387,6 +387,20 @@ The slice of one chunk, `model/ChunkSlice.tla`, takes seconds on each of its con
 | `SliceFaults.cfg` | two writes, two crashes, damage and a failed flush of the lower device | 6,358,157 | 5 s |
 | `SliceTables.cfg` | two writes, two crashes, under tables that may not write too | 532,842 | 1 s |
 
+The model of the copies of the metadata, `model/Copies.tla`, two chunks in one metadata block, takes less than a minute on
+each (2026-12-16):
+
+| Configuration | What | Distinct states | tlx |
+| ------------- | ---- | --------------- | --- |
+| `CopiesTwo.cfg` | both chunks written before, three writes or discards, a crash | 3,014,088 | 7 s |
+| `CopiesNew.cfg` | one of them never written, three writes or discards, two crashes | 4,532,905 | 20 s |
+| `CopiesFails.cfg` | two requests refused, of the write backs and the flushes before the copies, a crash | 1,822,333 | 7 s |
+| `CopiesRefused.cfg` | any one request refused, two crashes; of no wrong data only | 1,755,608 | 9 s |
+| `CopiesUnread.cfg` | a copy of the block that stops reading, twice, a crash | 3,690,260 | 6 s |
+| `CopiesDamage.cfg` | damage to the data or an entry, any one request refused, a crash; of no wrong data only | 9,306,345 | 31 s |
+| `CopiesLost.cfg` | a write lost, two crashes, no discard and no flush from above; of no wrong data only | 74,548 | under 1 s |
+| `CopiesLostDiscard.cfg` | a write lost beside discards, no crash and no flush from above; of no wrong data only | 89,290 | under 1 s |
+
 A configuration with a line `\* Known fault: NoSilent` reproduces a fault the driver has today: it passes while the
 checker finds that invariant broken, and fails once it does not, when the fault is fixed and the line has to go. Each
 passes as an ordinary one with its fault of the device taken out. The faults are in
@@ -404,11 +418,20 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownReadOnly.cfg` | a crash, a table that may not write, then damage: the old data rebuilt | NoSilent |
 | `KnownLostTrail.cfg` | a write of the trailing copy lost, a deferred write cut by a crash, a table that may not write: data older than an acknowledged flush | NoSilent |
 | `KnownLastFlush.cfg` | the last flush of a sync fails, a write back cut by a crash: no copy of the CRC accepts the data | Available |
+| `KnownOneCopy.cfg` | a write of the trailing copy refused, the next write back cut by a crash: no copy of the CRC accepts the data | Kept |
+| `KnownUnreadLead.cfg` | a crash, the leading copy then unread, a write back of the chunk only it accepts cut by a crash: the same | Kept |
+| `KnownRefusedCopy.cfg` | a crash, then a write of a copy of the block refused: the chunk only that copy accepts fails its reads | Served |
+| `KnownSwapped.cfg` | both copies of a block refused: a settle writes the wrong CRC into the trailing one | NoSilent |
+| `KnownOldEntries.cfg` | a crash before the entries of a chunk discarded are zeroed, its next data lost: the data discarded reads again | NoSilent |
+
+The last five rows are of the model of the copies, the others of the slice.
 
 The slice writes a block of a bitmap whole or not at all, and leaves out a lost write of the parity, the CRCs of the
-parity, failed writes other than a flush, and unread metadata blocks.
+parity, failed writes other than a flush, and unread metadata blocks; the last two are in the model of the copies. That
+leaves out the parity and the bitmaps themselves, a write back of a part of a chunk, and the tombstone, which counts as
+zeros there.
 
-Each of the 60 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
+Each of the 71 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
 tlx.
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

@@ -1037,3 +1037,41 @@ LogSound ==
 
 LogSound: a stripe with its bit clear in the log has the parity of its data. Broken by
 [`log-cleared-early`](../../model/MUTATIONS) (LogSound) and [`older-copy-chosen`](../../model/MUTATIONS) (LogSound).
+
+## The copies of the metadata
+
+`model/Copies.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the copies:
+two chunks of one metadata block, its leading and its trailing copy, the area in RAM, the write back, the settle and the
+sync that writes the trailing copies. The bitmaps, the log, the parity and the order of the sync are their interface
+guarantees. Besides [NoSilent](#nosilent) it keeps the invariants below, each within the faults its configurations
+allow; where the driver as it is breaks them are its known faults, in [DEPLOY](DEPLOY.md#checking-the-model).
+
+```tla
+CopiesSound ==
+    \A c \in Chunks : Below(c) =>
+        /\ Passes(c) => View("data", c) \in Allowed(hist[c])
+        /\ ~Passes(c) => Rebuilt(c) \subseteq Allowed(hist[c])
+```
+
+CopiesSound, as in the slice: of the versions of a chunk the device can still give, a read takes only one the contract
+allows, though the parity of a stripe marked may give any value here. Broken by [`marked-chunk-by-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound),
+[`data-after-a-refused-lead`](../../model/MUTATIONS) (CopiesSound) and [`entries-not-zeroed`](../../model/MUTATIONS) (CopiesSound).
+
+```tla
+OnDevice(c) == {View("L", c), View("T", c)}
+Whole == n.losses = 0 /\ n.damage = 0
+Kept == Whole => \A c \in Chunks : Below(c) => View("data", c) \in OnDevice(c) \cup {ram[x][c] : x \in Held}
+```
+
+Kept: with no lost write and no damage, a chunk is never left without a CRC of its data: a copy on the device, though it
+may not read now, or RAM has it. Broken by [`block-from-ram-unchecked`](../../model/MUTATIONS) (Kept), [`settle-takes-the-block`](../../model/MUTATIONS) (Kept),
+[`sync-takes-the-block`](../../model/MUTATIONS) (Kept), [`failed-chunk-takes-the-trail`](../../model/MUTATIONS) (Kept),
+[`pins-lost-after-a-failed-flush`](../../model/MUTATIONS) (Kept), [`pinned-area-dropped`](../../model/MUTATIONS) (Kept),
+[`settle-before-a-flush`](../../model/MUTATIONS) (Kept) and [`no-barrier-after-a-clear`](../../model/MUTATIONS) (Kept).
+
+```tla
+Served == Whole /\ n.unread = 0 /\ Idle => \A c \in Chunks : Below(c) /\ View("data", c) \in OnDevice(c) => Passes(c)
+```
+
+Served: with every copy readable too, a read does not fail while a copy on the device accepts the data, once the worker
+has tried it again. No mutation breaks it alone: `KnownRefusedCopy.cfg`, the driver as it is, does.

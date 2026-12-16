@@ -93,6 +93,7 @@ The terms of the project, in the order they build on each other. The source file
 | Contract monitor | A part of the models that keeps the history of the writes acknowledged by a flush or FUA, the values a sector may read after a crash and the value a read has fixed, with the invariant that no read from above succeeds with another value, `NoSilent` (D48); `model/Contract.tla` | The contract with the layer above as the specification every model is checked against |  |
 | Interface guarantee | What a mechanism promises the others, stated over the history of the contract monitor: as, which values a copy of a CRC may accept for its slot (D48) | Lets a model of one mechanism stand on its neighbours without modelling them, and shows a promise too weak where a fault hides |  |
 | Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48); `model/ChunkSlice.tla` is that of one chunk | Checks where the models of the mechanisms meet |  |
+| Model of the copies | The model of the copies of the metadata and their CRCs, the chunks of one metadata block in its leading and trailing copy, with the bitmaps, the log, the parity and the sync as their interface guarantees (D48); `model/Copies.tla` | Shows what a write of a block does to the entries of its other chunks, and the faults of a block |  |
 | Known fault | A configuration of a model that names the invariant it breaks, as the driver has that fault today (D48); `model/Known*.cfg` | Keeps a fault found reproduced until it is fixed, and tells when it is gone |  |
 
 **Parity**
@@ -596,7 +597,7 @@ parity slot checked by the CRC of its lower sector. If one does not match, a lea
 wait until the block reads again or that chunk is rewritten whole; a trailing block is left and counted. Only the
 64 chunks whose entries are in a block failed in both copies fail, and an area with such blocks is read again by
 the next request that finds it unused. A trailing block that fails to write is counted, and its chunks go on with
-the leading copy.
+the leading copy; known faults follow from that, see [TODO.md](TODO.md#integrity-and-durability).
 
 Drawn in [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram) and [A metadata block rebuilt from one
 copy](DIAGRAMS.md#a-metadata-block-rebuilt-from-one-copy).

@@ -233,7 +233,7 @@ DataWrite ==
     /\ ram.pc = "data"
     /\ \E lost \in Lost([data |-> ram.job.val]) :
          /\ Send([data |-> ram.job.val], {}, lost)
-         /\ hist' = IF lost = {} THEN hist ELSE WriteLost(hist, View("data"))
+         /\ hist' = IF lost = {} THEN hist ELSE WriteLost(hist, IF ram.w.bit THEN View("data") ELSE Zero)
     /\ ram' = [ram EXCEPT !.pc = "idle", !.job = None, !.cache = None, !.since = TRUE, !.stuck = FALSE,
                           !.w = IF @.bit THEN @ ELSE [@ EXCEPT !.bit = TRUE, !.dirty = TRUE],
                           !.pent = IF ram.job.kind = "rmw" THEN AddDelta(@, ram.job.old, ram.job.val) ELSE @]

@@ -1130,3 +1130,50 @@ Newest == Up /\ ~ram.ro /\ ~ram.dirty => \A i \in Copy : dev[i] # Torn => dev[i]
 
 Newest: once the block in RAM has been written, no copy on the device has a larger generation, which the next resume would
 take for the newer one. No mutation breaks it alone: `KnownRestart.cfg`, the driver as it is, does.
+
+## The order of the sync
+
+`model/Sync.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the sync:
+one stripe of two data members and a parity, the passes of the worker for a flush from above, with syncs of barriers and of
+crowded areas amid them, and the order in which the writes of every mechanism become durable. The bitmaps, the copies of the
+metadata and the arithmetic of the parity are their interface guarantees. Besides [NoSilent](#nosilent) it keeps the
+invariants below, the first four on what is durable, so whatever a crash leaves; where the driver as it is breaks them are
+its known faults, in [DEPLOY](DEPLOY.md#checking-the-model).
+
+```tla
+Durable(c) == IF dev.W[c] THEN dev.data[c] ELSE Zero
+FlushKept == \A c \in Chunks : Durable(c) \in hist[c].can
+```
+
+FlushKept: what is durable is never older than what an acknowledged flush from above covered. Broken by
+[`sync-failed-acknowledged`](../../model/MUTATIONS) (FlushKept) and [`sync-given-up-acknowledged`](../../model/MUTATIONS) (FlushKept).
+
+```tla
+TrailAfterData == \A c \in Chunks : dev.W[c] /\ dev.L[c] = dev.T[c] => dev.data[c] = dev.T[c]
+CrcKept == \A c \in Chunks : dev.W[c] => dev.data[c] \in {dev.L[c], dev.T[c]}
+```
+
+TrailAfterData: the trailing copy of a CRC follows the data it accepts. Broken by
+[`sync-without-the-first-flush`](../../model/MUTATIONS) (TrailAfterData), [`sync-without-the-second-flush`](../../model/MUTATIONS) (TrailAfterData),
+[`sync-trails-with-the-leads`](../../model/MUTATIONS) (TrailAfterData), [`sync-entries-with-the-bits`](../../model/MUTATIONS) (TrailAfterData),
+[`sync-pins-lost`](../../model/MUTATIONS) (TrailAfterData) and [`sync-failed-data-trailed`](../../model/MUTATIONS) (TrailAfterData). CrcKept: under a bit set one of
+the copies accepts the data below. Broken by [`sync-no-barrier`](../../model/MUTATIONS) (CrcKept) and
+[`sync-no-barrier-after-a-clear`](../../model/MUTATIONS) (CrcKept).
+
+```tla
+ClearAfterParity == ~dev.G => \A c \in Chunks : dev.par[c] = Durable(c)
+```
+
+ClearAfterParity: a stripe whose bit is clear in the log has the parity of its data. Broken by
+[`sync-log-before-the-parity`](../../model/MUTATIONS) (ClearAfterParity) and [`sync-log-of-a-marked-stripe`](../../model/MUTATIONS) (ClearAfterParity).
+
+```tla
+Given == Idle /\ ram.pent = None => \A c \in Chunks : Below(c) => Passes(c) \/ Rebuilds(c)
+\* ...
+AckedGiven ==
+    Idle /\ ram.pent = None => \A c \in Chunks : Below(c) /\ Cardinality(hist[c].can) = 1 => Passes(c) \/ Rebuilds(c)
+```
+
+Given: with no write lost, a member read from the device passes its CRC or is rebuilt. AckedGiven: with one lost too, for a
+member whose last value a flush acknowledged. No mutation breaks them alone: `KnownLostMember.cfg` and
+`KnownDroppedData.cfg`, the driver as it is, break the second.

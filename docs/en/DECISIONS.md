@@ -1840,6 +1840,13 @@ small scale to check where they meet.
   a bit set has data, with `CopyLeft`, that crashes alone leave a valid copy, and with `Newest`, that no copy on the
   device has a larger generation than the block in RAM. All hold where any two requests are refused, but for a refused last
   flush that drops a copy of the bitmap of written chunks. Two faults of the driver came out of it.
+- The model of the sync (2026-12-16), `model/Sync.tla`: one stripe of two members and a parity, as the slice of one chunk
+  cannot show what one member does to another; the pass of the worker for a flush from above, with syncs amid it, and a
+  refused flush that may drop one write. It promises the others an order, stated on what is durable: `FlushKept`,
+  `TrailAfterData`, `CrcKept`, `ClearAfterParity`; and `Given` and `AckedGiven`, that a member, or what a flush acknowledged
+  of it, passes its CRC or is rebuilt. Two faults of the driver came out of it. Its device also writes its cache to the
+  medium when it likes, which the other models leave out: without that a missing barrier went unseen. With that step added
+  the slice, the models of the copies and of the bitmaps pass all the same (run).
 - A fault the models reproduce and the driver still has is a known fault: a configuration that names the invariant it
   breaks, and passes only while it is broken.
 
@@ -1902,6 +1909,8 @@ numbers in [FINDINGS.md](FINDINGS.md):
 - 51, found after this decision, is one refused flush with a crash, and reads wrong data, point 1: to be fixed. 52 is one
   copy unread with two crashes: it loses no data by itself, but the protection of a stripe, unseen; it goes with the fix of
   37, as both are the choice of a copy. 53 is weighed in K10i, with the order of the sync.
+- 54, a refused write with a crash, and 55, a lost write beside a discard, are one fault each and lose what a flush
+  acknowledged, point 1: to be fixed. Both fixes are cheap, and that of 55 closes the ack window where there is no crash.
 - The fix of the ack window is the dear one: four flushes before a flush from above completes instead of two. A drive
   that loses what it acknowledged at a power fault likely ignores flushes too, and then more of them may not help:
   before that fix is chosen, the orders weighed and versions in the format are to be tried on a model of such a drive.

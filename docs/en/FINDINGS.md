@@ -30,13 +30,13 @@ word. An error fixed on the way and written nowhere is not here, so the counts a
 
 ## What found them
 
-53 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
+55 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
 findings made since both did.
 
 | Way | There since | Findings | In the model | Out of it | Numbers |
 | --- | --- | --- | --- | --- | --- |
 | A review by an outside model, given the documents and the model | 2026-12-12 | 9 | 3 | 6 | 34 to 41, 43 |
-| Reading the driver beside the model | 2026-12-03 | 11 | 9 | 2 | 13, 14, 23 to 25, 29 to 31, 51 to 53 |
+| Reading the driver beside the model | 2026-12-03 | 12 | 9 | 3 | 13, 14, 23 to 25, 29 to 31, 51 to 53, 55 |
 | The trace of a test, checked against the model | 2026-12-06 | 7 | 4 | 0 | 15 to 18, 20, 22, 26 |
 | A test of the driver, under the debug kernel with KASAN and lockdep | Before the model | 6 | 1 | 5 | 6 to 9, 12, 21 |
 | The model checker on `model/Parity.tla`, whole or by simulation, with its own invariants | 2026-12-03 | 6 | 6 | 0 | 1 to 4, 11, 19 |
@@ -47,20 +47,21 @@ findings made since both did.
 | A mutation of a model that the model checker did not find | 2026-12-03 | 1 | 1 | 0 | 50 |
 | The same tests on the smallest pools, where the ordinary ones pass | Before the model | 1 | 0 | 1 | 5 |
 | The model checker on `model/Parity.tla` under the contract monitor, `model/ParityContract.tla` | 2026-12-16 | 0 | 0 | 0 | None |
+| The model of the sync, `model/Sync.tla` | 2026-12-16 | 1 | 0 | 1 | 54 |
 | The model of the bitmaps, `model/Bitmaps.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | Reading the driver or the protocol by itself | Before the model | 1 | 0 | 1 | 27 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
-32 are within the bounds of the models, 18 out of them; the other 3 are of the trace itself.
+32 are within the bounds of the models, 20 out of them; the other 3 are of the trace itself.
 
 | Where the error was | Findings | Numbers |
 | --- | --- | --- |
-| The driver alone | 23 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49, 51, 52 |
+| The driver alone | 24 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49, 51, 52, 54 |
 | The protocol | 11 | 1 to 4, 11, 19, 34 to 37, 53 |
 | The model, the driver right | 9 | 13, 18, 22, 24, 26, 31, 41, 42, 50 |
 | The tests, a gap | 3 | 10, 28, 32 |
 | The events of the trace | 3 | 15 to 17 |
-| The protocol and the driver alike | 2 | 25, 30 |
+| The protocol and the driver alike | 3 | 25, 30, 55 |
 | The format | 2 | 40, 43 |
 
 What the table does not show, so no share of it is the worth of a way:
@@ -131,7 +132,9 @@ The dates are of 2026.
 | 50 | 12-16 | Model | After a lost first write of a chunk discarded, the slice let a read give the data discarded, not only the zeros it gave before | A mutation of the model of the copies not found | In | The slice passed (run) | The step that found it, in both models |
 | 51 | 12-16 | Driver | The last flush of a sync fails and the drive drops the second copy of a block of the bitmap of written chunks: the block is not written again, the next change goes over the only good copy, and a crash that tears it has data a flush acknowledged read as zeros, without an error | Reading, while the model of the bitmaps was planned | Out: a failed flush drops nothing, a block is never torn | The model of the bitmaps reproduces it (run); no test fails that flush alone (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 | 52 | 12-16 | Driver | A block of the log invalid in both copies starts its generation at 0: a copy unread only for a while comes back as the newer, and after a crash a stripe written to is not marked. Its protection lost, unseen | Reading, a doubt while the slice was written | In | The slice stops at 37, shorter, first (reasoned); the model of the bitmaps reproduces it, also with one copy unread and the other torn (run) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
-| 53 | 12-16 | Protocol | A failed flush is taken to leave its writes in the cache of the drive, which may drop them and let the next flush succeed: data so lost is rebuilt, a parity so lost leaves its stripe clean and unprotected | Reading, and the manuals of drives, while the model of the bitmaps was written | Out: a failed flush drops nothing | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 53 | 12-16 | Protocol | A failed flush is taken to leave its writes in the cache of the drive, which may drop them and let the next flush succeed: data so lost is rebuilt unless its parity was still in RAM at a crash, a parity so lost leaves its stripe clean and unprotected | Reading, and the manuals of drives, while the model of the bitmaps was written | Out: a failed flush drops nothing | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 54 | 12-16 | Driver | A write back fails, and a write from above over its entry before the pass ends takes it off the count of failed ones: the flush from above is acknowledged with its data only in RAM, and a crash loses it | The model of the sync | Out: a flush completes only once everything is written back | No test writes to a failed chunk while a flush waits (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 55 | 12-16 | Protocol, driver | A stripe operation accepts a member written back since the last sync by its trailing copy too: when the drive lost that write, the parity is computed from the old data, over the only one with the new, and what a flush then acknowledges is lost, with no crash | Reading, while the model of the sync was planned | Out: no lost write beside another member | The model of the sync reproduces it (run); no test of lost writes has a discard or a resync before the sync (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 
 ## Before the model
 

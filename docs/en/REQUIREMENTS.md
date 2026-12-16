@@ -25,7 +25,7 @@ back keeps its number, marked as such. The state is one of:
 | [FR10](#fr10-after-a-crash-each-sector-reads-old-or-new) | After a crash each sector reads old or new | Partly |
 | [FR11](#fr11-a-crash-leaves-no-protection-wrong) | A crash leaves no protection wrong | Done |
 | [FR12](#fr12-a-failure-in-one-place-does-not-stop-the-device) | A failure in one place does not stop the device | Done |
-| [FR13](#fr13-a-write-the-drive-refuses-is-not-lost-while-the-device-runs) | A write the drive refuses is not lost while the device runs | Done |
+| [FR13](#fr13-a-write-the-drive-refuses-is-not-lost-while-the-device-runs) | A write the drive refuses is not lost while the device runs | Partly |
 | [FR14](#fr14-what-a-filesystem-relies-on-holds) | What a filesystem relies on holds | Done |
 | [FR15](#fr15-the-capacity-grows-with-the-lower-device) | The capacity grows with the lower device | Planned: 2 |
 | [FR16](#fr16-lower-devices-with-logical-blocks-of-512-bytes-and-of-4-kib) | Lower devices with logical blocks of 512 bytes and of 4 KiB | Done |
@@ -81,8 +81,8 @@ A write the drive acknowledged and did not keep is caught when its place is read
 - **State:** Partly.
 - **Limits:** not before the sync after its write back, in the ack window not even once a flush is acknowledged; not
   when both copies of its metadata are lost with it; not after a crash in the ack window, which leaves the old CRC in
-  the trailing copy, see [Integrity and durability](TODO.md#integrity-and-durability). Those found by nobody's read
-  wait for [FR8](#fr8-damage-nobody-reads-is-found).
+  the trailing copy; not when another place of its stripe is discarded before that sync, see [Integrity and
+  durability](TODO.md#integrity-and-durability). Those found by nobody's read wait for [FR8](#fr8-damage-nobody-reads-is-found).
 - **Mechanisms:** [Synchronization](ARCHITECTURE.md#synchronization), [Rebuild](ARCHITECTURE.md#rebuild).
 - **Decisions:** [D10](DECISIONS.md#d10-the-two-copies-of-the-metadata-are-the-two-crcs),
   [D42](DECISIONS.md#d42-the-rebuild-at-a-read).
@@ -214,8 +214,10 @@ A drive that fails in one place leaves the rest of the device in use: everything
 A write the drive refuses is kept and tried again while the device runs, and the layer above learns of the failure
 no later than when that write should have become durable.
 
-- **State:** Done.
-- **Limits:** a power loss before it is written loses it, as any write not yet durable.
+- **State:** Partly.
+- **Limits:** a power loss before it is written loses it, as any write not yet durable; when the same place is written
+  again while a flush waits, that flush succeeds and tells nothing of the failure, see [Integrity and
+  durability](TODO.md#integrity-and-durability).
 - **Mechanisms:** [Errors](ARCHITECTURE.md#errors), [Cache](ARCHITECTURE.md#cache).
 - **Decisions:** [D6](DECISIONS.md#d6-a-failed-write-back-stays-in-ram).
 - **Tests:** [`test_lower_errors.py`](../../tests/test_lower_errors.py).
@@ -469,6 +471,9 @@ Failures that come together, those the driver passes over without a word in bold
 | A write refused, then a power loss or a removal | The flushes had failed; a removal names the chunks in the kernel log | That write lost | Not tested |
 | A flush refused at a suspend, then a removal | The kernel log says how many blocks of the bitmap are lost | The chunks first written since the last good flush read as zeros | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_removal_after_a_failed_suspend_says_the_bits_are_lost` |
 | A write lost with both copies of its metadata | **Nothing** | **The old data reads as good** | [`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_data_lost_with_both_copies_of_its_metadata_passes_as_old` |
+| A write lost, and another place of its stripe discarded before the next sync | `crc_mismatches`; then the reads of the lost write fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| A write refused, a write to the same chunk while a flush waits, then a crash | `write_errors`; **the flush is acknowledged** | **What the flush covered is lost** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| A flush refused, with the data of the drive's cache lost in part | `flush_errors`; nothing more if the next flush succeeds | Data is rebuilt, or lost if a crash comes before its parity is written; **a parity so lost leaves its stripe without protection** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A write lost, and a crash in the ack window | **Nothing** | **Data older than the last flush may read as good** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | The last flush of a sync refused, then a crash in the next write back of a chunk | `flush_errors`; then the reads of that chunk fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A write of a metadata block refused, or a copy of it unread, then a crash in the next write back of a chunk of it | `trail_errors` or `metadata_read_errors`; then the reads of that chunk fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
@@ -504,6 +509,11 @@ Within what the driver protects from, the states in which data is lost, or reads
   [FR11](#fr11-a-crash-leaves-no-protection-wrong) and [the story of one chunk](DIAGRAMS.md#the-story-of-one-chunk).
 - **A lost write** before the sync after its write back, after a crash in the ack window, or lost together with both
   copies of its metadata, passes as the old data; after a crash just after a discard, as the data discarded. See [FR3](#fr3-a-lost-write-is-caught).
+  With another place of its stripe discarded before the next sync it cannot be rebuilt.
+- **A write the drive refused, written over while a flush waits**: the flush is acknowledged, and a crash loses what it
+  covered. See [Integrity and durability](TODO.md#integrity-and-durability).
+- **A flush the drive refuses with a part of its cache lost**, as the next one may succeed. See [Integrity and
+  durability](TODO.md#integrity-and-durability).
 - **A crash between the two copies of a block of the bitmap of written chunks, the newer then unreadable**: the older
   is taken, so a chunk written and flushed may read as zeros, and one discarded as its old data. So it goes when the
   second copy never reached the device, unseen or at a refused flush, and a crash tears the first. See [Integrity and

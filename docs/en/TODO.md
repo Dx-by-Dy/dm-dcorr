@@ -85,7 +85,9 @@ in a run, **From reading** means it was only found in the code.
   contract allows the data before a lost write only until a flush from above is acknowledged (the user's choice,
   [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)), but a sync completes
   the flushes from above before it writes the trailing copies, so in the ack window a read still takes the old data by
-  its old CRC, without a crash. Fix: that of the next item, as each order weighed there writes the trailing copies first.
+  its old CRC, without a crash. Fix: that of the next item, as each order weighed there writes the trailing copies first; or
+  a chunk written back since the last sync accepted by its leading copy only, which costs nothing and closes this one, see
+  the item on a stripe operation below.
 - **A failed last flush of a sync leaves a chunk with no barrier.** Found on 2026-12-16 in the slice model
   (`model/KnownLastFlush.cfg`), confirmed by reading; not run in the VM. A sync writes the trailing copies, takes them
   into RAM and unpins the areas (`metadata_write_trails`), then flushes; if that flush fails, it only returns the error.
@@ -95,6 +97,24 @@ in a run, **From reading** means it was only found in the code.
   stripe takes it only if both do, and the read fails, also for data a flush acknowledged. Needs a flush that fails and
   then a crash. Fix: keep the areas pinned and their chunks written since the last flush until that flush succeeds, as
   after a failed first flush.
+- **A write over an entry that failed hides the failure from the flush.** Found on 2026-12-16 in the model of the sync
+  (`model/KnownRewritten.cfg`), confirmed by reading; not run in the VM. A pass for a flush from above writes back a
+  chunk, the drive refuses it, and the entry counts in `nr_failed`. A write from above over it makes it dirty again
+  (`cache_mark_dirty`) and lowers the count, and `cache_complete_flushes` reads the count only at the end of the pass:
+  the flush is acknowledged, though what it covered is in RAM alone, and a crash loses it. So it goes for an entry
+  given up after a refused flush. Needs one refused request, a write to the same chunk before the pass ends, and a
+  crash. Fix: the pass remembers that an entry failed, whatever becomes of the entry; with that the model passes
+  (run).
+- **A stripe operation takes the old data of a lost write into the parity.** From reading on 2026-12-16, reproduced in
+  the model of the sync (`model/KnownLostMember.cfg`); not run in the VM. Until the sync the trailing copy of a chunk
+  written back accepts its old data. A stripe operation that reads the chunk as a member then takes either copy
+  (`cache_member_mismatches`, which is told that the chunk was written since the last flush and does not use it), so
+  when the drive lost the write, the parity is computed from the old data, over the one that still had the new. After
+  the sync nothing gives the new data: the reads fail, also of what a flush acknowledged, with no crash. A discard of
+  another member is enough, as it marks the stripe, and it drops the parity entry with the delta of the write. Fix, of
+  two parts, neither enough alone (run): a chunk written back since the last sync, whose write back did not fail, is
+  accepted by its leading copy only; and a discard waits for the parity entries of its stripes. The same rule for a
+  read from above closes the ack window where there is no crash, at no cost (run).
 - **A chunk is written back with one copy of its CRC on the device.** Found on 2026-12-16 in the model of the copies
   (`model/KnownOneCopy.cfg`, `model/KnownUnreadLead.cfg`), confirmed by reading; not run in the VM. The write back
   puts the new CRC over the leading copy and relies on the trailing one for the data below until it is replaced. When
@@ -196,10 +216,14 @@ in a run, **From reading** means it was only found in the code.
   MPG3xxxAH](https://www.manualsdir.com/manuals/101166/fujitsu-mpg3xxxah.html?page=123),
   [MHV2160BT](https://www.manualsdir.com/manuals/102359/fujitsu-mhv2160bt.html?page=178); the text of ACS not
   checked). The driver has dropped the data from RAM by then, so after the next flush that succeeds it counts as
-  durable: a lost write the drive did tell of. A sector of data is found by its CRC and rebuilt; one of parity leaves
-  its stripe clean in the log with a parity behind its data, the protection lost unseen. Fix, to weigh with the order
-  of the sync: after a failed flush the stripes written back since the last good one marked for a resync, which reads
-  their data and writes their parity.
+  durable: a lost write the drive did tell of. A sector of data is found by its CRC and rebuilt, if its parity is on
+  the device: where the refused flush was amid a pass, the flush from above may be acknowledged with the parity still
+  in RAM, and a crash then loses the data (`model/KnownDroppedData.cfg`). A sector of parity leaves its stripe clean
+  in the log with a parity behind its data, the protection lost unseen (`model/KnownDroppedParity.cfg`). Both were
+  reproduced in the model of the sync, not in the VM. Fix, to weigh with the order of the sync. Marking for a resync
+  the stripes written back since the last good flush closes the second but not the first, and drops the parity entries
+  that alone may have the data: a loss without a crash (run). So the data and the parity have to be read back, the
+  fresh ones by their leading copy, or kept in RAM until a flush succeeds.
 - **A copy of a block of a bitmap the drive refuses for good stops the flushes.** By decision on 2026-12-16: the copy
   to be written first is the one not known to be good, so when the drive never takes it, every sync that changes the
   block fails, and the flushes from above with it. Writing the other copy instead would risk the only good one.
@@ -437,8 +461,8 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
 - **Not every mechanism has a model of its own.** `model/Parity.tla` (D37, D39, with the rebuild at a read of D42 and
   discard of D43) is checked whole by the model checker within small bounds, and the traces of the tests of parity
   against it (D40); of the others where the order of the writes to the device and a crash meet, the copies of the
-  metadata and the bitmaps have theirs since 2026-12-16, `model/Copies.tla` and `model/Bitmaps.tla`, the sync and the
-  change of the table not yet. What `model/Parity.tla` assumes of its neighbours is too coarse, "a read checked by its CRCs tells damaged data
+  metadata and the bitmaps have theirs since 2026-12-16, `model/Copies.tla` and `model/Bitmaps.tla`, and so has
+  the sync, `model/Sync.tla`; the change of the table not yet. What `model/Parity.tla` assumes of its neighbours is too coarse, "a read checked by its CRCs tells damaged data
   from good": two outside reviews of 2026-12-13 found faults between the mechanisms that no model alone could see (see
   [Integrity and durability](#integrity-and-durability)); its other assumptions hide them too: no write is lost, the
   CRCs of a chunk are one set, not two copies written apart, `Synced` writes the trailing copies at once, and

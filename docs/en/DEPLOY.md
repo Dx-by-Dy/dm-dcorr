@@ -411,6 +411,17 @@ seconds on each (2026-12-16); TLC gives the same states:
 | `BitmapsLog.cfg` | the log: four writes, two crashes | 57,168 | under 1 s |
 | `BitmapsLogFails.cfg` | three writes, two crashes, any two requests refused, a refused flush dropping copies of the block or not | 489,403 | under 1 s |
 
+The model of the sync, `model/Sync.tla`, a stripe of 2 + 1 through the passes of the worker and its syncs, takes seconds on
+each (2026-12-16); TLC gives the same states:
+
+| Configuration | What | Distinct states | tlx |
+| ------------- | ---- | --------------- | --- |
+| `SyncOrder.cfg` | both members written before, three writes or discards, a crash | 7,359,076 | 13 s |
+| `SyncNew.cfg` | one of them never written, three writes or discards, two crashes | 2,225,268 | 4 s |
+| `SyncFails.cfg` | two writes or discards, a crash, any two refused of the writes of data and the flushes but the last of a sync | 3,731,712 | 6 s |
+| `SyncRewrites.cfg` | the same, with a write over an entry that failed too, no flush from above | 480,029 | 1 s |
+| `SyncLost.cfg` | three writes, one write of data or parity lost, no discard and no crash; of the data acknowledged only | 1,804,048 | 2 s |
+
 A configuration with a line `\* Known fault: NoSilent` reproduces a fault the driver has today: it passes while the
 checker finds that invariant broken, and fails once it does not, when the fault is fixed and the line has to go. Each
 passes as an ordinary one with its fault of the device taken out. The faults are in
@@ -437,17 +448,23 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownTornWritten.cfg` | the write of the trailing copy of that bitmap lost, then a crash tears the leading one: the same | NoSilent |
 | `KnownTornLog.cfg` | the same of the log: a stripe written to before the crash is not marked | LogSound |
 | `KnownRestart.cfg` | a crash tears a copy of the log, the other does not read at the resume: the generation starts again below that of the old copy, which the next resume takes | Newest |
+| `KnownRewritten.cfg` | a write back fails, and a write from above comes over its entry before the pass ends: the flush is acknowledged with its data only in RAM | FlushKept |
+| `KnownLostMember.cfg` | a write of a member lost, then a discard of another before the sync: the resync takes the old data into the parity, and what a flush acknowledged is gone | AckedGiven |
+| `KnownDroppedData.cfg` | a flush amid a pass refused and the data dropped with it: the flush from above is acknowledged with the parity still in RAM, then a crash | AckedGiven |
+| `KnownDroppedParity.cfg` | a flush refused and the parity dropped with it: the next sync clears the bit of the stripe | ClearAfterParity |
 
-The last four rows are of the model of the bitmaps, the five before them of the model of the copies, the others of the
-slice.
+The last four rows are of the model of the sync, the four before them of that of the bitmaps, the five before those of that
+of the copies, the others of the slice.
 
 The slice writes a block of a bitmap whole or not at all, and leaves out a lost write of the parity, the CRCs of the
 parity, failed writes other than a flush, and unread metadata blocks; the last two are in the model of the copies. That
 leaves out the parity and the bitmaps themselves, a write back of a part of a chunk, and the tombstone, which counts as
 zeros there. The model of the bitmaps has the torn blocks and the refused writes of both bitmaps; it leaves out a table
-that may not write, which the slice has, and a bitmap taken over by the next table (D27).
+that may not write, which the slice has, and a bitmap taken over by the next table (D27). The model of the sync has one stripe with both its
+members, and leaves out the deferred parity, the tombstone and the copies of the bitmaps; a last flush of a sync that fails
+is in the slice.
 
-Each of the 87 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
+Each of the 99 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
 tlx.
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

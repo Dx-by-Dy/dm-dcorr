@@ -1,7 +1,7 @@
 Mutations of the models, each a break of one rule of the protocol (D37), of deferred parity, of the rebuild, of discard,
-of the reads and flushes from above, of the slice, of the copies of the metadata or of the bitmaps, and what the model
-checker must find on it: the positive control of the models. A text to replace is of the module its configuration checks
-or of one under it. `tools/tlc.py --mutations` checks them all.
+of the reads and flushes from above, of the slice, of the copies of the metadata, of the bitmaps or of the sync, and what
+the model checker must find on it: the positive control of the models. A text to replace is of the module its
+configuration checks or of one under it. `tools/tlc.py --mutations` checks them all.
 
 ## clear-before-parity M1.cfg LogCovers
 The sync clears the bit of a stripe whose parity entries are not written back yet.
@@ -865,4 +865,107 @@ Of two valid copies the one of the smaller generation is taken.
 IF trail.gen > lead.gen THEN Start(trail.gen
 ===
 IF trail.gen < lead.gen THEN Start(trail.gen
+>>>
+
+## sync-without-the-first-flush SyncOrder.cfg TrailAfterData
+A sync does not flush the data written back before it completes the flushes from above.
+<<<
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "bits", !.flushed = TRUE] /\ UNCHANGED hist
+===
+    /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "bits", !.flushed = TRUE] /\ UNCHANGED hist
+>>>
+
+## sync-without-the-second-flush SyncNew.cfg TrailAfterData
+The flushes from above are completed before a flush has made the bitmap of written chunks durable.
+<<<
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+===
+    /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+>>>
+
+## sync-trails-with-the-leads SyncOrder.cfg TrailAfterData
+A write back writes the trailing copy of its CRC with the leading one, before its data is durable.
+<<<
+              /\ dev' = [dev EXCEPT !.L[c] = v]
+===
+              /\ dev' = [dev EXCEPT !.L[c] = v, !.T[c] = v]
+>>>
+
+## sync-no-barrier SyncOrder.cfg CrcKept
+A chunk written back since the last flush is written back again without a sync.
+<<<
+    /\ c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+===
+    /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+>>>
+
+## sync-no-barrier-after-a-clear SyncOrder.cfg CrcKept
+A chunk discarded is written back before the clear of its bit is durable.
+<<<
+    /\ c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+===
+    /\ c \notin ram.since /\ ~SettleDue(c)
+>>>
+
+## sync-entries-with-the-bits SyncOrder.cfg TrailAfterData
+The entries of the chunks discarded are zeroed beside the clear of their bits, not after it is durable.
+<<<
+       THEN /\ vol' = [vol EXCEPT !.W = [c \in Chunks |-> c \in ram.bit]]
+===
+       THEN /\ vol' = [vol EXCEPT !.W = [c \in Chunks |-> c \in ram.bit],
+                                  !.L = [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE @[c]],
+                                  !.T = [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE @[c]]]
+>>>
+
+## sync-log-before-the-parity SyncOrder.cfg ClearAfterParity
+A sync clears the bit of a stripe whose parity entry is not written back.
+<<<
+Clearable == ram.log /\ ~ram.marked /\ ram.pent = None /\ Dirty = {}
+===
+Clearable == ram.log /\ ~ram.marked /\ Dirty = {}
+>>>
+
+## sync-log-of-a-marked-stripe SyncOrder.cfg ClearAfterParity
+A sync clears the bit of a stripe that waits for its resync.
+<<<
+Clearable == ram.log /\ ~ram.marked /\ ram.pent
+===
+Clearable == ram.log /\ ram.pent
+>>>
+
+## sync-pins-lost SyncFails.cfg TrailAfterData
+A sync whose first flush was refused forgets which members were written back since the last flush.
+<<<
+       \/ FlushFails("flush", Answer(FALSE)) /\ GivesUp
+
+SyncBits
+===
+       \/ FlushFails("flush", Answer(FALSE)) /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.taken = @ /\ ~ram.serving,
+                               !.broken = TRUE, !.failed = @ \cup ram.due, !.due = {}, !.since = {}]
+
+SyncBits
+>>>
+
+## sync-failed-acknowledged SyncFails.cfg FlushKept
+A flush from above is acknowledged though a write back of its pass failed.
+<<<
+    /\ hist' = Answer(ram.failed = {})
+===
+    /\ hist' = Answer(TRUE)
+>>>
+
+## sync-given-up-acknowledged SyncFails.cfg FlushKept
+The entries a pass gives up after a refused flush do not count as failed.
+<<<
+                              !.failed = @ \cup ram.due, !.due = {}]
+===
+                              !.due = {}]
+>>>
+
+## sync-failed-data-trailed SyncFails.cfg TrailAfterData
+A sync gives the trailing copy the CRC of a member whose write back failed.
+<<<
+    /\ LET trails == {c \in ram.since : Fresh(c)} \ ram.zero
+===
+    /\ LET trails == ram.since \ ram.zero
 >>>

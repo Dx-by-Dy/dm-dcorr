@@ -396,8 +396,9 @@ data member at a read and in a stripe operation.
   model side is done: `model/Trace.tla`, the projection in `tools/tlc.py --trace`, and the traces of
   `model/traces`, written by hand, as its positive control; so are the tracepoints of `src/trace.h`, the fixture
   of the tests, `--trace-dir`, and `deploy/farm.py trace`, which runs the tests of parity and of the rebuild with
-  the trace and checks each. Left out: the tests marked `untraced`, which change the log on the lower
-  device behind the driver.
+  the trace and checks each. The blocks of the bitmaps are checked the same way against `model/Bitmaps.tla` since
+  2026-12-16 (D48); the copies of the metadata, against `model/Copies.tla`, come next. Left out: the tests marked
+  `untraced`, which change the log on the lower device behind the driver.
 - **Recovery path:** the rebuild at a read is in `src/rebuild.c` (D42): a read with an erasure goes to the worker,
   which rebuilds it from the other members of its stripe and its parity, writes it in place and counts it in `rebuilt`
   and `rebuild_failed`; in a stripe with deferred members a member not deferred has them as extra unknowns, and a

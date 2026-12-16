@@ -13,6 +13,7 @@ static const struct bitmap_kind stripe_log_kind = {
     .lead_role = DCORR_DIRTY_LEAD,
     .trail_role = DCORR_DIRTY_TRAIL,
     .rewrite_invalid = true,
+    .log = true,
 };
 
 /// @brief The block of a stripe, and its bit in the block
@@ -24,26 +25,18 @@ static u64 stripe_log_locate(const struct stripe_log *log, u64 stripe, unsigned 
     return stripe / log->group_stripes * log->blocks.group_blocks + offset / DCORR_BITMAP_BLOCK_BITS;
 }
 
-/// @brief The number of the table in the trace (D40), see dcorr_ctx.trace_id
-static unsigned int stripe_log_trace_id(const struct stripe_log *log)
-{
-    const struct dcorr_ctx *dc = READ_ONCE(log->blocks.ti->private);
-
-    return dc ? dc->trace_id : 0;
-}
-
 /// @brief Emits an event of a stripe of the log, if the tracepoint is on
 static void stripe_log_trace(const struct stripe_log *log, enum dcorr_trace_stripe e, u64 stripe)
 {
     if (trace_dcorr_stripe_enabled())
-        trace_dcorr_stripe(stripe_log_trace_id(log), e, stripe, -1, -1, -1, 0);
+        trace_dcorr_stripe(bitmap_blocks_trace_id(&log->blocks), e, stripe, -1, -1, -1, 0);
 }
 
 /// @brief Emits an event of a block of the log, if the tracepoint is on
 static void stripe_log_trace_block(const struct stripe_log *log, enum dcorr_trace_log e, u64 idx, int ok)
 {
     if (trace_dcorr_log_enabled())
-        trace_dcorr_log(stripe_log_trace_id(log), e, idx, ok);
+        trace_dcorr_log(bitmap_blocks_trace_id(&log->blocks), e, idx, ok);
 }
 
 static unsigned long *stripe_log_bits(const struct stripe_log *log, u64 idx)
@@ -232,6 +225,7 @@ int stripe_log_set(struct stripe_log *log, u64 first, unsigned int n, const unsi
         if (!test_and_clear_bit(idx, map->pending))
             continue;
         stripe_log_trace_block(log, DCORR_TRACE_LOG_DONE, idx, !error);
+        bitmap_blocks_trace(map, DCORR_TRACE_BLOCK_DONE, idx, !error, -1);
         if (error)
         {
             set_bit(idx, map->dirty);

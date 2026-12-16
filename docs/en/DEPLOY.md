@@ -137,7 +137,7 @@ deploy/farm.py run -m "not slow"        # the fast ones on both pools
 deploy/farm.py run -p smallest test_parity.py
 deploy/farm.py run --failed             # again what did not pass in the last run
 deploy/farm.py mutate DIR -t test_log.py  # test_log.py on a mutant of the tree for each patch in DIR
-deploy/farm.py trace                    # the tests of parity, each trace checked against the model (D40)
+deploy/farm.py trace                    # the tests of parity and of the bitmaps, each trace checked against the models (D40)
 deploy/farm.py run --keep test_log.py   # leave the VMs running at the end, for the next run
 deploy/farm.py run --reuse --keep test_log.py  # take them as they are, without booting them again
 deploy/farm.py stop                     # shut every VM of the farm down
@@ -191,9 +191,11 @@ deploy/farm.py stop                     # shut every VM of the farm down
   of each test in `logs/MUTANT/POOLS/`, the patches in `patches/`; `summary.txt` has a line per mutant and pools,
   caught or `NOT CAUGHT`, with the tests that did not pass. Such a run keeps no durations and leaves `runs/latest` to
   the last run of the tests. The exit code is 0 when every mutant is caught on some pools.
-- `trace` runs the tests of `test_parity.py`, `test_defer.py`, `test_log.py` and `test_rebuild.py`, or those given,
-  with `--trace-dir` on both pools, all but those marked `untraced`, and checks the trace of each test that passed
-  against the model of parity ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)). Once a
+- `trace` runs the tests of `test_parity.py`, `test_defer.py`, `test_log.py`, `test_rebuild.py`, `test_bitmap.py` and
+  `test_lower_errors.py`, or those given, with `--trace-dir` on both pools, all but those marked `untraced`, and checks
+  the trace of each test that passed against the model of parity and that of the bitmaps
+  ([D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model)); the traces of other files than the first
+  four against that of the bitmaps alone, as a crash of a stripe of 30 + 2 has too many outcomes for the first. Once a
   session ends the farm takes its traces to this host, into `traces/POOLS/` of the run, and checks them with
   `tools/tlc.py --trace` of a copy of `model/` and `tools/tlc.py` taken at the start, four at a time, each with a
   quarter of the cores of this host for its projections (`--jobs`), while the tests go on; a test whose trace the
@@ -486,12 +488,20 @@ a module of its own and has the checker take its events one by one as steps of t
 per projection; it names the first event no behaviour takes, with its line in the file. tlx interprets the model
 there (`-interp`): a projection has a thousand states or so, and compiling the model took twice as long as checking
 it, under a second interpreted. The projections of a trace are checked at once, as many as the cores of this host
-(`--jobs`): a trace of the farm with 300 distinct projections took 45 s instead of 715 s one at a time. The 55 traces
-of `model/traces`, written by hand, are its positive control: the 28 `ok-*` pass and each of the 27 `bad-*` fails at
-the line its first line names, in seconds with tlx.
+(`--jobs`): a trace of the farm with 300 distinct projections took 45 s instead of 715 s one at a time.
+
+The same trace is projected on each bit of a block of a bitmap that changed, and checked by `model/BitmapsTrace.tla`
+against `model/Bitmaps.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them));
+`--on stripes` or `--on bitmaps` checks one kind alone. The traces of the 78 tests of `test_bitmap.py`, `test_log.py`
+and `test_lower_errors.py` gave 372 distinct projections on the blocks, checked in 13 s. At most 16 bits of each block are checked, and the output
+says how many were left out: a test of 300 stripes written at moments of their own gave 1200 such projections, which
+took 8 minutes.
+
+The 73 traces of `model/traces`, written by hand, are the positive control of both: the 36 `ok-*` pass and each of
+the 37 `bad-*` fails at the line its first line names, in seconds with tlx.
 
 The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running), and
-`deploy/farm.py trace` checks those of the tests of parity and of the rebuild, see [The farm](#the-farm). A trace of a
+`deploy/farm.py trace` checks those of the tests of parity, of the rebuild and of the bitmaps, see [The farm](#the-farm). A trace of a
 test in the development VM:
 
 ```bash

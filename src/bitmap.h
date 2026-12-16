@@ -9,6 +9,7 @@
 
 #include "stats.h"
 #include "superblock.h"
+#include "trace.h"
 
 struct bitmap_blocks;
 
@@ -24,6 +25,9 @@ struct bitmap_kind
 
     /// @brief Whether a block invalid in both copies is written again, with every bit set, rather than read only
     bool rewrite_invalid;
+
+    /// @brief Whether it is the bitmap of dirty stripes, for the trace
+    bool log;
 };
 
 /// @brief A write of one copy of a block of a bitmap, embedded so that a sync allocates nothing
@@ -125,5 +129,7 @@ void bitmap_blocks_second_done(struct bitmap_blocks *map, u64 idx);
 int bitmap_blocks_write_first(struct bitmap_blocks *map);
 unsigned int bitmap_blocks_write_second(struct bitmap_blocks *map);
 void bitmap_blocks_abort(struct bitmap_blocks *map);
+unsigned int bitmap_blocks_trace_id(const struct bitmap_blocks *map);
+void bitmap_blocks_trace(const struct bitmap_blocks *map, enum dcorr_trace_block e, u64 idx, int ok, int bit);
 
 #endif

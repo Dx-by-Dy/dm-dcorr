@@ -86,7 +86,7 @@ The terms of the project, in the order they build on each other. The source file
 | Tree of reads | The reads of the lower device in flight, by slot number | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions | [Who waits for whom](DIAGRAMS.md#who-waits-for-whom) |
 | Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device | [The read path](DIAGRAMS.md#the-read-path) |
 | Event of the first error | A device mapper event raised once per table, at the first error counted | Wakes `dmsetup wait` or `dmeventd`, so that the user moves the data off a failing drive | [Every error is a signal](DIAGRAMS.md#every-error-is-a-signal) |
-| Trace | The events of the protocol of parity and of the log that a run of the driver gives through its tracepoints, each the step of an action of the TLA+ model, one JSON object a line; projected on each stripe apart (D40) | The model checker checks that each projection is a behaviour of the model, so that the code cannot drift from the model unseen |  |
+| Trace | The events of the protocol of parity and of the log, and of the writes and the choice of the copies of the blocks of the bitmaps, that a run of the driver gives through its tracepoints, one JSON object a line; projected on each stripe apart, and on each bit of a block of a bitmap apart (D40) | The model checker checks that each projection is a behaviour of the model, so that the code cannot drift from the model unseen |  |
 | Cost test | A test that checks what a mechanism costs below, in bytes and requests of the lower device or by the counters of the driver, against what its design says, exactly (D47) | Finds a mechanism that works but not as it is understood, in seconds, which neither the model nor the tests of correctness see |  |
 | Benchmark | A measurement of the speed, the latency or the memory of the driver, with no answer that is right, at the baselines (D47) | Compares versions and drives, and sets the budget of the cost at the baseline of stage 3 |  |
 | Clean run | A run of `tools/write-cost.py clean` on a committed version, whose rows join the statistics of their series in `tools/write-cost.json`; a series starts anew where a change of the cost is accepted (D47) | Tells a change of the cost from the usual distance between the counts and the paper |  |
@@ -805,7 +805,10 @@ A table whose superblock another device of the driver uses, or with two targets 
 
 **The tracepoints** `dcorr:dcorr_stripe`, `dcorr:dcorr_log` and `dcorr:dcorr_table` (`src/trace.h`) give the
 events of the protocol of parity and of the log, each the step of an action of the model, as `key=value` fields:
-the trace of [D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model). They are in every build and
+the trace of [D40](DECISIONS.md#d40-trace-validation-of-the-driver-against-the-model). `dcorr:dcorr_block` gives each
+write of a copy of a block of a bitmap, its end as the driver takes note of it, and the changes of the bits of
+written chunks; `dcorr:dcorr_take` the copy of each block chosen at the first resume; `dcorr_table` also each flush of
+the lower device. They are in every build and
 off until turned on in tracefs, which the tests do with `--trace-dir`; a field an event does not have is -1.
 
 **`dmsetup status`** prints 43 counters after `<start> <length> dcorr`, in this order. In the driver they are the

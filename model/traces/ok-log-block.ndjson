@@ -1,0 +1,15 @@
+{"e": "Note", "text": "A bit of the log set, both copies with FUA, then cleared by a sync."}
+{"e": "BlockTake", "dev": "a", "log": true, "block": 0, "lead": 1, "trail": 1, "generation": 1, "first": 1, "dirty": false, "writable": true}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_stripes": 64, "block_stripes": 64}
+{"e": "LogSet", "dev": "a", "stripe": 3}
+{"e": "BlockWrite", "dev": "a", "log": true, "block": 0, "copy": 1, "generation": 2}
+{"e": "BlockDone", "dev": "a", "log": true, "block": 0, "copy": 1, "generation": 2, "ok": true}
+{"e": "BlockWrite", "dev": "a", "log": true, "block": 0, "copy": 2, "generation": 2}
+{"e": "BlockDone", "dev": "a", "log": true, "block": 0, "copy": 2, "generation": 2, "ok": true}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "LogClear", "dev": "a", "stripe": 3}
+{"e": "BlockWrite", "dev": "a", "log": true, "block": 0, "copy": 1, "generation": 3}
+{"e": "BlockDone", "dev": "a", "log": true, "block": 0, "copy": 1, "generation": 3, "ok": true}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "BlockWrite", "dev": "a", "log": true, "block": 0, "copy": 2, "generation": 3}
+{"e": "BlockDone", "dev": "a", "log": true, "block": 0, "copy": 2, "generation": 3, "ok": true}

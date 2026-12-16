@@ -164,6 +164,7 @@ static void dcorr_take_bitmap(struct dcorr_ctx *dc)
 
     if (!blocks)
         return;
+    trace_dcorr_table(dc->trace_id, DCORR_TRACE_TAKE_OVER, -1, -1, -1, -1, 0, 0, -1);
     cache_clears_unsynced(dc->cache);
     DCORR_DEV_WARN(dc->ti, "took the bitmap of the table it replaces, which failed to write %llu of its blocks; the next sync writes them\n",
                    (unsigned long long)blocks);

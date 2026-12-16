@@ -13,6 +13,7 @@ static const struct bitmap_kind written_kind = {
     .lead_role = DCORR_BITMAP_LEAD,
     .trail_role = DCORR_BITMAP_TRAIL,
     .rewrite_invalid = false,
+    .log = false,
 };
 
 static struct dcorr_bitmap_block *written_block(const struct written_map *map, u64 idx)
@@ -57,6 +58,7 @@ void written_set(struct written_map *map, u64 slot)
         return;
     set_bit_le(bit, block->bits);
     set_bit(idx, map->blocks.dirty);
+    bitmap_blocks_trace(&map->blocks, DCORR_TRACE_BIT_SET, idx, -1, bit);
 }
 
 /// @brief Finds the chunks written back among neighbouring slots of one group
@@ -119,6 +121,7 @@ bool written_clear(struct written_map *map, u64 slot, u64 chunks, u64 *done, uns
         {
             any = true;
             __set_bit(at + i, cleared);
+            bitmap_blocks_trace(&map->blocks, DCORR_TRACE_BIT_CLEAR, idx, -1, bit + i);
         }
     }
     if (any)

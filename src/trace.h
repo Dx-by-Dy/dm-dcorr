@@ -2,7 +2,8 @@
 /*
  * The tracepoints of the protocol of parity and of the log (D40): each event is
  * the step of an action of model/Parity.tla, with its parameters and what the
- * driver saw. They are in every build and off until turned on in tracefs, as
+ * driver saw; and those of the blocks of the bitmaps, checked against
+ * model/Bitmaps.tla. They are in every build and off until turned on in tracefs, as
  * the fixture of the tests does; tools/tlc.py --trace checks a trace against
  * the model. A field that an event does not have is -1.
  */
@@ -65,6 +66,17 @@ enum dcorr_trace_table
     DCORR_TRACE_SYNC_BITS,
     DCORR_TRACE_SYNC_CLEAR,
     DCORR_TRACE_SYNC_LOG,
+    DCORR_TRACE_FLUSH,
+    DCORR_TRACE_TAKE_OVER,
+};
+
+/// @brief The events of a block of a bitmap, see model/Bitmaps.tla
+enum dcorr_trace_block
+{
+    DCORR_TRACE_BLOCK_WRITE,
+    DCORR_TRACE_BLOCK_DONE,
+    DCORR_TRACE_BIT_SET,
+    DCORR_TRACE_BIT_CLEAR,
 };
 
 #endif
@@ -121,9 +133,57 @@ TRACE_EVENT(dcorr_log,
                       __entry->dev, (unsigned long long)__entry->block, __entry->ok));
 
 /*
+ * An event of a block of a bitmap, numbered over all groups: BlockWrite with
+ * the copy sent to the device, 1 for the leading and 2 for the trailing one,
+ * and its generation; BlockDone with the copy and ok, as the driver takes note
+ * of its end; BitSet and BitClear with the bit changed in RAM, of the bitmap of
+ * written chunks only, as the log has LogSet and LogClear. They say what was
+ * done, not at which step of the sync, so they outlive its order.
+ */
+TRACE_EVENT(dcorr_block,
+            TP_PROTO(unsigned int dev, enum dcorr_trace_block e, bool log, u64 block, int copy, s64 generation, int ok,
+                     int bit),
+            TP_ARGS(dev, e, log, block, copy, generation, ok, bit),
+            TP_STRUCT__entry(__field(unsigned int, dev) __field(unsigned int, e) __field(bool, log) __field(u64, block)
+                                 __field(int, copy) __field(s64, generation) __field(int, ok) __field(int, bit)),
+            TP_fast_assign(__entry->dev = dev; __entry->e = e; __entry->log = log; __entry->block = block;
+                           __entry->copy = copy; __entry->generation = generation; __entry->ok = ok;
+                           __entry->bit = bit;),
+            TP_printk("e=%s dev=%u log=%d block=%llu copy=%d generation=%lld ok=%d bit=%d",
+                      __print_symbolic(__entry->e, { DCORR_TRACE_BLOCK_WRITE, "BlockWrite" },
+                                       { DCORR_TRACE_BLOCK_DONE, "BlockDone" }, { DCORR_TRACE_BIT_SET, "BitSet" },
+                                       { DCORR_TRACE_BIT_CLEAR, "BitClear" }),
+                      __entry->dev, __entry->log, (unsigned long long)__entry->block, __entry->copy,
+                      (long long)__entry->generation, __entry->ok, __entry->bit));
+
+/*
+ * The copy of a block of a bitmap taken at the first resume of a table: lead
+ * and trail, the generations of the copies read, -1 for one not valid;
+ * generation, that of the block in RAM now, 0 if neither was; first, the copy
+ * to be written first with the next change; dirty, whether the next sync
+ * writes the block; writable, whether the table may.
+ */
+TRACE_EVENT(dcorr_take,
+            TP_PROTO(unsigned int dev, bool log, u64 block, s64 lead, s64 trail, s64 generation, int first, bool dirty,
+                     bool writable),
+            TP_ARGS(dev, log, block, lead, trail, generation, first, dirty, writable),
+            TP_STRUCT__entry(__field(unsigned int, dev) __field(bool, log) __field(u64, block) __field(s64, lead)
+                                 __field(s64, trail) __field(s64, generation) __field(int, first) __field(bool, dirty)
+                                     __field(bool, writable)),
+            TP_fast_assign(__entry->dev = dev; __entry->log = log; __entry->block = block; __entry->lead = lead;
+                           __entry->trail = trail; __entry->generation = generation; __entry->first = first;
+                           __entry->dirty = dirty; __entry->writable = writable;),
+            TP_printk("e=BlockTake dev=%u log=%d block=%llu lead=%lld trail=%lld generation=%lld first=%d dirty=%d writable=%d",
+                      __entry->dev, __entry->log, (unsigned long long)__entry->block, (long long)__entry->lead,
+                      (long long)__entry->trail, (long long)__entry->generation, __entry->first, __entry->dirty,
+                      __entry->writable));
+
+/*
  * An event of a table: Resume with k, m, d, the stripes of a group and of a
  * block of the log; SetD with d; Guard with the group, -1 for all; the steps of
- * the sync with ok.
+ * the sync with ok; Flush, each flush of the lower device, with ok; TakeOver,
+ * as the table takes the bitmap of written chunks of the one it replaces (D27),
+ * which then has no BlockTake.
  */
 TRACE_EVENT(dcorr_table,
             TP_PROTO(unsigned int dev, enum dcorr_trace_table e, int k, int m, int d, s64 group, u64 group_stripes,
@@ -140,7 +200,8 @@ TRACE_EVENT(dcorr_table,
                                        { DCORR_TRACE_RESUME, "Resume" }, { DCORR_TRACE_SET_D, "SetD" },
                                        { DCORR_TRACE_GUARD, "Guard" }, { DCORR_TRACE_SYNC_START, "SyncStart" },
                                        { DCORR_TRACE_SYNC_BITS, "SyncBits" },
-                                       { DCORR_TRACE_SYNC_CLEAR, "SyncClear" }, { DCORR_TRACE_SYNC_LOG, "SyncLog" }),
+                                       { DCORR_TRACE_SYNC_CLEAR, "SyncClear" }, { DCORR_TRACE_SYNC_LOG, "SyncLog" },
+                                       { DCORR_TRACE_FLUSH, "Flush" }, { DCORR_TRACE_TAKE_OVER, "TakeOver" }),
                       __entry->dev, __entry->k, __entry->m, __entry->d, (long long)__entry->group,
                       (unsigned long long)__entry->group_stripes, (unsigned long long)__entry->block_stripes,
                       __entry->ok));

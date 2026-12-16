@@ -16,6 +16,7 @@ from conftest import (
     device_status,
     dmsetup_remove,
     kernel_messages,
+    trace_mark,
     wait_for_resync,
     wait_for_write_back,
 )
@@ -85,6 +86,7 @@ def set_logged(stack, stripe):
     bits[bit // 8] |= 1 << bit % 8
     block.bits = bytes(bits)
     block.generation += 1
+    trace_mark("Altered")
     for role in ROLES.values():
         block.role = role
         stack.lower.write(bitmap_block_sector(device, group, index, role), block.pack(view(stack).salt))

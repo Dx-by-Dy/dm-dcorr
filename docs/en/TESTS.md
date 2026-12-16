@@ -1,6 +1,6 @@
 # Driver tests
 
-618 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+619 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 618 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 577 tests, 1 of them skipped
+deploy/vm.sh test                                     # all 619 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 578 tests, 1 of them skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 58 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
@@ -24,9 +24,10 @@ pytest through `deploy/vm/guest.sh`. Logs go to `~/vms/corrdm/logs/`: the test o
 
 With `--trace-dir DIR`, the fixture `protocol_trace` of `tests/conftest.py` turns on the tracepoints of the driver
 (`src/trace.h`) for each test, in an instance of tracefs of its own with the global clock, and writes the events of
-the protocol of parity and of the log, the devices of the test removed, to `DIR/TEST.ndjson`, for
+the protocol of parity, of the log and of the blocks of the bitmaps, the devices of the test removed, to `DIR/TEST.ndjson`, for
 `tools/tlc.py --trace` (D40); a test whose trace lost events fails. A test that copies the lower device as a crash
-would leave it marks the place with `trace_mark("Crash")`.
+would leave it marks the place with `trace_mark("Crash")`, one that writes copies of the blocks of a bitmap itself with
+`trace_mark("Altered")`.
 
 | Exit code | Meaning |
 | --------- | ------- |
@@ -425,7 +426,7 @@ against the model (D40).
 | `test_the_tombstones_go_once_the_stripe_has_no_data_left` | 1 | 4 + 2 columns, a stripe written whole and flushed, three members discarded and a barrier: their entries hold the tombstone in both copies; the last member discarded too and a flush, whose resync of the stripe with no data left reads nothing: the entries of all four hold zeros in both copies |
 | `test_a_deferred_member_has_a_deferred_one_discarded_among_its_unknowns` | 1 | The stripes of `test_defer.py` with D = 2: the members of B in columns 0 and 1 deferred, the one in column 1 discarded while the catch-up of A holds the worker, and the one in column 0 damaged, its read queued before the worker takes the discard: it is rebuilt from the parity of new data with the discarded one among the unknowns, not as zeros, and written in place; after a flush nothing is stale or marked and the parity of B is that of its data with zeros for the discarded one (D44, point 5) |
 
-### `test_bitmap.py`: the bitmap of written chunks (31 tests)
+### `test_bitmap.py`: the bitmap of written chunks (32 tests)
 
 Groups of 16 MiB, one block of the bitmap each, on 48 MiB of random data, three groups.
 
@@ -446,6 +447,7 @@ Groups of 16 MiB, one block of the bitmap each, on 48 MiB of random data, three 
 | `test_the_superblock_of_every_other_group_is_checked` | 4 | The superblock of group 2 zeroed, of another device or of another generation: the device is created, `bad_superblocks` 1 and the reason in the log; unchanged, 0 |
 | `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write` | 1 | Over `dm-dust` failing one write of the leading copy: the flush fails, the error is counted, no copy has the bit; the next flush writes both, and the chunk reads after the target is created again |
 | `test_a_second_copy_that_fails_to_write_is_counted` | 1 | Over `dm-dust` failing one write of the trailing copy: the flush succeeds, the error is counted, the leading copy has the bit, the chunk reads after the target is created again |
+| `test_a_copy_that_failed_to_write_is_written_first_with_the_next_change` | 1 | `normal_pools`, over `dm-dust` failing two writes of the trailing copy: the first leaves the leading copy alone with the bit; the next change goes to the trailing copy first, refused again, so the flush fails and the leading copy is as it was; the next flush writes both, and both chunks read after the target is created again |
 
 ### `test_discard.py`: discard and write zeroes through the bitmap (25 tests)
 
@@ -1391,3 +1393,16 @@ The cost tests (D47), on 2026-12-13: `test_cost.py` on both pools, a patch for e
 | The parity entries written back after each street, not once the pass is done | 2 of 9 | `test_the_deltas_of_many_writes_go_into_one_write_of_each_parity`, `rmw_parity` 16 for 2; `test_a_write_in_a_row_gathers_the_deltas_of_whole_stripes`, 6144 for at most 1920. A first patch that waited for the data written back inside the pass hung, as the entries picked and not sent yet count as written back |
 | A stripe holds one deferred member less than D | 1 of 9 | `test_a_write_in_a_row_with_d_equal_to_m_catches_up_once_for_every_d_plus_1_members`: 1536 members deferred for 2304 |
 | A stripe operation reads the deferred members too | 2 of 9, and 1 on the smallest | `test_a_deferred_member_costs_its_data_then_a_catch_up_of_the_other_members`, 4 reads for 3; `test_a_write_in_a_row_with_d_equal_to_m_catches_up_once_for_every_d_plus_1_members`. A first patch that read the old parity under a whole parity written back changed nothing: the catch-up writes its parity by the stripe operation, not by a parity entry |
+
+The traces of the blocks of the bitmaps (D48), on 2026-12-16: `deploy/farm.py trace` on its six files took every trace on
+both pools, 287 of 316 runs with 29 skipped (run `20261216-224020-trace`; the check of one was killed as the host ran out
+of memory, and took its trace once it kept less). Then `trace --patch` on `test_bitmap.py`, `test_log.py` and
+`test_lower_errors.py`, 152 runs, 10 of them skipped, with a patch for each break:
+
+| Change | Tests failed | Traces refused | Where |
+| ------ | ------ | ------ | ----- |
+| No flush at the start of a sync, so the bits go before their data is durable | 3 | 137 | At the first `BlockWrite`; 2 runs passed |
+| No flush between the two copies | 0 | 140 | None of these tests catch it, only the traces; 2 runs passed |
+| A block written with the generation it had | 9 | 131 | `test_an_older_copy_is_rewritten_before_the_newer_is_lost` and `test_the_copy_with_the_larger_generation_is_taken` among the tests that fail; 2 runs passed |
+| An older copy found at the resume not written again | 4 | 10 | `test_an_older_copy_is_rewritten_before_the_newer_is_lost`, at a flush alone, fails; the traces of the cases that write a new bit, and of 3 other cases, are refused at `BlockTake`; the others have no older copy |
+| A trailing copy refused not written first with the next change | 0 | 0 | Not caught: no test came there. `test_a_copy_that_failed_to_write_is_written_first_with_the_next_change`, added for it, is the only one of 619 tests that fails, on the ordinary pools (run `20261216-234915-mutate`); its trace, in the development VM, is refused at the `BlockWrite` of the leading copy |

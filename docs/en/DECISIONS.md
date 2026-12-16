@@ -1176,6 +1176,10 @@ run of the tests on the farm, or by a command of its own.
    `tools/tlc.py --traces` checks the traces of `model/traces`, written by hand: each `ok-*` passes, and each
    `bad-*` breaks one rule and fails at the line it names, the positive control of the check.
 
+Since 2026-12-16 a trace also has the events of the blocks of the bitmaps, checked against `model/Bitmaps.tla` by a
+projection of their own ([D48](#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)); the
+projections on a stripe pass over them.
+
 **What it does not check.** Each stripe apart, it misses what only the stripes together show: the bounds of the
 pools, of the cache and of the requests in flight, which the tests check. The model writes whole chunks: a read of the rest of a chunk written in part, or of a deferred member a stripe operation
 writes again, that fails is the event `Outside`, which ends the check of its stripe there, the trace checked up to it;
@@ -1851,6 +1855,19 @@ small scale to check where they meet.
   are, and adds the suspend, the same table resumed, a reload and a removal. What a table that failed to sync loses with it
   is no loss of power: the next table gives an older value, one a crash could have left, and it is no more durable than
   before. One fault of the driver came out of it. With it every mechanism of point 3 has its model but the scrub.
+- The traces of the bitmaps (2026-12-16), point 5: `model/BitmapsTrace.tla` takes the steps of `model/Bitmaps.tla`, and
+  `tools/tlc.py --trace` projects a trace on each bit of a block of either bitmap that changed. The events say what the
+  driver did, not at which step of the sync, so that they outlive a change of its order: `BlockWrite` of a copy with its
+  generation, `BlockDone` as the driver takes note of its end, `BitSet` and `BitClear` of the written bitmap (the log has
+  `LogSet` and `LogClear`), `Flush` of the lower device with its result, `BlockTake` with the generations of both copies
+  read and the choice between them, `TakeOver` of the bitmap of the old table (D27). The checker finds the step. A test
+  that writes copies itself says `Altered`: from there the copies are what the next table reads, and only its choice is
+  checked. A bit stands for all that change between the same events of their block, and of those that differ at most 16
+  for each block are checked, spread over them, as every one of them holds all the writes and flushes of the block; the
+  output says how many were left out. A copy whose refused write could
+  have reached the device is followed only if a later table reads its generation, as else each refused write doubles the
+  states. Not checked there: whether a bit may be cleared, which `model/Trace.tla` checks for the log, and the
+  tests of the discard for the bitmap of written chunks.
 - A fault the models reproduce and the driver still has is a known fault: a configuration that names the invariant it
   breaks, and passes only while it is broken.
 

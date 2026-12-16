@@ -6,6 +6,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 
+#include "dm-dcorr.h"
 #include "bitmap.h"
 #include "log.h"
 #include "waits.h"
@@ -36,6 +37,27 @@ struct dcorr_bitmap_block *bitmap_blocks_block(const struct bitmap_blocks *map, 
     return page_address(map->pages[idx]);
 }
 
+/// @brief The number of the table in the trace (D40), see dcorr_ctx.trace_id
+unsigned int bitmap_blocks_trace_id(const struct bitmap_blocks *map)
+{
+    const struct dcorr_ctx *dc = READ_ONCE(map->ti->private);
+
+    return dc ? dc->trace_id : 0;
+}
+
+/// @brief Emits an event of a block, if the tracepoint is on
+/// @details The copy and the generation are those in the header of the block, as bitmap_blocks_submit built it last.
+void bitmap_blocks_trace(const struct bitmap_blocks *map, enum dcorr_trace_block e, u64 idx, int ok, int bit)
+{
+    const struct dcorr_bitmap_block *block = bitmap_blocks_block(map, idx);
+    bool write = e == DCORR_TRACE_BLOCK_WRITE || e == DCORR_TRACE_BLOCK_DONE;
+
+    if (trace_dcorr_block_enabled())
+        trace_dcorr_block(bitmap_blocks_trace_id(map), e, map->kind->log, idx,
+                          !write ? -1 : le32_to_cpu(block->role) == map->kind->lead_role ? 1 : 2,
+                          write ? (s64)le64_to_cpu(block->generation) : -1, ok, bit);
+}
+
 /// @brief Where a copy of a block lies on the lower device
 static sector_t bitmap_blocks_sector(const struct bitmap_blocks *map, u64 idx, enum dcorr_bitmap_role role)
 {
@@ -55,6 +77,72 @@ static void bitmap_blocks_take(struct bitmap_blocks *map, u64 idx, struct page *
     memcpy(bitmap_blocks_block(map, idx), page_address(page), DCORR_BITMAP_BLOCK_BYTES);
 }
 
+/// @brief Chooses the copy of a block, once both have been read
+/// @details See bitmap_blocks_choose.
+/// @param i    Its index in the group
+/// @param page The trailing copy
+/// @param lv   Whether the leading copy, in RAM already, is valid
+/// @param tv   Whether the trailing one is
+static void bitmap_blocks_choose_one(struct bitmap_blocks *map, u64 group, unsigned int i, struct page *page, bool lv,
+                                     bool tv, u64 *older)
+{
+    const struct bitmap_kind *kind = map->kind;
+    u64 idx = group * map->group_blocks + i;
+    struct dcorr_bitmap_block *lead = bitmap_blocks_block(map, idx);
+    const struct dcorr_bitmap_block *other = page_address(page);
+
+    if (lv && tv)
+    {
+        u64 lead_generation = le64_to_cpu(lead->generation);
+        u64 trail_generation = le64_to_cpu(other->generation);
+
+        if (trail_generation > lead_generation)
+            bitmap_blocks_take(map, idx, page);
+        else if (trail_generation == lead_generation && memcmp(other->bits, lead->bits, sizeof(lead->bits)))
+            DCORR_DEV_WARN(map->ti, "block %u of the %s of group %llu: copies of one generation differ, taking the leading\n",
+                           i, kind->name, (unsigned long long)group);
+        if (trail_generation != lead_generation && map->writable)
+        {
+            if (trail_generation < lead_generation)
+                set_bit(idx, map->trail_first);
+            set_bit(idx, map->dirty);
+            (*older)++;
+        }
+        return;
+    }
+
+    if (!lv && !tv)
+    {
+        memset(lead->bits, 0xff, sizeof(lead->bits));
+        atomic64_inc(map->invalid);
+        dcorr_error(map->ti, group);
+        if (kind->rewrite_invalid)
+        {
+            lead->generation = 0;
+            if (map->writable)
+                set_bit(idx, map->dirty);
+            DCORR_DEV_ERR(map->ti, "block %u of the %s of group %llu is invalid in both copies, all its bits are taken as set\n",
+                          i, kind->name, (unsigned long long)group);
+            return;
+        }
+        set_bit(idx, map->read_only);
+        DCORR_DEV_ERR(map->ti, "block %u of the %s of group %llu is invalid in both copies, its chunks are read only\n",
+                      i, kind->name, (unsigned long long)group);
+        return;
+    }
+
+    if (tv)
+        bitmap_blocks_take(map, idx, page);
+    else
+        set_bit(idx, map->trail_first);
+    if (map->writable)
+        set_bit(idx, map->dirty);
+    atomic64_inc(map->single);
+    dcorr_error(map->ti, group);
+    DCORR_DEV_WARN(map->ti, "block %u of the %s of group %llu has only its %s copy valid, the next sync writes the other\n",
+                   i, kind->name, (unsigned long long)group, tv ? "trailing" : "leading");
+}
+
 /// @brief Chooses the copy of each block of a group, once both have been read
 /// @details
 /// The leading copy is in RAM already, valid or not, as lead_ok says; the
@@ -71,67 +159,23 @@ static void bitmap_blocks_take(struct bitmap_blocks *map, u64 idx, struct page *
 static void bitmap_blocks_choose(struct bitmap_blocks *map, u64 group, const unsigned long *lead_ok,
                                  struct page **trail, const unsigned long *trail_read, u64 *older)
 {
-    const struct bitmap_kind *kind = map->kind;
     u64 blocks = map->group_blocks;
 
     for (unsigned int i = 0; i < blocks; i++)
     {
         u64 idx = group * blocks + i;
-        struct dcorr_bitmap_block *lead = bitmap_blocks_block(map, idx);
+        const struct dcorr_bitmap_block *block = bitmap_blocks_block(map, idx);
         const struct dcorr_bitmap_block *other = page_address(trail[i]);
         bool lv = test_bit(idx, lead_ok);
-        bool tv = test_bit(i, trail_read) && bitmap_blocks_valid(map, other, group, i, kind->trail_role);
+        bool tv = test_bit(i, trail_read) && bitmap_blocks_valid(map, other, group, i, map->kind->trail_role);
+        s64 lead_generation = lv ? (s64)le64_to_cpu(block->generation) : -1;
 
-        if (lv && tv)
-        {
-            u64 lead_generation = le64_to_cpu(lead->generation);
-            u64 trail_generation = le64_to_cpu(other->generation);
-
-            if (trail_generation > lead_generation)
-                bitmap_blocks_take(map, idx, trail[i]);
-            else if (trail_generation == lead_generation && memcmp(other->bits, lead->bits, sizeof(lead->bits)))
-                DCORR_DEV_WARN(map->ti, "block %u of the %s of group %llu: copies of one generation differ, taking the leading\n",
-                               i, kind->name, (unsigned long long)group);
-            if (trail_generation != lead_generation && map->writable)
-            {
-                if (trail_generation < lead_generation)
-                    set_bit(idx, map->trail_first);
-                set_bit(idx, map->dirty);
-                (*older)++;
-            }
-            continue;
-        }
-
-        if (!lv && !tv)
-        {
-            memset(lead->bits, 0xff, sizeof(lead->bits));
-            atomic64_inc(map->invalid);
-            dcorr_error(map->ti, group);
-            if (kind->rewrite_invalid)
-            {
-                lead->generation = 0;
-                if (map->writable)
-                    set_bit(idx, map->dirty);
-                DCORR_DEV_ERR(map->ti, "block %u of the %s of group %llu is invalid in both copies, all its bits are taken as set\n",
-                              i, kind->name, (unsigned long long)group);
-                continue;
-            }
-            set_bit(idx, map->read_only);
-            DCORR_DEV_ERR(map->ti, "block %u of the %s of group %llu is invalid in both copies, its chunks are read only\n",
-                          i, kind->name, (unsigned long long)group);
-            continue;
-        }
-
-        if (tv)
-            bitmap_blocks_take(map, idx, trail[i]);
-        else
-            set_bit(idx, map->trail_first);
-        if (map->writable)
-            set_bit(idx, map->dirty);
-        atomic64_inc(map->single);
-        dcorr_error(map->ti, group);
-        DCORR_DEV_WARN(map->ti, "block %u of the %s of group %llu has only its %s copy valid, the next sync writes the other\n",
-                       i, kind->name, (unsigned long long)group, tv ? "trailing" : "leading");
+        bitmap_blocks_choose_one(map, group, i, trail[i], lv, tv, older);
+        if (trace_dcorr_take_enabled())
+            trace_dcorr_take(bitmap_blocks_trace_id(map), map->kind->log, idx, lead_generation,
+                             tv ? (s64)le64_to_cpu(other->generation) : -1,
+                             lv || tv ? (s64)le64_to_cpu(block->generation) : 0, test_bit(idx, map->trail_first) ? 2 : 1,
+                             test_bit(idx, map->dirty), map->writable);
     }
 }
 
@@ -495,6 +539,7 @@ void bitmap_blocks_submit(struct bitmap_blocks *map, u64 idx, enum dcorr_bitmap_
     if (map->writes)
         atomic64_inc(map->writes);
     atomic_inc(&map->in_flight);
+    bitmap_blocks_trace(map, DCORR_TRACE_BLOCK_WRITE, idx, -1, -1);
     submit_bio(&io->bio);
 }
 
@@ -513,6 +558,7 @@ void bitmap_blocks_second_done(struct bitmap_blocks *map, u64 idx)
     struct bitmap_io *io = &map->ios[idx];
     bool trail = le32_to_cpu(bitmap_blocks_block(map, idx)->role) == map->kind->trail_role;
 
+    bitmap_blocks_trace(map, DCORR_TRACE_BLOCK_DONE, idx, !io->error, -1);
     assign_bit(idx, map->trail_first, io->error && trail);
     if (!io->error)
         return;
@@ -553,6 +599,7 @@ int bitmap_blocks_write_first(struct bitmap_blocks *map)
 
     for_each_set_bit(idx, map->pending, map->nr_blocks)
     {
+        bitmap_blocks_trace(map, DCORR_TRACE_BLOCK_DONE, idx, !map->ios[idx].error, -1);
         if (!map->ios[idx].error)
             continue;
         if (!r)

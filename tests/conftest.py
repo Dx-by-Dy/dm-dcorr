@@ -367,7 +367,8 @@ def kernel_log(watchdog):
 TRACEFS = "/sys/kernel/tracing"
 TRACE_INSTANCE = f"{TRACEFS}/instances/dcorr"
 TRACE_BUFFER_KB = 16384
-# The fields of each event in the trace, as tools/tlc.py reads them; read and ok are booleans, members a list.
+# The fields of each event in the trace, as tools/tlc.py reads them; read, ok, log, dirty and
+# writable are booleans, members a list.
 TRACE_FIELDS = {
     "Write": ("stripe", "m"), "LogSet": ("stripe",), "LogClear": ("stripe",), "Loaded": ("stripe",),
     "StartRMW": ("stripe", "m", "read"), "RmwRead": ("stripe", "m", "ok"), "DataDone": ("stripe", "m", "ok"),
@@ -381,6 +382,10 @@ TRACE_FIELDS = {
     "LogWrite": ("block",), "LogDone": ("block", "ok"),
     "Resume": ("k", "m", "d", "group_stripes", "block_stripes"), "SetD": ("d",), "Guard": ("group",),
     "SyncStart": ("ok",), "SyncBits": ("ok",), "SyncClear": (), "SyncLog": (),
+    "Flush": ("ok",), "TakeOver": (),
+    "BlockWrite": ("log", "block", "copy", "generation"), "BlockDone": ("log", "block", "copy", "generation", "ok"),
+    "BitSet": ("log", "block", "bit"), "BitClear": ("log", "block", "bit"),
+    "BlockTake": ("log", "block", "lead", "trail", "generation", "first", "dirty", "writable"),
 }
 TRACE_LINE = re.compile(r": (?:dcorr_\w+: (?P<event>e=.*)|tracing_mark_write: dcorr: (?P<mark>\w+))$")
 TRACE_LOST = re.compile(r"^(?:overrun|dropped events): (\d+)$", re.M)
@@ -393,7 +398,8 @@ def trace_write(name, value):
 
 def trace_mark(name):
     """Puts an event the driver does not emit into the trace, in its place among the others: Crash where a test takes
-    the copy of a crash. Nothing without --trace-dir."""
+    the copy of a crash, Altered where it writes copies of the blocks of a bitmap itself. Nothing without
+    --trace-dir."""
     if os.path.isdir(TRACE_INSTANCE) and open(f"{TRACE_INSTANCE}/tracing_on").read().strip() == "1":
         trace_write("trace_marker", f"dcorr: {name}")
 
@@ -412,7 +418,7 @@ def trace_event(line):
         if field == "members":
             mask = int(fields[field], 16)
             event[field] = [bit + 1 for bit in range(64) if mask >> bit & 1]
-        elif field in ("read", "ok"):
+        elif field in ("read", "ok", "log", "dirty", "writable"):
             event[field] = fields[field] == "1"
         else:
             event[field] = int(fields[field])

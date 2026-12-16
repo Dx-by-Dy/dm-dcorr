@@ -19,6 +19,7 @@ from conftest import (
     dmsetup_remove,
     kernel_messages,
     make_lower,
+    trace_mark,
     wait_for_write_back,
 )
 from harness import (
@@ -110,6 +111,7 @@ class Device:
         return BitmapBlock.parse(self.read_lower(start, BITMAP_BLOCK_SECTORS))
 
     def write_block(self, group, role, data, index=0):
+        trace_mark("Altered")
         self.write_lower(bitmap_block_sector(self.layout, group, index, role), data)
 
     def damage_block(self, group, role, index=0):
@@ -500,8 +502,9 @@ def dusty():
     dmsetup_remove(LOWER_NAME)
 
 
-def fail_writes(sector):
-    for words in (("addbadblock", sector, 1), ("enable",)):
+def fail_writes(sector, count=1):
+    """Has the next count writes to a sector of the lower device refused."""
+    for words in (("addbadblock", sector, count), ("enable",)):
         run("dmsetup", "message", FAULTY_NAME, "0", *map(str, words))
 
 
@@ -540,3 +543,30 @@ def test_a_second_copy_that_fails_to_write_is_counted(dusty):
     assert dusty.bit(start, BITMAP_LEAD) and not dusty.bit(start, BITMAP_TRAIL)
     dusty.recreate()
     assert dusty.upper.read(start, DATA_SECTORS) == data
+
+
+# On the smallest pools the driver flushes by itself, see above.
+@pytest.mark.normal_pools
+def test_a_copy_that_failed_to_write_is_written_first_with_the_next_change(dusty):
+    """The trailing copy refused leaves the leading one the only copy of the last change, so the next change goes to the
+    trailing copy first: that one refused too, the flush fails, and the leading copy is as it was."""
+    first, second = 3 * DATA_SECTORS, 4 * DATA_SECTORS
+    data = {start: pattern(f"flushed {start}", DATA_SECTORS) for start in (first, second)}
+    fail_writes(bitmap_block_sector(dusty.layout, 0, 0, BITMAP_TRAIL), 2)
+    dusty.upper.write(first, data[first])
+    dusty.upper.flush_settled()
+    kept = dusty.block(0, BITMAP_LEAD)
+    assert dusty.bit(first, BITMAP_LEAD) and not dusty.bit(first, BITMAP_TRAIL)
+
+    dusty.upper.write(second, data[second])
+    with pytest.raises(OSError):
+        dusty.upper.flush()
+    assert device_status()["bitmap_write_errors"] == 2
+    assert dusty.block(0, BITMAP_LEAD).pack() == kept.pack(), "the only copy of the first change was written over"
+
+    dusty.upper.flush_settled()
+    for start in (first, second):
+        assert dusty.bit(start, BITMAP_LEAD) and dusty.bit(start, BITMAP_TRAIL)
+    dusty.recreate()
+    for start, written in data.items():
+        assert dusty.upper.read(start, DATA_SECTORS) == written

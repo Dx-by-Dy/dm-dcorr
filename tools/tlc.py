@@ -28,6 +28,7 @@ a C compiler, cc, for its native code; TLC needs Java 11 or later.
 """
 
 import argparse
+import collections
 import concurrent.futures
 import hashlib
 import json
@@ -68,6 +69,11 @@ CHECKER = "tlx"
 
 # The projections of a trace checked at once, set by --jobs: each is a run of the checker of one worker.
 JOBS = os.cpu_count()
+
+# What a trace is projected on, set by --on: its stripes, against model/Parity.tla, and the blocks of the bitmaps,
+# against model/Bitmaps.tla. A crash of a stripe of 30 + 2 has too many outcomes for the first.
+PROJECTIONS = ("stripes", "bitmaps")
+ON = PROJECTIONS
 
 
 def sha256(path):
@@ -313,7 +319,19 @@ TABLE_EVENTS = {
     "Resume": ("k", "m", "d", "group_stripes", "block_stripes"), "SetD": ("d",), "Guard": ("group",),
     "SyncStart": ("ok",), "SyncBits": ("ok",), "SyncClear": (), "SyncLog": (),
 }
+# The events of the blocks of the bitmaps, checked against model/Bitmaps.tla, not by the projections on a stripe.
+BLOCK_EVENTS = {
+    "BlockWrite": ("log", "block", "copy", "generation"), "BlockDone": ("log", "block", "copy", "generation", "ok"),
+    "BitSet": ("log", "block", "bit"), "BitClear": ("log", "block", "bit"),
+    "BlockTake": ("log", "block", "lead", "trail", "generation", "first", "dirty", "writable"),
+    "Flush": ("ok",), "TakeOver": (),
+}
 ALL_GROUPS = -1
+# A sync flushes the lower device three times at most, so more flushes in a row tell nothing.
+FLUSHES = 3
+# The traces of bits checked for each block of a bitmap, spread over those that differ: each holds every write and flush
+# of the block, and 300 bits that each change at a moment of their own took eight minutes.
+BLOCK_TRACES = 16
 
 
 class TraceError(Exception):
@@ -333,10 +351,10 @@ def read_trace(path):
         name = event.get("e")
         if name == "Note":
             continue
-        if name == "Crash":
+        if name in ("Crash", "Altered"):
             events.append((n, event))
             continue
-        for table in (STRIPE_EVENTS, LOG_EVENTS, TABLE_EVENTS):
+        for table in (STRIPE_EVENTS, LOG_EVENTS, TABLE_EVENTS, BLOCK_EVENTS):
             if name in table:
                 fields = table[name]
                 break
@@ -387,6 +405,8 @@ def project(events, stripe):
 
     for n, ev in events:
         name = ev["e"]
+        if name in BLOCK_EVENTS or name == "Altered":
+            continue
         if name == "Crash":
             if dev is not None and not crashed:
                 flush_recover()
@@ -490,6 +510,132 @@ def project(events, stripe):
     return layout[0], layout[1], d_first, out, outside
 
 
+def locate(stripe, group_stripes, block_stripes):
+    """The block of the log of a stripe, and its bit in the block, as stripe_log_locate numbers them."""
+    group_blocks = -(-group_stripes // block_stripes)
+    offset = stripe % group_stripes
+    return stripe // group_stripes * group_blocks + offset // block_stripes, offset % block_stripes
+
+
+def change_of(ev, shape):
+    """The change of a bit of a bitmap an event tells, as (log, block, bit, whether it was cleared), or None."""
+    if ev["e"] in ("BitSet", "BitClear"):
+        return ev["log"], ev["block"], ev["bit"], ev["e"] == "BitClear"
+    if ev["e"] in ("LogSet", "LogClear") and shape:
+        return (True, *locate(ev["stripe"], *shape), ev["e"] == "LogClear")
+    return None
+
+
+def block_traces(events):
+    """The traces of the blocks of the bitmaps a trace writes or changes: (log, block, bit, the events that touch it,
+    the (dev, block, bit) of the log its tables loaded, how many bits it stands for, how many more traces of the block
+    were left out by BLOCK_TRACES).
+
+    Bits that change between the same events of their block, as the chunks of one write do, have the same trace, so
+    one stands for all; of the changes of the others one is kept between two events of the block, after its own. The
+    bit is None for a block that is only written."""
+    shape = next(((ev["group_stripes"], ev["block_stripes"]) for _, ev in events if ev["e"] == "Resume"), None)
+    loaded = {(ev["dev"], *locate(ev["stripe"], *shape)) for _, ev in events if ev["e"] == "Loaded"}
+    blocks = {(ev["log"], ev["block"]) for _, ev in events if ev["e"] == "BlockWrite"}
+    blocks |= {change[:2] for _, ev in events if (change := change_of(ev, shape))}
+    common = ("Crash", "Altered", "Flush", "TakeOver")
+    for log, block in sorted(blocks):
+        touching = []       # the events of the block but the changes
+        gaps = [[]]         # the changes before each of them, and after the last
+        for n, ev in events:
+            if ev["e"] in common or ev["e"].startswith("Block") and (ev["log"], ev["block"]) == (log, block):
+                touching.append((n, ev))
+                gaps.append([])
+            elif (change := change_of(ev, shape)) and change[:2] == (log, block):
+                gaps[-1].append((n, ev, change[2], change[3]))
+        own = {}
+        for at, gap in enumerate(gaps):
+            for _, _, bit, clear in gap:
+                own.setdefault(bit, {}).setdefault(at, []).append(clear)
+        kinds = {}
+        for bit, changes in own.items():
+            shown = tuple((at, tuple(clears), len(clears) < len(gaps[at])) for at, clears in changes.items())
+            kinds.setdefault((shown, tuple(sorted(dev for dev, b, i in loaded if log and (b, i) == (block, bit)))),
+                             []).append(bit)
+        groups = list(kinds.values()) or [[None]]
+        step = max(1, len(groups) / BLOCK_TRACES)
+        taken = [groups[int(i * step)] for i in range(min(len(groups), BLOCK_TRACES))]
+        for bits in taken:
+            bit = bits[0]
+            reduced = []
+            for at, gap in enumerate(gaps):
+                reduced += [(n, ev) for n, ev, which, _ in gap if which == bit]
+                reduced += [(n, ev) for n, ev, which, _ in gap if which != bit][:1]
+                reduced += touching[at:at + 1]
+            yield log, block, bit, reduced, shape, loaded, len(bits), len(groups) - len(taken)
+
+
+def project_block(events, shape, loaded, log, block, bit):
+    """The trace of one bit of a block of a bitmap, in the form of model/BitmapsTrace.tla: pieces, each (the
+    generation of both copies at its start, whether the bit is set there, [(line, event)]); events are those of
+    block_traces.
+
+    It follows one table at a time, as project does: a Crash ends it, and the BlockTake of the block by another
+    table takes its place, a crash at that point if no Crash came before; a table that took over the bitmap of
+    written chunks goes on with it. After Altered, where the test changed the lower device itself, the copies are
+    what the next table reads, and the event Altered gives them before its BlockTake. A piece starts where a table finds two copies of one generation and nothing is
+    known of the block yet, or where it finds a new device: both copies of generation 1 after the block was written.
+    The changes of the other bits are OtherSet and OtherClear."""
+    pieces = []
+    out = None          # the events of the piece going, or None before the first
+    dev = None
+    crashed = False
+    altered = False
+    newest = 0
+
+    for n, ev in events:
+        name = ev["e"]
+        if name == "Crash":
+            if out is not None and not crashed:
+                out.append((n, {"e": "Crash"}))
+            crashed = dev is not None
+            continue
+        if name == "Altered":
+            altered = True
+            continue
+        if name == "TakeOver" and not log:
+            if out is not None and not crashed:
+                out.append((n, {"e": name}))
+            dev = ev["dev"]
+            continue
+        if name == "BlockTake" and (ev["log"], ev["block"]) == (log, block):
+            lead, trail = max(ev["lead"], 0), max(ev["trail"], 0)
+            is_set = (ev["dev"], block, bit) in loaded
+            if lead == trail > 0 and (out is None or lead == 1 and newest > 1 and not altered):
+                # A bit of the written bitmap that is first cleared was set before
+                cleared = next((c[3] for _, e in events if (c := change_of(e, shape)) and c[2] == bit), False)
+                out, newest = [], lead
+                pieces.append((lead, is_set if log else cleared and lead > 1, out))
+            elif out is not None:
+                if not crashed:
+                    out.append((n, {"e": "Crash"}))
+                if altered:
+                    out.append((n, {"e": "Altered", "lead": lead, "trail": trail}))
+                out.append((n, {"e": name, "lead": lead, "trail": trail, "generation": ev["generation"],
+                                "first": ev["first"], "dirty": ev["dirty"], "writable": ev["writable"],
+                                "bit": is_set}))
+                newest = max(newest, ev["generation"])
+            dev, crashed, altered = ev["dev"], False, False
+            continue
+        if out is None or crashed or ev.get("dev") != dev:
+            continue
+        change = change_of(ev, shape)
+        if change:
+            out.append((n, {"e": ("Bit" if change[2] == bit else "Other") + ("Clear" if change[3] else "Set")}))
+        elif name == "Flush":
+            if not ev["ok"] or any(e != {"e": name, "ok": True} for _, e in out[-FLUSHES:]) or len(out) < FLUSHES:
+                out.append((n, {"e": name, "ok": ev["ok"]}))
+        elif name in ("BlockWrite", "BlockDone") and (ev["log"], ev["block"]) == (log, block):
+            out.append((n, {f: ev[f] for f in ("e", "copy", "generation", "ok") if f in ev}))
+            newest = max(newest, ev["generation"])
+    return pieces
+
+
 def tla_value(value):
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
@@ -554,12 +700,48 @@ INVARIANTS
     return {"TraceData.tla": data, "Trace.cfg": cfg}
 
 
-def check_projection(k, m, d, events):
+def block_files(log, generation, is_set, events):
+    """TraceData.tla and the configuration of model/BitmapsTrace.tla for one piece of the trace of a block."""
+    taken = sorted({ev[copy] for _, ev in events if ev["e"] == "BlockTake" for copy in ("lead", "trail")})
+    records = [", ".join(f"{f} |-> {tla_value(v)}" for f, v in ev.items()) for _, ev in events]
+    data = ("---- MODULE TraceData ----\n"
+            f"TraceGen == {generation}\nTraceBit == {tla_value(is_set)}\n"
+            f"TraceTaken == {tla_value(taken)}\n"
+            "Trace == <<\n    " + ",\n    ".join(f"[{r}]" for r in records) + "\n>>\n"
+            "====\n")
+    big = len(events) + 1
+    cfg = f"""CONSTANTS
+    Kind = "{"log" if log else "written"}"
+    Bits = {{1}}
+    Seed = {{}}
+    Failing = {{"first", "second", "flush"}}
+    Drops = FALSE
+    Losing = {{}}
+    Unreading = {{1, 2}}
+    Discards = TRUE
+    Flushes = FALSE
+    MaxWrites = {big}
+    MaxCrashes = {big}
+    MaxFailures = {big}
+    MaxLosses = 0
+    MaxUnread = {big}
+    None = None
+    Torn = Torn
+INIT TraceInit
+NEXT TraceNext
+CHECK_DEADLOCK FALSE
+INVARIANTS
+    WrittenSound
+    TraceLeft
+"""
+    return {"TraceData.tla": data, "BitmapsTrace.cfg": cfg}
+
+
+def check_projection(spec, files):
     """Run TLC on one projected trace; return (None, out) if it passed, or (the index of the first
     event the model refused, or a broken invariant, out). tlx interprets the model: a projection has a
     thousand states or so, and compiling the model took twice as long as checking it."""
-    verdict, out = run_tlc("Trace.cfg", 1, files=trace_files(k, m, d, events), spec="Trace", heap=TRACE_HEAP,
-                           interp=True)
+    verdict, out = run_tlc(f"{spec}.cfg", 1, files=files, spec=spec, heap=TRACE_HEAP, interp=True)
     if verdict == "TraceLeft":
         return None, out
     if verdict in ("passed", "deadlock"):
@@ -568,57 +750,69 @@ def check_projection(k, m, d, events):
     return verdict, out
 
 
-def check_trace(path, verbose=True):
-    """Check every stripe of a trace, JOBS distinct projections at once; return the raw line of the first
-    event refused, or 0 if it passed. A trace that cannot be read or projected raises TraceError."""
-    events = read_trace(path)
-    stripes = sorted({ev["stripe"] for _, ev in events if ev["e"] in STRIPE_EVENTS})
-    seen = {}
-    notes = {}
-    projections = {}
-    for stripe in stripes:
+def projections_of(events):
+    """Every projection of a trace, of those --on names, on a stripe or on a bit of a block of a bitmap: (its name,
+    the module that checks it, its files, its events, the line of an Outside event or 0)."""
+    stripes = {ev["stripe"] for _, ev in events if ev["e"] in STRIPE_EVENTS} if "stripes" in ON else ()
+    for stripe in sorted(stripes):
         k, m, d, projected, outside = project(events, stripe)
-        if outside:
-            notes[stripe] = f"    stripe {stripe}: outside the model from line {outside}, checked up to it"
-        key = json.dumps([k, m, d, [ev for _, ev in projected]])
-        if key in seen:
-            continue
-        seen[key] = stripe
-        projections[stripe] = (k, m, d, projected)
+        yield f"stripe {stripe}", "Trace", trace_files(k, m, d, projected), projected, outside
+    if "bitmaps" not in ON:
+        return
+    for log, block, bit, touching, shape, loaded, alike, left in block_traces(events):
+        name = f"{'log' if log else 'written'} block {block}" + (f" bit {bit}" if bit is not None else "")
+        name += f" and {alike - 1} like it" if alike > 1 else ""
+        name += f", {left} other traces of the block not checked" if left else ""
+        for generation, is_set, projected in project_block(touching, shape, loaded, log, block, bit):
+            if projected:
+                yield name, "BitmapsTrace", block_files(log, generation, is_set, projected), projected, 0
 
-    def check_one(stripe):
+
+def check_trace(path, verbose=True):
+    """Check every projection of a trace, JOBS distinct ones at once; return the raw line of the first
+    event refused, or 0 if it passed. A trace that cannot be read or projected raises TraceError."""
+    seen = set()
+    projections = []
+    counts = collections.Counter()
+    for name, spec, files, projected, outside in projections_of(read_trace(path)):
+        if outside:
+            print(f"    {name}: outside the model from line {outside}, checked up to it")
+        counts[spec] += 1
+        key = (spec, *files.values())
+        if key not in seen:
+            seen.add(key)
+            projections.append((name, spec, files, projected))
+
+    def check_one(projection):
         start = time.monotonic()
-        result, out = check_projection(*projections[stripe])
-        return result, out, time.monotonic() - start
+        result, out = check_projection(*projection[1:3])
+        # The output is kept only where there is no verdict: it holds every state on the way, and those of a trace of
+        # 1200 projections took 7 GB.
+        return result, "" if result is None or isinstance(result, int) else out, time.monotonic() - start
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
-        checked = dict(zip(projections, pool.map(check_one, projections)))
+        checked = list(pool.map(check_one, projections))
 
     first_bad = 0
-    for stripe in stripes:
-        if stripe in notes:
-            print(notes[stripe])
-        if stripe not in checked:
-            continue
-        result, out, took = checked[stripe]
-        projected = projections[stripe][3]
+    for (name, _, _, projected), (result, out, took) in zip(projections, checked):
         if result is None:
             if verbose:
-                print(f"    stripe {stripe}: {len(projected)} events passed, {took:.0f}s")
+                print(f"    {name}: {len(projected)} events passed, {took:.0f}s")
             continue
         if isinstance(result, int):
             line, event = projected[result] if result < len(projected) else (0, {"e": "end"})
-            print(f"    stripe {stripe}: the model refuses event {result + 1} of {len(projected)}, "
+            print(f"    {name}: the model refuses event {result + 1} of {len(projected)}, "
                   f"line {line}: {json.dumps(event)}")
         else:
             # TLC itself failed, as when out of memory: no verdict on the trace.
-            print(f"    stripe {stripe}: {result}")
+            print(f"    {name}: {result}")
             print(tail(out))
-            raise TraceError(f"TLC gave no verdict on stripe {stripe}: {result}")
+            raise TraceError(f"TLC gave no verdict on {name}: {result}")
         if not first_bad or line < first_bad:
             first_bad = line
     if verbose:
-        print(f"    {len(stripes)} stripes, {len(seen)} distinct projections")
+        print(f"    {counts['Trace']} stripes, {counts['BitmapsTrace']} traces of blocks, "
+              f"{len(projections)} distinct projections")
     return first_bad
 
 
@@ -681,6 +875,9 @@ def main():
     parser.add_argument("--workers", default="auto", help="workers of the checker, auto by default")
     parser.add_argument("--jobs", type=int, default=os.cpu_count(),
                         help="projections of a trace checked at once, the cores of this host by default")
+    parser.add_argument("--on", choices=PROJECTIONS, action="append",
+                        help="check a trace only on its stripes, against the model of parity, or on the blocks of its "
+                        "bitmaps, against theirs; both by default")
     parser.add_argument("--memory", help="memory of the checker, as 24g: -maxmem of tlx, half of the RAM by default, "
                         "or -Xmx of TLC, a quarter")
     parser.add_argument("--behaviours", dest="traces", type=int, default=200000,
@@ -689,8 +886,9 @@ def main():
                         help="the length of a behaviour of a simulation, 300 by default")
     parser.add_argument("names", nargs="*", help="configurations, names of mutations, or traces")
     args = parser.parse_args()
-    global CHECKER, JOBS
+    global CHECKER, JOBS, ON
     CHECKER = args.checker
+    ON = tuple(args.on or PROJECTIONS)
     JOBS = max(1, args.jobs)
     fetch_tlx() if CHECKER == "tlx" else fetch_jar()
     if args.simulate:

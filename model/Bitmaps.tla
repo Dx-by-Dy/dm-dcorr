@@ -169,12 +169,12 @@ WriteBack(b) ==
 (* known to be on the device, the first copy with FUA, waited for, then the *)
 (* second with FUA, which the next change of the block waits for.           *)
 Known(b) == b \in ram.bits /\ ~ram.dirty
-LogSet(S) ==
+LogSetOf(S) ==
     /\ Kind = "log" /\ Idle /\ ram.second = None
-    /\ S \subseteq ram.cache /\ \E b \in S : ~Known(b)
     /\ ram' = [ram EXCEPT !.pc = "set", !.bits = @ \cup S, !.gen = @ + 1]
     /\ vol' = [vol EXCEPT ![ram.first] = Block(ram.gen + 1, ram.bits \cup S)]
     /\ UNCHANGED <<dev, low, n, hist>>
+LogSet(S) == S \subseteq ram.cache /\ (\E b \in S : ~Known(b)) /\ LogSetOf(S)
 
 LogSetDone ==
     /\ ram.pc = "set"
@@ -278,16 +278,18 @@ SyncRestWritten ==
 
 (* cache_clear_log and stripe_log_write_first: the bits of the stripes that *)
 (* wait for nothing. A first copy refused leaves the block to be written.   *)
-SyncRestLog ==
+(* clear: those, as a trace tells them (BitmapsTrace.tla).                  *)
+SyncRestLogOf(clear) ==
     /\ ram.pc = "rest" /\ Kind = "log"
-    /\ IF ram.dirty \/ Clearable # {}
+    /\ IF ram.dirty \/ clear # {}
        THEN \E end \in Ends(ram.first, "first") :
-              /\ Written(ram.first, Block(ram.gen + 1, ram.bits \ Clearable), end)
+              /\ Written(ram.first, Block(ram.gen + 1, ram.bits \ clear), end)
               /\ ram' = [ram EXCEPT !.pc = IF end = "fails" THEN "idle" ELSE "flush3", !.gen = @ + 1,
-                                    !.bits = @ \ Clearable, !.dirty = TRUE, !.pend = end # "fails"]
+                                    !.bits = @ \ clear, !.dirty = TRUE, !.pend = end # "fails"]
               /\ n' = Count(end)
        ELSE ram' = [ram EXCEPT !.pc = "idle"] /\ UNCHANGED <<vol, n>>
     /\ UNCHANGED <<dev, low, hist>>
+SyncRestLog == SyncRestLogOf(Clearable)
 
 (* The last flush. If it fails, the block of the log is to be written again *)
 (* (stripe_log_abort); that of the bitmap of written chunks is not.         *)

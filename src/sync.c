@@ -15,6 +15,7 @@ static int cache_flush_lower(struct cache *cache)
 {
     int r = blkdev_issue_flush(cache->dc->lower->bdev);
 
+    trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_FLUSH, -1, -1, -1, -1, 0, 0, !r);
     if (r)
     {
         atomic64_inc(&cache->stats->flush_errors);

@@ -1,6 +1,6 @@
-Mutations of Parity.tla, each a break of one rule of the protocol (D37), of deferred parity, of the rebuild or of discard,
-and what the model checker must find on it:
-the positive control of the model. `tools/tlc.py --mutations` checks them all.
+Mutations of the models, each a break of one rule of the protocol (D37), of deferred parity, of the rebuild, of discard or
+of the reads and flushes from above, and what the model checker must find on it: the positive control of the models. A text
+to replace is of the module its configuration checks or of one under it. `tools/tlc.py --mutations` checks them all.
 
 ## clear-before-parity M1.cfg LogCovers
 The sync clears the bit of a stripe whose parity entries are not written back yet.
@@ -445,4 +445,103 @@ A write back that fails counts as written since the last sync: its data may not 
 ===
                /\ bad' = [bad EXCEPT ![d] = IF landed THEN FALSE ELSE bad[d]]
           /\ fresh' = [fresh EXCEPT ![d] = j.val]
+>>>
+
+## no-resync-at-resume M1.cfg AtRestConsistent
+The first resume marks no stripe for its resync, though the log on the device has its bit set.
+<<<
+    /\ resync' = logDur
+===
+    /\ resync' = [st \in Stripes |-> FALSE]
+>>>
+
+## old-parity-unverified M1.cfg NoGarbage
+A delta is applied to an old parity that failed its CRC, as if it had passed.
+<<<
+        r == ReadOf(p) IN
+    /\ Up /\ job[p] # None /\ job[p].kind = "par" /\ job[p].sent /\ job[p].phase = "read"
+    /\ IF r = Bad
+===
+        r == ReadOf(p) IN
+    /\ Up /\ job[p] # None /\ job[p].kind = "par" /\ job[p].sent /\ job[p].phase = "read"
+    /\ IF FALSE
+>>>
+<<<
+![p].val = Apply(r, job[p].snap)]
+===
+![p].val = IF r = Bad THEN Garbage ELSE Apply(r, job[p].snap)]
+>>>
+
+## compute-from-a-second-read M1.cfg NoBadInParity
+A stripe operation computes the parity from its members read again, unchecked, not from the data that passed its CRC.
+<<<
+    /\ pent' = [p \in ParSlots |-> IF p \in ParOf(st) THEN Full(o.got) ELSE pent[p]]
+===
+    /\ pent' = [p \in ParSlots |->
+                 IF p \in ParOf(st)
+                 THEN Full([i \in DataIdx |-> IF <<st, i>> \in o.D THEN o.got[i] ELSE ReadAt(<<st, i>>)])
+                 ELSE pent[p]]
+>>>
+
+## discard-left-to-catch-up M1d.cfg DeferTracked
+A discard of a member that is not deferred, in a stripe with deferred members, leaves the parity to the catch-up.
+<<<
+            /\ resync' = [resync EXCEPT ![st] = TRUE]
+            /\ stuck' = [stuck EXCEPT ![st] = FALSE]
+            /\ pent' = DropPar(st, job)
+===
+            /\ resync' = [resync EXCEPT ![st] = @ \/ nent[st] = None \/ d[2] \in Deferred(st)]
+            /\ stuck' = [stuck EXCEPT ![st] = FALSE]
+            /\ pent' = DropPar(st, job)
+>>>
+
+## read-past-the-cache ContractM1d.cfg NoSilent
+A read from above takes the data of the device though the cache holds newer.
+<<<
+    /\ IF dent[d] # None THEN HistoryOf(d, Returned(hist, dent[d].v))
+===
+    /\ IF FALSE THEN HistoryOf(d, Returned(hist, dent[d].v))
+>>>
+
+## read-past-the-bit ContractM1d.cfg NoSilent
+A read from above of a chunk whose bit is clear reads the device, where a discard left its old data.
+<<<
+       ELSE IF ~bitRam[d] THEN HistoryOf(d, Returned(hist, Zero))
+===
+       ELSE IF crc[d] = {} THEN HistoryOf(d, Returned(hist, Zero))
+>>>
+
+## read-unchecked ContractM1d.cfg NoSilent
+A read from above takes what the device gives without its CRC.
+<<<
+       ELSE /\ job[d] = None /\ ReadOf(d) # Bad /\ ReadOf(d) \in crc[d]
+===
+       ELSE /\ job[d] = None
+>>>
+
+## flush-before-bits ContractM1d.cfg NoSilent
+The flushes from above complete before the bitmap of written chunks is on the device.
+<<<
+    /\ History(IF serving' THEN hist ELSE Completed(hist, FALSE))
+===
+    /\ History(Completed(hist, serving'))
+>>>
+
+## flush-before-write-back ContractM1d.cfg NoSilent
+A sync completes the flushes from above though the cache still holds dirty data.
+<<<
+    /\ \A d \in DataSlots : dent[d] = None
+
+SyncForFlush
+===
+
+SyncForFlush
+>>>
+
+## flush-ignores-failure ContractFaultsd.cfg NoSilent
+The flushes from above are acknowledged though the flush of the lower device or the bitmap failed.
+<<<
+    /\ History(IF serving THEN Completed(hist, syncPhase' = "clear") ELSE hist)
+===
+    /\ History(IF serving THEN Completed(hist, TRUE) ELSE hist)
 >>>

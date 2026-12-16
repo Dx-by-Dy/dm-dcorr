@@ -79,10 +79,10 @@ device or read back as zeros, is caught as damage.
 A write the drive acknowledged and did not keep is caught when its place is read, and rebuilt.
 
 - **State:** Partly.
-- **Limits:** not before the sync after its write back; not when both copies of its metadata are lost with it; not
-  after a crash in the ack window, which leaves the old CRC in the trailing copy, see [Integrity and
-  durability](TODO.md#integrity-and-durability). Those found by nobody's read wait for
-  [FR8](#fr8-damage-nobody-reads-is-found).
+- **Limits:** not before the sync after its write back, in the ack window not even once a flush is acknowledged; not
+  when both copies of its metadata are lost with it; not after a crash in the ack window, which leaves the old CRC in
+  the trailing copy, see [Integrity and durability](TODO.md#integrity-and-durability). Those found by nobody's read
+  wait for [FR8](#fr8-damage-nobody-reads-is-found).
 - **Mechanisms:** [Synchronization](ARCHITECTURE.md#synchronization), [Rebuild](ARCHITECTURE.md#rebuild).
 - **Decisions:** [D10](DECISIONS.md#d10-the-two-copies-of-the-metadata-are-the-two-crcs),
   [D42](DECISIONS.md#d42-the-rebuild-at-a-read).

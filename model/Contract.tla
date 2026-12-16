@@ -1,0 +1,67 @@
+------------------------------ MODULE Contract ------------------------------
+(***************************************************************************)
+(* The contract monitor, decision D48 of docs/en/DECISIONS.md: what the    *)
+(* layer above was promised for one sector, kept as a history beside a     *)
+(* model of the driver. It is the specification every such model is        *)
+(* checked against: no read from above succeeds with a value the history   *)
+(* does not allow (NoSilent). From the second outside review of 2026-12-13. *)
+(*                                                                         *)
+(* This module is only the history and its steps. A model has an instance  *)
+(* of it, keeps the history of one sector, chosen at the start and never   *)
+(* looked at by the steps of the driver, and takes the step of the history *)
+(* with each step of its own that the layer above can see.                 *)
+(*                                                                         *)
+(* A read takes its value whatever the history says: a condition on the    *)
+(* value would hide the wrong read instead of finding it. A read that      *)
+(* fails is no step of the history: NoSilent says nothing of it.           *)
+(***************************************************************************)
+EXTENDS Naturals
+
+CONSTANT None
+
+(* can: the values the sector may have after a loss of power now.          *)
+(* last: the last value written from above since the resume, or None, when *)
+(* after a crash the sector may still have any value of can.               *)
+(* lost: the value before a write the device lost, which a read may give   *)
+(* until a flush from above is acknowledged or a sync ends; or None.       *)
+(* flush: the flush or FUA write from above not completed yet, with the    *)
+(* value it covers, the last one as it was submitted, or None if it covers *)
+(* none, and the values written since; or None.                            *)
+(* wrong: a read from above succeeded with a value not allowed.            *)
+NewHistory(v) == [can |-> {v}, last |-> None, lost |-> None, flush |-> None, wrong |-> FALSE]
+
+NoSilentIn(h) == ~h.wrong
+
+(* A write or a discard from above changed the sector to v. *)
+Stored(h, v) ==
+    [h EXCEPT !.can = @ \cup {v}, !.last = v, !.lost = None,
+              !.flush = IF @ = None THEN None ELSE [@ EXCEPT !.later = @ \cup {v}]]
+
+(* A flush from above covers the value the sector has as it is submitted; *)
+(* a FUA write the value it writes, and nothing of another sector.        *)
+Flushing(h, v) == [h EXCEPT !.flush = [covers |-> v, later |-> {}]]
+FlushSubmitted(h) == Flushing(h, h.last)
+FuaSubmitted(h, v) == Flushing(Stored(h, v), v)
+FuaElsewhere(h) == Flushing(h, None)
+
+(* The flush completes. Acknowledged, what it covers can no longer be      *)
+(* lost, also by a write the device lost before: the old value is wrong    *)
+(* from here on, before any crash too (the choice of 2026-12-16).          *)
+Completed(h, ok) ==
+    IF h.flush = None THEN h
+    ELSE IF ~ok \/ h.flush.covers = None THEN [h EXCEPT !.flush = None]
+    ELSE [h EXCEPT !.can = {h.flush.covers} \cup h.flush.later, !.flush = None, !.lost = None]
+
+PowerLost(h) == [h EXCEPT !.last = None, !.lost = None, !.flush = None]
+
+(* The device lost a write of the sector, which holds before still. *)
+WriteLost(h, before) == [h EXCEPT !.lost = before]
+SyncEnded(h) == [h EXCEPT !.lost = None]
+
+Allowed(h) == IF h.last = None THEN h.can ELSE {v \in h.can : v = h.last \/ v = h.lost}
+
+(* A read from above succeeded with v. The first one after a crash settles *)
+(* which of the values the sector has, also for the crashes to come.       *)
+Returned(h, v) ==
+    [h EXCEPT !.wrong = @ \/ v \notin Allowed(h), !.can = IF h.last = None THEN {v} ELSE @]
+=============================================================================

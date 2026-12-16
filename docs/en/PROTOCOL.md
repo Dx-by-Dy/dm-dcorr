@@ -1,11 +1,11 @@
 # The protocol
 
 The rules of the protocol of parity and of the log ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log)),
-each as the TLA+ model `model/Parity.tla` states it and as the driver carries it out; the invariants of the model
-they keep; and the counter-diagrams, each the story of a rule broken, up to the damage. The terms are in the
-[glossary](ARCHITECTURE.md#glossary). `tools/check-docs.py` checks that each excerpt of the model is found in it word
-for word, a line `\* ...` skipping the lines between two runs; that each mutation named is in `model/MUTATIONS` with
-the invariant named; and that each function named exists in its file.
+each as the TLA+ model `model/Parity.tla` states it and as the driver carries it out; the invariants of the model they
+keep, with the contract on top, [NoSilent](#nosilent); and the counter-diagrams, each the story of a rule broken, up
+to the damage. The terms are in the [glossary](ARCHITECTURE.md#glossary). `tools/check-docs.py` checks that each
+excerpt of the model is found in it word for word, a line `\* ...` skipping the lines between two runs; that each
+mutation named is in `model/MUTATIONS` with the invariant named; and that each function named exists in its file.
 
 The stories here use one example, as [the configuration `M1.cfg`](../../model/M1.cfg) of the model does: a stripe S
 of 2 + 1, its data members A and B and its parity P.
@@ -88,10 +88,10 @@ worker recomputes them at once, without waiting for a flush
     /\ resync' = logDur
 ```
 
-- **Keeps:** what LogCovers leaves to the log: a stripe whose bit is set may have a parity behind its data, and is
-  recomputed before its parity is used as such.
-- **Broken by:** no mutation of the model yet. LogCovers is checked at the crash, before the resume, so it cannot
-  see this rule; the mutations of the driver did, below.
+- **Keeps:** [AtRestConsistent](#atrestconsistent), as what LogCovers leaves to the log: a stripe whose bit is set may
+  have a parity behind its data, and is recomputed before its parity is used as such.
+- **Broken by:** [`no-resync-at-resume`](../../model/MUTATIONS) (AtRestConsistent): LogCovers is checked at the crash,
+  before the resume, so it cannot see this rule.
 - **Tests of the driver:** [`test_log.py`](../../tests/test_log.py):
   `test_the_first_resume_recomputes_the_stripes_dirty_in_the_log`,
   `test_a_stuck_stripe_keeps_its_bit_and_a_new_table_tries_it_again`, `test_a_block_of_the_log_with_a_copy_invalid`;
@@ -175,8 +175,8 @@ for its next write back ([D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-th
        ELSE /\ job' = [job EXCEPT ![p].phase = "write", ![p].val = Apply(r, job[p].snap)]
 ```
 
-- **Keeps:** [NoBadInParity](#nobadinparity), [NoGarbage](#nogarbage).
-- **Broken by:** no mutation of the model yet.
+- **Keeps:** [NoGarbage](#nogarbage).
+- **Broken by:** [`old-parity-unverified`](../../model/MUTATIONS) (NoGarbage).
 - **Tests of the driver:** [`test_parity.py`](../../tests/test_parity.py):
   `test_old_parity_that_fails_its_crc_has_its_stripe_recomputed`; [`test_cost.py`](../../tests/test_cost.py):
   `test_a_rewrite_reads_its_old_data_and_the_old_parity_only`,
@@ -383,7 +383,7 @@ Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r} \/ fresh[d] = r)
 Rebuilt(d) == {r \in Rebuilds(d) : Accept(d, r)}
 ```
 
-- **Keeps:** [RebuildRight](#rebuildright), and with it
+- **Keeps:** [NoSilent](#nosilent), [RebuildRight](#rebuildright), and with it
   [FR1](REQUIREMENTS.md#fr1-damaged-data-is-never-given-as-good); [FreshRight](#freshright): a sector counts as
   written back since the last sync only if its write succeeded, and no longer after a crash.
 - **Broken by:** [`rebuild-unchecked`](../../model/MUTATIONS) (RebuildRight),
@@ -494,6 +494,28 @@ Synced(clean) ==
 
 ## Invariants
 
+### NoSilent
+
+No read from above succeeds with a value the contract with the layer above does not allow: the contract monitor
+([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)). It is the one
+invariant of `model/ParityContract.tla`, which takes the steps of `model/Parity.tla` with the reads, the flushes and the
+FUA writes from above beside them; the history of the sector read is in `model/Contract.tla`.
+
+```tla
+Allowed(h) == IF h.last = None THEN h.can ELSE {v \in h.can : v = h.last \/ v = h.lost}
+\* ...
+Returned(h, v) ==
+    [h EXCEPT !.wrong = @ \/ v \notin Allowed(h), !.can = IF h.last = None THEN {v} ELSE @]
+```
+
+- **Kept by:** all the rules together, and by what the model takes of its neighbours: no write is lost, the copies of a
+  CRC are one set, the bitmaps have one copy. The faults known between the mechanisms are outside it, see [Integrity and
+  durability](TODO.md#integrity-and-durability).
+- **Broken by:** [`read-past-the-cache`](../../model/MUTATIONS) (NoSilent),
+  [`read-past-the-bit`](../../model/MUTATIONS) (NoSilent), [`read-unchecked`](../../model/MUTATIONS) (NoSilent),
+  [`flush-before-bits`](../../model/MUTATIONS) (NoSilent), [`flush-before-write-back`](../../model/MUTATIONS) (NoSilent),
+  [`flush-ignores-failure`](../../model/MUTATIONS) (NoSilent).
+
 ### NoGarbage
 
 No parity is ever updated by a delta it does not belong to: on the device, in its entry or in a write in flight.
@@ -509,7 +531,8 @@ NoGarbage ==
   write](#the-delta-after-the-write), [The old parity verified](#the-old-parity-verified), [Recomputed, never repaired
   by a delta](#recomputed-never-repaired-by-a-delta).
 - **Broken by:** [`unverified-old-data`](../../model/MUTATIONS) (NoGarbage),
-  [`failure-without-resync`](../../model/MUTATIONS) (NoGarbage).
+  [`failure-without-resync`](../../model/MUTATIONS) (NoGarbage),
+  [`old-parity-unverified`](../../model/MUTATIONS) (NoGarbage).
 - **Tests of the driver:** those of [`test_parity.py`](../../tests/test_parity.py), which compute the parity of the
   data on the device in Python and compare it with the parity there.
 
@@ -525,9 +548,9 @@ NoBadInParity ==
         /\ job[p] # None => ~HasBad(job[p].val)
 ```
 
-- **Kept by:** [Only verified old data](#only-verified-old-data), [The old parity verified](#the-old-parity-verified).
-- **Broken by:** no mutation of the model on its own: those that let damaged data into the parity break NoGarbage or
-  OpDataRight first.
+- **Kept by:** [Only verified old data](#only-verified-old-data), [Only verified members](#only-verified-members).
+- **Broken by:** [`compute-from-a-second-read`](../../model/MUTATIONS) (NoBadInParity). Other mutations that let damaged
+  data into the parity break NoGarbage or OpDataRight first.
 
 ### AtRestConsistent
 
@@ -542,7 +565,8 @@ AtRestConsistent ==
 
 - **Kept by:** all the rules of parity together.
 - **Broken by:** [`discard-unmarked`](../../model/MUTATIONS) (AtRestConsistent),
-  [`resync-empty-written`](../../model/MUTATIONS) (AtRestConsistent).
+  [`resync-empty-written`](../../model/MUTATIONS) (AtRestConsistent),
+  [`no-resync-at-resume`](../../model/MUTATIONS) (AtRestConsistent).
 - **Tests of the driver:** those of [`test_parity.py`](../../tests/test_parity.py) and
   [`test_log.py`](../../tests/test_log.py) that compare the parity with the data on the device after a flush.
 
@@ -592,7 +616,7 @@ DeferTracked ==
 ```
 
 - **Kept by:** [At most D deferred members](#at-most-d-deferred-members) and the rules of read-modify-write.
-- **Broken by:** no mutation of the model on its own.
+- **Broken by:** [`discard-left-to-catch-up`](../../model/MUTATIONS) (DeferTracked).
 
 ### NewMatches
 

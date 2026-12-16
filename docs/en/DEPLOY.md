@@ -361,7 +361,24 @@ for it for ever: `tools/tlc.py` stops TLC then and reports an error.
 | `R3.cfg` | one stripe of 3 + 2, two members damaged, no crash: the tries by the entries of D44 | 29,722,185 | 63 s |
 | `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 5 min |
 
-Each of the 40 mutations of `model/MUTATIONS` gives the violation it expects, in about a minute for all of them with
+The contract monitor ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them))
+has configurations of its own, which check `NoSilent` alone on `model/ParityContract.tla`: the steps of
+`model/Parity.tla` with the reads, the flushes and the FUA writes from above, and the history of one sector. A
+configuration names its module in a line of its own, `\* Module: ParityContract`; without one it checks
+`model/Parity.tla`. Checked whole on 2026-12-16 by tlx 0.3.0 on 12 cores, D up to 1 in each:
+
+| Configuration | What | Distinct states | tlx |
+| ------------- | ---- | --------------- | --- |
+| `ContractM1d.cfg` | one stripe of 2 + 1, three writes, a crash, a slot damaged | 135,221,263 | 112 s |
+| `ContractCrashd.cfg` | one stripe of 2 + 1, two writes, two crashes, a slot damaged | 17,111,758 | 13 s |
+| `ContractFaultsd.cfg` | one stripe of 2 + 1, two writes, a crash, a failure, a slot damaged | 50,056,562 | 40 s |
+| `ContractR2d.cfg` | one stripe of 2 + 2, two writes, a crash, two slots damaged | 154,875,913 | 175 s |
+| `ContractS2d.cfg` | two stripes of 2 + 1, two writes, a crash | 27,067,716 | 41 s |
+| `ContractW2d.cfg` | two stripes of 3 + 2, one write, a crash | 1,288,614 | 4 s |
+
+On the four configurations of the review the monitor came from, it gave the states of the review to the state.
+
+Each of the 50 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
 tlx.
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

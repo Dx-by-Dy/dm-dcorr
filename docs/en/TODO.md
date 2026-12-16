@@ -46,15 +46,15 @@ in a run, **From reading** means it was only found in the code.
 - **A crash together with a lost metadata block of the other copy fails the chunks that were in flight.** By
   decision: between the write back of a chunk and the flush after it, only the trailing copy has the CRC of the
   old data and only the leading one that of the new. Fix, if the threat model asks for it: a third copy, or ECC.
-- **A lost write passes as the old contents until the sync after its write back.** Confirmed by
-  `test_lost_writes.py`, by decision of the threat model: until its trailing copies are written the trailing copy
-  holds the old CRC, and the read accepts it; after them the old data fails its CRC and the new is rebuilt from the
-  parity, which the write back updated (D42). A crash in the ack window keeps the old CRC, see the next item. A write lost together with both copies of its metadata passes for ever, which a test pins; read
-  before the table is replaced, it is rebuilt in place from the CRC the driver holds in RAM, and the old CRCs on the
-  device then fail it.
-  Fix, for the correction stage: parity computed from the data in RAM, not from what is read back, would make
-  such a stripe disagree, and P+Q can tell which member is wrong, so a scrub could find the chunk and rebuild
-  it.
+- **A lost write passes as the old contents until the sync after its write back.** Confirmed by `test_lost_writes.py`,
+  by decision of the threat model, but only until a flush from above is acknowledged, see the item on the flush below:
+  until its trailing copies are written the trailing copy holds the old CRC, and the read accepts it; after them the
+  old data fails its CRC and the new is rebuilt from the parity, which the write back updated (D42). A crash in the
+  ack window keeps the old CRC, see below. A write lost together with both copies of its metadata passes for ever,
+  which a test pins; read before the table is replaced, it is rebuilt in place from the CRC the driver holds in RAM,
+  and the old CRCs on the device then fail it. Fix, for the correction stage: parity computed from the data in RAM,
+  not from what is read back, would make such a stripe disagree, and P+Q can tell which member is wrong, so a scrub
+  could find the chunk and rebuild it.
 - **A drive that acknowledges every write and makes none is not found out.** From reading, 2026-12-15; not run. Such a
   drive keeps a state of before, whole and consistent: the old data, CRCs, parity and bitmaps. While the device runs, a
   read finds it only where the driver still holds in RAM what it wrote: the new CRCs of a region whose area was not
@@ -81,6 +81,11 @@ in a run, **From reading** means it was only found in the code.
   takes more than m of them at m = 2. Fix, if a single bound is wanted: tell the bound of the last group, or leave
   it out of the data, or, as the outside review of 2026-12-14 proposes with its layouts B and C (D46), no short group:
   the last full group made longer, up to twice, so that the distance of its members stays G / c or more.
+- **A flush is acknowledged while a lost write still reads as the old data.** From reading, 2026-12-16; not run. The
+  contract allows the data before a lost write only until a flush from above is acknowledged (the user's choice,
+  [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)), but a sync completes
+  the flushes from above before it writes the trailing copies, so in the ack window a read still takes the old data by
+  its old CRC, without a crash. Fix: that of the next item, as each order weighed there writes the trailing copies first.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector
@@ -355,28 +360,21 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
 - **Only the protocol of parity and of the log has a model.** `model/Parity.tla` (D37, D39, with the rebuild at a read
   of D42 and discard of D43) is checked whole by the model checker within small bounds, and the traces of the tests of
   parity against it (D40); the other mechanisms where the order of the writes to the device and a crash meet are
-  checked by tests alone. And the model never checks the contract: it has no read from above (`ReadAt` neither looks
-  in the cache nor checks a CRC), and `RebuildRight` compares a rebuild with the device. What it assumes of its
-  neighbours was too coarse, "a read checked by its CRCs tells damaged data from good": two outside reviews of
-  2026-12-13 found faults between the mechanisms that no model alone could see (see [Integrity and
-  durability](#integrity-and-durability)); its other assumptions hide them too: no write is lost, the CRCs of a chunk
-  are one set, not two copies written apart, `Synced` writes the trailing copies at once, and `Recover` takes the one
-  bitmap on the device, with no choice between copies. The second review wrote a contract monitor, which holds over
-  the model as it is on four small configurations (checked again by us on 2026-12-13, 112 784 to 1 288 614 states),
-  and a slice model of one chunk with the copies, the bitmaps in two copies with generations and one lost write,
-  which finds the faults above. Fix, chosen in
+  checked by tests alone. What it assumes of its neighbours is too coarse, "a read checked by its CRCs tells damaged
+  data from good": two outside reviews of 2026-12-13 found faults between the mechanisms that no model alone could see
+  (see [Integrity and durability](#integrity-and-durability)); its other assumptions hide them too: no write is lost,
+  the CRCs of a chunk are one set, not two copies written apart, `Synced` writes the trailing copies at once, and
+  `Recover` takes the one bitmap on the device, with no choice between copies. Since 2026-12-16 the contract monitor
+  of the second review is over the model, with a read from above (`model/Contract.tla`, `model/ParityContract.tla`),
+  and holds, as those faults are outside it. The second review also wrote a slice model of one chunk with the copies,
+  the bitmaps in two copies with generations and one lost write, which finds them. Fix, chosen in
   [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them), a step of its own
-  after the documentation and before the fixes of those faults: the contract monitor on top, with a read from above
-  in the models; a model per mechanism, its neighbours as their interface guarantees over the history of the
-  contract: the protocol of parity and of the log, the copies of the metadata, the two bitmaps with their copies and
-  generations, the sync, the superblock and the resume; slices across them, the one of the review first; the traces
-  of each. The models of the driver as it is reproduce the faults found, and those configurations fail until the
-  step that fixes them. The scrub gets its model in its own step, on the same frame.
-- **Four points of the protocol have no mutation of their own.** Found on 2026-12-13 as [PROTOCOL.md](PROTOCOL.md) was
-  written: none breaks the resync at the first resume, as `LogCovers` is checked at the crash, before it, nor the check
-  of the old parity, nor `NoBadInParity` or `DeferTracked` alone, so it is not shown that the model would see them
-  broken. Fix, with the models of D48: a mutation for each, as a resume without the resync, with an invariant after
-  it, or the reason none can be.
+  after the documentation and before the fixes of those faults: a model per mechanism, its neighbours as their
+  interface guarantees over the history of the contract: the protocol of parity and of the log, the copies of the
+  metadata, the two bitmaps with their copies and generations, the sync, the change of the table; slices across them,
+  the one of the review first; the traces of each. The models of the driver as it is reproduce the faults found, and
+  those configurations fail until the step that fixes them. The scrub gets its model in its own step, on the same
+  frame.
 - **Two configurations are only simulated.** Since D40 lets more steps interleave, `M2d.cfg` takes hours whole: TLC did
   not end it in 10 h (see [DEPLOY](DEPLOY.md#checking-the-model)); the other three simulated until then, `M2.cfg`,
   `Live.cfg` and `Lived.cfg`, are checked whole by tlx since 2026-12-08. `M2d.cfg` is checked whole once, at the end of

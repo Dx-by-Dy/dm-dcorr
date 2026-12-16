@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Check the TLA+ model of the protocol of parity (model/, D37) with a model checker, tlx or TLC.
+"""Check the TLA+ models of the driver (model/, D37, D48) with a model checker, tlx or TLC.
 
     tools/tlc.py [CONFIG...]           check the model with each configuration, all by default
     tools/tlc.py --mutations [NAME...] check that TLC fails on each mutation of model/MUTATIONS
     tools/tlc.py --trace FILE...       check that each trace of the driver is a behaviour of the model;
                                        exit 1 when the model refuses one, 2 when one could not be checked
     tools/tlc.py --traces [NAME...]    check the traces of model/traces: ok-* pass, bad-* fail where they say
+
+A configuration checks model/Parity.tla, or the module a line of its own names, as
+'\\* Module: ParityContract'.
 
 A configuration named Sim*.cfg is too large to check whole: TLC simulates it instead, following random
 behaviours from the start to a depth, and checks the invariants and deadlock on each; --simulate does so
@@ -108,15 +111,33 @@ def fetch_tlx():
         sys.exit(f"tlc: {TLX} does not match its SHA-256, remove it and run again")
 
 
-def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity.tla", heap=None, interp=False):
-    """Run the checker on a copy of the model, with files written beside it, its memory bounded by heap
-    if given, tlx interpreting the model rather than compiling it if interp; return (verdict, its output)."""
+def module_of(cfg):
+    """The module a configuration checks: Parity, unless a line of its own names another, '\\* Module: NAME'."""
+    found = re.search(r"^\\\* Module: (\w+)$", (MODEL / cfg).read_text(), re.M)
+    return found[1] if found else "Parity"
+
+
+def modules_under(name):
+    """The modules of model/ a module is made of: itself and those it extends or has an instance of."""
+    path = MODEL / f"{name}.tla"
+    if not path.exists():
+        return []
+    text = path.read_text()
+    used = [x.strip() for line in re.findall(r"^EXTENDS (.*)$", text, re.M) for x in line.split(",")]
+    used += re.findall(r"^INSTANCE (\w+)", text, re.M)
+    return list(dict.fromkeys([name, *(module for x in used for module in modules_under(x))]))
+
+
+def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, interp=False):
+    """Run the checker on a copy of the model, with files written into it, over its own if they are there,
+    on the module spec, that of the configuration by default, its memory bounded by heap if given, tlx
+    interpreting the model rather than compiling it if interp; return (verdict, its output)."""
+    spec = spec or module_of(cfg)
     # The states of TLC take gigabytes: on the disk, not in /tmp, which may be in RAM.
     (CACHE / "runs").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=CACHE / "runs") as tmp:
         for tla in MODEL.glob("*.tla"):
             shutil.copy(tla, tmp)
-        (Path(tmp) / "Parity.tla").write_text(spec_text)
         for name, text in (files or {}).items():
             (Path(tmp) / name).write_text(text)
         if not files or cfg not in files:
@@ -135,7 +156,7 @@ def run_tlc(spec_text, cfg, workers, traces=0, depth=0, files=None, spec="Parity
         # No checkpoints, every 30 minutes by default: nothing here recovers from one, and one of a billion states
         # takes 100 GB and stops the search for 6 minutes.
         command += ["-workers", str(workers), "-metadir", str(Path(tmp) / "states"), "-checkpoint", "0",
-                    "-config", cfg, spec]
+                    "-config", cfg, f"{spec}.tla"]
         if simulate:
             command[-1:-1] = ["-simulate", f"num={-(-traces // workers)}", "-depth", str(depth)]
         lines = []
@@ -186,11 +207,10 @@ def tail(out, lines=40):
 
 
 def check(configs, workers, traces, depth, memory=None):
-    spec = (MODEL / "Parity.tla").read_text()
     failed = 0
     for cfg in configs:
         start = time.monotonic()
-        verdict, out = run_tlc(spec, cfg, workers, traces, depth, heap=memory)
+        verdict, out = run_tlc(cfg, workers, traces, depth, heap=memory)
         took = time.monotonic() - start
         if cfg.startswith("Sim") or cfg in SIMULATE:
             print(f"{cfg}: {verdict}, {traces_of(out)} behaviours to depth {depth}, {checker_of(out)}, {took:.0f}s")
@@ -204,8 +224,8 @@ def check(configs, workers, traces, depth, memory=None):
 
 def read_mutations():
     """Each mutation: '## NAME CONFIG EXPECTED', lines saying what it breaks, then one or more
-    blocks of '<<<', a text of Parity.tla, '===', its replacement, '>>>'. EXPECTED is the
-    invariant TLC must find violated, 'deadlock' or 'temporal'."""
+    blocks of '<<<', a text of one module the configuration checks, '===', its replacement, '>>>'.
+    EXPECTED is the invariant TLC must find violated, 'deadlock' or 'temporal'."""
     mutations = []
     for chunk in (MODEL / "MUTATIONS").read_text().split("\n## ")[1:]:
         lines = chunk.splitlines()
@@ -222,25 +242,33 @@ def read_mutations():
     return mutations
 
 
+def mutate(cfg, edits):
+    """The modules the edits change, by the name of their files; raise ValueError if a text to replace is not
+    in exactly one place of the modules of the configuration."""
+    texts = {f"{name}.tla": (MODEL / f"{name}.tla").read_text() for name in modules_under(module_of(cfg))}
+    changed = {}
+    for old, new in edits:
+        found = {name: text.count(old) for name, text in texts.items() if old in text}
+        if sum(found.values()) != 1:
+            raise ValueError(f"a text to replace occurs {sum(found.values())} times, not once")
+        name = next(iter(found))
+        changed[name] = texts[name] = texts[name].replace(old, new)
+    return changed
+
+
 def check_mutations(names, workers):
-    spec = (MODEL / "Parity.tla").read_text()
     missed = 0
     for name, cfg, expected, edits in read_mutations():
         if names and name not in names:
             continue
-        mutated = spec
-        for old, new in edits:
-            if mutated.count(old) != 1:
-                break
-            mutated = mutated.replace(old, new)
-        else:
-            old = None
-        if old is not None:
-            print(f"{name}: a text to replace occurs {mutated.count(old)} times, not once")
+        try:
+            changed = mutate(cfg, edits)
+        except ValueError as e:
+            print(f"{name}: {e}")
             missed += 1
             continue
         start = time.monotonic()
-        verdict, out = run_tlc(mutated, cfg, workers)
+        verdict, out = run_tlc(cfg, workers, files=changed)
         took = time.monotonic() - start
         caught = verdict == expected
         print(f"{name}: {'caught' if caught else 'MISSED'}, {verdict} "
@@ -513,9 +541,8 @@ def check_projection(k, m, d, events):
     """Run TLC on one projected trace; return (None, out) if it passed, or (the index of the first
     event the model refused, or a broken invariant, out). tlx interprets the model: a projection has a
     thousand states or so, and compiling the model took twice as long as checking it."""
-    spec = (MODEL / "Parity.tla").read_text()
-    verdict, out = run_tlc(spec, "Trace.cfg", 1, files=trace_files(k, m, d, events), spec="Trace.tla",
-                           heap=TRACE_HEAP, interp=True)
+    verdict, out = run_tlc("Trace.cfg", 1, files=trace_files(k, m, d, events), spec="Trace", heap=TRACE_HEAP,
+                           interp=True)
     if verdict == "TraceLeft":
         return None, out
     if verdict in ("passed", "deadlock"):

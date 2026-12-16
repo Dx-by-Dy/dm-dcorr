@@ -1800,6 +1800,23 @@ small scale to check where they meet.
    mechanisms by their projections as today, a slice by a projection on one chunk; new tracepoints come with the
    models that need them.
 
+**As built.**
+
+- The contract monitor (2026-12-16) is a module of its own, `model/Contract.tla`, the history alone. `model/Parity.tla`
+  stays as it is: `model/ParityContract.tla` takes its steps, adds the read, the flush and the FUA write from above, and
+  is checked on configurations of its own, as those of `model/Parity.tla` would take hours more with the history beside
+  them.
+- A lost write may read as the data before only until a flush from above is acknowledged (the user's choice of
+  2026-12-16), not until the trailing copies are written after it: what a flush acknowledged is not given back older.
+  Today's order of the sync breaks that also without a crash, for as long as the ack window lasts.
+- The superblock gets no model: the driver never writes it. In its place (the user's choice of 2026-12-16) the change of
+  the table: a suspend, one that fails, a reload that takes the bitmap of the old table (D27), a removal, the first
+  resume.
+- The guarantee of the copies as point 2 gives it, "only a value the history allows", does not hold in a driver that is
+  right: after a crash a read fixes the new value, and until the settle the trailing copy still accepts the old. It has
+  to speak of the versions the data or the parity may still give as well. Its wording is tried on the slice model first,
+  which so comes before the models of the mechanisms.
+
 **What it does not change.** The models stay checked by the model checker within bounds; a proof at any bounds, an
 inductive invariant, stays for after the optimization stage (D41). The layout, the arithmetic of the code and the
 pools stay with the tests.

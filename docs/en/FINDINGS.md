@@ -39,10 +39,11 @@ findings made since both did.
 | Reading the driver beside the model | 2026-12-03 | 8 | 8 | 0 | 13, 14, 23 to 25, 29 to 31 |
 | The trace of a test, checked against the model | 2026-12-06 | 7 | 4 | 0 | 15 to 18, 20, 22, 26 |
 | A test of the driver, under the debug kernel with KASAN and lockdep | Before the model | 6 | 1 | 5 | 6 to 9, 12, 21 |
-| The model checker on `model/Parity.tla`, whole or by simulation | 2026-12-03 | 6 | 6 | 0 | 1 to 4, 11, 19 |
+| The model checker on `model/Parity.tla`, whole or by simulation, with its own invariants | 2026-12-03 | 6 | 6 | 0 | 1 to 4, 11, 19 |
 | A mutation of the driver that no test caught | Before the model | 3 | 2 | 1 | 10, 28, 32 |
 | Drawing the diagrams and the chain from requirement to test | 2026-12-13 | 2 | 1 | 1 | 42, 44 |
 | The same tests on the smallest pools, where the ordinary ones pass | Before the model | 1 | 0 | 1 | 5 |
+| The model checker on `model/Parity.tla` under the contract monitor, `model/ParityContract.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | Reading the driver or the protocol by itself | Before the model | 1 | 0 | 1 | 27 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
@@ -114,8 +115,8 @@ The dates are of 2026.
 | 38 | 12-13 | Driver | A table that may not write marks no stripe of the log: after a crash a rebuild may take an old value | An outside review | Out: no such table | A doubt of the review, confirmed by reading (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 | 39 | 12-13 | Driver | A discard leaves the entries of a chunk whose bit is clear: after a crash, with the bitmap lost in both copies, old data may read instead of zeros | An outside review | In | The model zeroes them, the driver does not, and no event tells, so the traces passed (run) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 | 40 | 12-13 | Format | The last group may be short, its members about 4 MiB apart, not 32: a burst over 8 MiB takes more than m of them | An outside review | Out: the layout | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
-| 41 | 12-13 | Model | The model had no read from above, so it never checked the contract with the layer above | An outside review | In | Not a mutation: there was nothing to break (reasoned) | Open: [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them) |
-| 42 | 12-13 | Model | No mutation breaks the resync at the first resume, the check of the old parity, NoBadInParity or DeferTracked alone: not shown that the model would see them broken | Drawing the documents | In | Not known | Open: [Models of the protocols](TODO.md#models-of-the-protocols) |
+| 41 | 12-13 | Model | The model had no read from above, so it never checked the contract with the layer above | An outside review | In | Not a mutation: there was nothing to break (reasoned) | `model/ParityContract.tla` (2026-12-16), [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them) |
+| 42 | 12-13 | Model | No mutation breaks the resync at the first resume, the check of the old parity, NoBadInParity or DeferTracked alone: not shown that the model would see them broken | Drawing the documents | In | Not known | A mutation for each in `model/MUTATIONS` (2026-12-16); all were seen |
 | 43 | 12-14 | Format | The distance asked between the two copies of the metadata lacked a factor m: for m = 2, half of what protects them as the stripe is protected | An outside review | Out: the layout | Not known | `0e66739`, D46, for stage 2 |
 | 44 | 12-15 | Driver | Lockdep does not see that a wait for an entry under write back waits for the worker too. No deadlock known | Drawing the documents | Out: the locks | Its positive controls try other waits (reasoned) | Open: [Testing](TODO.md#testing) |
 

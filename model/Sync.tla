@@ -34,10 +34,11 @@ CONSTANTS
     Values,         \* what a write from above may write: of 1..3
     Old,            \* the value of the members written and settled at the start, of 1..3 too
     Written,        \* those members
-    Failing,        \* the requests that may fail: of "data", "flush", and "last", the last flush of a sync
+    Failing,        \* the requests that may fail: of "data", "flush", "last", the last flush of a sync, and
+                    \* "open", the flush of a resume
     Dropping,       \* what a flush that fails may drop from the cache of the device, one: of "data", "par", "T"
     Losing,         \* the writes the device may lose: of "data", "par"
-    Lying,          \* the flushes that may succeed with nothing made durable: "first", "flush1" to "flush3"
+    Lying,          \* the flushes that may succeed with nothing made durable: "open", "flush1" to "flush3"
     Discards,       \* whether discards come from above
     Flushes,        \* whether flushes do
     Rewrites,       \* whether a write comes over an entry that failed before its pass has completed the flush
@@ -71,30 +72,32 @@ Par == IF vol.par # None THEN vol.par ELSE dev.par
 (* last flush, unsure: of them those whose write back failed. zero: those    *)
 (* whose entries a sync has to zero; clears: a clear is not durable yet.     *)
 (* pent: the parity entry, see Delta. parity: what the last write of the     *)
-(* parity wrote, or None, psince: since the last flush. flushed: the device  *)
-(* has flushed since the table was created. taken: the pass of the worker    *)
-(* has a flush from above, due: the members it has still to write back,      *)
-(* failed: those that failed; broken: a sync amid it failed, so that it ends *)
-(* with what is left undone. serving: the sync completes that flush. misled: *)
-(* it completed one with success though an entry had failed.                 *)
+(* parity wrote, or None, psince: since the last flush. taken: the pass of   *)
+(* the worker has a flush from above, due: the members it has still to write *)
+(* back, failed: those that failed; broken: a sync amid it failed, so that   *)
+(* it ends with what is left undone. serving: the sync completes that flush. *)
+(* misled: it completed one with success though an entry had failed. shut,   *)
+(* own: see Opens; shut, while the table is not up: one refused already.     *)
 Start(L, T, bit, log) ==
     [pc |-> "idle", L |-> L, T |-> T, bit |-> bit, dirty |-> FALSE, log |-> log, relog |-> FALSE, marked |-> log,
      stuck |-> FALSE, cache |-> All(None), since |-> {}, unsure |-> {}, zero |-> {}, clears |-> FALSE,
-     pent |-> None, parity |-> None, psince |-> FALSE, flushed |-> FALSE, taken |-> FALSE, broken |-> FALSE, due |-> {},
-     failed |-> {}, serving |-> FALSE, misled |-> FALSE]
+     pent |-> None, parity |-> None, psince |-> FALSE, taken |-> FALSE, broken |-> FALSE, due |-> {},
+     failed |-> {}, serving |-> FALSE, misled |-> FALSE, shut |-> FALSE, own |-> FALSE]
 
 Init ==
     LET value == [c \in Chunks |-> IF c \in Written THEN Old ELSE Zero]
         crc == [c \in Chunks |-> IF c \in Written THEN Old ELSE Empty] IN
     /\ dev = [data |-> value, L |-> crc, T |-> crc, W |-> [c \in Chunks |-> c \in Written], par |-> value, G |-> FALSE]
     /\ vol = NoVol
-    /\ ram = Start(crc, crc, Written, FALSE)
+    /\ ram = [Start(crc, crc, Written, FALSE) EXCEPT !.own = TRUE]
     /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, failures |-> 0, losses |-> 0, damage |-> 0, lies |-> 0]
     /\ hist = [c \in Chunks |-> NewHistory(value[c])]
 
 -----------------------------------------------------------------------------
 Up == ram.pc \notin {"down", "off"}
 Idle == ram.pc = "idle"
+(* Whether the worker may write: not in a table shut, see ResumeShut. *)
+Works == Idle /\ ~ram.shut
 Known == ram.log /\ ~ram.relog
 
 (* How a write ends: "ok"; "lost", which the driver takes for ok; "fails". *)
@@ -177,7 +180,7 @@ Member(c) ==
 (* written back. One over an entry that failed makes it dirty, no longer    *)
 (* failed (cache_mark_dirty).                                               *)
 WriteAbove(c, v) ==
-    /\ Up /\ c \notin ram.due /\ n.writes < MaxWrites
+    /\ Up /\ ~ram.shut /\ c \notin ram.due /\ n.writes < MaxWrites
     /\ Rewrites \/ ~ram.taken \/ c \notin ram.failed
     /\ ram' = [ram EXCEPT !.cache[c] = v, !.failed = @ \ {c}]
     /\ n' = [n EXCEPT !.writes = @ + 1]
@@ -202,7 +205,7 @@ RebuildAbove(c) ==
     /\ Idle /\ ram.pent = None /\ ram.cache[c] = None /\ c \in ram.bit /\ ~Passes(c) /\ Rebuilds(c)
     /\ \E v \in Rebuilt(c) :
          /\ hist' = [hist EXCEPT ![c] = Returned(@, v)]
-         /\ vol' = [vol EXCEPT !.data[c] = v]
+         /\ vol' = IF ram.shut THEN vol ELSE [vol EXCEPT !.data[c] = v]
     /\ UNCHANGED <<dev, ram, n>>
 
 -----------------------------------------------------------------------------
@@ -210,12 +213,12 @@ RebuildAbove(c) ==
 (* dirty then, the entries that failed before among them.                   *)
 Dirty == {c \in Chunks : ram.cache[c] # None}
 TakeFlush ==
-    /\ Idle /\ ~ram.taken /\ ~NoFlush
+    /\ Works /\ ~ram.taken /\ ~NoFlush
     /\ ram' = [ram EXCEPT !.taken = TRUE, !.broken = FALSE, !.due = Dirty, !.failed = {}]
     /\ UNCHANGED <<dev, vol, n, hist>>
 
 (* The bit of the stripe, before the first write to it. *)
-LogDue == Idle /\ ~Known /\ (Dirty # {} \/ (Discards /\ n.writes < MaxWrites))
+LogDue == Works /\ ~Known /\ (Dirty # {} \/ (Discards /\ n.writes < MaxWrites))
 SetLog ==
     /\ LogDue
     /\ dev' = [dev EXCEPT !.G = TRUE]
@@ -223,15 +226,11 @@ SetLog ==
     /\ ram' = [ram EXCEPT !.log = TRUE, !.relog = FALSE]
     /\ UNCHANGED <<n, hist>>
 
-(* The first settle of a table flushes before it; a settle itself, FUA. *)
-FlushFirst ==
-    /\ Idle /\ ~ram.flushed /\ ram.bit # {}
-    /\ FlushOk("first")
-    /\ ram' = [ram EXCEPT !.flushed = TRUE]
-    /\ UNCHANGED hist
+(* A settle, FUA. What it reads is durable, as the device flushed at the   *)
+(* resume and c was not written back since.                                 *)
 SettleDue(c) == c \in ram.bit \ ram.since /\ ram.L[c] # ram.T[c] /\ ram.L[c] # Empty /\ Data(c) = ram.L[c]
 Settle(c) ==
-    /\ Idle /\ ram.flushed /\ SettleDue(c)
+    /\ Works /\ SettleDue(c)
     /\ dev' = [dev EXCEPT !.T[c] = ram.L[c]]
     /\ vol' = [vol EXCEPT !.T[c] = None]
     /\ ram' = [ram EXCEPT !.T[c] = ram.L[c]]
@@ -251,13 +250,12 @@ Marks(r) == [r EXCEPT !.marked = TRUE, !.pent = None]
 (* durable; and for the settle.                                             *)
 Ready(c) ==
     /\ c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
-    /\ c \in ram.bit => ram.flushed
 
 (* By a stripe operation in a stripe marked, which reads the others, or     *)
 (* without parity in one stuck or left stale; else by read-modify-write,    *)
 (* its old data verified, or its stripe marked instead.                     *)
 WriteBack(c) ==
-    /\ Idle /\ ram.cache[c] # None /\ c \notin ram.failed /\ Known /\ Ready(c)
+    /\ Works /\ ram.cache[c] # None /\ c \notin ram.failed /\ Known /\ Ready(c)
     /\ LET v == ram.cache[c]
            old == IF c \in ram.bit THEN Data(c) ELSE Zero
            whole == [d \in Chunks |-> IF d = c THEN v ELSE Member(d)]
@@ -282,7 +280,7 @@ WriteBack(c) ==
 (* The parity entry written back, with a barrier of its own; a delta on the *)
 (* old parity, if its CRC accepts it.                                       *)
 ParityWrite ==
-    /\ Idle /\ ram.pent # None /\ ~ram.psince
+    /\ Works /\ ram.pent # None /\ ~ram.psince
     /\ IF ~ram.pent.whole /\ ram.parity # None /\ Par # ram.parity
        THEN ram' = Marks(ram) /\ UNCHANGED <<vol, n>>
        ELSE LET new == [c \in Chunks |-> IF c \notin ram.pent.of THEN Par[c]
@@ -297,7 +295,7 @@ ParityWrite ==
 (* The resync of the stripe marked: every member read and verified, or      *)
 (* rebuilt and written in place, or the stripe is stuck.                    *)
 Resync ==
-    /\ Idle /\ ram.marked /\ ~ram.stuck
+    /\ Works /\ ram.marked /\ ~ram.stuck
     /\ LET whole == [c \in Chunks |-> Member(c)] IN
        IF \E c \in Chunks : whole[c] = None
        THEN ram' = [ram EXCEPT !.stuck = TRUE] /\ UNCHANGED vol
@@ -309,7 +307,7 @@ Resync ==
 (* entry of the cache dropped, the bit clear, the stripe marked, the        *)
 (* entries left for the next sync.                                          *)
 Discard(c) ==
-    /\ Discards /\ Idle /\ ~ram.taken /\ n.writes < MaxWrites /\ (c \in ram.bit => Known)
+    /\ Discards /\ Works /\ ~ram.taken /\ n.writes < MaxWrites /\ (c \in ram.bit => Known)
     /\ ram' = IF c \in ram.bit
               THEN [Marks(ram) EXCEPT !.cache[c] = None, !.failed = @ \ {c}, !.bit = @ \ {c}, !.dirty = TRUE,
                                       !.zero = @ \cup {c}, !.clears = TRUE, !.stuck = FALSE]
@@ -327,7 +325,7 @@ Clearable == ram.log /\ ~ram.marked /\ ram.pent = None /\ Dirty = {}
 SyncDue == ram.since # {} \/ ram.zero # {} \/ ram.dirty \/ ram.psince \/ ram.relog \/ Clearable \/ vol # NoVol
 
 SyncStart ==
-    /\ Idle
+    /\ Works
     /\ LET serving == ram.taken /\ ram.due = {} /\ (ram.broken \/ (ram.pent = None /\ (ram.marked => ram.stuck))) IN
        /\ serving \/ SyncDue
        /\ ram' = [ram EXCEPT !.pc = "flush1", !.serving = serving]
@@ -340,7 +338,7 @@ GivesUp == ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.taken = @ /\ ~
 
 SyncFlush1 ==
     /\ ram.pc = "flush1"
-    /\ \/ FlushOk("flush1") /\ ram' = [ram EXCEPT !.pc = "bits", !.flushed = TRUE] /\ UNCHANGED hist
+    /\ \/ FlushOk("flush1") /\ ram' = [ram EXCEPT !.pc = "bits"] /\ UNCHANGED hist
        \/ FlushFails("flush", Answer(FALSE)) /\ GivesUp
 
 SyncBits ==
@@ -415,8 +413,8 @@ Crash ==
 (* without its data.                                                        *)
 Batch == ram.pc \in {"flush2", "flush3"}
 Taken ==
-    {vol} \cup {[vol EXCEPT !.L[c] = ram.cache[c]] : c \in {d \in Dirty : Idle /\ Known /\ Ready(d)}}
-          \cup {[vol EXCEPT !.T[c] = ram.L[c]] : c \in {d \in Chunks : Idle /\ ram.flushed /\ SettleDue(d)}}
+    {vol} \cup {[vol EXCEPT !.L[c] = ram.cache[c]] : c \in {d \in Dirty : Works /\ Known /\ Ready(d)}}
+          \cup {[vol EXCEPT !.T[c] = ram.L[c]] : c \in {d \in Chunks : Works /\ SettleDue(d)}}
           \cup (IF LogDue THEN {[vol EXCEPT !.G = TRUE]} ELSE {})
 HostRestartWith(left) ==
     /\ Up /\ n.restarts < MaxRestarts
@@ -444,21 +442,34 @@ Opened ==
 (* What it gives a read of c. *)
 Gives(L, T, bit, c) == IF c \notin bit THEN Zero ELSE IF Data(c) \in {L[c], T[c]} THEN Data(c) ELSE None
 
+(* A table at its resume flushes the device before it reads anything (D50). *)
+(* Refused, the flush is sent again; after some refusals, any number here,   *)
+(* the table is shut until the next resume: it reads, and writes nothing.    *)
+(* own: what it holds in RAM of the bitmap is its own, not only read while   *)
+(* that flush was refused; else the next resume opens it as a new table.     *)
+Opens(r) ==
+    \/ ram' = [r EXCEPT !.shut = FALSE, !.own = TRUE] /\ FlushOk("open")
+    \/ ram.shut /\ ram' = [r EXCEPT !.shut = TRUE] /\ UNCHANGED <<dev, vol, n>>
+Refuses == FlushFails("open", hist) /\ ram' = [ram EXCEPT !.shut = TRUE]
 Resume ==
     /\ ~Up
-    /\ ram' = Opened
+    /\ Opens(Opened)
     /\ hist' = IF ram.pc = "down" THEN hist
                ELSE [c \in Chunks |-> RamLost(hist[c], Gives(Reads("L"), Reads("T"), ReadBits, c))]
-    /\ UNCHANGED <<dev, vol, n>>
+ResumeRefused == ~Up /\ Refuses
+Reopen ==
+    /\ Up /\ ram.shut /\ ~ram.own
+    /\ ram' = [Start(All(Empty), All(Empty), {}, FALSE) EXCEPT !.pc = "off"]
+    /\ UNCHANGED <<dev, vol, n, hist>>
 
 -----------------------------------------------------------------------------
 (* Once nothing is left to do, the state repeats: no deadlock. *)
 Next ==
     \/ \E c \in Chunks : \/ \E v \in Values : WriteAbove(c, v)
                          \/ ReadAbove(c) \/ RebuildAbove(c) \/ Settle(c) \/ WriteBack(c) \/ Discard(c) \/ Damage(c)
-    \/ FlushAbove \/ TakeFlush \/ SetLog \/ FlushFirst \/ ParityWrite \/ Resync
+    \/ FlushAbove \/ TakeFlush \/ SetLog \/ ParityWrite \/ Resync
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
-    \/ Destage \/ Crash \/ HostRestart \/ Resume
+    \/ Destage \/ Crash \/ HostRestart \/ Resume \/ ResumeRefused \/ Reopen
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

@@ -92,6 +92,7 @@ The terms of the project, in the order they build on each other. The source file
 | Clean run | A run of `tools/write-cost.py clean` on a committed version, whose rows join the statistics of their series in `tools/write-cost.json`; a series starts anew where a change of the cost is accepted (D47) | Tells a change of the cost from the usual distance between the counts and the paper |  |
 | Contract monitor | A part of the models that keeps the history of the writes acknowledged by a flush or FUA, the values a sector may read after a crash and the value a read has fixed, with the invariant that no read from above succeeds with another value, `NoSilent` (D48); `model/Contract.tla` | The contract with the layer above as the specification every model is checked against |  |
 | Restart of the host | The host starts again, after a panic or a reset, while the lower device keeps its power: what the driver held in RAM is gone, what the cache of the device holds is not, and is no more durable for it. A crash in the models is a loss of power, which takes both (D48) | Shows what a table takes for durable though only the cache of the device holds it |  |
+| Shut table | A table whose flushes of the lower device at its resume were all refused: until the next resume it serves reads, writes nothing to the lower device, and fails writes, discards and flushes from above (D50). In the models; the driver is to follow | Keeps a dying drive readable, with nothing written by what may be gone from the cache of the drive |  |
 | Interface guarantee | What a mechanism promises the others, stated over the history of the contract monitor: as, which values a copy of a CRC may accept for its slot (D48) | Lets a model of one mechanism stand on its neighbours without modelling them, and shows a promise too weak where a fault hides |  |
 | Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48); `model/ChunkSlice.tla` is that of one chunk | Checks where the models of the mechanisms meet |  |
 | Model of the copies | The model of the copies of the metadata and their CRCs, the chunks of one metadata block in its leading and trailing copy, with the bitmaps, the log, the parity and the sync as their interface guarantees (D48); `model/Copies.tla` | Shows what a write of a block does to the entries of its other chunks, and the faults of a block |  |
@@ -641,9 +642,11 @@ discarded chunks stay as they were.
 The first settle of a table, before a write back or after a read, flushes the lower device first unless a sync
 has: data written before the table was created, by an earlier table or before a crash of the host, may still be
 only in the cache of the drive, and a settle must take the CRC of durable data. The first write back of a chunk whose bit
-is clear, and the first bit set in the log, do not flush, a known fault, and a table that may not write settles too,
-another, see [TODO.md](TODO.md#integrity-and-durability). A table resumed after its own suspend
-failed to sync does not flush again, a known fault, see [TODO.md](TODO.md#integrity-and-durability). If that flush fails, the write
+is clear, and the first bit set in the log, do not flush, a known fault, as is a first flush refused after the CRCs were read, and a
+table that may not write settles too, one more, see [TODO.md](TODO.md#integrity-and-durability). A table resumed after its own suspend
+failed to sync does not flush again, a known fault, see [TODO.md](TODO.md#integrity-and-durability). All three are to go with a
+flush at every resume before anything is read
+([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)), which the models have and the driver does not yet. If that flush fails, the write
 back is given up, as for a barrier, and the settles after reads are left.
 
 ### Discard

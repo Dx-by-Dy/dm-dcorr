@@ -1027,8 +1027,9 @@ Available == Sound /\ Below => DataPasses
 
 Available: with no damage, no lost write and no copy of a bitmap unread, a read that goes to the device passes its CRC.
 Broken by [`data-before-lead`](../../model/MUTATIONS) (Available), [`no-barrier`](../../model/MUTATIONS) (Available), [`no-settle`](../../model/MUTATIONS) (Available),
-[`trail-before-data`](../../model/MUTATIONS) (Available), [`bits-before-data`](../../model/MUTATIONS) (Available) and
-[`zeroed-before-the-clear`](../../model/MUTATIONS) (Available).
+[`trail-before-data`](../../model/MUTATIONS) (Available), [`bits-before-data`](../../model/MUTATIONS) (Available),
+[`zeroed-before-the-clear`](../../model/MUTATIONS) (Available), [`resume-without-a-flush`](../../model/MUTATIONS) (Available) and
+[`shut-table-writes`](../../model/MUTATIONS) (Available).
 
 ```tla
 CopiesSound ==
@@ -1037,7 +1038,8 @@ CopiesSound ==
 ```
 
 CopiesSound: of the versions of the chunk the device can still give, in its place or by its parity, a read takes only
-one the contract allows. Broken by [`marked-takes-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound).
+one the contract allows. Broken by [`marked-takes-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound) and
+[`shut-table-opened-as-it-is`](../../model/MUTATIONS) (CopiesSound).
 
 ```tla
 WrittenSound == Up /\ ram.cache = None /\ ~ram.w.bit => Zero \in Allowed(hist)
@@ -1079,7 +1081,7 @@ CopiesSound ==
 
 CopiesSound, as in the slice: of the versions of a chunk the device can still give, a read takes only one the contract
 allows, though the parity of a stripe marked may give any value here. Broken by [`marked-chunk-by-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound),
-[`data-after-a-refused-lead`](../../model/MUTATIONS) (CopiesSound) and [`entries-not-zeroed`](../../model/MUTATIONS) (CopiesSound).
+[`settle-takes-the-block`](../../model/MUTATIONS) (CopiesSound) and [`entries-not-zeroed`](../../model/MUTATIONS) (CopiesSound).
 
 ```tla
 OnDevice(c) == {View("L", c), View("T", c)}
@@ -1088,10 +1090,10 @@ Kept == Whole => \A c \in Chunks : Below(c) => View("data", c) \in OnDevice(c) \
 ```
 
 Kept: with no lost write and no damage, a chunk is never left without a CRC of its data: a copy on the device, though it
-may not read now, or RAM has it. Broken by [`block-from-ram-unchecked`](../../model/MUTATIONS) (Kept), [`settle-takes-the-block`](../../model/MUTATIONS) (Kept),
+may not read now, or RAM has it. Broken by [`block-from-ram-unchecked`](../../model/MUTATIONS) (Kept), [`data-after-a-refused-lead`](../../model/MUTATIONS) (Kept),
 [`sync-takes-the-block`](../../model/MUTATIONS) (Kept), [`failed-chunk-takes-the-trail`](../../model/MUTATIONS) (Kept),
 [`pins-lost-after-a-failed-flush`](../../model/MUTATIONS) (Kept), [`pinned-area-dropped`](../../model/MUTATIONS) (Kept),
-[`settle-before-a-flush`](../../model/MUTATIONS) (Kept) and [`no-barrier-after-a-clear`](../../model/MUTATIONS) (Kept).
+[`resume-without-a-flush-copies`](../../model/MUTATIONS) (Kept) and [`no-barrier-after-a-clear`](../../model/MUTATIONS) (Kept).
 
 ```tla
 Served == Whole /\ n.unread = 0 /\ Idle => \A c \in Chunks : Below(c) /\ View("data", c) \in OnDevice(c) => Passes(c)
@@ -1136,8 +1138,8 @@ LogSound ==
 LogSound: a stripe whose parity may not be that of its data has its bit set, and waits for its resync if a crash cut it.
 Broken by [`write-before-the-log`](../../model/MUTATIONS) (LogSound), [`refused-log-taken`](../../model/MUTATIONS) (LogSound),
 [`log-not-written-again`](../../model/MUTATIONS) (LogSound), [`log-cleared-before-parity`](../../model/MUTATIONS) (LogSound),
-[`log-cleared-before-the-resync`](../../model/MUTATIONS) (LogSound), [`log-cleared-before-the-flush`](../../model/MUTATIONS) (LogSound) and
-[`older-log-chosen`](../../model/MUTATIONS) (LogSound).
+[`log-cleared-before-the-resync`](../../model/MUTATIONS) (LogSound), [`log-cleared-before-the-flush`](../../model/MUTATIONS) (LogSound),
+[`older-log-chosen`](../../model/MUTATIONS) (LogSound) and [`shut-log-opened-as-it-is`](../../model/MUTATIONS) (LogSound).
 
 ```tla
 NoFault == n.failures = 0 /\ n.losses = 0 /\ n.unread = 0
@@ -1145,7 +1147,7 @@ CopyLeft == NoFault => \E i \in Copy : dev[i] # Torn
 ```
 
 CopyLeft: crashes alone never leave a block without a valid copy. Broken by
-[`second-copy-before-the-flush`](../../model/MUTATIONS) (CopyLeft), [`torn-copy-not-first`](../../model/MUTATIONS) (CopyLeft) and
+[`second-copy-before-the-flush`](../../model/MUTATIONS) (CopyLeft), [`resume-without-a-flush-log`](../../model/MUTATIONS) (CopyLeft), [`torn-copy-not-first`](../../model/MUTATIONS) (CopyLeft) and
 [`log-copies-at-once`](../../model/MUTATIONS) (CopyLeft).
 
 ```tla
@@ -1182,7 +1184,7 @@ CrcKept == \A c \in Chunks : dev.W[c] => dev.data[c] \in {dev.L[c], dev.T[c]}
 TrailAfterData: the trailing copy of a CRC follows the data it accepts. Broken by
 [`sync-without-the-first-flush`](../../model/MUTATIONS) (TrailAfterData), [`sync-without-the-second-flush`](../../model/MUTATIONS) (TrailAfterData),
 [`sync-trails-with-the-leads`](../../model/MUTATIONS) (TrailAfterData), [`sync-entries-with-the-bits`](../../model/MUTATIONS) (TrailAfterData),
-[`sync-pins-lost`](../../model/MUTATIONS) (TrailAfterData) and [`sync-failed-data-trailed`](../../model/MUTATIONS) (TrailAfterData). CrcKept: under a bit set one of
+[`sync-pins-lost`](../../model/MUTATIONS) (TrailAfterData), [`resume-without-a-flush-sync`](../../model/MUTATIONS) (TrailAfterData) and [`sync-failed-data-trailed`](../../model/MUTATIONS) (TrailAfterData). CrcKept: under a bit set one of
 the copies accepts the data below. Broken by [`sync-no-barrier`](../../model/MUTATIONS) (CrcKept) and
 [`sync-no-barrier-after-a-clear`](../../model/MUTATIONS) (CrcKept).
 
@@ -1222,9 +1224,18 @@ a reload, which takes over the bitmap the old table failed to write
 ([D27](DECISIONS.md#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write)), or a removal and a table created later.
 It keeps the invariants of [the order of the sync](#the-order-of-the-sync) through all of them. Broken by
 [`table-bitmap-not-taken-over`](../../model/MUTATIONS) (NoSilent), [`table-bitmap-not-written`](../../model/MUTATIONS) (FlushKept),
-[`table-log-not-read`](../../model/MUTATIONS) (ClearAfterParity) and [`table-settle-without-a-flush`](../../model/MUTATIONS) (TrailAfterData). Given holds of a live
-table only, as a suspended one has no CRC in RAM: `TGiven`, which `KnownResumeSettle.cfg`, the driver as it is, breaks. No
-mutation shows that the barrier of D27 is needed, a first write back of a chunk with its bit clear waiting for a sync after a
+[`table-log-not-read`](../../model/MUTATIONS) (ClearAfterParity) and [`table-resumed-without-a-flush`](../../model/MUTATIONS) (TrailAfterData). `KnownForgotten.cfg`, the driver as it is, breaks NoSilent. Given holds of a live
+table only, as a suspended one has no CRC in RAM: `TGiven`.
+A table flushes the device at its resume before it reads anything, or, with that flush refused, is shut until the next resume
+([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)); the driver does not do so yet:
+
+```tla
+Opens(r) ==
+    \/ ram' = [r EXCEPT !.shut = FALSE, !.own = TRUE] /\ FlushOk("open")
+    \/ ram.shut /\ ram' = [r EXCEPT !.shut = TRUE] /\ UNCHANGED <<dev, vol, n>>
+```
+
+No mutation shows that the barrier of D27 is needed, a first write back of a chunk with its bit clear waiting for a sync after a
 bitmap was taken over: it is there for the entries of a discard to be zeroed first, and the new table does not zero them.
 
 ```tla

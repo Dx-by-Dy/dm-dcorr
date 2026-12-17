@@ -29,6 +29,7 @@ CONSTANTS
     Seed,           \* X at the start: Zero, never written, or a value, written and settled
     DeferMax,       \* D, 0 or 1
     Losses,         \* the places whose writes the device may lose: of "data", "L", "T", "W1", "W2", "G1", "G2"
+    Failing,        \* the flushes that may fail: of "sync", those of a sync, and "open", those of a resume
     Dropping,       \* the places one of whose writes a flush that fails may drop from the cache of the device
     Unread,         \* the copies that may not read at a resume: of "W1", "W2", "G1", "G2"
     ReadOnly,       \* whether a table may be read only: a set of BOOLEAN
@@ -70,13 +71,14 @@ NoVol == [x \in Places |-> None]
 (* parity entry, a change of X or its whole value.                           *)
 (* psince: the parity written back since the last flush. new: the parity of  *)
 (* new data. job: the write back under way. second: the copy of the log in   *)
-(* flight with FUA. flushed: the device has flushed since the table was      *)
-(* created. wrote: the table may not write, and did.                         *)
+(* flight with FUA. wrote: the table may not write, and did. shut: the       *)
+(* flushes of the resume were refused, so nothing is written until the next  *)
+(* one; while the table is not up, that one of them was.                     *)
 Start(l, t, w, g, ro, blocked) ==
     [pc |-> "idle", l |-> l, t |-> t, w |-> w, g |-> g, marked |-> g.bit /\ ~ro, stuck |-> FALSE,
      cache |-> None, disc |-> FALSE, since |-> FALSE, zero |-> FALSE, clears |-> FALSE, pent |-> None, psince |-> FALSE,
      new |-> None, job |-> None, serving |-> FALSE, sent |-> {}, ro |-> ro, blocked |-> blocked,
-     second |-> {}, flushed |-> FALSE, wrote |-> FALSE]
+     second |-> {}, wrote |-> FALSE, shut |-> FALSE]
 Bit(gen, bit, first, dirty) == [gen |-> gen, bit |-> bit, first |-> first, dirty |-> dirty]
 
 Init ==
@@ -126,8 +128,8 @@ Before == IF (IF dev["W2"].gen > dev["W1"].gen THEN dev["W2"] ELSE dev["W1"]).bi
 (* A flush that fails leaves the cache of the device as it was, or without  *)
 (* one write, and the next flush then succeeds without it. h: the history   *)
 (* to go on from.                                                           *)
-FlushFails(h) ==
-    /\ n.failures < MaxFailures /\ n' = [n EXCEPT !.failures = @ + 1]
+FlushFails(which, h) ==
+    /\ which \in Failing /\ n.failures < MaxFailures /\ n' = [n EXCEPT !.failures = @ + 1]
     /\ UNCHANGED dev
     /\ \/ vol' = vol /\ hist' = h
        \/ \E x \in Dropping :
@@ -135,7 +137,7 @@ FlushFails(h) ==
             /\ hist' = IF x = "data" THEN WriteLost(h, Before) ELSE h
 
 Idle == ram.pc = "idle"
-Writable == ~ram.ro /\ ~ram.blocked
+Writable == ~ram.ro /\ ~ram.blocked /\ ~ram.shut
 Writing == ram.pc \in {"log", "lead", "data"}
 
 -----------------------------------------------------------------------------
@@ -179,12 +181,14 @@ ReadAbove ==
     /\ UNCHANGED <<dev, vol, ram, n>>
 
 (* A read that fails its CRC is rebuilt by the worker, and the value written *)
-(* in place, with no CRC and no bit, also by a table that may not write.     *)
+(* in place, with no CRC and no bit, also by a table that may not write, but *)
+(* not by one shut.                                                          *)
 RebuildAbove ==
     /\ Idle /\ ram.cache = None /\ Rebuilds
     /\ hist' = Returned(hist, Solved)
-    /\ \E lost \in Lost([data |-> Solved]) : Send([data |-> Solved], {}, lost)
-    /\ ram' = [ram EXCEPT !.wrote = ram.ro]
+    /\ IF ram.shut THEN UNCHANGED <<dev, vol, n>>
+       ELSE \E lost \in Lost([data |-> Solved]) : Send([data |-> Solved], {}, lost)
+    /\ ram' = [ram EXCEPT !.wrote = ram.ro /\ ~ram.shut]
 
 -----------------------------------------------------------------------------
 (* The worker. *)
@@ -216,17 +220,10 @@ LogSecond ==
 
 (* X read whose copies differ and whose data only the leading one accepts:   *)
 (* the trailing one gets that CRC with FUA, before a write back of X or      *)
-(* after a read, also by a table that may not write. The device flushes      *)
-(* before the first settle of a table, and before its first write back of a  *)
-(* chunk whose bit is set (cache_flush_before_settle).                       *)
+(* after a read, also by a table that may not write, but not by one shut.    *)
 SettleDue == ram.w.bit /\ ~ram.since /\ ram.l # ram.t /\ ram.l # Empty /\ View("data") = ram.l
-FlushFirst ==
-    /\ Idle /\ ~ram.flushed /\ (SettleDue \/ (ram.cache # None /\ ram.w.bit))
-    /\ Flushed
-    /\ ram' = [ram EXCEPT !.flushed = TRUE]
-    /\ UNCHANGED hist
 Settle ==
-    /\ Idle /\ SettleDue /\ ram.flushed
+    /\ Idle /\ SettleDue /\ ~ram.shut
     /\ \E lost \in Lost([T |-> ram.l]) : Send([T |-> ram.l], {"T"}, lost)
     /\ ram' = [ram EXCEPT !.t = ram.l, !.wrote = ram.ro]
     /\ UNCHANGED hist
@@ -244,7 +241,6 @@ Marked(r) == [r EXCEPT !.marked = TRUE, !.pent = None]
 (* verified. old: the value the delta, or the parity of new data, starts at.  *)
 StartWriteBack(kind) ==
     /\ Idle /\ Writable /\ ram.cache # None /\ Known /\ NoBarrier /\ ~SettleDue
-    /\ ram.w.bit => ram.flushed
     /\ CASE kind = "op" -> ram.marked
          [] kind = "defer" -> ~ram.marked /\ DeferMax > 0 /\ ram.pent = None
          [] kind = "rmw" -> ~ram.marked /\ ram.new = None
@@ -343,9 +339,9 @@ SyncStart ==
 SyncFlush1 ==
     /\ ram.pc = "flush1"
     /\ \/ /\ Flushed
-          /\ ram' = [ram EXCEPT !.pc = "bits", !.psince = FALSE, !.flushed = TRUE]
+          /\ ram' = [ram EXCEPT !.pc = "bits", !.psince = FALSE]
           /\ UNCHANGED hist
-       \/ /\ FlushFails(Failed(hist))
+       \/ /\ FlushFails("sync", Failed(hist))
           /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
 
 SyncBits ==
@@ -363,7 +359,7 @@ SyncFlush2 ==
     /\ \/ /\ Flushed
           /\ ram' = [ram EXCEPT !.pc = "ack", !.sent = {"W"}, !.psince = FALSE]
           /\ UNCHANGED hist
-       \/ /\ FlushFails(Failed(hist))
+       \/ /\ FlushFails("sync", Failed(hist))
           /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
 
 SyncAck ==
@@ -404,7 +400,7 @@ SyncFlush3 ==
                /\ ram' = [ram EXCEPT !.pc = "idle", !.sent = {}, !.psince = FALSE, !.second = DOMAIN ws \ lost,
                                      !.g = IF "G" \in ram.sent THEN [@ EXCEPT !.first = 1] ELSE @]
           /\ hist' = SyncEnded(hist)
-       \/ /\ FlushFails(SyncEnded(hist))
+       \/ /\ FlushFails("sync", SyncEnded(hist))
           /\ ram' = [ram EXCEPT !.pc = "idle", !.sent = {},
                                 !.g = IF "G" \in ram.sent THEN [@ EXCEPT !.dirty = TRUE] ELSE @]
 
@@ -432,7 +428,7 @@ Crash ==
 UnderFua ==
     {<<>>} \cup (IF ram.pc = "lead" THEN {[x \in {"L"} |-> ram.job.val]} ELSE {})
            \cup (IF LogDue THEN {[x \in {G(ram.g.first)} |-> Block(ram.g.gen + 1, TRUE)]} ELSE {})
-           \cup (IF Idle /\ SettleDue /\ ram.flushed THEN {[x \in {"T"} |-> ram.l]} ELSE {})
+           \cup (IF Idle /\ SettleDue /\ ~ram.shut THEN {[x \in {"T"} |-> ram.l]} ELSE {})
 HostRestart ==
     /\ Up /\ n.restarts < MaxRestarts
     /\ \E unsent \in SUBSET (IF ram.pc = "flush3" THEN {x \in Places : vol[x] # None} ELSE ram.second),
@@ -456,32 +452,40 @@ Chosen(c1, c2, out, ro) ==
     ELSE IF two THEN Bit(c2.gen, c2.bit, 1, ~ro)
     ELSE Bit(0, TRUE, 1, ~ro)
 
-Resume ==
-    /\ ~Up
-    /\ \E out \in SUBSET Unread, ro \in ReadOnly :
-         /\ n.unread + Cardinality(out) <= MaxUnread
-         /\ LET wout == {i \in {1, 2} : W(i) \in out}
-                gout == {i \in {1, 2} : G(i) \in out}
-                blocked == wout = {1, 2}
-                w == Chosen(View("W1"), View("W2"), wout, ro \/ blocked)
-                g == Chosen(View("G1"), View("G2"), gout, ro)
-                given == IF ~w.bit THEN Zero
-                         ELSE IF View("data") \in {View("L"), View("T")} THEN View("data") ELSE None IN
-            /\ ram' = Start(View("L"), View("T"), w, g, ro, blocked)
-            /\ hist' = IF ram.pc = "off" THEN RamLost(hist, given) ELSE hist
-         /\ n' = [n EXCEPT !.unread = @ + Cardinality(out)]
-    /\ UNCHANGED <<dev, vol>>
+(* A table at its resume flushes the device before it reads anything, so    *)
+(* what it reads is durable (D50). Refused, the flush is sent again; after   *)
+(* some refusals, any number here, the table is shut: it reads, marks the    *)
+(* stripe by the log, and writes nothing.                                    *)
+Opened(shut) ==
+    \E out \in SUBSET Unread, ro \in ReadOnly :
+        /\ n.unread + Cardinality(out) <= MaxUnread
+        /\ LET wout == {i \in {1, 2} : W(i) \in out}
+               gout == {i \in {1, 2} : G(i) \in out}
+               blocked == wout = {1, 2}
+               w == Chosen(View("W1"), View("W2"), wout, ro \/ blocked)
+               g == Chosen(View("G1"), View("G2"), gout, ro)
+               given == IF ~w.bit THEN Zero
+                        ELSE IF View("data") \in {View("L"), View("T")} THEN View("data") ELSE None IN
+           /\ ram' = [Start(View("L"), View("T"), w, g, ro, blocked) EXCEPT !.shut = shut]
+           /\ hist' = IF ram.pc = "off" THEN RamLost(hist, given) ELSE hist
+        /\ n' = [n EXCEPT !.unread = @ + Cardinality(out)]
+Resume == ~Up /\ Opened(FALSE) /\ dev' = Landed(Places) /\ vol' = NoVol
+ResumeRefused == ~Up /\ FlushFails("open", hist) /\ ram' = [ram EXCEPT !.shut = TRUE]
+ResumeShut == ~Up /\ ram.shut /\ Opened(TRUE) /\ UNCHANGED <<dev, vol>>
+(* The next resume of a table shut opens it as a new one: it has changed     *)
+(* nothing, and what it read may be dropped by now.                          *)
+Reopen == Up /\ ram.shut /\ ram' = Off("off") /\ UNCHANGED <<dev, vol, n, hist>>
 
 -----------------------------------------------------------------------------
 (* Once nothing is left to do, the state repeats: no deadlock. *)
 Next ==
     \/ \E v \in Values : WriteAbove(v)
     \/ DiscardAbove \/ FlushAbove \/ ReadAbove \/ RebuildAbove
-    \/ SetLog \/ LogSecond \/ FlushFirst \/ Settle \/ LeadWrite \/ DataWrite
+    \/ SetLog \/ LogSecond \/ Settle \/ LeadWrite \/ DataWrite
     \/ ParityWrite \/ Resync \/ CatchUp \/ Discard
     \/ \E kind \in {"op", "defer", "rmw"} : StartWriteBack(kind)
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
-    \/ Destage \/ Damage \/ Crash \/ HostRestart \/ Resume
+    \/ Destage \/ Damage \/ Crash \/ HostRestart \/ Resume \/ ResumeRefused \/ ResumeShut \/ Reopen
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

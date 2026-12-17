@@ -597,7 +597,7 @@ A chunk whose copies differ after a crash is written back without a settle.
 The bitmap of written chunks is written before the flush that makes its data durable.
 <<<
     /\ \/ /\ Flushed
-          /\ ram' = [ram EXCEPT !.pc = "bits", !.psince = FALSE, !.flushed = TRUE]
+          /\ ram' = [ram EXCEPT !.pc = "bits", !.psince = FALSE]
 ===
     /\ \/ /\ UNCHANGED <<dev, vol, n>>
           /\ ram' = [ram EXCEPT !.pc = "bits"]
@@ -664,7 +664,7 @@ A metadata block that failed to read is written from RAM, filled from the other 
     TRUE
 >>>
 
-## settle-takes-the-block CopiesTwo.cfg Kept
+## settle-takes-the-block CopiesTwo.cfg CopiesSound
 A settle puts the whole leading block into the trailing copy, not the entry of its chunk alone.
 <<<
     /\ LET entries == [ram.T EXCEPT ![c] = ram.L[c]] IN
@@ -712,12 +712,14 @@ An area with chunks written back since the last flush is dropped and read again.
     /\ Up /\ ram.job = None
 >>>
 
-## settle-before-a-flush CopiesFails.cfg Kept
-A settle takes the CRC of data the lower device has not flushed since the table was created.
+## resume-without-a-flush-copies CopiesRestart.cfg Kept
+A table reads the copies of the CRCs at its resume with no flush of the lower device before it.
 <<<
-    /\ Idle /\ SettleDue(c) /\ ram.flushed
+    /\ \E bit \in Bitmaps : Opened(bit, FALSE) /\ Settled(IF ram.pc = "down" THEN bit ELSE env.held)
+    /\ FlushOk
 ===
-    /\ Idle /\ SettleDue(c)
+    /\ \E bit \in Bitmaps : Opened(bit, FALSE) /\ Settled(IF ram.pc = "down" THEN bit ELSE env.held)
+    /\ UNCHANGED <<dev, vol, n>>
 >>>
 
 ## no-barrier-after-a-clear CopiesTwo.cfg Kept
@@ -728,7 +730,7 @@ Ready(c) == c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c
 Ready(c) == c \notin ram.since /\ ~SettleDue(c)
 >>>
 
-## data-after-a-refused-lead CopiesFails.cfg CopiesSound
+## data-after-a-refused-lead CopiesRestart.cfg Kept
 The data of a write back is sent though the write of its leading metadata block failed.
 <<<
 IF end = "fails" THEN Fails(ram, ram.job.chunks) ELSE [ram EXCEPT !.job.step = "data"]
@@ -772,10 +774,10 @@ The second copy of the bitmap of written chunks is written before a flush has ma
 The flushes from above are acknowledged though the flush after the bitmap of written chunks was refused.
 <<<
 !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
-       \/ FlushFails /\ GivesUp
+       \/ FlushFails("flush") /\ GivesUp
 ===
 !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
-       \/ FlushFails /\ hist' = Answer(TRUE) /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.pend = FALSE]
+       \/ FlushFails("flush") /\ hist' = Answer(TRUE) /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.pend = FALSE]
 >>>
 
 ## refused-trail-not-first BitmapsWrittenFails.cfg Backed
@@ -848,9 +850,9 @@ THEN [ram EXCEPT !.pc = "idle", !.dirty = FALSE]
 ## log-not-written-again BitmapsLogFails.cfg LogSound
 A sync whose last flush was refused does not have the block of the log written again.
 <<<
-       \/ FlushFails /\ ram' = [ram EXCEPT !.pc = "idle", !.pend = FALSE]
+       \/ FlushFails("flush") /\ ram' = [ram EXCEPT !.pc = "idle", !.pend = FALSE]
 ===
-       \/ FlushFails /\ ram' = [ram EXCEPT !.pc = "idle", !.pend = FALSE, !.dirty = FALSE]
+       \/ FlushFails("flush") /\ ram' = [ram EXCEPT !.pc = "idle", !.pend = FALSE, !.dirty = FALSE]
 >>>
 
 ## log-cleared-before-parity BitmapsLog.cfg LogSound
@@ -888,9 +890,9 @@ IF trail.gen < lead.gen THEN Start(trail.gen
 ## sync-without-the-first-flush SyncOrder.cfg TrailAfterData
 A sync does not flush the data written back before it completes the flushes from above.
 <<<
-    /\ \/ FlushOk("flush1") /\ ram' = [ram EXCEPT !.pc = "bits", !.flushed = TRUE] /\ UNCHANGED hist
+    /\ \/ FlushOk("flush1") /\ ram' = [ram EXCEPT !.pc = "bits"] /\ UNCHANGED hist
 ===
-    /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "bits", !.flushed = TRUE] /\ UNCHANGED hist
+    /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "bits"] /\ UNCHANGED hist
 >>>
 
 ## sync-without-the-second-flush SyncNew.cfg TrailAfterData
@@ -999,25 +1001,33 @@ A new table reads the bitmap of written chunks from the device though the old on
 ## table-bitmap-not-written TableFails.cfg FlushKept
 A new table that took the bitmap of the old one does not write the blocks the old one failed to write.
 <<<
-!.dirty = TRUE, !.clears = TRUE] ELSE Opened
+!.dirty = TRUE, !.clears = TRUE, !.own = TRUE] ELSE Opened)
 ===
-!.dirty = FALSE, !.clears = TRUE] ELSE [Opened EXCEPT !.dirty = FALSE]
+!.dirty = FALSE, !.clears = TRUE, !.own = TRUE] ELSE [Opened EXCEPT !.dirty = FALSE])
 >>>
 
 ## table-log-not-read TableFails.cfg ClearAfterParity
 A new table does not mark the stripe whose bit is set in the log.
 <<<
-!.dirty = TRUE, !.clears = TRUE] ELSE Opened
+!.dirty = TRUE, !.clears = TRUE, !.own = TRUE] ELSE Opened)
 ===
-!.dirty = TRUE, !.clears = TRUE, !.marked = FALSE] ELSE [Opened EXCEPT !.marked = FALSE]
+!.dirty = TRUE, !.clears = TRUE, !.own = TRUE, !.marked = FALSE] ELSE [Opened EXCEPT !.marked = FALSE])
 >>>
 
-## table-settle-without-a-flush TableFails.cfg TrailAfterData
-A new table settles before the lower device has flushed since it was created.
+## table-resumed-without-a-flush TableResumes.cfg TrailAfterData
+A table resumed after a suspend that failed to sync settles with no flush of the lower device before it.
 <<<
-!.dirty = TRUE, !.clears = TRUE] ELSE Opened
+    \/ ram' = [r EXCEPT !.shut = FALSE, !.own = TRUE] /\ FlushOk("open")
 ===
-!.dirty = TRUE, !.clears = TRUE, !.flushed = TRUE] ELSE [Opened EXCEPT !.flushed = TRUE]
+    \/ ram' = [r EXCEPT !.shut = FALSE, !.own = TRUE] /\ UNCHANGED <<dev, vol, n>>
+>>>
+
+## resume-without-a-flush-sync SyncRestart.cfg TrailAfterData
+A table acts on what it read at its resume with no flush of the lower device before it.
+<<<
+    \/ ram' = [r EXCEPT !.shut = FALSE, !.own = TRUE] /\ FlushOk("open")
+===
+    \/ ram' = [r EXCEPT !.shut = FALSE, !.own = TRUE] /\ UNCHANGED <<dev, vol, n>>
 >>>
 
 ## table-suspend-without-a-sync TableClean.cfg Clean
@@ -1036,7 +1046,7 @@ A flush from above succeeds though an entry failed, whose data is what was there
     /\ LET ok == TRUE IN
 >>>
 
-## ram-lost-makes-durable SliceRestart.cfg CopiesSound
+## ram-lost-makes-durable SliceOpening.cfg CopiesSound
 The contract takes what the device holds after a restart of the host as durable, though its cache may hold it alone.
 <<<
     [h EXCEPT !.last = IF @ = None THEN None ELSE v, !.powered = @ \/ (h.last # None /\ v = None),
@@ -1050,4 +1060,50 @@ A rebuild gives what the arithmetic gives without the CRC of the member.
 Rebuilt(c) == {v \in Solved(c) : Takes(v, c)}
 ===
 Rebuilt(c) == Solved(c)
+>>>
+
+## resume-without-a-flush SliceRestart.cfg Available
+A table acts on what it read at its resume with no flush of the lower device before it: the clear of a bit only in its cache.
+<<<
+Resume == ~Up /\ Opened(FALSE) /\ dev' = Landed(Places) /\ vol' = NoVol
+===
+Resume == ~Up /\ Opened(FALSE) /\ UNCHANGED <<dev, vol>>
+>>>
+
+## resume-without-a-flush-log BitmapsLogRestart.cfg CopyLeft
+The same of a block of the log, a copy of it only in the cache of the device.
+<<<
+Resume == ~Up /\ Opened(FALSE) /\ Durable
+===
+Resume == ~Up /\ Opened(FALSE) /\ UNCHANGED <<dev, vol, low>>
+>>>
+
+## shut-table-writes SliceOpening.cfg Available
+A table whose flushes were refused at its resume writes all the same.
+<<<
+Writable == ~ram.ro /\ ~ram.blocked /\ ~ram.shut
+===
+Writable == ~ram.ro /\ ~ram.blocked
+>>>
+
+## shut-table-opened-as-it-is SliceOpening.cfg CopiesSound
+A table shut writes once a later flush succeeds, with what it had read in RAM, though a flush refused between dropped some of it.
+<<<
+Reopen == Up /\ ram.shut /\ ram' = Off("off") /\ UNCHANGED <<dev, vol, n, hist>>
+===
+Reopen ==
+    /\ Up /\ ram.shut
+    /\ \E x \in Dropping : dev' = Landed(Places \ {x})
+    /\ vol' = NoVol /\ ram' = [ram EXCEPT !.shut = FALSE] /\ UNCHANGED <<n, hist>>
+>>>
+
+## shut-log-opened-as-it-is BitmapsLogOpening.cfg LogSound
+The same of a block of the log.
+<<<
+    /\ ram' = [Start(0, {}, 1, FALSE, FALSE) EXCEPT !.pc = "off"]
+    /\ UNCHANGED <<dev, vol, low, n, hist>>
+===
+    /\ \E i \in Copy : dev' = [j \in Copy |-> IF j # i /\ vol[j] # None THEN vol[j] ELSE dev[j]]
+    /\ vol' = NoVol /\ ram' = [ram EXCEPT !.shut = FALSE]
+    /\ UNCHANGED <<low, n, hist>>
 >>>

@@ -32,7 +32,7 @@ TInit == Init /\ table = "live" /\ changes = 0
 (* dirty is written back, its parity and the resync of the stripe, and a    *)
 (* sync ends it, whether it succeeds or not.                                *)
 Suspend ==
-    /\ table = "live" /\ Idle /\ ~ram.taken /\ NoFlush /\ changes < MaxChanges
+    /\ table = "live" /\ Works /\ ~ram.taken /\ NoFlush /\ changes < MaxChanges
     /\ ram' = [ram EXCEPT !.taken = TRUE, !.broken = FALSE, !.due = Dirty, !.failed = {}]
     /\ table' = "ending" /\ changes' = changes + 1
     /\ UNCHANGED <<dev, vol, n, hist>>
@@ -51,12 +51,22 @@ Suspended ==
     /\ table' = "suspended"
     /\ UNCHANGED <<dev, vol, n, hist, changes>>
 
+(* A table shut writes nothing at its suspend, and keeps what is its own. *)
+SuspendShut ==
+    /\ table = "live" /\ Idle /\ ram.shut /\ ram.own /\ NoFlush /\ changes < MaxChanges
+    /\ ram' = [ram EXCEPT !.shut = FALSE]
+    /\ table' = "suspended" /\ changes' = changes + 1
+    /\ UNCHANGED <<dev, vol, n, hist>>
+
+(* Each of the three below flushes the device first, see Opens. *)
+RefusesNext == table = "suspended" /\ Refuses /\ Same
+
 (* The same table again: the CRCs are read again, the rest is in RAM. *)
 ResumeSame ==
     /\ table = "suspended" /\ "resume" \in Changes
-    /\ ram' = [ram EXCEPT !.L = Reads("L"), !.T = Reads("T")]
+    /\ Opens([ram EXCEPT !.L = Reads("L"), !.T = Reads("T")])
     /\ table' = "live"
-    /\ UNCHANGED <<dev, vol, n, hist, changes>>
+    /\ UNCHANGED <<hist, changes>>
 
 (* The entries that failed to write back are lost with the table, which the *)
 (* kernel log tells; with the bitmap not written and not taken over, so is  *)
@@ -71,18 +81,18 @@ Forgets(S, L, T, bit) ==
 Reload ==
     /\ table = "suspended" /\ "reload" \in Changes
     /\ LET bit == IF ram.dirty THEN ram.bit ELSE ReadBits IN
-       /\ ram' = IF ram.dirty THEN [Opened EXCEPT !.bit = bit, !.dirty = TRUE, !.clears = TRUE] ELSE Opened
+       /\ Opens(IF ram.dirty THEN [Opened EXCEPT !.bit = bit, !.dirty = TRUE, !.clears = TRUE, !.own = TRUE] ELSE Opened)
        /\ hist' = Forgets(Dirty, Reads("L"), Reads("T"), bit)
     /\ table' = "live"
-    /\ UNCHANGED <<dev, vol, n, changes>>
+    /\ UNCHANGED changes
 
 (* A removal, and a table created later with no crash between. *)
 Remove ==
     /\ table = "suspended" /\ "remove" \in Changes
-    /\ ram' = Opened
+    /\ Opens(Opened)
     /\ hist' = Forgets(IF ram.dirty THEN Chunks ELSE Dirty, Reads("L"), Reads("T"), ReadBits)
     /\ table' = "live"
-    /\ UNCHANGED <<dev, vol, n, changes>>
+    /\ UNCHANGED changes
 
 -----------------------------------------------------------------------------
 (* The steps of Sync.tla: those of the layer above only on a live table,    *)
@@ -92,16 +102,16 @@ Above ==
     \/ \E c \in Chunks : ReadAbove(c) \/ RebuildAbove(c) \/ Discard(c) \/ (\E v \in Values : WriteAbove(c, v))
 Worker ==
     \/ \E c \in Chunks : Settle(c) \/ WriteBack(c)
-    \/ SetLog \/ FlushFirst \/ ParityWrite \/ Resync
+    \/ SetLog \/ ParityWrite \/ Resync
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
 
 TNext ==
-    \/ table = "live" /\ (Above \/ TakeFlush \/ Resume) /\ Same
+    \/ table = "live" /\ (Above \/ TakeFlush \/ Resume \/ ResumeRefused \/ Reopen) /\ Same
     \/ (table = "live" \/ (table = "ending" /\ ~Ended)) /\ Worker /\ Same
     \/ Destage /\ Same
     \/ (Crash \/ IF table # "live" /\ Ended THEN HostRestartWith({vol}) ELSE HostRestart)
        /\ table' = "live" /\ UNCHANGED changes
-    \/ Suspend \/ Suspended \/ ResumeSame \/ Reload \/ Remove
+    \/ Suspend \/ SuspendShut \/ RefusesNext \/ Suspended \/ ResumeSame \/ Reload \/ Remove
     \/ UNCHANGED tvars
 
 -----------------------------------------------------------------------------

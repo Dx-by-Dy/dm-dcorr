@@ -59,7 +59,7 @@ ChangeOther(clear) ==
 Flush(ok) ==
     \/ SyncFlush1 \/ SyncFlush2 \/ SyncFlush3
     \/ /\ ram.pc \notin {"flush1", "flush2", "flush3"}
-       /\ IF ok THEN FlushOk ELSE FlushFails
+       /\ IF ok THEN FlushOk ELSE FlushFails("flush")
        /\ UNCHANGED <<ram, hist>>
 
 (* The steps of the sync no event tells. A sync may start for other blocks, *)

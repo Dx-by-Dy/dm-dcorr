@@ -16,6 +16,7 @@
 #include "pools.h"
 #include "stats.h"
 #include "superblock.h"
+#include "trace.h"
 
 /// @brief Bytes of a metadata block
 #define METADATA_BLOCK_BYTES (DCORR_METADATA_BLOCK_SECTORS * SECTOR_SIZE)
@@ -256,6 +257,10 @@ typedef bool (*metadata_tomb_fn)(void *ctx, u64 slot);
 unsigned int metadata_write_trails(struct metadata_cache *mc, metadata_tomb_fn tomb, void *ctx);
 void metadata_unpin_all(struct metadata_cache *mc);
 void metadata_drop(struct metadata_cache *mc);
+void metadata_trace_copies(struct metadata_area *area, enum dcorr_trace_copy e, enum metadata_copy copy,
+                           unsigned int first, unsigned int end, int fua, int ok);
+void metadata_trace_entry(const struct metadata_area *area, enum dcorr_trace_entry e, unsigned int chunk,
+                          enum metadata_copy copy, u8 mask, int ok, const struct metadata_entry *entry);
 
 /// @brief Whether the CRC of a sector is the tombstone, see DCORR_METADATA_TOMBSTONE
 static inline bool metadata_crc_tomb(__le64 crc)

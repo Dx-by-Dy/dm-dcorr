@@ -408,6 +408,25 @@ static void cache_job_put_crcs(struct cache_job *job)
     }
 }
 
+/// @brief Emits the events of a write back job on its leading metadata blocks, if the tracepoint is on
+static void cache_job_trace_lead(struct cache_job *job, enum dcorr_trace_copy e, int fua, int ok)
+{
+    metadata_trace_copies(job->area, e, METADATA_LEAD, metadata_area_block(job->area, job->entries[0]->slot),
+                          metadata_area_block(job->area, job->entries[job->nr_chunks - 1]->slot) + 1, fua, ok);
+}
+
+/// @brief Emits an event of each chunk of a write back job, with its leading entry, if the tracepoint is on
+static void cache_job_trace_chunks(struct cache_job *job, enum dcorr_trace_entry e)
+{
+    for (unsigned int c = 0; c < job->nr_chunks; c++)
+    {
+        u64 slot = job->entries[c]->slot;
+
+        metadata_trace_entry(job->area, e, metadata_area_chunk(job->area, slot), METADATA_LEAD, job->masks[c], -1,
+                             metadata_area_entry(job->area, METADATA_LEAD, slot));
+    }
+}
+
 /// @brief Sends the bios of a write back job
 /// @details
 /// Runs twice: first it puts the CRCs into the leading copy in RAM and sends
@@ -430,18 +449,25 @@ static void cache_job_submit(struct work_struct *work)
     if (!job->meta_written)
     {
         cache_job_put_crcs(job);
+        cache_job_trace_chunks(job, DCORR_TRACE_ENTRY_SET);
+        cache_job_trace_lead(job, DCORR_TRACE_COPY_WRITE, 1, -1);
         submit_bio(&job->meta_bio);
         return;
     }
 
+    cache_job_trace_lead(job, DCORR_TRACE_COPY_DONE, -1, 1);
+    cache_job_trace_chunks(job, DCORR_TRACE_CHUNK_WRITE);
     submit_bio_noacct(&job->bio);
 }
 
 /// @brief The work that ends a job: cache_job_end as a section of the completion path, see waits.h
 static void cache_job_end_work(struct work_struct *work)
 {
+    struct cache_job *job = container_of(work, struct cache_job, end_work);
     bool cookie = dcorr_completion_begin();
 
+    if (!job->meta_written)
+        cache_job_trace_lead(job, DCORR_TRACE_COPY_DONE, -1, 0);
     cache_job_end(work);
     dcorr_completion_end(cookie);
 }

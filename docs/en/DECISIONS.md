@@ -1176,9 +1176,10 @@ run of the tests on the farm, or by a command of its own.
    `tools/tlc.py --traces` checks the traces of `model/traces`, written by hand: each `ok-*` passes, and each
    `bad-*` breaks one rule and fails at the line it names, the positive control of the check.
 
-Since 2026-12-16 a trace also has the events of the blocks of the bitmaps, checked against `model/Bitmaps.tla` by a
-projection of their own ([D48](#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)); the
-projections on a stripe pass over them.
+Since 2026-12-16 a trace also has the events of the blocks of the bitmaps, checked against `model/Bitmaps.tla`, and
+since 2026-12-17 those of the copies of the metadata, checked against `model/Copies.tla`, each by a projection of its
+own ([D48](#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)); the projections on a stripe
+pass over them.
 
 **What it does not check.** Each stripe apart, it misses what only the stripes together show: the bounds of the
 pools, of the cache and of the requests in flight, which the tests check. The model writes whole chunks: a read of the rest of a chunk written in part, or of a deferred member a stripe operation
@@ -1868,6 +1869,18 @@ small scale to check where they meet.
   have reached the device is followed only if a later table reads its generation, as else each refused write doubles the
   states. Not checked there: whether a bit may be cleared, which `model/Trace.tla` checks for the log, and the
   tests of the discard for the bitmap of written chunks.
+- The traces of the copies of the metadata (2026-12-17): `model/CopiesTrace.tla` takes the steps of `model/Copies.tla`. A
+  trace is projected on one sector of one chunk, as the driver writes and settles CRCs by sectors, with the CRCs themselves
+  in the events, numbered as they come, so that a load and a settle are checked against what the device should hold, also
+  after a crash. The driver changes an entry in RAM and sends its block apart, and another chunk may have the block sent, so
+  the steps of the model that do both at once are taken in parts, `EntrySet`, `CopyWrite`, `CopyDone`, `ChunkWrite` and
+  `ChunkEnd`, each asking by the operators of the model what the whole step asks. `ChunkRead` gives the data read by a
+  settle, `CopyLoad` and `EntryLoad` a load, `CopyAgain` a copy that reads again, `CopyRefused` a block left unwritten,
+  `ZeroMark` an entry to zero, `Suspend` the end of the last sync of a table. A test marks `Damaged` before it writes to the
+  lower device itself, which ends the trace of the copies until a table next reads the block in both copies, so what the
+  driver does with a copy that fails right after is not checked, and `Replaced` where it puts the whole device back to a state of its past, after which every projection starts afresh from what the next table reads. At most 16 chunks
+  of a block are checked, as with the bits. Not checked there: a rebuild of a chunk, which `model/Trace.tla` checks, and a
+  read from above, which gives no event; `Kept` and `Served` of the model, which do not hold once a request fails.
 - A fault the models reproduce and the driver still has is a known fault: a configuration that names the invariant it
   breaks, and passes only while it is broken.
 

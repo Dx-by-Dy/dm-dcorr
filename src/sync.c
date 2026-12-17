@@ -15,7 +15,7 @@ static int cache_flush_lower(struct cache *cache)
 {
     int r = blkdev_issue_flush(cache->dc->lower->bdev);
 
-    trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_FLUSH, -1, -1, -1, -1, 0, 0, !r);
+    trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_FLUSH, -1, -1, -1, -1, 0, 0, 0, !r);
     if (r)
     {
         atomic64_inc(&cache->stats->flush_errors);
@@ -88,7 +88,7 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
     // The other copies of the log of the sync before, so that a flush from above leaves the log alone too
     stripe_log_wait(log);
     r = cache_flush_lower(cache);
-    trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_START, -1, -1, -1, -1, 0, 0, !r);
+    trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_START, -1, -1, -1, -1, 0, 0, 0, !r);
     if (!r)
     {
         r = written_write_first(written);
@@ -97,7 +97,7 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
         else if (r < 0)
             DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_SYNC_BITMAP, "the bitmap of written chunks failed to write, err=%d\n",
                                 r);
-        trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_BITS, -1, -1, -1, -1, 0, 0, !r);
+        trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_BITS, -1, -1, -1, -1, 0, 0, 0, !r);
     }
     if (!r)
         cache->synced_clears = clears;
@@ -123,17 +123,17 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
     sent += cache_zero_tombs(cache);
     sent += written_write_second(written);
     sent += stripe_log_write_first(log);
-    trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_CLEAR, -1, -1, -1, -1, 0, 0, -1);
+    trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_CLEAR, -1, -1, -1, -1, 0, 0, 0, -1);
     if (!sent)
     {
         stripe_log_trace_flushed(log, true);
-        trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_LOG, -1, -1, -1, -1, 0, 0, -1);
+        trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_LOG, -1, -1, -1, -1, 0, 0, 0, -1);
         return 0;
     }
 
     r = cache_flush_lower(cache);
     stripe_log_trace_flushed(log, !r);
-    trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_LOG, -1, -1, -1, -1, 0, 0, -1);
+    trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_LOG, -1, -1, -1, -1, 0, 0, 0, -1);
     if (r)
     {
         stripe_log_abort(log);

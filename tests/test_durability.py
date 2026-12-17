@@ -13,7 +13,16 @@ from dataclasses import dataclass
 import pytest
 
 from conftest import LOWER_NAME, TEST_DISK, dmsetup_remove, make_lower
-from harness import pattern, run
+from harness import (
+    DATA_SECTORS,
+    QUIET_SECTOR,
+    BioTrace,
+    metadata_offset,
+    pattern,
+    request_flags,
+    run,
+    trail_sector,
+)
 
 TRACING = "/sys/kernel/tracing"
 EVENT = f"{TRACING}/events/block/block_bio_queue/enable"
@@ -161,6 +170,33 @@ def test_a_flush_with_nothing_new_flushes_the_lower_device_once(stack):
     bios = bios_on_test_disk(flush_and_wait)
     assert len([bio for bio in bios if bio.preflush]) == 1, bios
     assert not [bio for bio in bios if bio.is_write], bios
+
+
+def test_the_first_settle_of_a_table_flushes_first(stack):
+    """A table that settles a chunk first flushes the lower device, as the data it reads may be only in its cache.
+
+    Data written before the table was created, by another one or before a crash of the host, may not be durable,
+    and the settle puts its CRC into the trailing copy with FUA: were the data lost then, neither copy would
+    accept what is below. The trailing copy of a chunk udev does not read is damaged, so that the copies differ as
+    after a crash, the table created again, and the chunk written: the first bio that writes its trailing
+    copy has a flush before it.
+    """
+    stack.upper.write(QUIET_SECTOR, pattern("before", DATA_SECTORS))
+    stack.upper.flush_settled()
+    trail = trail_sector(QUIET_SECTOR, stack.lower_sectors)
+    stack.lower.flip_bit(trail, byte=metadata_offset(QUIET_SECTOR, stack.lower_sectors))
+    stack.recreate_upper()
+    before = stack.status()["settle_reads"]
+
+    with BioTrace(stack.lower_path) as trace:
+        stack.upper.write(QUIET_SECTOR, pattern("after", DATA_SECTORS))
+        stack.upper.flush_settled()
+    assert stack.status()["settle_reads"] == before + 1
+    bios = [(*request_flags(flags), sector, sectors) for flags, sector, sectors in trace.bios]
+    settle = next(i for i, (op, _, _, sector, sectors) in enumerate(bios)
+                  if op == "W" and sector <= trail < sector + sectors)
+    assert bios[settle][2], "the settle writes the trailing copy without FUA"
+    assert any(flush for _, flush, *_ in bios[: settle + 1]), bios[: settle + 1]
 
 
 @pytest.fixture

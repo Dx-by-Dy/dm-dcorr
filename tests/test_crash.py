@@ -18,6 +18,7 @@ from conftest import (
     device_status,
     dmsetup_remove,
     make_lower,
+    trace_mark,
     wait_for_resync,
     wait_for_write_back,
 )
@@ -126,6 +127,7 @@ class LoggedStack:
         """The device after a crash with only these entries on its disk, over the state base if given, as
         log_again returns it; close it after use. With upper false, only the lower device is written."""
         dmsetup_remove(UPPER_NAME)
+        trace_mark("Replaced")
         if base is None and not self.fill:
             run("dd", "if=/dev/zero", f"of={self.lower_path}", "bs=1M", "oflag=direct", f"count={self.lower_sectors // 2048}")
         lower = BlockDevice(self.lower_path)

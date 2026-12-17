@@ -1,0 +1,10 @@
+{"e": "Note", "text": "The entries of a chunk discarded are zeroed before its clear bit is durable.", "fails": 10}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
+{"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 1, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
+{"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
+{"e": "CopyLoad", "dev": "a", "block": 0, "lead": 1, "trail": 1}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "BitClear", "dev": "a", "log": false, "block": 0, "bit": 3}
+{"e": "ZeroMark", "dev": "a", "slot": 3, "block": 0}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "EntrySet", "dev": "a", "slot": 3, "block": 0, "copy": 1, "mask": 255, "crcs": ["0", "0", "0", "0", "0", "0", "0", "0"]}

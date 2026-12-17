@@ -366,9 +366,9 @@ def kernel_log(watchdog):
 # each test with --trace-dir. The clock is global, so that the events of the CPUs merge in the order they happened.
 TRACEFS = "/sys/kernel/tracing"
 TRACE_INSTANCE = f"{TRACEFS}/instances/dcorr"
-TRACE_BUFFER_KB = 16384
-# The fields of each event in the trace, as tools/tlc.py reads them; read, ok, log, dirty and
-# writable are booleans, members a list.
+TRACE_BUFFER_KB = 49152
+# The fields of each event in the trace, as tools/tlc.py reads them; read, ok, log, dirty,
+# writable and fua are booleans, members a list, crcs the list of the CRCs in hex.
 TRACE_FIELDS = {
     "Write": ("stripe", "m"), "LogSet": ("stripe",), "LogClear": ("stripe",), "Loaded": ("stripe",),
     "StartRMW": ("stripe", "m", "read"), "RmwRead": ("stripe", "m", "ok"), "DataDone": ("stripe", "m", "ok"),
@@ -380,12 +380,17 @@ TRACE_FIELDS = {
     "Rebuild": ("stripe", "m", "read", "ok", "members"), "RepairDone": ("stripe", "m", "ok"),
     "DiscardReq": ("stripe", "m"), "Discard": ("stripe", "m"), "DiscardFails": ("stripe", "m"), "Outside": ("stripe",),
     "LogWrite": ("block",), "LogDone": ("block", "ok"),
-    "Resume": ("k", "m", "d", "group_stripes", "block_stripes"), "SetD": ("d",), "Guard": ("group",),
+    "Resume": ("k", "m", "d", "group_slots", "group_stripes", "block_stripes"), "SetD": ("d",), "Guard": ("group",),
     "SyncStart": ("ok",), "SyncBits": ("ok",), "SyncClear": (), "SyncLog": (),
     "Flush": ("ok",), "TakeOver": (),
     "BlockWrite": ("log", "block", "copy", "generation"), "BlockDone": ("log", "block", "copy", "generation", "ok"),
     "BitSet": ("log", "block", "bit"), "BitClear": ("log", "block", "bit"),
     "BlockTake": ("log", "block", "lead", "trail", "generation", "first", "dirty", "writable"),
+    "Suspend": ("ok",), "CopyLoad": ("block", "lead", "trail"), "CopyAgain": ("block", "copy"),
+    "CopyRefused": ("block", "copy"), "CopyWrite": ("block", "copy", "fua"), "CopyDone": ("block", "copy", "ok"),
+    "EntryLoad": ("slot", "block", "copy", "crcs"), "EntrySet": ("slot", "block", "copy", "mask", "crcs"),
+    "ZeroMark": ("slot", "block"), "ChunkRead": ("slot", "block", "mask", "ok", "crcs"),
+    "ChunkWrite": ("slot", "block", "mask"), "ChunkEnd": ("slot", "block", "mask", "ok"),
 }
 TRACE_LINE = re.compile(r": (?:dcorr_\w+: (?P<event>e=.*)|tracing_mark_write: dcorr: (?P<mark>\w+))$")
 TRACE_LOST = re.compile(r"^(?:overrun|dropped events): (\d+)$", re.M)
@@ -398,10 +403,20 @@ def trace_write(name, value):
 
 def trace_mark(name):
     """Puts an event the driver does not emit into the trace, in its place among the others: Crash where a test takes
-    the copy of a crash, Altered where it writes copies of the blocks of a bitmap itself. Nothing without
-    --trace-dir."""
+    the copy of a crash, Altered where it writes copies of the blocks of a bitmap itself, Damaged before any write
+    of its own to a lower device, Replaced where it puts the whole lower device back to a state of its past, or
+    formats it. Nothing without --trace-dir."""
     if os.path.isdir(TRACE_INSTANCE) and open(f"{TRACE_INSTANCE}/tracing_on").read().strip() == "1":
         trace_write("trace_marker", f"dcorr: {name}")
+
+
+def mark_changed(path, formatted=False):
+    """Marks in the trace that the test writes to a device itself, or formats it, unless it is one of the driver."""
+    if os.path.basename(path) not in (UPPER_NAME, OTHER_NAME):
+        trace_mark("Replaced" if formatted else "Damaged")
+
+
+harness.changed = mark_changed
 
 
 def trace_event(line):
@@ -418,7 +433,9 @@ def trace_event(line):
         if field == "members":
             mask = int(fields[field], 16)
             event[field] = [bit + 1 for bit in range(64) if mask >> bit & 1]
-        elif field in ("read", "ok", "log", "dirty", "writable"):
+        elif field == "crcs":
+            event[field] = fields[field].split(",")
+        elif field in ("read", "ok", "log", "dirty", "writable", "fua"):
             event[field] = fields[field] == "1"
         else:
             event[field] = int(fields[field])

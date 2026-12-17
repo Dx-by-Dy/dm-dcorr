@@ -76,8 +76,10 @@ UNSYNCED = object()
 # once, each with its share of the cores of this host for the projections it checks at once, a checker of one worker
 # each: a trace of a test that touches hundreds of stripes took ten minutes one projection at a time.
 TRACE_TESTS = ("test_parity.py", "test_defer.py", "test_log.py", "test_rebuild.py")
-# Those whose traces it checks on the blocks of the bitmaps alone: their stripes are too wide for the model of parity.
-TRACE_BITMAP_TESTS = ("test_bitmap.py", "test_lower_errors.py")
+# Those whose traces it checks on the bitmaps and the copies of the metadata alone: their stripes are too wide for the
+# model of parity.
+TRACE_COPY_TESTS = ("test_bitmap.py", "test_lower_errors.py", "test_metadata.py", "test_crash.py", "test_discard.py",
+                    "test_corruption.py")
 TRACE_CHECKS = 4
 TRACE_JOBS = max(1, (os.cpu_count() or 1) // TRACE_CHECKS)
 # The outcome of a test that passed but whose trace the model refuses.
@@ -817,7 +819,7 @@ class Trace(Run):
     Each session writes the trace of each of its tests in the VM; the farm takes them to the host once it ends, and
     checks the trace of each test that passed with tools/tlc.py --trace, TRACE_CHECKS at once, while the tests go on.
     A trace the model refuses makes its test refused. The traces of other tests than those of parity are checked on the
-    blocks of the bitmaps alone. The tests marked untraced are left out: what they do is outside the model. Such a run
+    bitmaps and the copies of the metadata alone. The tests marked untraced are left out: what they do is outside the model. Such a run
     keeps no durations, as the trace slows the tests, and leaves runs/latest alone."""
 
     def __init__(self, hosts, arguments):
@@ -897,7 +899,7 @@ class Trace(Run):
             started = time.monotonic()
             stripes = result["test"].split("::")[0].rsplit("/", 1)[-1] in TRACE_TESTS
             done = subprocess.run([sys.executable, str(self.checker / "tools" / "tlc.py"), "--trace",
-                                   f"--jobs={TRACE_JOBS}", *([] if stripes else ["--on=bitmaps"]), str(path)],
+                                   f"--jobs={TRACE_JOBS}", *([] if stripes else ["--on=bitmaps", "--on=copies"]), str(path)],
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
             output = done.stdout + done.stderr
             seconds = time.monotonic() - started
@@ -1030,8 +1032,9 @@ def main():
     trace_parser.add_argument("--reuse", action="store_true",
                               help="take the VMs left running with lockdep on as they are, without booting them again")
     trace_parser.add_argument("tests", nargs="*",
-                              help=f"pytest node ids or files, as in tests/ (default {' '.join(TRACE_TESTS + TRACE_BITMAP_TESTS)}); "
-                              f"the traces of others than {', '.join(TRACE_TESTS)} are checked on the bitmaps alone")
+                              help=f"pytest node ids or files, as in tests/ (default {' '.join(TRACE_TESTS + TRACE_COPY_TESTS)}); "
+                              f"the traces of others than {', '.join(TRACE_TESTS)} are checked on the bitmaps and the copies of the metadata "
+                              "alone")
     commands.add_parser("stop", help="shut every VM of the farm down")
     arguments = parser.parse_args()
 
@@ -1050,7 +1053,7 @@ def main():
             run = Mutate(hosts, arguments)
         elif arguments.command == "trace":
             arguments.patches = read_patches([arguments.patch]) if arguments.patch else {}
-            arguments.tests = arguments.tests or list(TRACE_TESTS + TRACE_BITMAP_TESTS)
+            arguments.tests = arguments.tests or list(TRACE_TESTS + TRACE_COPY_TESTS)
             arguments.failed = False
             run = Trace(hosts, arguments)
         else:

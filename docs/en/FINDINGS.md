@@ -30,7 +30,7 @@ word. An error fixed on the way and written nowhere is not here, so the counts a
 
 ## What found them
 
-57 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
+59 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
 findings made since both did.
 
 | Way | There since | Findings | In the model | Out of it | Numbers |
@@ -41,7 +41,7 @@ findings made since both did.
 | A test of the driver, under the debug kernel with KASAN and lockdep | Before the model | 6 | 1 | 5 | 6 to 9, 12, 21 |
 | The model checker on `model/Parity.tla`, whole or by simulation, with its own invariants | 2026-12-03 | 6 | 6 | 0 | 1 to 4, 11, 19 |
 | The model of the copies of the metadata, `model/Copies.tla` | 2026-12-16 | 4 | 4 | 0 | 46 to 49 |
-| A mutation of the driver that no test caught | Before the model | 4 | 3 | 1 | 10, 28, 32, 57 |
+| A mutation of the driver that no test caught | Before the model | 6 | 5 | 1 | 10, 28, 32, 57 to 59 |
 | Drawing the diagrams and the chain from requirement to test | 2026-12-13 | 2 | 1 | 1 | 42, 44 |
 | The slice model of one chunk, `model/ChunkSlice.tla` | 2026-12-16 | 1 | 1 | 0 | 45 |
 | A mutation of a model that the model checker did not find | 2026-12-03 | 1 | 1 | 0 | 50 |
@@ -51,17 +51,18 @@ findings made since both did.
 | The model of the bitmaps, `model/Bitmaps.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | The model of the change of the table, `model/Table.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | The trace of a test, checked against the model of the bitmaps, `model/BitmapsTrace.tla` | 2026-12-16 | 0 | 0 | 0 | None |
+| The trace of a test, checked against the model of the copies of the metadata, `model/CopiesTrace.tla` | 2026-12-17 | 0 | 0 | 0 | None |
 | Reading the driver or the protocol by itself | Before the model | 1 | 0 | 1 | 27 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
-33 are within the bounds of the models, 21 out of them; the other 3 are of the trace itself.
+35 are within the bounds of the models, 21 out of them; the other 3 are of the trace itself.
 
 | Where the error was | Findings | Numbers |
 | --- | --- | --- |
 | The driver alone | 25 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49, 51, 52, 54, 56 |
 | The protocol | 11 | 1 to 4, 11, 19, 34 to 37, 53 |
 | The model, the driver right | 9 | 13, 18, 22, 24, 26, 31, 41, 42, 50 |
-| The tests, a gap | 4 | 10, 28, 32, 57 |
+| The tests, a gap | 6 | 10, 28, 32, 57 to 59 |
 | The events of the trace | 3 | 15 to 17 |
 | The protocol and the driver alike | 3 | 25, 30, 55 |
 | The format | 2 | 40, 43 |
@@ -139,6 +140,8 @@ The dates are of 2026.
 | 55 | 12-16 | Protocol, driver | A stripe operation accepts a member written back since the last sync by its trailing copy too: when the drive lost that write, the parity is computed from the old data, over the only one with the new, and what a flush then acknowledges is lost, with no crash | Reading, while the model of the sync was planned | Out: no lost write beside another member | The model of the sync reproduces it (run); no test of lost writes has a discard or a resync before the sync (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 | 56 | 12-16 | Driver | The sync of a suspend fails and the same table is resumed: it has forgotten which chunks are not durable yet, and does not flush before its first settle, so the trailing copy takes the CRC of data still in the cache of the drive; after a crash no copy accepts the data below, acknowledged by a flush. A read error, no wrong data | Reading, as the model of the change of the table was planned | Out: no table resumed after a failed suspend | That model reproduces it (run); no test resumes the same table after a failed suspend (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 | 57 | 12-16 | Tests | No test changed a block of a bitmap after its trailing copy was refused: a driver that then writes the leading copy first, over the only good one, passed every test | A mutation, traced as a positive control of the traces of the bitmaps | In | The traces passed too (run), as no test came there; with the test added it is the only one of 619 that fails, and its trace is refused (run) | `test_a_copy_that_failed_to_write_is_written_first_with_the_next_change`, in the step that found it |
+| 58 | 12-17 | Tests | No test looked at the trailing copy after a write back that failed: a driver that puts the CRCs of the refused data there too, so that after a crash neither copy accepts the old data below, passed every test | A mutation, traced as a positive control of the traces of the copies of the metadata | In | The traces refuse it, 11 of 142 (run), at the same moment | `test_a_write_back_that_failed_leaves_the_trailing_copy`, in the step that found it |
+| 59 | 12-17 | Tests | No test asked for the flush before the first settle of a table: a driver without it, which puts into the trailing copy the CRC of data that may be only in the cache of the drive, passed every test | A mutation, traced as a positive control of the traces of the copies of the metadata | In | The traces refuse it, 25 of 142 (run), at the same moment | `test_the_first_settle_of_a_table_flushes_first`, in the step that found it |
 
 ## Before the model
 

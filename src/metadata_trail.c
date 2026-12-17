@@ -49,6 +49,7 @@ void metadata_written(struct metadata_cache *mc, struct metadata_area *area, u64
     if (!ok)
         __set_bit(chunk, area->write_failed);
     metadata_pin_locked(mc, area);
+    metadata_trace_entry(area, DCORR_TRACE_CHUNK_END, chunk, METADATA_LEAD, mask, ok, NULL);
     spin_unlock(&mc->lock);
 }
 
@@ -72,7 +73,11 @@ void metadata_written(struct metadata_cache *mc, struct metadata_area *area, u64
 /// @param chunks The chunks, by their index in the region
 void metadata_zero(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks)
 {
+    unsigned int chunk;
+
     spin_lock(&mc->lock);
+    for_each_set_bit(chunk, chunks, DCORR_MAX_REGION_CHUNKS)
+        metadata_trace_entry(area, DCORR_TRACE_ZERO_MARK, chunk, METADATA_LEAD, 0xff, -1, NULL);
     bitmap_or(area->zeroed, area->zeroed, chunks, DCORR_MAX_REGION_CHUNKS);
     metadata_pin_locked(mc, area);
     spin_unlock(&mc->lock);
@@ -111,6 +116,7 @@ bool metadata_zero_tombs(struct metadata_cache *mc, struct metadata_area *area, 
         if (!tomb)
             continue;
         __set_bit(chunk, area->zeroed);
+        metadata_trace_entry(area, DCORR_TRACE_ZERO_MARK, chunk, METADATA_LEAD, 0xff, -1, NULL);
         any = true;
     }
     if (any)
@@ -215,6 +221,7 @@ static void metadata_lead_to_scratch(struct metadata_area *area, __le64 *scratch
         if (mask & BIT(i))
             entry->crc[i] = lead->crc[i];
     }
+    metadata_trace_entry(area, DCORR_TRACE_ENTRY_SET, chunk, METADATA_TRAIL, mask, -1, entry);
 }
 
 static int metadata_read_chunk(struct metadata_cache *mc, u64 slot);
@@ -264,6 +271,8 @@ static bool metadata_may_write(struct metadata_cache *mc, struct metadata_area *
         __clear_bit(index, area->bad[copy]);
         __clear_bit(index, area->filled[copy]);
         spin_unlock(&mc->lock);
+        metadata_trace_loaded(area, copy, index);
+        metadata_trace_copies(area, DCORR_TRACE_COPY_AGAIN, copy, index, index + 1, -1, -1);
         DCORR_DEV_INFO(mc->ti, "%s metadata block %u of region %llu reads again\n",
                        copy == METADATA_LEAD ? "leading" : "trailing", index, (unsigned long long)area->region);
         return true;
@@ -303,6 +312,7 @@ static bool metadata_may_write(struct metadata_cache *mc, struct metadata_area *
                 continue;
         }
 
+        metadata_trace_copies(area, DCORR_TRACE_COPY_REFUSED, copy, index, index + 1, -1, -1);
         DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_TRAIL_UNREADABLE, "%s metadata block %u of region %llu does not read, and the chunk at sector %llu (lower sector %llu) matches only it, so it is not written\n",
                              copy == METADATA_LEAD ? "leading" : "trailing", index,
                              (unsigned long long)area->region, (unsigned long long)sector,
@@ -338,13 +348,27 @@ static void metadata_check_trails(struct metadata_cache *mc, struct metadata_are
     }
 }
 
+/// @brief Writes the metadata blocks [first, end) of a copy of an area from the given pages, with its events
+/// @return 0, or the error of the request
+static int metadata_write_traced(struct metadata_area *area, enum metadata_copy copy, struct page *const *pages,
+                                 unsigned int first, unsigned int end, blk_opf_t opf)
+{
+    int r;
+
+    metadata_trace_copies(area, DCORR_TRACE_COPY_WRITE, copy, first, end, !!(opf & REQ_FUA), -1);
+    r = metadata_io(area, copy, pages, first, end, opf);
+    metadata_trace_copies(area, DCORR_TRACE_COPY_DONE, copy, first, end, -1, !r);
+
+    return r;
+}
+
 /// @brief Writes the trailing metadata blocks [first, end) built in scratch, and takes them into RAM
 /// @details Neighbouring blocks go as one request; if it fails, they are written one at a time, so
 /// that only the blocks that fail lose their copy.
 static void metadata_write_trail_range(struct metadata_cache *mc, struct metadata_area *area,
                                        unsigned int first, unsigned int end, blk_opf_t opf)
 {
-    int r = metadata_io(area, METADATA_TRAIL, mc->scratch, first, end, opf);
+    int r = metadata_write_traced(area, METADATA_TRAIL, mc->scratch, first, end, opf);
 
     if (!r || end - first == 1)
     {
@@ -353,7 +377,8 @@ static void metadata_write_trail_range(struct metadata_cache *mc, struct metadat
     }
 
     for (unsigned int i = first; i < end; i++)
-        metadata_trail_done(mc, area, i, i + 1, metadata_io(area, METADATA_TRAIL, mc->scratch, i, i + 1, opf));
+        metadata_trail_done(mc, area, i, i + 1,
+                            metadata_write_traced(area, METADATA_TRAIL, mc->scratch, i, i + 1, opf));
 }
 
 /// @brief Writes the leading metadata blocks [first, end) of an area from RAM, and records whether they reached
@@ -369,7 +394,7 @@ static unsigned int metadata_write_lead_range(struct metadata_cache *mc, struct 
 {
     unsigned int failed = 0;
 
-    if (!metadata_io(area, METADATA_LEAD, area->pages[METADATA_LEAD], first, end, REQ_OP_WRITE))
+    if (!metadata_write_traced(area, METADATA_LEAD, area->pages[METADATA_LEAD], first, end, REQ_OP_WRITE))
     {
         spin_lock(&mc->lock);
         bitmap_clear(area->bad[METADATA_LEAD], first, end - first);
@@ -380,7 +405,7 @@ static unsigned int metadata_write_lead_range(struct metadata_cache *mc, struct 
 
     for (unsigned int i = first; i < end; i++)
     {
-        int r = metadata_io(area, METADATA_LEAD, area->pages[METADATA_LEAD], i, i + 1, REQ_OP_WRITE);
+        int r = metadata_write_traced(area, METADATA_LEAD, area->pages[METADATA_LEAD], i, i + 1, REQ_OP_WRITE);
 
         spin_lock(&mc->lock);
         if (r)
@@ -468,6 +493,7 @@ static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metada
         __set_bit(chunk, area->written);
         __clear_bit(chunk, area->write_failed);
         area->sectors[chunk] = 0xff;
+        metadata_trace_entry(area, DCORR_TRACE_ENTRY_SET, chunk, METADATA_LEAD, 0xff, -1, entry);
     }
     spin_unlock(&mc->lock);
 
@@ -580,6 +606,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 
     unsigned int chunk = metadata_area_chunk(area, slot);
     sector_t sector = layout_crc_sector(layout, slot);
     struct metadata_entry md[METADATA_COPIES];
+    struct metadata_entry read = {};
     u8 differ = 0;
     u8 to_trail = 0;
     unsigned int mismatches = 0;
@@ -600,6 +627,7 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 
     atomic64_inc(&mc->stats->settle_reads);
     if (metadata_read_chunk(mc, slot))
     {
+        metadata_trace_entry(area, DCORR_TRACE_CHUNK_READ, chunk, METADATA_LEAD, differ, 0, NULL);
         atomic64_add(hweight8(differ), &mc->stats->settle_mismatches);
         dcorr_error(mc->ti, layout_region_group(&mc->sb->layout, area->region));
         DCORR_DEV_WARN_LIMIT(mc->ti, DCORR_LIMIT_SETTLE_UNREAD, "the chunk at sector %llu (lower sector %llu) did not read before its write back\n",
@@ -616,11 +644,13 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 
             continue;
 
         crc = data_crc_sector(mc->sb->salt_crc, sector + i, data + i * SECTOR_SIZE);
+        read.crc[i] = crc;
         if (crc == md[METADATA_LEAD].crc[i])
             to_trail |= BIT(i);
         else if (crc != md[METADATA_TRAIL].crc[i])
             mismatches++;
     }
+    metadata_trace_entry(area, DCORR_TRACE_CHUNK_READ, chunk, METADATA_LEAD, differ, 1, &read);
 
     if (mismatches)
     {

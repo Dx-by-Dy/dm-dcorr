@@ -164,7 +164,7 @@ static void dcorr_take_bitmap(struct dcorr_ctx *dc)
 
     if (!blocks)
         return;
-    trace_dcorr_table(dc->trace_id, DCORR_TRACE_TAKE_OVER, -1, -1, -1, -1, 0, 0, -1);
+    trace_dcorr_table(dc->trace_id, DCORR_TRACE_TAKE_OVER, -1, -1, -1, -1, 0, 0, 0, -1);
     cache_clears_unsynced(dc->cache);
     DCORR_DEV_WARN(dc->ti, "took the bitmap of the table it replaces, which failed to write %llu of its blocks; the next sync writes them\n",
                    (unsigned long long)blocks);
@@ -665,7 +665,8 @@ static int dcorr_preresume(struct dm_target *ti)
 
         trace_dcorr_table(dc->trace_id, DCORR_TRACE_RESUME, layout->columns - layout->parity_columns,
                           layout->parity_columns, READ_ONCE(dc->defer_parity), -1,
-                          (u64)layout->column_regions * layout->region_chunks, DCORR_BITMAP_BLOCK_BITS, -1);
+                          layout_group_slots(layout), (u64)layout->column_regions * layout->region_chunks,
+                          DCORR_BITMAP_BLOCK_BITS, -1);
         cache_resync_logged(dc->cache);
     }
     return r;
@@ -809,7 +810,7 @@ static int dcorr_message(struct dm_target *ti, unsigned int argc, char **argv, c
         // Fully ordered: the worker that sees catch_up_first sees the lower D
         if (value < xchg(&dc->defer_parity, value))
             set_bit(0, &dc->catch_up_first);
-        trace_dcorr_table(dc->trace_id, DCORR_TRACE_SET_D, -1, -1, value, -1, 0, 0, -1);
+        trace_dcorr_table(dc->trace_id, DCORR_TRACE_SET_D, -1, -1, value, -1, 0, 0, 0, -1);
         return 0;
     }
 

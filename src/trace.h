@@ -3,9 +3,10 @@
  * The tracepoints of the protocol of parity and of the log (D40): each event is
  * the step of an action of model/Parity.tla, with its parameters and what the
  * driver saw; and those of the blocks of the bitmaps, checked against
- * model/Bitmaps.tla. They are in every build and off until turned on in tracefs, as
+ * model/Bitmaps.tla, and of the copies of the metadata, checked against
+ * model/Copies.tla. They are in every build and off until turned on in tracefs, as
  * the fixture of the tests does; tools/tlc.py --trace checks a trace against
- * the model. A field that an event does not have is -1.
+ * the models. A field that an event does not have is -1.
  */
 #undef TRACE_SYSTEM
 #define TRACE_SYSTEM dcorr
@@ -68,6 +69,7 @@ enum dcorr_trace_table
     DCORR_TRACE_SYNC_LOG,
     DCORR_TRACE_FLUSH,
     DCORR_TRACE_TAKE_OVER,
+    DCORR_TRACE_SUSPEND,
 };
 
 /// @brief The events of a block of a bitmap, see model/Bitmaps.tla
@@ -77,6 +79,27 @@ enum dcorr_trace_block
     DCORR_TRACE_BLOCK_DONE,
     DCORR_TRACE_BIT_SET,
     DCORR_TRACE_BIT_CLEAR,
+};
+
+/// @brief The events of a metadata block, see model/Copies.tla
+enum dcorr_trace_copy
+{
+    DCORR_TRACE_COPY_LOAD,
+    DCORR_TRACE_COPY_AGAIN,
+    DCORR_TRACE_COPY_REFUSED,
+    DCORR_TRACE_COPY_WRITE,
+    DCORR_TRACE_COPY_DONE,
+};
+
+/// @brief The events of a chunk with its CRCs or its data, see model/Copies.tla
+enum dcorr_trace_entry
+{
+    DCORR_TRACE_ENTRY_LOAD,
+    DCORR_TRACE_ENTRY_SET,
+    DCORR_TRACE_ZERO_MARK,
+    DCORR_TRACE_CHUNK_READ,
+    DCORR_TRACE_CHUNK_WRITE,
+    DCORR_TRACE_CHUNK_END,
 };
 
 #endif
@@ -179,32 +202,93 @@ TRACE_EVENT(dcorr_take,
                       __entry->writable));
 
 /*
- * An event of a table: Resume with k, m, d, the stripes of a group and of a
- * block of the log; SetD with d; Guard with the group, -1 for all; the steps of
+ * An event of a metadata block, numbered as by layout_metadata_block_id: its
+ * two copies read into RAM, CopyLoad with lead and trail, whether each read;
+ * a copy that did not read and reads again, CopyAgain; one that may not be
+ * written from RAM, CopyRefused, see metadata_may_write; a copy sent, CopyWrite
+ * with fua, and its end as the driver takes note of it, CopyDone with ok.
+ * copy is 1 for the leading one and 2 for the trailing one.
+ */
+TRACE_EVENT(dcorr_copy,
+            TP_PROTO(unsigned int dev, enum dcorr_trace_copy e, u64 block, int copy, int lead, int trail, int fua,
+                     int ok),
+            TP_ARGS(dev, e, block, copy, lead, trail, fua, ok),
+            TP_STRUCT__entry(__field(unsigned int, dev) __field(unsigned int, e) __field(u64, block)
+                                 __field(int, copy) __field(int, lead) __field(int, trail) __field(int, fua)
+                                     __field(int, ok)),
+            TP_fast_assign(__entry->dev = dev; __entry->e = e; __entry->block = block; __entry->copy = copy;
+                           __entry->lead = lead; __entry->trail = trail; __entry->fua = fua; __entry->ok = ok;),
+            TP_printk("e=%s dev=%u block=%llu copy=%d lead=%d trail=%d fua=%d ok=%d",
+                      __print_symbolic(__entry->e, { DCORR_TRACE_COPY_LOAD, "CopyLoad" },
+                                       { DCORR_TRACE_COPY_AGAIN, "CopyAgain" },
+                                       { DCORR_TRACE_COPY_REFUSED, "CopyRefused" },
+                                       { DCORR_TRACE_COPY_WRITE, "CopyWrite" }, { DCORR_TRACE_COPY_DONE, "CopyDone" }),
+                      __entry->dev, (unsigned long long)__entry->block, __entry->copy, __entry->lead, __entry->trail,
+                      __entry->fua, __entry->ok));
+
+/*
+ * An event of a chunk, by its slot and its metadata block; mask are the
+ * sectors it is about, crcs the CRCs of all its sectors. EntryLoad, its entry
+ * in a copy that read, of a chunk whose bit is set, before the CopyLoad or the
+ * CopyAgain of its block; EntrySet, CRCs put into its entry in a copy in RAM,
+ * before the CopyWrite that sends them; ZeroMark, its entry to be zeroed by
+ * the next sync; ChunkRead, its data read to settle it, with the CRCs of the
+ * data, or ok of 0; ChunkWrite, its data sent by a write back, and ChunkEnd,
+ * the write back over.
+ */
+TRACE_EVENT(dcorr_entry,
+            TP_PROTO(unsigned int dev, enum dcorr_trace_entry e, u64 slot, u64 block, int copy, u8 mask, int ok,
+                     const __le64 *crcs),
+            TP_ARGS(dev, e, slot, block, copy, mask, ok, crcs),
+            TP_STRUCT__entry(__field(unsigned int, dev) __field(unsigned int, e) __field(u64, slot)
+                                 __field(u64, block) __field(int, copy) __field(u8, mask) __field(int, ok)
+                                     __array(u64, crcs, 8)),
+            TP_fast_assign(__entry->dev = dev; __entry->e = e; __entry->slot = slot; __entry->block = block;
+                           __entry->copy = copy; __entry->mask = mask; __entry->ok = ok;
+                           crcs ? memcpy(__entry->crcs, (__force const u64 *)crcs, sizeof(__entry->crcs))
+                                : memset(__entry->crcs, 0, sizeof(__entry->crcs));),
+            TP_printk("e=%s dev=%u slot=%llu block=%llu copy=%d mask=%u ok=%d crcs=%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx",
+                      __print_symbolic(__entry->e, { DCORR_TRACE_ENTRY_LOAD, "EntryLoad" },
+                                       { DCORR_TRACE_ENTRY_SET, "EntrySet" }, { DCORR_TRACE_ZERO_MARK, "ZeroMark" },
+                                       { DCORR_TRACE_CHUNK_READ, "ChunkRead" },
+                                       { DCORR_TRACE_CHUNK_WRITE, "ChunkWrite" },
+                                       { DCORR_TRACE_CHUNK_END, "ChunkEnd" }),
+                      __entry->dev, (unsigned long long)__entry->slot, (unsigned long long)__entry->block,
+                      __entry->copy, __entry->mask, __entry->ok,
+                      le64_to_cpup((__force __le64 *)&__entry->crcs[0]), le64_to_cpup((__force __le64 *)&__entry->crcs[1]),
+                      le64_to_cpup((__force __le64 *)&__entry->crcs[2]), le64_to_cpup((__force __le64 *)&__entry->crcs[3]),
+                      le64_to_cpup((__force __le64 *)&__entry->crcs[4]), le64_to_cpup((__force __le64 *)&__entry->crcs[5]),
+                      le64_to_cpup((__force __le64 *)&__entry->crcs[6]), le64_to_cpup((__force __le64 *)&__entry->crcs[7])));
+
+/*
+ * An event of a table: Resume with k, m, d, the slots and the stripes of a
+ * group and the stripes of a block of the log; SetD with d; Guard with the group, -1 for all; the steps of
  * the sync with ok; Flush, each flush of the lower device, with ok; TakeOver,
  * as the table takes the bitmap of written chunks of the one it replaces (D27),
- * which then has no BlockTake.
+ * which then has no BlockTake; Suspend, with ok of its last sync.
  */
 TRACE_EVENT(dcorr_table,
-            TP_PROTO(unsigned int dev, enum dcorr_trace_table e, int k, int m, int d, s64 group, u64 group_stripes,
-                     u64 block_stripes, int ok),
-            TP_ARGS(dev, e, k, m, d, group, group_stripes, block_stripes, ok),
+            TP_PROTO(unsigned int dev, enum dcorr_trace_table e, int k, int m, int d, s64 group, u64 group_slots,
+                     u64 group_stripes, u64 block_stripes, int ok),
+            TP_ARGS(dev, e, k, m, d, group, group_slots, group_stripes, block_stripes, ok),
             TP_STRUCT__entry(__field(unsigned int, dev) __field(unsigned int, e) __field(int, k) __field(int, m)
-                                 __field(int, d) __field(s64, group) __field(u64, group_stripes)
-                                     __field(u64, block_stripes) __field(int, ok)),
+                                 __field(int, d) __field(s64, group) __field(u64, group_slots)
+                                     __field(u64, group_stripes) __field(u64, block_stripes) __field(int, ok)),
             TP_fast_assign(__entry->dev = dev; __entry->e = e; __entry->k = k; __entry->m = m; __entry->d = d;
-                           __entry->group = group; __entry->group_stripes = group_stripes;
+                           __entry->group = group; __entry->group_slots = group_slots;
+                           __entry->group_stripes = group_stripes;
                            __entry->block_stripes = block_stripes; __entry->ok = ok;),
-            TP_printk("e=%s dev=%u k=%d m=%d d=%d group=%lld group_stripes=%llu block_stripes=%llu ok=%d",
+            TP_printk("e=%s dev=%u k=%d m=%d d=%d group=%lld group_slots=%llu group_stripes=%llu block_stripes=%llu ok=%d",
                       __print_symbolic(__entry->e,
                                        { DCORR_TRACE_RESUME, "Resume" }, { DCORR_TRACE_SET_D, "SetD" },
                                        { DCORR_TRACE_GUARD, "Guard" }, { DCORR_TRACE_SYNC_START, "SyncStart" },
                                        { DCORR_TRACE_SYNC_BITS, "SyncBits" },
                                        { DCORR_TRACE_SYNC_CLEAR, "SyncClear" }, { DCORR_TRACE_SYNC_LOG, "SyncLog" },
-                                       { DCORR_TRACE_FLUSH, "Flush" }, { DCORR_TRACE_TAKE_OVER, "TakeOver" }),
+                                       { DCORR_TRACE_FLUSH, "Flush" }, { DCORR_TRACE_TAKE_OVER, "TakeOver" },
+                                       { DCORR_TRACE_SUSPEND, "Suspend" }),
                       __entry->dev, __entry->k, __entry->m, __entry->d, (long long)__entry->group,
-                      (unsigned long long)__entry->group_stripes, (unsigned long long)__entry->block_stripes,
-                      __entry->ok));
+                      (unsigned long long)__entry->group_slots, (unsigned long long)__entry->group_stripes,
+                      (unsigned long long)__entry->block_stripes, __entry->ok));
 
 #endif /* DCORR_TRACE_H */
 

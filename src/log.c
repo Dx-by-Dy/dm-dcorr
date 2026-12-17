@@ -113,6 +113,6 @@ void dcorr_error(struct dm_target *ti, u64 group)
     {
         set_bit(0, &dc->catch_up_first);
         trace_dcorr_table(dc->trace_id, DCORR_TRACE_GUARD, -1, -1, -1,
-                          group == DCORR_ALL_GROUPS ? -1 : (s64)group, 0, 0, -1);
+                          group == DCORR_ALL_GROUPS ? -1 : (s64)group, 0, 0, 0, -1);
     }
 }

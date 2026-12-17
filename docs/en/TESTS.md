@@ -1,6 +1,6 @@
 # Driver tests
 
-619 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+621 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 619 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 578 tests, 1 of them skipped
+deploy/vm.sh test                                     # all 621 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 580 tests, 1 of them skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 58 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
@@ -24,10 +24,13 @@ pytest through `deploy/vm/guest.sh`. Logs go to `~/vms/corrdm/logs/`: the test o
 
 With `--trace-dir DIR`, the fixture `protocol_trace` of `tests/conftest.py` turns on the tracepoints of the driver
 (`src/trace.h`) for each test, in an instance of tracefs of its own with the global clock, and writes the events of
-the protocol of parity, of the log and of the blocks of the bitmaps, the devices of the test removed, to `DIR/TEST.ndjson`, for
-`tools/tlc.py --trace` (D40); a test whose trace lost events fails. A test that copies the lower device as a crash
-would leave it marks the place with `trace_mark("Crash")`, one that writes copies of the blocks of a bitmap itself with
-`trace_mark("Altered")`.
+the protocol of parity, of the log, of the blocks of the bitmaps and of the copies of the metadata, the devices of the
+test removed, to `DIR/TEST.ndjson`, for `tools/tlc.py --trace` (D40); a test whose trace lost events fails. A test
+that copies the lower device as a crash would leave it marks the place with `trace_mark("Crash")`, one that writes
+copies of the blocks of a bitmap itself with `trace_mark("Altered")`, and one that puts the whole lower device back to
+a state of its past with `trace_mark("Replaced")`, as the replays of `test_crash.py` do. `format_device` marks a
+device it formats so too, and `BlockDevice` marks each write of a test to a device that is not the driver's with
+`Damaged`.
 
 | Exit code | Meaning |
 | --------- | ------- |
@@ -230,7 +233,7 @@ CRC put there.
 All but the model test passed before the seed: zeros with zero metadata and a CRC that does not depend on the
 place or the device. Each of the 7 failed on the driver of step 2, on its check of detection.
 
-### `test_durability.py`: flushes and FUA writes reach the lower device (8 tests)
+### `test_durability.py`: flushes and FUA writes reach the lower device (9 tests)
 
 Reads the bios queued on `/dev/vdb` from the `block_bio_queue` trace event. A write is durable once it is FUA
 or a flush is queued after it, so after an `fsync` no write it caused may be neither.
@@ -242,6 +245,7 @@ or a flush is queued after it, so after an `fsync` no write it caused may be nei
 | `test_fsync_on_the_lower_device_flushes` | 1 | Control: this way of counting does see flushes |
 | `test_fsync_on_the_device_flushes` | 1 | An `fsync` on the device gives a flush on `vdb` after its writes; the trace goes on 2 s after it, so that it holds the tail of the sync, the trailing metadata and the second copies of the bitmap, with their flush: stopped at once, it caught them without it about once in 15 runs of the file |
 | `test_a_flush_with_nothing_new_flushes_the_lower_device_once` | 1 | After a write and two flushes, one more flush from above makes one flush on `vdb` and no write, though the trace goes on 1 s after it: the sync flushes after the trailing copies and the second copies of the bitmap only when it wrote some, so `flush_settled` leaves the lower device alone once it returns. Before 2026-11-30 the sync flushed there always, and a test that counted the writes of the lower device after `flush_settled` could count that flush, about once in a full run of `test_a_discard_writes_no_data_below` |
+| `test_the_first_settle_of_a_table_flushes_first` | 1 | The trailing copy of a chunk udev does not read is damaged, so that its copies differ, the table created again and the chunk written: the settle writes the trailing copy with FUA, and a flush of the lower device comes before it, as the data read may be only in the cache of the drive. The bios are those of the lower device (`BioTrace`) |
 | `test_fsync_on_ext4_leaves_nothing_in_the_cache` | 3 | A new file and an `fsync` on ext4 without lazy initialisation: the journal commit is seen, as a FUA write on the lower device alone and as a flush through the driver, whose cache turns FUA into a write back and a flush; and no write is left unflushed. On the lower device alone it is the control; on the device with 4 KiB blocks the commit block is a whole chunk, with 1 KiB blocks it is a piece of one, so its metadata is read first |
 
 ### `test_crash.py`: the device after a crash (19 tests)
@@ -491,7 +495,7 @@ block of the bitmap, then `linear` again; each test checks on the lower device t
 | `test_a_lost_copy_of_a_block_of_the_bitmap_is_covered_by_the_other` | 2 | A first write whose leading or trailing copy of the block is dropped: that copy keeps its old generation, and the chunk reads after the target is created again |
 | `test_old_data_put_back_is_found_once_the_new_was_read` | 2 | A rewrite flushed, the target created again, the new data read and flushed, then the old data put back in its slot: it fails its CRC with both copies written, and with the trailing copy lost, as the read settled the chunk, and the new data is rebuilt: `rebuilt` grows by 8 |
 
-### `test_lower_errors.py`: the lower device fails (36 tests)
+### `test_lower_errors.py`: the lower device fails (37 tests)
 
 `dm-dust` with 512-byte blocks fails reads of chosen sectors of the lower device, and writes to them a
 chosen number of times; a write to such a sector clears it. Some tests load `dm-flakey` in its place. A data
@@ -521,6 +525,7 @@ goes on.
 | `test_device_works_again_once_the_sector_reads` | 1 | `region_order`: metadata dropped from RAM first. A failed data sector and a failed sector of a metadata block, then cleared: everything reads back, no error state stays in the driver, an area that failed to read is not kept |
 | `test_write_fails_when_its_metadata_block_does_not_read` | 3 | `region_order`: metadata dropped from RAM first. A whole chunk, one sector, and a whole neighbouring chunk with its entry in the same block: the write or its flush fails with `EIO`, as the block holds the entries it has to keep; the other chunks read. What the chunk holds after it is open |
 | `test_failed_write_is_reported` | 4 | The data sector, or the sector of the metadata block, of a whole chunk or of one sector fails to write once: the write or its flush fails with `EIO` and `write_errors` grows, the next one succeeds, the other chunks read. The metadata is in RAM, so the write back does not read the block, which `dm-dust` would fail too |
+| `test_a_write_back_that_failed_leaves_the_trailing_copy` | 1 | Every sector of the data of a chunk refuses its writes, the leading copy takes the new CRCs: after two failed flushes the trailing copy on the lower device is as it was. The driver removed with the new data in RAM alone, as a crash would leave the lower device, the chunk reads its old data |
 | `test_writes_fail_while_reads_go_on` | 1 | `dm-flakey` with `error_writes`: whole, partial and crossing writes fail on their flush and stay in the cache, so they read back, and every flush fails; once `dm-linear` is back a flush writes them back and the device takes writes again |
 | `test_a_cache_full_of_failed_chunks_refuses_writes` | 1 | `dm-flakey` with `error_writes` under a device larger than the cache: writes of 1 MiB are taken in until every entry has failed, at most 64 MiB, then refused with `EIO`; what was taken in reads back, and reaches the lower device once `dm-linear` is back |
 | `test_a_failed_read_is_counted_and_logged_with_the_device` | 1 | A failed data sector read alone and rebuilt, failed again before each read: `read_errors` grows by 1, and the log names the device as `dmsetup` does, the logical sector and the sector on the lower device |
@@ -1406,3 +1411,19 @@ of memory, and took its trace once it kept less). Then `trace --patch` on `test_
 | A block written with the generation it had | 9 | 131 | `test_an_older_copy_is_rewritten_before_the_newer_is_lost` and `test_the_copy_with_the_larger_generation_is_taken` among the tests that fail; 2 runs passed |
 | An older copy found at the resume not written again | 4 | 10 | `test_an_older_copy_is_rewritten_before_the_newer_is_lost`, at a flush alone, fails; the traces of the cases that write a new bit, and of 3 other cases, are refused at `BlockTake`; the others have no older copy |
 | A trailing copy refused not written first with the next change | 0 | 0 | Not caught: no test came there. `test_a_copy_that_failed_to_write_is_written_first_with_the_next_change`, added for it, is the only one of 619 tests that fails, on the ordinary pools (run `20261216-234915-mutate`); its trace, in the development VM, is refused at the `BlockWrite` of the leading copy |
+
+The traces of the copies of the metadata (D48), on 2026-12-17: `deploy/farm.py trace` on its ten files took 492 traces on
+both pools, 40 runs skipped, and refused 2, both of `test_a_chunk_from_another_device_is_detected` (run
+`20261217-013709-trace`): the test formats the device again, which the check did not know. `format_device` marks it since,
+and the traces of `test_corruption.py`, 112, were all taken (run `20261217-024828-trace`). Then `trace --patch` on the tests
+of `test_crash.py`, `test_lower_errors.py` and `test_discard.py` that are not slow, 154 runs, 12 of them skipped, with a
+patch for each break; the farm checks no trace of a test that failed:
+
+| Change | Tests failed | Traces refused | Where |
+| ------ | ------ | ------ | ----- |
+| The trailing copies of a sync written before the bitmap | 4 | 134 | At the CRC put into the trailing copy; `test_a_chunk_written_back_twice_between_flushes_reads_one_of_its_versions`, both cases of `test_a_discard_cut_anywhere_reads_old_or_zeros` and `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` among the tests that fail; 4 runs passed |
+| No sync before a chunk written back since the last one is written back again | 9 | 1 | At the CRC put into the leading copy; 132 runs passed |
+| No settle before a write back | 5 | 1 | At the CRC put into the leading copy; `test_a_second_crash_after_one_between_the_copies` in 4 runs and `test_a_write_after_a_discard_cut_anywhere_reads_zeros_or_new` fail |
+| A metadata block filled from the other copy written without reading its own again | 5 | 0 | `test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable` fails. The traces of its cases, run in the development VM, are taken: the test itself writes the lower device to leave the copies as a crash does, and the check takes a trace up again only where a table reads the block in both copies. `bad-copies-unread-written` of `model/traces` is refused |
+| The CRCs of a write back that failed put into the trailing copy | 0 | 11 | At the CRC put into the trailing copy, all in `test_lower_errors.py`. None of the 619 tests caught it (run `20261217-025349-mutate`); `test_a_write_back_that_failed_leaves_the_trailing_copy`, added for it, fails on both pools (run `20261217-040011-mutate`) |
+| No flush before the first settle of a table | 0 | 25 | At the data read to settle the chunk, and at the CRC put into the leading copy; 22 in `test_crash.py`, 3 in `test_lower_errors.py`. None of the 619 tests caught it, in the same run; `test_the_first_settle_of_a_table_flushes_first`, added for it, fails on both pools |

@@ -423,6 +423,38 @@ def test_failed_write_is_reported(faulty, lower_sector, start, sectors):
     new = pattern("again", sectors)
     flushed_write(faulty.upper, start, new)
     assert faulty.upper.read(start, sectors) == new
+
+
+def test_a_write_back_that_failed_leaves_the_trailing_copy(faulty):
+    """The CRCs of a write back go into the trailing copy at the sync only if its data was written.
+
+    The leading copy has the CRC of the new data, which the device refuses, and only the trailing one still
+    accepts the old data below. The device goes on refusing, so the driver is removed with the new data in RAM
+    alone, which leaves the lower device as a crash would: the chunk reads its old data.
+    """
+    first = BAD_CHUNK * DATA_SECTORS
+    lead, trail = copies(BAD_CHUNK)
+    lower = BlockDevice(faulty.lower)
+    try:
+        old_lead, old_trail = lower.read(lead), lower.read(trail)
+        # dm-dust splits a write by its blocks of one sector, and refuses only those that are bad
+        for sector in range(DATA_SECTORS):
+            faulty.fail(physical_sector(first, LOWER_MIB * 2048) + sector, writes=255)
+        faulty.upper.write(first, pattern("after", DATA_SECTORS))
+        # The second flush starts once the sync of the first has written the trailing copies
+        for _ in range(2):
+            assert fails_with_eio(faulty.upper.flush)
+        assert lower.read(lead) != old_lead, "the write back did not reach the leading copy"
+        assert lower.read(trail) == old_trail
+    finally:
+        lower.close()
+
+    faulty.close()
+    dmsetup_remove(UPPER_NAME)
+    faulty.heal()
+    create_dcorr(f"/dev/mapper/{FAULTY_NAME}", faulty.lower_sectors, format=False)
+    faulty.upper = BlockDevice(f"/dev/mapper/{UPPER_NAME}")
+    assert faulty.upper.read(0, AREA) == pattern("before", AREA)
     others = [sector for sector in range(AREA) if sector not in chunk_sectors(BAD_CHUNK)]
     assert not set(unreadable_sectors(faulty.upper)) & set(others)
 

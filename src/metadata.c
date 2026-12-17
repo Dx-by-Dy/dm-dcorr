@@ -2,8 +2,10 @@
 #include <linux/device-mapper.h>
 #include <linux/slab.h>
 
+#include "dm-dcorr.h"
 #include "metadata.h"
 #include "metadata_internal.h"
+#include "written.h"
 #include "log.h"
 #include "waits.h"
 
@@ -13,6 +15,62 @@ sector_t metadata_copy_start(const struct metadata_area *area, enum metadata_cop
     if (copy == METADATA_LEAD)
         return layout_lead_area_start(&area->mc->sb->layout, area->region);
     return layout_trail_area_start(&area->mc->sb->layout, area->region);
+}
+
+/// @brief The number of the table in the trace (D40), see dcorr_ctx.trace_id
+static unsigned int metadata_trace_id(const struct metadata_cache *mc)
+{
+    const struct dcorr_ctx *dc = READ_ONCE(mc->ti->private);
+
+    return dc ? dc->trace_id : 0;
+}
+
+/// @brief The number of a metadata block of an area in the trace, as layout_metadata_block_id gives it
+static u64 metadata_trace_block(const struct metadata_area *area, unsigned int index)
+{
+    return (u64)area->region * DCORR_MAX_REGION_METADATA_BLOCKS + index;
+}
+
+/// @brief Emits an event of the metadata blocks [first, end) of a copy of an area, if the tracepoint is on
+void metadata_trace_copies(struct metadata_area *area, enum dcorr_trace_copy e, enum metadata_copy copy,
+                           unsigned int first, unsigned int end, int fua, int ok)
+{
+    if (!trace_dcorr_copy_enabled())
+        return;
+    for (unsigned int i = first; i < end; i++)
+        trace_dcorr_copy(metadata_trace_id(area->mc), e, metadata_trace_block(area, i), copy + 1, -1, -1, fua, ok);
+}
+
+/// @brief Emits an event of a chunk of an area, by its index there, if the tracepoint is on
+/// @param entry The CRCs, or NULL
+void metadata_trace_entry(const struct metadata_area *area, enum dcorr_trace_entry e, unsigned int chunk,
+                          enum metadata_copy copy, u8 mask, int ok, const struct metadata_entry *entry)
+{
+    if (trace_dcorr_entry_enabled())
+        trace_dcorr_entry(metadata_trace_id(area->mc), e,
+                          (u64)area->region * area->mc->sb->layout.region_chunks + chunk,
+                          metadata_trace_block(area, chunk / DCORR_CHUNKS_PER_METADATA_BLOCK), copy + 1, mask, ok,
+                          entry ? entry->crc : NULL);
+}
+
+/// @brief Emits the entries of a metadata block just read in a copy, those of the chunks whose bit is set, if the
+/// tracepoint is on
+/// @details Not of a range read only, whose bits are all taken as set: nothing is written back there.
+void metadata_trace_loaded(struct metadata_area *area, enum metadata_copy copy, unsigned int index)
+{
+    const struct dcorr_layout *layout = &area->mc->sb->layout;
+
+    if (!trace_dcorr_entry_enabled())
+        return;
+    for (unsigned int chunk = index * DCORR_CHUNKS_PER_METADATA_BLOCK;
+         chunk < min((index + 1) * DCORR_CHUNKS_PER_METADATA_BLOCK, layout->region_chunks); chunk++)
+    {
+        u64 slot = (u64)area->region * layout->region_chunks + chunk;
+
+        if (written_test(area->mc->written, slot) && !written_range_read_only(area->mc->written, slot, slot))
+            metadata_trace_entry(area, DCORR_TRACE_ENTRY_LOAD, chunk, copy, 0xff, -1,
+                                 metadata_entry_at(area, copy, chunk));
+    }
 }
 
 static int metadata_area_cmp(const void *region, const struct rb_node *node)
@@ -132,6 +190,25 @@ static void metadata_fill_block(struct metadata_area *area, enum metadata_copy f
            METADATA_BLOCK_BYTES);
 }
 
+/// @brief Emits what a load of an area read, if the tracepoints are on
+static void metadata_trace_load(struct metadata_area *area)
+{
+    if (!trace_dcorr_copy_enabled())
+        return;
+    for (unsigned int i = 0; i < area->mc->sb->layout.region_metadata_blocks; i++)
+    {
+        bool lead = !test_bit(i, area->bad[METADATA_LEAD]);
+        bool trail = !test_bit(i, area->bad[METADATA_TRAIL]);
+
+        if (lead)
+            metadata_trace_loaded(area, METADATA_LEAD, i);
+        if (trail)
+            metadata_trace_loaded(area, METADATA_TRAIL, i);
+        trace_dcorr_copy(metadata_trace_id(area->mc), DCORR_TRACE_COPY_LOAD, metadata_trace_block(area, i), -1, lead,
+                         trail, -1, -1);
+    }
+}
+
 /// @brief Reads both copies of an area from the lower device
 /// @details
 /// A metadata block that failed to read in one copy is filled from the other,
@@ -178,6 +255,7 @@ static void metadata_load(struct work_struct *work)
     }
 
     atomic64_inc(&mc->stats->metadata_loads);
+    metadata_trace_load(area);
 
     spin_lock(&mc->lock);
     area->state = METADATA_VALID;

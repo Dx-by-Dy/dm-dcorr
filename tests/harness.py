@@ -487,6 +487,7 @@ def format_device(path, force=False, group_sectors=GROUP_SECTORS, columns=None, 
         options += ["--columns", str(columns)]
     if redundancy is not None:
         options += ["--redundancy", str(redundancy)]
+    changed(path, formatted=True)
     run(TOOL, "format", *options, "--group-size", f"{group_sectors // 2048}M", path)
 
 
@@ -1066,6 +1067,11 @@ BLKDISCARD = 0x1277  # _IO(0x12, 119) of <linux/fs.h>
 BLKZEROOUT = 0x127F  # _IO(0x12, 127) of <linux/fs.h>
 
 
+def changed(path, formatted=False):
+    """Called before a test writes to a device itself, or formats it, which makes it a new one; conftest.py marks the
+    place in the trace of the protocol, if the device is not one of the driver."""
+
+
 class BlockDevice:
     """Sector-addressed I/O that bypasses the page cache.
 
@@ -1092,6 +1098,7 @@ class BlockDevice:
     def write(self, sector, data, flags=0):
         """Writes whole sectors; flags=os.RWF_DSYNC makes it a FUA write."""
         assert len(data) % SECTOR_SIZE == 0, "writes must be whole sectors"
+        changed(self.path)
         with mmap.mmap(-1, _page_aligned(len(data))) as buffer:
             buffer[: len(data)] = data
             done = os.pwritev(
@@ -1101,11 +1108,13 @@ class BlockDevice:
 
     def discard(self, sector, count):
         """Discards sectors with the BLKDISCARD ioctl, as blkdiscard does; raises OSError if it fails."""
+        changed(self.path)
         fcntl.ioctl(self.fd, BLKDISCARD, struct.pack("QQ", sector * SECTOR_SIZE, count * SECTOR_SIZE))
 
     def zeroout(self, sector, count):
         """Zeroes sectors with the BLKZEROOUT ioctl, as blkdiscard -z does: write zeroes where the device
         has it, ordinary writes of zeros otherwise; raises OSError if it fails."""
+        changed(self.path)
         fcntl.ioctl(self.fd, BLKZEROOUT, struct.pack("QQ", sector * SECTOR_SIZE, count * SECTOR_SIZE))
 
     def flush(self):

@@ -33,6 +33,7 @@ static inline void metadata_entries_locked(const struct metadata_area *area, u64
 }
 
 // metadata.c
+void metadata_trace_loaded(struct metadata_area *area, enum metadata_copy copy, unsigned int index);
 sector_t metadata_copy_start(const struct metadata_area *area, enum metadata_copy copy);
 int metadata_io(struct metadata_area *area, enum metadata_copy copy, struct page *const *pages,
                 unsigned int first, unsigned int end, blk_opf_t opf);

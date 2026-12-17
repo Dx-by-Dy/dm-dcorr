@@ -780,6 +780,7 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
 void cache_suspend(struct cache *cache)
 {
     unsigned long failed;
+    int r;
 
     spin_lock(&cache->lock);
     cache->write_all = true;
@@ -794,7 +795,9 @@ void cache_suspend(struct cache *cache)
     cache_wait_until(cache, !cache_peek_writing(cache));
     cancel_delayed_work_sync(&cache->worker);
 
-    if (cache_sync(cache, NULL, false))
+    r = cache_sync(cache, NULL, false);
+    trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SUSPEND, -1, -1, -1, -1, 0, 0, 0, !r);
+    if (r)
     {
         metadata_unpin_all(cache->dc->metadata);
         DCORR_DEV_ERR(cache->dc->ti, "the lower device failed to flush on suspend, the trailing metadata of the chunks written back since the last flush is not written\n");

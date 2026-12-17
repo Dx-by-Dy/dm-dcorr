@@ -28,6 +28,7 @@ a C compiler, cc, for its native code; TLC needs Java 11 or later.
 """
 
 import argparse
+import bisect
 import collections
 import concurrent.futures
 import hashlib
@@ -70,9 +71,10 @@ CHECKER = "tlx"
 # The projections of a trace checked at once, set by --jobs: each is a run of the checker of one worker.
 JOBS = os.cpu_count()
 
-# What a trace is projected on, set by --on: its stripes, against model/Parity.tla, and the blocks of the bitmaps,
-# against model/Bitmaps.tla. A crash of a stripe of 30 + 2 has too many outcomes for the first.
-PROJECTIONS = ("stripes", "bitmaps")
+# What a trace is projected on, set by --on: its stripes, against model/Parity.tla, the blocks of the bitmaps, against
+# model/Bitmaps.tla, and the metadata blocks, against model/Copies.tla. A crash of a stripe
+# of 30 + 2 has too many outcomes for the first.
+PROJECTIONS = ("stripes", "bitmaps", "copies")
 ON = PROJECTIONS
 
 
@@ -324,8 +326,23 @@ BLOCK_EVENTS = {
     "BlockWrite": ("log", "block", "copy", "generation"), "BlockDone": ("log", "block", "copy", "generation", "ok"),
     "BitSet": ("log", "block", "bit"), "BitClear": ("log", "block", "bit"),
     "BlockTake": ("log", "block", "lead", "trail", "generation", "first", "dirty", "writable"),
-    "Flush": ("ok",), "TakeOver": (),
+    "Flush": ("ok",), "TakeOver": (), "Suspend": ("ok",),
 }
+# The events of the copies of the metadata, checked against model/Copies.tla.
+COPY_EVENTS = {
+    "CopyLoad": ("block", "lead", "trail"), "CopyAgain": ("block", "copy"), "CopyRefused": ("block", "copy"),
+    "CopyWrite": ("block", "copy", "fua"), "CopyDone": ("block", "copy", "ok"),
+    "EntryLoad": ("slot", "block", "copy", "crcs"), "EntrySet": ("slot", "block", "copy", "mask", "crcs"),
+    "ZeroMark": ("slot", "block"), "ChunkRead": ("slot", "block", "mask", "ok", "crcs"),
+    "ChunkWrite": ("slot", "block", "mask"), "ChunkEnd": ("slot", "block", "mask", "ok"),
+}
+# What a test marks: the copy of a crash taken; copies of the blocks of a bitmap, or anything on the lower device,
+# about to be changed by the test itself; the whole lower device put back to a state of its past,
+# or formatted.
+MARKS = ("Crash", "Altered", "Damaged", "Replaced")
+CHUNK_SECTORS = 8
+# The CRCs no data has: zeros, and the tombstone of src/dcorr-format.h.
+EMPTY_CRCS = ("0", "c1a0de5adeadda7a")
 ALL_GROUPS = -1
 # A sync flushes the lower device three times at most, so more flushes in a row tell nothing.
 FLUSHES = 3
@@ -351,10 +368,10 @@ def read_trace(path):
         name = event.get("e")
         if name == "Note":
             continue
-        if name in ("Crash", "Altered"):
+        if name in MARKS:
             events.append((n, event))
             continue
-        for table in (STRIPE_EVENTS, LOG_EVENTS, TABLE_EVENTS, BLOCK_EVENTS):
+        for table in (STRIPE_EVENTS, LOG_EVENTS, TABLE_EVENTS, BLOCK_EVENTS, COPY_EVENTS):
             if name in table:
                 fields = table[name]
                 break
@@ -405,7 +422,7 @@ def project(events, stripe):
 
     for n, ev in events:
         name = ev["e"]
-        if name in BLOCK_EVENTS or name == "Altered":
+        if name in BLOCK_EVENTS or name in COPY_EVENTS or name in ("Altered", "Damaged", "Replaced"):
             continue
         if name == "Crash":
             if dev is not None and not crashed:
@@ -538,7 +555,7 @@ def block_traces(events):
     loaded = {(ev["dev"], *locate(ev["stripe"], *shape)) for _, ev in events if ev["e"] == "Loaded"}
     blocks = {(ev["log"], ev["block"]) for _, ev in events if ev["e"] == "BlockWrite"}
     blocks |= {change[:2] for _, ev in events if (change := change_of(ev, shape))}
-    common = ("Crash", "Altered", "Flush", "TakeOver")
+    common = ("Crash", "Altered", "Replaced", "Flush", "TakeOver")
     for log, block in sorted(blocks):
         touching = []       # the events of the block but the changes
         gaps = [[]]         # the changes before each of them, and after the last
@@ -578,7 +595,8 @@ def project_block(events, shape, loaded, log, block, bit):
     It follows one table at a time, as project does: a Crash ends it, and the BlockTake of the block by another
     table takes its place, a crash at that point if no Crash came before; a table that took over the bitmap of
     written chunks goes on with it. After Altered, where the test changed the lower device itself, the copies are
-    what the next table reads, and the event Altered gives them before its BlockTake. A piece starts where a table finds two copies of one generation and nothing is
+    what the next table reads, and the event Altered gives them before its BlockTake; so they are after Replaced, which
+    starts a piece of its own. A piece starts where a table finds two copies of one generation and nothing is
     known of the block yet, or where it finds a new device: both copies of generation 1 after the block was written.
     The changes of the other bits are OtherSet and OtherClear."""
     pieces = []
@@ -586,6 +604,7 @@ def project_block(events, shape, loaded, log, block, bit):
     dev = None
     crashed = False
     altered = False
+    replaced = False
     newest = 0
 
     for n, ev in events:
@@ -595,8 +614,9 @@ def project_block(events, shape, loaded, log, block, bit):
                 out.append((n, {"e": "Crash"}))
             crashed = dev is not None
             continue
-        if name == "Altered":
+        if name in ("Altered", "Replaced"):
             altered = True
+            replaced |= name == "Replaced" and dev is not None
             continue
         if name == "TakeOver" and not log:
             if out is not None and not crashed:
@@ -606,12 +626,16 @@ def project_block(events, shape, loaded, log, block, bit):
         if name == "BlockTake" and (ev["log"], ev["block"]) == (log, block):
             lead, trail = max(ev["lead"], 0), max(ev["trail"], 0)
             is_set = (ev["dev"], block, bit) in loaded
-            if lead == trail > 0 and (out is None or lead == 1 and newest > 1 and not altered):
+            if not replaced and lead == trail > 0 and (out is None or lead == 1 and newest > 1 and not altered):
                 # A bit of the written bitmap that is first cleared was set before
                 cleared = next((c[3] for _, e in events if (c := change_of(e, shape)) and c[2] == bit), False)
                 out, newest = [], lead
                 pieces.append((lead, is_set if log else cleared and lead > 1, out))
-            elif out is not None:
+            elif out is not None or replaced:
+                if replaced:
+                    # Nothing before holds: the copies are what this table reads, whatever they were
+                    out, crashed, newest = [], False, 0
+                    pieces.append((1, False, out))
                 if not crashed:
                     out.append((n, {"e": "Crash"}))
                 if altered:
@@ -620,7 +644,7 @@ def project_block(events, shape, loaded, log, block, bit):
                                 "first": ev["first"], "dirty": ev["dirty"], "writable": ev["writable"],
                                 "bit": is_set}))
                 newest = max(newest, ev["generation"])
-            dev, crashed, altered = ev["dev"], False, False
+            dev, crashed, altered, replaced = ev["dev"], False, False, False
             continue
         if out is None or crashed or ev.get("dev") != dev:
             continue
@@ -737,6 +761,204 @@ INVARIANTS
     return {"TraceData.tla": data, "BitmapsTrace.cfg": cfg}
 
 
+def copy_traces(events):
+    """The traces of the chunks whose CRCs a trace tells: (block, slot, its events in order, how many more chunks of the
+    block were left out by BLOCK_TRACES). Chunks whose events fall alike between those of their block stand for one
+    another, as those of one write do."""
+    shape = next((ev for _, ev in events if ev["e"] == "Resume" and "group_slots" in ev), None)
+    if not shape:
+        return
+    per_group = -(-shape["group_slots"] // shape["block_stripes"])
+    blocks = {}         # the metadata block: its own events, and those of each of its slots
+    where = {}          # the metadata block of each slot
+    common = []
+    for at, (n, ev) in enumerate(events):
+        name = ev["e"]
+        if name in COPY_EVENTS:
+            own, slots = blocks.setdefault(ev["block"], ([], {}))
+            if "slot" in ev:
+                where[ev["slot"]] = ev["block"]
+                slots.setdefault(ev["slot"], []).append((at, n, ev))
+            else:
+                own.append((at, n, ev))
+        elif name in MARKS or name in ("Flush", "TakeOver", "Suspend", "Resume"):
+            common.append((at, n, ev))
+    for at, (n, ev) in enumerate(events):
+        if ev["e"] in ("BitSet", "BitClear") and not ev["log"]:
+            group, index = divmod(ev["block"], per_group)
+            slot = group * shape["group_slots"] + index * shape["block_stripes"] + ev["bit"]
+            if slot in where:
+                blocks[where[slot]][1][slot].append((at, n, ev))
+    for block, (own, slots) in sorted(blocks.items()):
+        marks = [at for at, _, _ in own]
+        kinds = {}
+        for slot, its in slots.items():
+            if all(ev["e"] == "EntryLoad" for _, _, ev in its):
+                continue
+            its.sort(key=lambda item: item[0])
+            kinds.setdefault(tuple((bisect.bisect(marks, at), ev["e"], ev.get("mask"), ev.get("ok")) for at, _, ev in its),
+                             []).append(slot)
+        groups = list(kinds.values())
+        step = max(1, len(groups) / BLOCK_TRACES)
+        taken = [groups[int(i * step)] for i in range(min(len(groups), BLOCK_TRACES))]
+        # The write backs of the other chunks matter only once a copy of the block has failed, which they repair
+        failed = any(ev["e"] == "CopyRefused" or ev["e"] == "CopyLoad" and not (ev["lead"] and ev["trail"])
+                     or ev.get("ok") is False for _, _, ev in own)
+        ends = [item for its in slots.values() for item in its if failed and item[2]["e"] == "ChunkEnd" and item[2]["ok"]]
+        for group in taken:
+            slot = group[0]
+            merged = sorted(common + own + slots[slot] + [item for item in ends if item[2]["slot"] != slot],
+                            key=lambda item: item[0])
+            yield block, slot, [(n, ev) for _, n, ev in merged], len(groups) - len(taken)
+
+
+def project_copies(events, slot, sector):
+    """The trace of one sector of a chunk, in the form of model/CopiesTrace.tla: pieces, each (the CRCs of both copies at
+    its start, whether the bit of the chunk is set, whether the lower device has flushed since the table was created,
+    [(line, event)]); events are those of copy_traces.
+
+    It follows one table at a time, as project_block does. A piece starts where a table reads the block in both
+    copies, and ends where the test changes the lower device itself. The CRCs are numbered as they come."""
+    pieces = []
+    numbers = {}
+    out = None
+    dev = None
+    crashed = False
+    flushed = False
+    loading = {}        # the entries just read, by copy, until the CopyLoad or the CopyAgain of their block
+    over = None         # the table that took over the bitmap of the one before
+
+    def number(ev):
+        crc = ev["crcs"][sector]
+        return 0 if crc in EMPTY_CRCS else numbers.setdefault(crc, len(numbers) + 1)
+
+    def put(n, e, **fields):
+        out.append((n, {"e": e, **fields}))
+
+    copies = {1: "L", 2: "T"}
+    for n, ev in events:
+        name = ev["e"]
+        if name == "Crash":
+            if out is not None and not crashed:
+                put(n, "Crash")
+            crashed = dev is not None
+            continue
+        if name == "Altered":
+            continue
+        if name in ("Damaged", "Replaced"):
+            out = None
+            continue
+        if name == "TakeOver":
+            over = ev["dev"]
+            continue
+        if name == "Resume":
+            if out is not None:
+                if over == ev["dev"] and not crashed:
+                    put(n, "TakeOver")
+                else:
+                    if not crashed:
+                        put(n, "Crash")
+                    put(n, "Resume")
+            dev, crashed, flushed, loading = ev["dev"], False, False, {}
+            continue
+        if crashed or ev.get("dev") != dev:
+            continue
+        mine = ev.get("mask", 0xff) >> sector & 1 == 1
+        if name == "Flush":
+            flushed |= ev["ok"]
+            if out is not None and (not ev["ok"] or len(out) < FLUSHES or
+                                    any(e != {"e": name, "ok": True} for _, e in out[-FLUSHES:])):
+                put(n, name, ok=ev["ok"])
+        elif name == "EntryLoad":
+            loading[copies[ev["copy"]]] = number(ev)
+        elif name == "CopyLoad":
+            readable = [c for c, reads in (("L", ev["lead"]), ("T", ev["trail"])) if reads]
+            if out is not None:
+                put(n, "Load", readable=readable, bit=bool(loading),
+                    lead=loading.get("L", 0), trail=loading.get("T", 0))
+            elif len(readable) == 2:
+                out = []
+                pieces.append((loading.get("L", 0), loading.get("T", 0), bool(loading), flushed, out))
+            loading = {}
+        elif out is None:
+            continue
+        elif name == "CopyAgain":
+            copy = copies[ev["copy"]]
+            put(n, "Again", copy=copy, bit=copy in loading, v=loading.get(copy, 0))
+            loading = {}
+        elif name in ("CopyWrite", "CopyDone", "CopyRefused"):
+            put(n, name.removeprefix("Copy"), copy=copies[ev["copy"]], **{f: ev[f] for f in ("fua", "ok") if f in ev})
+        elif name == "Suspend":
+            put(n, name, ok=ev["ok"])
+        elif name in ("BitSet", "BitClear"):
+            put(n, name)
+        elif ev["slot"] != slot:
+            put(n, "OtherEnds")
+        elif name == "ZeroMark":
+            put(n, name)
+        elif name == "EntrySet" and mine:
+            put(n, "Set", copy=copies[ev["copy"]], v=number(ev))
+        elif name == "ChunkWrite" and mine:
+            put(n, "Data")
+        elif name == "ChunkEnd":
+            put(n, "End", ok=ev["ok"], mine=mine)
+        elif name == "ChunkRead" and mine:
+            known = ev["ok"] and ev["crcs"][sector] in numbers
+            put(n, "Read", ok=ev["ok"], v=number(ev) if ev["ok"] else 0, known=known)
+    return pieces
+
+
+def copy_files(lead, trail, is_set, flushed, events):
+    """TraceData.tla and the configuration of model/CopiesTrace.tla for one piece of the trace of a sector."""
+    records = [", ".join(f"{f} |-> {tla_value(v)}" for f, v in ev.items()) for _, ev in events]
+    data = ("---- MODULE TraceData ----\n"
+            f"TraceLead == {lead}\nTraceTrail == {trail}\nTraceBit == {tla_value(is_set)}\n"
+            f"TraceFlushed == {tla_value(flushed)}\n"
+            "Trace == <<\n    " + ",\n    ".join(f"[{r}]" for r in records) + "\n>>\n"
+            "====\n")
+    big = len(events) + 1
+    cfg = f"""CONSTANTS
+    Chunks = {{1}}
+    Values = {{}}
+    Old = Old
+    Written = {{}}
+    Losing = {{}}
+    Failing = {{"data", "L", "T", "flush", "last"}}
+    Unreading = {{}}
+    Damaging = {{}}
+    Discards = TRUE
+    Flushes = FALSE
+    MaxWrites = {big}
+    MaxCrashes = {big}
+    MaxLosses = 0
+    MaxFailures = {big}
+    MaxUnread = 0
+    MaxDamage = 0
+    None = None
+    Empty = Empty
+    Bad = Bad
+    Untold = Untold
+INIT TraceInit
+NEXT TraceNext
+CHECK_DEADLOCK FALSE
+INVARIANTS
+    ReadSound
+    TraceLeft
+"""
+    return {"TraceData.tla": data, "CopiesTrace.cfg": cfg}
+
+
+def copy_projections(events):
+    """The projections of a trace on the metadata blocks, in the form of projections_of."""
+    for block, slot, touching, left in copy_traces(events):
+        for sector in range(CHUNK_SECTORS):
+            for *start, projected in project_copies(touching, slot, sector):
+                if any(ev["e"] not in ("Flush", "Suspend", "Crash", "Resume", "TakeOver") for _, ev in projected):
+                    name = f"metadata block {block} slot {slot} sector {sector}"
+                    name += f", {left} other chunks of the block not checked" if left else ""
+                    yield name, "CopiesTrace", copy_files(*start, projected), projected, 0
+
+
 def check_projection(spec, files):
     """Run TLC on one projected trace; return (None, out) if it passed, or (the index of the first
     event the model refused, or a broken invariant, out). tlx interprets the model: a projection has a
@@ -751,12 +973,15 @@ def check_projection(spec, files):
 
 
 def projections_of(events):
-    """Every projection of a trace, of those --on names, on a stripe or on a bit of a block of a bitmap: (its name,
+    """Every projection of a trace, of those --on names, on a stripe, on a sector of a chunk or on a bit of a block of a
+    bitmap: (its name,
     the module that checks it, its files, its events, the line of an Outside event or 0)."""
     stripes = {ev["stripe"] for _, ev in events if ev["e"] in STRIPE_EVENTS} if "stripes" in ON else ()
     for stripe in sorted(stripes):
         k, m, d, projected, outside = project(events, stripe)
         yield f"stripe {stripe}", "Trace", trace_files(k, m, d, projected), projected, outside
+    if "copies" in ON:
+        yield from copy_projections(events)
     if "bitmaps" not in ON:
         return
     for log, block, bit, touching, shape, loaded, alike, left in block_traces(events):
@@ -811,7 +1036,8 @@ def check_trace(path, verbose=True):
         if not first_bad or line < first_bad:
             first_bad = line
     if verbose:
-        print(f"    {counts['Trace']} stripes, {counts['BitmapsTrace']} traces of blocks, "
+        print(f"    {counts['Trace']} stripes, {counts['BitmapsTrace']} traces of blocks of the bitmaps, "
+              f"{counts['CopiesTrace']} of copies of the metadata, "
               f"{len(projections)} distinct projections")
     return first_bad
 
@@ -876,8 +1102,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=os.cpu_count(),
                         help="projections of a trace checked at once, the cores of this host by default")
     parser.add_argument("--on", choices=PROJECTIONS, action="append",
-                        help="check a trace only on its stripes, against the model of parity, or on the blocks of its "
-                        "bitmaps, against theirs; both by default")
+                        help="check a trace only on its stripes, against the model of parity, on the blocks of its "
+                        "bitmaps or on the copies of its metadata, against theirs; all by default")
     parser.add_argument("--memory", help="memory of the checker, as 24g: -maxmem of tlx, half of the RAM by default, "
                         "or -Xmx of TLC, a quarter")
     parser.add_argument("--behaviours", dest="traces", type=int, default=200000,

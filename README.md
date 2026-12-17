@@ -111,7 +111,7 @@ sudo dmsetup remove dcorr
 
 | Stage | What | State |
 | --- | --- | --- |
-| Test base | 621 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
+| Test base | 631 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
 | Cache | A write back cache of its own, flushes and FUA | Done |
 | Integrity and format | Groups and superblocks, two copies of the CRCs, the bitmap of written chunks, discard | Done |
 | Device mapper integration | Counters, the event, the table, queue limits, write zeroes; this documentation | Done |
@@ -148,8 +148,8 @@ in [its documentation](docs/ru/archive/full_docs.pdf), in Russian. The details o
 
 The driver is built, loaded and tested only in a QEMU VM with a debug kernel (KASAN, lockdep, kmemleak), never on
 the host of the developer: `deploy/vm.sh test` runs the tests there, `deploy/vm.sh check` the compiler warnings,
-sparse, the context analysis of Clang and checkpatch. Crashes are replayed from a log of the writes, failing drives are made with `dm-dust` and
-`dm-flakey`, and every new test is shown to fail on a deliberately broken driver. The protocol of parity and of the
+sparse, the context analysis of Clang and checkpatch. Crashes are replayed from a log of the writes, failing drives are made with `dm-dust`,
+`dm-flakey` and an emulated drive, and every new test is shown to fail on a deliberately broken driver. The protocol of parity and of the
 log is checked before its code on a TLA+ model by a model checker, tlx or TLC, which runs on the host
 (`tools/tlc.py`). See
 [DEPLOY.md](docs/en/DEPLOY.md) and [TESTS.md](docs/en/TESTS.md).

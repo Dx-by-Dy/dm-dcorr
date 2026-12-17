@@ -1,6 +1,6 @@
 # Driver tests
 
-621 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+631 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 621 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 580 tests, 1 of them skipped
+deploy/vm.sh test                                     # all 631 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 590 tests, 1 of them skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 58 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
@@ -54,6 +54,28 @@ third layer between the two: `test_crash.py` puts `dm-log-writes` there (`dcorr-
 `dcorr-test-logdev` at 256 MiB of `/dev/vdb`), `test_lower_errors.py` puts `dm-dust` or `dm-flakey` there
 (`dcorr-test-faulty`), and `test_lost_writes.py` a table of `linear` with `dm-flakey` dropping writes over
 chosen sectors, under the same name.
+
+**Emulated drive.** The fixtures `make_drive` and `emulated` put a drive of our own below, `tests/drive.py`, for what
+`dm-dust`, `dm-flakey` and `dm-log-writes` cannot do: it has a volatile cache, refuses, loses or drops exactly the request
+the test chooses, and outlives the host. It is an NBD device, `/dev/nbd0`, served by a thread of the test process, with its medium
+and its cache in the RAM of that process. A write without FUA goes into the cache, a flush makes the whole cache durable, a write
+with FUA is durable when it completes. A test uses it so:
+
+| What | How |
+| ---- | --- |
+| Look at what the driver sent | `drive.requests`: the reads, writes and flushes in the order the drive took them, writes with their data; `drive.forget()` starts the list anew |
+| Make a request fail | `drive.faults`, a function asked of each request, gives a `Fault`: by default the request completes with `EIO` and does nothing; `lands=True`, the write is done all the same; `error=False`, it is lost, acknowledged; `drops`, of a flush refused, names the sectors the cache loses, which the next flush then succeeds without |
+| Look at what is durable | `drive.state().read(sector, count, durable=True)`; without `durable` what a read gives, the cache over the medium |
+| Go back to any moment | `drive.state_after(index)`, the state after that request, built again from the requests; `drive.recording()` keeps them over a `forget()` |
+| Take the power away | `stack.lose_power(keeps, state)`: of the cache only the sectors `keeps` names are left, none by default, of now or of a state of the past; the driver goes without another word to the drive, and is created again |
+| Restart the host alone | `stack.restart_host(state=...)`: the same, the cache left as it is |
+
+So a loop over the requests with `lose_power(state=recording.state_after(index))` is a crash at every point, also one after a fault,
+about 1.5 s each. The bios reach it in the order the driver sends them, not merged (`nomerges`), but the scheduler of the queue may
+turn those in flight at once around. It is served over TCP, and the scheduler is left as it is: over a UNIX socket, or with the
+scheduler changed, lockdep reports a cycle among the locks of the kernel alone and turns itself off for the rest of the boot. A write of a test with
+`RWF_DSYNC` is one with FUA and then a flush, as the kernel sends it. A trace of the protocol starts afresh after a loss of power or a restart
+(`Replaced`). Under the driver and alone, it is checked by `test_drive.py`.
 
 **I/O.** `BlockDevice` in `harness.py` reads and writes whole sectors with `O_DIRECT`. The page cache
 would hide reads from the driver, and a buffered write to the lower device writes a whole 4 KiB block
@@ -557,6 +579,20 @@ with both copies; and when the trailing copy is written. The whole file is `regi
 
 The fio tests, on more than 500 MiB, drop and read areas again all the time.
 
+### `test_drive.py`: the emulated drive (10 tests)
+
+What a test on the emulated drive takes for granted; all but the last use it alone, without the driver.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_write_is_durable_once_flushed` | 1 | A write reads back and is not on the medium; after a flush it is, and a write after that is gone with the power |
+| `test_a_fua_write_is_durable_alone` | 1 | A write with FUA is on the medium, the write before it still only in the cache |
+| `test_a_loss_of_power_keeps_the_sectors_named` | 1 | A write torn in the middle: its first half new, the rest old |
+| `test_the_write_chosen_fails` | 3 | The second of three writes refused, refused but written, or lost: `EIO` or not, its data there or not, the other two whole |
+| `test_a_flush_refused` | 2 | `EIO` and nothing durable; the next flush makes all of it durable, or all but the write the refused one dropped |
+| `test_the_state_after_any_request` | 1 | The state built from the requests is the one the drive had, after each of four writes, one with FUA, and a flush |
+| `test_the_drive_outlives_the_host` | 1 | Under the driver: a chunk only in the cache is gone after a loss of power, the one flushed is not; after a restart of the host the next table reads what was written |
+
 ### `test_lifecycle.py`: the device and the module come and go (4 tests)
 
 | Test | Cases | Checks |
@@ -744,6 +780,16 @@ If the kernel log overruns during a run, the summary reports it as `Kernel log o
 that window would go unseen.
 
 ## Do the tests catch bugs?
+
+The emulated drive itself, broken in three ways on 2026-12-17, each run with all 10 tests of `test_drive.py`:
+
+| Change to `drive.py` | Failed | Where |
+| ------ | ------ | ----- |
+| A write with FUA stays in the cache | 1 | `test_a_fua_write_is_durable_alone` |
+| A flush refused drops nothing | 1 | `test_a_flush_refused[drops one write]` |
+| A write refused or lost lands | 2 | `test_the_write_chosen_fails`, `refused` and `lost` |
+
+The driver:
 
 Checked by breaking the driver on purpose, in the copy inside the VM, and running the fast tests with
 `deploy/vm.sh test --no-sync`, or since 2026-12-05 on the farm with `deploy/farm.py mutate`, a patch for each break,

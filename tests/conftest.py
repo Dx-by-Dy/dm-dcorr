@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import pytest
 
 import harness
+from drive import Drive
 from harness import (
     COLUMNS,
     GROUP_SECTORS,
@@ -623,6 +624,72 @@ def make_stack():
 @pytest.fixture
 def stack(make_stack):
     return make_stack()
+
+
+@pytest.fixture
+def make_drive():
+    """Creates an emulated drive of the requested size, see drive.py, with nothing on it."""
+    drives = []
+
+    def create(lower_mib=DEFAULT_LOWER_MIB):
+        drives.append(Drive(lower_mib * 2048))
+        return drives[-1]
+
+    yield create
+
+    dmsetup_remove(UPPER_NAME)
+    for drive in drives:
+        drive.close()
+
+
+@dataclass
+class EmulatedStack(Stack):
+    """The driver on an emulated drive, which the test reaches as `drive`."""
+
+    drive: Drive | None = None
+
+    def up(self, *options):
+        """Creates the device of the driver, as after a start of the host."""
+        run("dmsetup", "create", *options, UPPER_NAME, stdin=self.table)
+        self.upper = BlockDevice(self.upper_path, bool(options))
+
+    def down(self):
+        """Removes it, which writes back and syncs."""
+        self.upper.close()
+        dmsetup_remove(UPPER_NAME)
+
+    def restart_host(self, *options, state=None):
+        """The host goes at once and starts again, the drive powered all along: its cache is as it was, or as at a
+        moment of the past, state."""
+        trace_mark("Replaced")
+        with self.drive.host_gone(state):
+            self.down()
+        self.up(*options)
+
+    def lose_power(self, keeps=lambda sector: False, state=None):
+        """The power goes: of the cache of the drive only the sectors keeps names are left; state: at a moment of
+        the past, as drive.state_after gives it."""
+        trace_mark("Replaced")
+        state = state or self.drive.state()
+        state.lose_power(keeps)
+        with self.drive.host_gone(state):
+            self.down()
+        self.up()
+
+
+@pytest.fixture
+def emulated(make_drive):
+    """The driver on an emulated drive of the usual size, formatted and durable, with no request counted yet."""
+    drive = make_drive()
+    format_device(drive.path)
+    stack = EmulatedStack(drive.sectors, drive.path, f"/dev/mapper/{UPPER_NAME}",
+                          f"0 {capacity(drive.sectors)} dcorr {drive.path}\n", drive=drive)
+    stack.lower = BlockDevice(drive.path)
+    stack.lower.flush()
+    stack.up()
+    drive.forget()
+    yield stack
+    stack.close()
 
 
 @pytest.fixture

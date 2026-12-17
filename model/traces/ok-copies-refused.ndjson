@@ -1,4 +1,5 @@
 {"e": "Note", "text": "The leading copy does not read, and only it accepts the data: the driver leaves the block as it is."}
+{"e": "Flush", "dev": "a", "ok": true}
 {"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
 {"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 1, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
 {"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
@@ -11,6 +12,7 @@
 {"e": "ChunkEnd", "dev": "a", "slot": 3, "block": 0, "mask": 255, "ok": true}
 {"e": "Flush", "dev": "a", "ok": true}
 {"e": "Crash"}
+{"e": "Flush", "dev": "b", "ok": true}
 {"e": "Resume", "dev": "b", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
 {"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
 {"e": "CopyLoad", "dev": "b", "block": 0, "lead": 0, "trail": 1}

@@ -1955,6 +1955,25 @@ int cache_catch_up_first(struct cache *cache)
     return r;
 }
 
+/// @brief Forgets the stripes the log marked for a table shut, whose next resume reads the log again
+/// @details
+/// The table has recomputed none of them, and marked no other, see cache_open
+/// and bitmap_blocks_forget.
+///
+/// Expected execution context - postsuspend, once the worker is cancelled.
+void cache_forget_logged(struct cache *cache)
+{
+    u64 stripes = cache_stripes(cache);
+
+    bitmap_zero(cache->tombs, stripes);
+    spin_lock(&cache->lock);
+    bitmap_zero(cache->resync, stripes);
+    bitmap_zero(cache->stuck, stripes);
+    cache->nr_resync = 0;
+    cache->resync_due = false;
+    spin_unlock(&cache->lock);
+}
+
 /// @brief Marks the stripes whose bit is set in the log of dirty stripes for their resync (D37, point 9)
 /// @details
 /// On the first resume of every table, once the log is read, see

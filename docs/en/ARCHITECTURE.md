@@ -93,7 +93,7 @@ The terms of the project, in the order they build on each other. The source file
 | Contract monitor | A part of the models that keeps the history of the writes acknowledged by a flush or FUA, the values a sector may read after a crash and the value a read has fixed, with the invariant that no read from above succeeds with another value, `NoSilent` (D48); `model/Contract.tla` | The contract with the layer above as the specification every model is checked against |  |
 | Emulated drive | A block device served by the process of a test, with a volatile cache of its own, whose every request the test sees and may have refused, lost or, at a flush, dropped from the cache, and which outlives the host (`tests/drive.py`) | Shows what the driver does with one chosen fault, and what a loss of power or a restart of the host leaves at any moment |  |
 | Restart of the host | The host starts again, after a panic or a reset, while the lower device keeps its power: what the driver held in RAM is gone, what the cache of the device holds is not, and is no more durable for it. A crash in the models is a loss of power, which takes both (D48) | Shows what a table takes for durable though only the cache of the device holds it |  |
-| Shut table | A table whose flushes of the lower device at its resume were all refused: until the next resume it serves reads, writes nothing to the lower device, and fails writes, discards and flushes from above (D50). In the models; the driver is to follow | Keeps a dying drive readable, with nothing written by what may be gone from the cache of the drive |  |
+| Shut table | A table whose flushes of the lower device at its resume were all refused: until the next resume it serves reads, writes nothing to the lower device, and fails writes, discards and flushes from above (D50) | Keeps a dying drive readable, with nothing written by what may be gone from the cache of the drive |  |
 | Interface guarantee | What a mechanism promises the others, stated over the history of the contract monitor: as, which values a copy of a CRC may accept for its slot (D48) | Lets a model of one mechanism stand on its neighbours without modelling them, and shows a promise too weak where a fault hides |  |
 | Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48); `model/ChunkSlice.tla` is that of one chunk | Checks where the models of the mechanisms meet |  |
 | Model of the copies | The model of the copies of the metadata and their CRCs, the chunks of one metadata block in its leading and trailing copy, with the bitmaps, the log, the parity and the sync as their interface guarantees (D48); `model/Copies.tla` | Shows what a write of a block does to the entries of its other chunks, and the faults of a block |  |
@@ -184,8 +184,8 @@ The filesystem journal relies on 1 and 2 for the order of its writes, and on 3 w
 the last commit to find the end of the journal, and a read error there stops the mount.
 
 All five hold today. Point 3 holds through the two copies of the metadata, except after a crash together with a
-lost metadata block of the other copy, when the lower device fails to flush, or after a restart of the host followed by a
-loss of power, a known fault, see [TODO.md](TODO.md#integrity-and-durability). A discard, like a write, is durable once
+lost metadata block of the other copy, or when the lower device fails to flush,
+known faults, see [TODO.md](TODO.md#integrity-and-durability). A discard, like a write, is durable once
 a flush after it completes.
 
 ## On-disk format
@@ -315,7 +315,7 @@ module holds, unless that target is of the same device in another table, as in a
 same table too ([D25](DECISIONS.md#d25-one-device-of-the-driver-per-format)). Device mapper itself would take a
 second device over a lower device in use, and each would overwrite the bitmap of the other.
 
-On the first resume of the table the header of every group is read, one request each: the superblocks of groups 2
+On the first resume of the table, after the [flush of a resume](#flushes), the header of every group is read, one request each: the superblocks of groups 2
 and on are checked against the one taken, and a copy that is not valid or differs is counted and named in the log,
 not refused. Each block of the bitmap is taken from its valid copy with the larger generation; if the other copy is valid
 but older, after a crash between the two writes, the next flush writes both, and the log says how many blocks
@@ -324,7 +324,7 @@ only. The bitmap is read on the first resume, not in the constructor: on a reloa
 bitmap by then. If its suspend failed to write it, the new table takes the bitmap of the old one from RAM instead,
 with the blocks still to write, and counts a clear as not synced, so that a first write back of a chunk with its bit
 clear takes a barrier (D27). A removal after such a suspend loses those bits, and the destructor says how many
-blocks. A later resume of the same table keeps its bitmap in RAM.
+blocks. A later resume of the same table keeps its bitmap in RAM, unless the table was shut as it read it, see [Flushes](#flushes).
 
 ## I/O path
 
@@ -640,15 +640,23 @@ stops: the entries it has not written back yet fail without I/O and keep their d
 tries the lower device again. A suspend whose sync fails unpins the areas anyway, as it drops the metadata in RAM, and the entries of the
 discarded chunks stay as they were.
 
-The first settle of a table, before a write back or after a read, flushes the lower device first unless a sync
-has: data written before the table was created, by an earlier table or before a crash of the host, may still be
-only in the cache of the drive, and a settle must take the CRC of durable data. The first write back of a chunk whose bit
-is clear, and the first bit set in the log, do not flush, a known fault, as is a first flush refused after the CRCs were read, and a
-table that may not write settles too, one more, see [TODO.md](TODO.md#integrity-and-durability). A table resumed after its own suspend
-failed to sync does not flush again, a known fault, see [TODO.md](TODO.md#integrity-and-durability). All three are to go with a
-flush at every resume before anything is read
-([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)), which the models have and the driver does not yet. If that flush fails, the write
-back is given up, as for a barrier, and the settles after reads are left.
+**The flush of a resume** comes before a table reads anything, at every resume, also of the same table
+([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)). What is below may be
+only in the cache of the drive: written by an earlier table before a restart of the host, or by this one before a suspend
+whose sync failed. A settle that took the CRC of such data, a write back over the leading copy of its CRC, or a bit of the
+log written over the newer copy of its block would leave a chunk with no CRC that accepts it, or a stripe written to
+unmarked, once a loss of power took it back. After the flush all that the table reads is durable, so no later step asks.
+
+A drive that refuses a flush may drop what it could not write and go on without it, so the flush is sent up to three
+times (`CACHE_OPEN_FLUSHES`), with nothing read in between. If all are refused, the table is **shut** until its next resume:
+it serves reads, also by a rebuild, under the strict rule of the stripes the log has marked, and writes nothing to the lower
+device: no settle, no sector rebuilt in place, no resync, no sync at its suspend. Writes, discards, write zeroes and flushes
+from above fail. `shut` of `dmsetup status` is 1, and the kernel log says it. `dmsetup suspend` and `dmsetup resume` try
+again; a table shut then reads the bitmaps once more, as the drive may have dropped a copy it had read, but for one that is its
+own: taken from the table before ([D27](DECISIONS.md#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write)), or left
+to write, with data in RAM, by a suspend that failed. In the code: `cache_open` in `src/sync.c`, `bitmap_blocks_forget` in
+`src/bitmap.c`. A table that may not write for its mode still settles and repairs in place, a known fault, see
+[TODO.md](TODO.md#integrity-and-durability).
 
 ### Discard
 
@@ -845,7 +853,7 @@ fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`
 | 16 | `single_blocks` | Blocks of the bitmap with one valid copy then, repaired by the next flush |
 | 17 | `bad_superblocks` | Copies of the superblock of groups 2 and on that are invalid or differ |
 | 18 | `bitmap_write_errors` | Copies of blocks of the bitmap that failed to write |
-| 19 | `refused_writes` | Writes and discards refused in a read only range |
+| 19 | `refused_writes` | Writes and discards refused, in a read only range or by a table shut |
 | 20 | `discards` | Discards that reached the target, those covering no whole chunk among them |
 | 21 | `discarded_chunks` | Whole chunks they covered, up to where one failed |
 | 22 | `read_errors` | Reads of data from the lower device that failed |
@@ -870,6 +878,7 @@ fields of `struct dcorr_stats` (`src/stats.h`), with the same names, but `dirty`
 | 41 | `guarded_groups` | Groups under guard now, where nothing is deferred until the table is replaced |
 | 42 | `rebuilt` | Sectors of data rebuilt from the other members of their stripe and its parity, at a read, given to it, or in a stripe operation |
 | 43 | `rebuild_failed` | Reads with an erasure that could not be rebuilt, and failed |
+| 44 | `shut` | 1 if the lower device refused the flushes of the last resume, so that the table only reads, see [Flushes](#flushes); 0 otherwise |
 
 The first error that any of `trail_errors`, `settle_mismatches`, `read_only_blocks`, `single_blocks`,
 `bad_superblocks`, `bitmap_write_errors`, counters 22 to 26 and `log_errors` counts raises a device mapper event, see

@@ -1,4 +1,5 @@
-{"e": "Note", "text": "A table settles a chunk though the lower device has not flushed since it was created.", "fails": 18}
+{"e": "Note", "text": "A table whose flushes were refused at its resume reads the copies; its next resume flushes, reads them again and settles."}
+{"e": "Flush", "dev": "a", "ok": true}
 {"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
 {"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 1, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
 {"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
@@ -11,8 +12,19 @@
 {"e": "ChunkEnd", "dev": "a", "slot": 3, "block": 0, "mask": 255, "ok": true}
 {"e": "Flush", "dev": "a", "ok": true}
 {"e": "Crash"}
+{"e": "Flush", "dev": "b", "ok": false}
+{"e": "Flush", "dev": "b", "ok": false}
+{"e": "Flush", "dev": "b", "ok": false}
 {"e": "Resume", "dev": "b", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
 {"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 1, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
 {"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
 {"e": "CopyLoad", "dev": "b", "block": 0, "lead": 1, "trail": 1}
+{"e": "Suspend", "dev": "b", "ok": false}
+{"e": "Flush", "dev": "b", "ok": true}
+{"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 1, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
+{"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
+{"e": "CopyLoad", "dev": "b", "block": 0, "lead": 1, "trail": 1}
 {"e": "ChunkRead", "dev": "b", "slot": 3, "block": 0, "mask": 255, "ok": true, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
+{"e": "EntrySet", "dev": "b", "slot": 3, "block": 0, "copy": 2, "mask": 255, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
+{"e": "CopyWrite", "dev": "b", "block": 0, "copy": 2, "fua": true}
+{"e": "CopyDone", "dev": "b", "block": 0, "copy": 2, "ok": true}

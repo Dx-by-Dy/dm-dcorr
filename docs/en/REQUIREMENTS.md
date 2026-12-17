@@ -450,7 +450,9 @@ model](ARCHITECTURE.md#threat-model).
 | It refuses a write of the trailing metadata | The error of the drive | `trail_errors` | Whole, its metadata in one copy until the chunk is written again | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_failed_trailing_write_is_counted_and_warned` |
 | It refuses a write of a bitmap or of the log | The error of the drive | `bitmap_write_errors` or `log_errors`; for a first copy the flushes fail | Whole, tried again at the next flush | [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_flush_fails_when_the_first_copy_of_a_block_fails_to_write`; [`test_log.py`](../../tests/test_log.py): `test_a_failed_write_of_the_log_keeps_the_write_back_in_ram` |
 | It refuses a flush | The error of the drive | `flush_errors`, every group under guard; the flushes fail | In RAM or in the cache of the drive, not yet durable | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_failed_flush_is_counted`, `test_a_chunk_whose_barrier_fails_is_not_written_back` |
+| It refuses the three flushes of a resume | The error of the drive | `flush_errors`, `shut`; the kernel log | Whole, read only until the next resume | [`test_resume.py`](../../tests/test_resume.py): `test_a_table_whose_flushes_are_refused_is_shut`, `test_a_table_shut_keeps_the_data_it_could_not_write` |
 | A crash or a power loss | The log, at the first resume | The stripes to recompute in the kernel log | Each sector old or new, what was flushed kept | [`test_crash.py`](../../tests/test_crash.py) (all) |
+| A restart of the host with the drive powered, or a suspend whose flush was refused, then a power loss | Not needed: the next resume flushes before it reads | None | Each sector old or new, what was flushed kept | [`test_resume.py`](../../tests/test_resume.py): `test_a_discard_in_the_cache_at_a_restart`, `test_the_same_table_after_a_suspend_that_failed`, `test_a_flush_refused_drops_what_the_table_read` |
 
 Failures that come together, those the driver passes over without a word in bold; which of them it is to stand is in
 [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands):
@@ -474,7 +476,7 @@ Failures that come together, those the driver passes over without a word in bold
 | A write lost, and another place of its stripe discarded before the next sync | `crc_mismatches`; then the reads of the lost write fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A write refused, a write to the same chunk while a flush waits, then a crash | `write_errors`; **the flush is acknowledged** | **What the flush covered is lost** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A flush refused, with the data of the drive's cache lost in part | `flush_errors`; nothing more if the next flush succeeds | Data is rebuilt, or lost if a crash comes before its parity is written; **a parity so lost leaves its stripe without protection** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
-| A flush refused at a suspend, the same table resumed, then a crash | `flush_errors`; then the reads of a chunk written just before the suspend fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| A flush refused at a suspend with the data of the drive's cache lost, then the same table resumed or another in its place | `flush_errors` at the suspend; **nothing** after it | **The old data reads as good, also once a flush is acknowledged** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A write lost, and a crash in the ack window | **Nothing** | **Data older than the last flush may read as good** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | The last flush of a sync refused, then a crash in the next write back of a chunk | `flush_errors`; then the reads of that chunk fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A write of a metadata block refused, or a copy of it unread, then a crash in the next write back of a chunk of it | `trail_errors` or `metadata_read_errors`; then the reads of that chunk fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
@@ -513,8 +515,11 @@ Within what the driver protects from, the states in which data is lost, or reads
   With another place of its stripe discarded before the next sync it cannot be rebuilt.
 - **A write the drive refused, written over while a flush waits**: the flush is acknowledged, and a crash loses what it
   covered. See [Integrity and durability](TODO.md#integrity-and-durability).
-- **A crash after a suspend whose flush failed and a resume of the same table**: a chunk written just before the suspend
-  may be left with no CRC of its data. See [Integrity and durability](TODO.md#integrity-and-durability).
+- **A suspend whose flush failed and whose data the drive lost with it**: a chunk written just before it may read as its old
+  data under the next table or the same one resumed, with no crash. See [Integrity and
+  durability](TODO.md#integrity-and-durability).
+- **A drive that refuses every flush at a resume** takes no write until the next one, though it may have recovered: the
+  table reads on, see [Flushes](ARCHITECTURE.md#flushes).
 - **A flush the drive refuses with a part of its cache lost**, as the next one may succeed. See [Integrity and
   durability](TODO.md#integrity-and-durability).
 - **A crash between the two copies of a block of the bitmap of written chunks, the newer then unreadable**: the older

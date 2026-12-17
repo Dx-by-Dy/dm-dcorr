@@ -102,7 +102,7 @@ has those of the lower device.
 Watch it:
 
 ```bash
-sudo dmsetup status dcorr              # 43 counters, see Interface
+sudo dmsetup status dcorr              # 44 fields, see Interface
 sudo dmsetup wait dcorr                # returns once an event is raised, as at the first error
 sudo dmsetup remove dcorr
 ```
@@ -111,7 +111,7 @@ sudo dmsetup remove dcorr
 
 | Stage | What | State |
 | --- | --- | --- |
-| Test base | 631 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
+| Test base | 642 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
 | Cache | A write back cache of its own, flushes and FUA | Done |
 | Integrity and format | Groups and superblocks, two copies of the CRCs, the bitmap of written chunks, discard | Done |
 | Device mapper integration | Counters, the event, the table, queue limits, write zeroes; this documentation | Done |

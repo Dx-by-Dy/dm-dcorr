@@ -132,6 +132,7 @@ STATUS_FIELDS = (
     "guarded_groups",
     "rebuilt",
     "rebuild_failed",
+    "shut",
 )
 
 
@@ -185,7 +186,8 @@ def device_status(name=UPPER_NAME):
     met in each, every group after a failed flush;
     rebuilt: sectors of data rebuilt from the other members of their stripe and its parity, at a read or in a stripe
     operation;
-    rebuild_failed: reads with an erasure that could not be rebuilt, and failed.
+    rebuild_failed: reads with an erasure that could not be rebuilt, and failed;
+    shut: 1 if the lower device refused the flushes of the last resume, so that the table only reads, else 0.
     """
     fields = run("dmsetup", "status", name).stdout.split()
     assert fields[2] == "dcorr", fields

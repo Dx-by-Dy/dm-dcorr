@@ -461,9 +461,7 @@ takes less than a minute on each (2026-12-17); TLC gives the same states:
 | `TableOpening.cfg` | two suspends with any of the three after each; a write or discard, a restart of the host, a crash, two flushes of a resume refused, each of which may drop a write | 293,830 | 1 s |
 
 A configuration with a line `\* Known fault: NoSilent` reproduces a fault the driver has today: it passes while the
-checker finds that invariant broken, and fails once it does not, when the fault is fixed and the line has to go. Four
-faults of the driver, 56, 61, 65 and 67 of [FINDINGS.md](FINDINGS.md), have none: the flush at a resume of
-[D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything) is in the models before it is in the driver. Each
+checker finds that invariant broken, and fails once it does not, when the fault is fixed and the line has to go. Each
 passes as an ordinary one with its fault of the device taken out. The faults are in
 [Integrity and durability](TODO.md#integrity-and-durability):
 
@@ -534,10 +532,13 @@ are checked, and the output says how many were left out: a test of 300 stripes w
 And it is projected on each sector of a chunk whose CRCs the driver wrote, and checked by `model/CopiesTrace.tla` against
 `model/Copies.tla`, at most 16 chunks of a metadata block. The traces of 55 tests of `test_metadata.py`, `test_log.py` and
 `test_lower_errors.py` gave 275 such projections, checked in 7 s. The check of a long trace keeps all its events in memory,
-so run one beside the VMs under a limit, as `systemd-run --user --scope -p MemoryMax=4G`.
+so run one beside the VMs under a limit, as `systemd-run --user --scope -p MemoryMax=4G`. Both checks of the bitmaps and of
+the copies refuse a table that reads a block before it has told the lower device to flush
+([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)): the flushes a table sends at its resume
+come before its event `Resume`, and the projection puts them after it.
 
-The 91 traces of `model/traces`, written by hand, are the positive control of all three: the 44 `ok-*` pass and each of
-the 47 `bad-*` fails at the line its first line names, in seconds with tlx.
+The 94 traces of `model/traces`, written by hand, are the positive control of all three: the 45 `ok-*` pass and each of
+the 49 `bad-*` fails at the line its first line names, in seconds with tlx.
 
 The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running), and `deploy/farm.py
 trace` checks those of the tests of parity, of the rebuild, of the bitmaps and of the copies of the metadata, see [The

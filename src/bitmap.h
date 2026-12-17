@@ -112,6 +112,9 @@ struct bitmap_blocks
     /// @brief Whether the blocks were read from the device, see bitmap_blocks_load_once
     bool loaded;
 
+    /// @brief Whether they were read by a table shut, see bitmap_blocks_forget
+    bool unsure;
+
     /// @brief Writes of a sync in flight, and who waits for them
     atomic_t in_flight;
     wait_queue_head_t wait;
@@ -122,7 +125,8 @@ int bitmap_blocks_init(struct bitmap_blocks *map, const struct bitmap_kind *kind
                        bool writable, u64 group_blocks, sector_t lead_offset, sector_t trail_offset);
 void bitmap_blocks_free(struct bitmap_blocks *map);
 struct dcorr_bitmap_block *bitmap_blocks_block(const struct bitmap_blocks *map, u64 idx);
-int bitmap_blocks_load_once(struct bitmap_blocks *const *maps, unsigned int nr);
+int bitmap_blocks_load_once(struct bitmap_blocks *const *maps, unsigned int nr, bool shut);
+bool bitmap_blocks_forget(struct bitmap_blocks *map);
 void bitmap_blocks_submit(struct bitmap_blocks *map, u64 idx, enum dcorr_bitmap_role role, blk_opf_t flags);
 enum dcorr_bitmap_role bitmap_blocks_first_role(struct bitmap_blocks *map, u64 idx);
 void bitmap_blocks_second_done(struct bitmap_blocks *map, u64 idx);

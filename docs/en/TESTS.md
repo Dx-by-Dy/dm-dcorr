@@ -1,6 +1,6 @@
 # Driver tests
 
-631 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+642 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 631 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 590 tests, 1 of them skipped
+deploy/vm.sh test                                     # all 642 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 601 tests, 1 of them skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 58 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
@@ -267,7 +267,7 @@ or a flush is queued after it, so after an `fsync` no write it caused may be nei
 | `test_fsync_on_the_lower_device_flushes` | 1 | Control: this way of counting does see flushes |
 | `test_fsync_on_the_device_flushes` | 1 | An `fsync` on the device gives a flush on `vdb` after its writes; the trace goes on 2 s after it, so that it holds the tail of the sync, the trailing metadata and the second copies of the bitmap, with their flush: stopped at once, it caught them without it about once in 15 runs of the file |
 | `test_a_flush_with_nothing_new_flushes_the_lower_device_once` | 1 | After a write and two flushes, one more flush from above makes one flush on `vdb` and no write, though the trace goes on 1 s after it: the sync flushes after the trailing copies and the second copies of the bitmap only when it wrote some, so `flush_settled` leaves the lower device alone once it returns. Before 2026-11-30 the sync flushed there always, and a test that counted the writes of the lower device after `flush_settled` could count that flush, about once in a full run of `test_a_discard_writes_no_data_below` |
-| `test_the_first_settle_of_a_table_flushes_first` | 1 | The trailing copy of a chunk udev does not read is damaged, so that its copies differ, the table created again and the chunk written: the settle writes the trailing copy with FUA, and a flush of the lower device comes before it, as the data read may be only in the cache of the drive. The bios are those of the lower device (`BioTrace`) |
+| `test_the_first_settle_of_a_table_flushes_first` | 1 | The trailing copy of a chunk udev does not read is damaged, so that its copies differ, the table created again and the chunk written: the settle writes the trailing copy with FUA, and a flush of the lower device comes before it, since the resume (D50), as the data read may be only in the cache of the drive. The bios are those of the lower device (`BioTrace`) |
 | `test_fsync_on_ext4_leaves_nothing_in_the_cache` | 3 | A new file and an `fsync` on ext4 without lazy initialisation: the journal commit is seen, as a FUA write on the lower device alone and as a flush through the driver, whose cache turns FUA into a write back and a flush; and no write is left unflushed. On the lower device alone it is the control; on the device with 4 KiB blocks the commit block is a whole chunk, with 1 KiB blocks it is a piece of one, so its metadata is read first |
 
 ### `test_crash.py`: the device after a crash (19 tests)
@@ -517,7 +517,7 @@ block of the bitmap, then `linear` again; each test checks on the lower device t
 | `test_a_lost_copy_of_a_block_of_the_bitmap_is_covered_by_the_other` | 2 | A first write whose leading or trailing copy of the block is dropped: that copy keeps its old generation, and the chunk reads after the target is created again |
 | `test_old_data_put_back_is_found_once_the_new_was_read` | 2 | A rewrite flushed, the target created again, the new data read and flushed, then the old data put back in its slot: it fails its CRC with both copies written, and with the trailing copy lost, as the read settled the chunk, and the new data is rebuilt: `rebuilt` grows by 8 |
 
-### `test_lower_errors.py`: the lower device fails (37 tests)
+### `test_lower_errors.py`: the lower device fails (39 tests)
 
 `dm-dust` with 512-byte blocks fails reads of chosen sectors of the lower device, and writes to them a
 chosen number of times; a write to such a sector clears it. Some tests load `dm-flakey` in its place. A data
@@ -555,7 +555,7 @@ goes on.
 | `test_a_failed_flush_is_counted` | 1 | `dm-flakey` with `error_writes` and nothing to write back: the flush from above fails, `flush_errors` grows by 1 and `write_errors` not; with `dm-linear` back the flush succeeds |
 | `test_a_chunk_written_back_again_after_a_failed_flush_takes_a_barrier` | 2 | A chunk written back by age twice: one barrier with no flush between, and one with a failed flush between, as it made nothing durable |
 | `test_a_chunk_whose_barrier_fails_is_not_written_back` | 1 | `dm-flakey` with `error_writes` before the second write back: its barrier fails, so the entry fails with no write back sent, `write_errors` unchanged; with `dm-linear` back a flush writes it, and it reads back |
-| `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table` | 2 | `dm-flakey` with `error_writes` during a `dmsetup reload` and `resume`, so the suspend of the old table fails to write its bitmap: the new table says it took the bitmap of the old one. `[written]`: a chunk first written and written back before reads its data, and after a flush and recreating the device too. `[discarded]`: a written chunk discarded before reads zeros, its first write back under the new table takes one barrier, or a crowded flush on the smallest pools, and the data reads back after recreating |
+| `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table` | 4 | `dm-flakey` with `error_writes` during a `dmsetup reload` and `resume`, so the suspend of the old table fails to write its bitmap: the new table says it took the bitmap of the old one. `[written]`: a chunk first written and written back before reads its data, and after a flush and recreating the device too. `[discarded]`: a written chunk discarded before reads zeros, its first write back under the new table takes one barrier, or a crowded flush on the smallest pools, and the data reads back after recreating. `[at the resume too]`: the flushes of the resume are refused as well, so the new table is shut (D50): it reads by the bitmap it took, and still has it at the next resume, which opens it; `[at the suspend]`: the device is well by the resume |
 | `test_a_removal_after_a_failed_suspend_says_the_bits_are_lost` | 1 | The same with `dmsetup remove`: the destructor says one block of the bitmap is lost, and the chunk reads zeros under the next table |
 | `test_the_first_error_raises_one_device_mapper_event` | 1 | A failed read, rebuilt: `dmsetup wait` sees one event; three more failed reads, each rebuilt, raise none |
 | `test_write_zeroes_is_not_offered_over_a_lower_device_without_it` | 1 | `dm-dust` has no write zeroes, nor then has the driver; `BLKZEROOUT` zeroes with ordinary writes, so after a flush the chunks read from the lower device |
@@ -592,6 +592,24 @@ What a test on the emulated drive takes for granted; all but the last use it alo
 | `test_a_flush_refused` | 2 | `EIO` and nothing durable; the next flush makes all of it durable, or all but the write the refused one dropped |
 | `test_the_state_after_any_request` | 1 | The state built from the requests is the one the drive had, after each of four writes, one with FUA, and a flush |
 | `test_the_drive_outlives_the_host` | 1 | Under the driver: a chunk only in the cache is gone after a loss of power, the one flushed is not; after a restart of the host the next table reads what was written |
+
+### `test_resume.py`: the flush of a resume and the table shut (9 tests)
+
+On the [emulated drive](#how-a-test-runs), what a table does at its resume before it reads anything (D50). Three states of a chunk are told
+apart by their data, old, new and next; a test that looks for what a loss of power leaves takes the power away after each
+request of the write back under test that made anything durable, with nothing of the cache kept, and reads the chunk each time: any of
+the states the contract allows, never an error.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_resume_flushes_before_it_reads` | 2 | A new table sends a flush before it reads the block of the bitmap, the same one resumed before it reads anything |
+| `test_a_discard_in_the_cache_at_a_restart` | 1 | The clear of a bit only in the cache of the drive as the host restarts, the trailing copy of the CRC still older: the chunk reads zeros, is written again, and reads after any loss of power |
+| `test_the_same_table_after_a_suspend_that_failed` | 1 | The flush of a suspend refused, the same table resumed, the chunk read, which settles it, and flushed: it reads after any loss of power |
+| `test_a_flush_refused_drops_what_the_table_read` | 1 | The first flush after a restart of the host is refused and drops the trailing copy of a CRC, the next one succeeds; the chunk is written again and reads after any loss of power |
+| `test_a_table_whose_flushes_are_refused_is_shut` | 1 | Exactly three flushes; the chunk reads; a write, a discard and a flush fail, the drive gets no write, also though the read found copies that differ; with the drive well a suspend and a resume open the table, and a write is durable |
+| `test_a_table_that_was_shut_reads_the_bitmap_again` | 1 | A table shut reads zeros by the clear of a bit in the cache of the drive; a flush of its next resume is refused and drops it: the chunk reads its data then, is written, and reads after any loss of power |
+| `test_a_table_shut_rebuilds_without_a_write` | 1 | A damaged sector under a table shut: read rebuilt, the drive gets no write; opened, the table writes it in place |
+| `test_a_table_shut_keeps_the_data_it_could_not_write` | 1 | Every write and flush refused from the suspend on: the data is in RAM alone and reads, over two resumes; with the drive well it is durable after a flush |
 
 ### `test_lifecycle.py`: the device and the module come and go (4 tests)
 
@@ -1473,3 +1491,26 @@ patch for each break; the farm checks no trace of a test that failed:
 | A metadata block filled from the other copy written without reading its own again | 5 | 0 | `test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable` fails. The traces of its cases, run in the development VM, are taken: the test itself writes the lower device to leave the copies as a crash does, and the check takes a trace up again only where a table reads the block in both copies. `bad-copies-unread-written` of `model/traces` is refused |
 | The CRCs of a write back that failed put into the trailing copy | 0 | 11 | At the CRC put into the trailing copy, all in `test_lower_errors.py`. None of the 619 tests caught it (run `20261217-025349-mutate`); `test_a_write_back_that_failed_leaves_the_trailing_copy`, added for it, fails on both pools (run `20261217-040011-mutate`) |
 | No flush before the first settle of a table | 0 | 25 | At the data read to settle the chunk, and at the CRC put into the leading copy; 22 in `test_crash.py`, 3 in `test_lower_errors.py`. None of the 619 tests caught it, in the same run; `test_the_first_settle_of_a_table_flushes_first`, added for it, fails on both pools |
+
+The flush of a resume and the table shut (D50), on 2026-12-18 with `deploy/farm.py mutate`: the 9 tests of `test_resume.py`,
+`test_the_first_settle_of_a_table_flushes_first` and the 4 cases of the bitmap taken over a reload, on both pools, all eleven caught (run
+`20261218-002827-mutate`). Failed are the tests on the ordinary pools, then on the smallest:
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| No flush at a resume | 12, 9 | All but the two cases refused at the suspend alone |
+| The flush after the bitmaps are read | 2, 2 | `test_a_resume_flushes_before_it_reads`, new, and `test_a_table_that_was_shut_reads_the_bitmap_again` |
+| The flush at the first resume of a table alone | 3, 2 | `test_a_resume_flushes_before_it_reads`, same, and `test_a_table_shut_keeps_the_data_it_could_not_write`; `test_the_same_table_after_a_suspend_that_failed` on the ordinary pools |
+| One flush, not three | 4, 4 | The tests that count on a second or a third |
+| A table never shut | 6, 5 | Every test of a table shut |
+| A table shut settles | 1, 1 | `test_a_table_whose_flushes_are_refused_is_shut` |
+| A table shut writes in place what it rebuilt | 1, 1 | `test_a_table_shut_rebuilds_without_a_write` |
+| A table shut acknowledges a flush from above | 1, 1 | `test_a_table_whose_flushes_are_refused_is_shut` |
+| The worker and the suspend of a table shut go on as usual | 2, 5 | `test_a_table_whose_flushes_are_refused_is_shut`, the discard over a reload; on the smallest pools two hangs |
+| The bitmaps a table shut read are not read again | 1, 1 | `test_a_table_that_was_shut_reads_the_bitmap_again` |
+| The bitmap a table shut took over is forgotten | 2, 1 | The cases of `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table` refused at the resume too |
+
+Then `deploy/farm.py trace` on the files of the traces, the driver with D50 (run `20261218-005032-trace`): 496 taken, 41 skipped, 3
+refused, the cases of `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table` refused at the resume too: a table
+shut reads its log again at its next resume and says `Resume` again, which the projection on the copies took for a new table after a
+crash. It goes on with the same table since; all the traces of that run checked again on the host with it.

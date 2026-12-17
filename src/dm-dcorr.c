@@ -191,9 +191,9 @@ static bool dcorr_range_read_only(struct dcorr_ctx *dc, sector_t sector, sector_
     return false;
 }
 
-/// @brief Refuses a write, a discard or a write zeroes that touches a read only range
+/// @brief Refuses a write, a discard or a write zeroes that touches a read only range, and all of a table shut
 /// @details
-/// Such a range is a block of the bitmap invalid in both copies: whether its
+/// For a table shut see cache_open. A read only range is a block of the bitmap invalid in both copies: whether its
 /// chunks were ever written is not known, so nothing may change them.
 /// @return Whether the bio is refused; it is counted and logged then
 static bool dcorr_refused(struct dm_target *ti, struct bio *bio)
@@ -202,6 +202,12 @@ static bool dcorr_refused(struct dm_target *ti, struct bio *bio)
     const struct dcorr_layout *layout = &dc->sb.layout;
     sector_t sector = bio->bi_iter.bi_sector;
 
+    if (cache_shut(dc->cache))
+    {
+        atomic64_inc(&dc->stats.refused_writes);
+        DCORR_DEV_ERR_LIMIT(ti, DCORR_LIMIT_SHUT, "a request that writes refused: the lower device refused to flush at the last resume\n");
+        return true;
+    }
     if (!dcorr_range_read_only(dc, sector, bio_end_sector(bio)))
         return false;
 
@@ -281,6 +287,9 @@ static int dcorr_map(struct dm_target *ti, struct bio *bio)
     if (bio->bi_opf & REQ_PREFLUSH)
     {
         if (WARN_ON_ONCE(bio_has_data(bio)))
+            return DM_MAPIO_KILL;
+        // What was read since the resume may not be durable, and the device refuses to make it so
+        if (cache_shut(dc->cache))
             return DM_MAPIO_KILL;
         cache_flush(dc->cache, bio);
         return DM_MAPIO_SUBMITTED;
@@ -630,7 +639,8 @@ static void dcorr_dtr(struct dm_target *ti)
 /// holds; copies that differ after a failed sync are settled before a write
 /// back, as after a crash. The bitmap stays, and is not read again: after a
 /// sync that failed it holds bits the device does not, and the table that
-/// replaces this one takes it then, see dcorr_take_bitmap.
+/// replaces this one takes it then, see dcorr_take_bitmap. One read by a table
+/// shut is forgotten, see bitmap_blocks_forget.
 /// @param ti DM target
 static void dcorr_postsuspend(struct dm_target *ti)
 {
@@ -638,10 +648,17 @@ static void dcorr_postsuspend(struct dm_target *ti)
 
     cache_suspend(dc->cache);
     metadata_drop(dc->metadata);
+    bitmap_blocks_forget(&dc->written->blocks);
+    if (bitmap_blocks_forget(&dc->log->blocks))
+        cache_forget_logged(dc->cache);
 }
 
-/// @brief Reads the bitmap of written chunks and the bitmap of dirty stripes on the first resume of the table
+/// @brief Flushes the lower device, then reads the bitmaps of written chunks and of dirty stripes on the first resume
 /// @details
+/// The flush comes before anything is read, at every resume, so that what the
+/// table reads is durable; a table whose flushes are refused is shut until the
+/// next resume, see cache_open (D50).
+///
 /// See bitmap_blocks_load_once: on a reload the old table is suspended by now.
 /// If its suspend failed to write its bitmap of written chunks, this table
 /// takes it instead, see dcorr_take_bitmap. The bitmap of dirty stripes is
@@ -657,8 +674,9 @@ static int dcorr_preresume(struct dm_target *ti)
     bool fresh = !dc->log->blocks.loaded;
     int r;
 
+    cache_open(dc->cache);
     dcorr_take_bitmap(dc);
-    r = bitmap_blocks_load_once(maps, ARRAY_SIZE(maps));
+    r = bitmap_blocks_load_once(maps, ARRAY_SIZE(maps), cache_shut(dc->cache));
     if (!r && fresh)
     {
         const struct dcorr_layout *layout = &dc->sb.layout;
@@ -707,7 +725,7 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
     {
     case STATUSTYPE_INFO:
         cache_counters(dc->cache, &dirty, &failed, &resync, &deferred);
-        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu %llu %llu %llu %llu %llu %llu %lu %u %llu %llu",
+        DMEMIT("%llu %llu %llu %llu %lu %lu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %lu %llu %llu %llu %llu %llu %llu %lu %u %llu %llu %u",
                (unsigned long long)atomic64_read(&stats->map_waits),
                (unsigned long long)atomic64_read(&stats->free_waits),
                (unsigned long long)atomic64_read(&stats->busy_waits),
@@ -749,7 +767,8 @@ static void dcorr_status(struct dm_target *ti, status_type_t type,
                deferred,
                bitmap_weight(dc->guarded, dc->sb.layout.groups),
                (unsigned long long)atomic64_read(&stats->rebuilt),
-               (unsigned long long)atomic64_read(&stats->rebuild_failed));
+               (unsigned long long)atomic64_read(&stats->rebuild_failed),
+               cache_shut(dc->cache));
         break;
     case STATUSTYPE_TABLE:
     {

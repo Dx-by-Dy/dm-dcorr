@@ -12,11 +12,12 @@ from dataclasses import dataclass
 
 import pytest
 
-from conftest import LOWER_NAME, TEST_DISK, dmsetup_remove, make_lower
+from conftest import LOWER_NAME, TEST_DISK, UPPER_NAME, dmsetup_remove, make_lower
 from harness import (
     DATA_SECTORS,
     QUIET_SECTOR,
     BioTrace,
+    BlockDevice,
     metadata_offset,
     pattern,
     request_flags,
@@ -173,25 +174,28 @@ def test_a_flush_with_nothing_new_flushes_the_lower_device_once(stack):
 
 
 def test_the_first_settle_of_a_table_flushes_first(stack):
-    """A table that settles a chunk first flushes the lower device, as the data it reads may be only in its cache.
+    """A table has flushed the lower device before it settles a chunk, at its resume (D50), as the data it reads may
+    be only in the cache of the device.
 
     Data written before the table was created, by another one or before a crash of the host, may not be durable,
     and the settle puts its CRC into the trailing copy with FUA: were the data lost then, neither copy would
     accept what is below. The trailing copy of a chunk udev does not read is damaged, so that the copies differ as
     after a crash, the table created again, and the chunk written: the first bio that writes its trailing
-    copy has a flush before it.
+    copy has a flush before it, sent since the table was created.
     """
     stack.upper.write(QUIET_SECTOR, pattern("before", DATA_SECTORS))
     stack.upper.flush_settled()
     trail = trail_sector(QUIET_SECTOR, stack.lower_sectors)
     stack.lower.flip_bit(trail, byte=metadata_offset(QUIET_SECTOR, stack.lower_sectors))
-    stack.recreate_upper()
-    before = stack.status()["settle_reads"]
+    stack.upper.close()
+    dmsetup_remove(UPPER_NAME)
 
     with BioTrace(stack.lower_path) as trace:
+        run("dmsetup", "create", UPPER_NAME, stdin=stack.table)
+        stack.upper = BlockDevice(stack.upper_path)
         stack.upper.write(QUIET_SECTOR, pattern("after", DATA_SECTORS))
         stack.upper.flush_settled()
-    assert stack.status()["settle_reads"] == before + 1
+    assert stack.status()["settle_reads"] == 1
     bios = [(*request_flags(flags), sector, sectors) for flags, sector, sectors in trace.bios]
     settle = next(i for i, (op, _, _, sector, sectors) in enumerate(bios)
                   if op == "W" and sector <= trail < sector + sectors)

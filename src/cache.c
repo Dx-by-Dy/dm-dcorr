@@ -774,13 +774,25 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
 /// metadata, see cache_sync, so that no metadata area is pinned. If that sync
 /// fails, the trailing copies of the chunks written back since the last flush
 /// are given up and the areas unpinned anyway, as the metadata in RAM is
-/// dropped on suspend: those chunks keep their two copies different.
+/// dropped on suspend: those chunks keep their two copies different. A table
+/// shut has nothing of its own to write but what an earlier suspend that
+/// failed left, and keeps that in RAM, see cache_open.
 ///
 /// Expected execution context - process, may sleep.
 void cache_suspend(struct cache *cache)
 {
     unsigned long failed;
     int r;
+
+    if (cache->shut)
+    {
+        spin_lock(&cache->lock);
+        cache->suspended = true;
+        spin_unlock(&cache->lock);
+        cancel_delayed_work_sync(&cache->worker);
+        trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SUSPEND, -1, -1, -1, -1, 0, 0, 0, 0);
+        return;
+    }
 
     spin_lock(&cache->lock);
     cache->write_all = true;

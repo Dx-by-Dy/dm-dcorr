@@ -29,6 +29,10 @@
 /// @brief Dirty data older than this is written back without waiting for a flush
 #define CACHE_AGE_MS 1000
 
+/// @brief How often the flush of a resume is sent before the table is shut, see cache_open
+/// @details A drive that fails to write a sector from its cache names it and goes on without it at the next flush.
+#define CACHE_OPEN_FLUSHES 3
+
 /// @brief Most chunks a street may touch, so the segments of the data bio of a job
 #define CACHE_STREET_CHUNKS 128
 
@@ -260,9 +264,9 @@ struct cache
     /// @brief Reads with an erasure for the worker to rebuild, struct lower_read by its node rebuild (D42)
     struct list_head rebuilds __guarded_by(&lock);
 
-    /// @brief The lower device has flushed since the table was created, see cache_flush_lower
-    /// @details Changed and read only by the worker, or in postsuspend once it is cancelled.
-    bool lower_flushed;
+    /// @brief The lower device refused the flushes of the last resume, so nothing is written to it, see cache_open
+    /// @details Changed only in preresume, when no request of the device and no worker runs.
+    bool shut;
 
     /// @brief The worker writes back everything dirty, set during a suspend
     bool write_all __guarded_by(&lock);
@@ -587,7 +591,6 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
 void cache_rebuild_reads(struct cache *cache);
 
 // sync.c
-int cache_flush_before_settle(struct cache *cache);
 int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed);
 void cache_complete_flushes(struct cache *cache, struct bio_list *flushes);
 int cache_crowded_flush(struct cache *cache);

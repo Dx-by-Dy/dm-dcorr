@@ -620,8 +620,10 @@ def project_block(events, shape, loaded, log, block, bit):
     what the next table reads, and the event Altered gives them before its BlockTake; so they are after Replaced, which
     starts a piece of its own. A piece starts where a table finds two copies of one generation and nothing is
     known of the block yet, or where it finds a new device: both copies of generation 1 after the block was written.
-    The changes of the other bits are OtherSet and OtherClear."""
+    The changes of the other bits are OtherSet and OtherClear. asked: whether the table told the lower device to flush
+    before it took the block, as it has to at its resume (D50)."""
     pieces = []
+    asked = set()       # the tables that sent a flush
     out = None          # the events of the piece going, or None before the first
     dev = None
     crashed = False
@@ -631,6 +633,8 @@ def project_block(events, shape, loaded, log, block, bit):
 
     for n, ev in events:
         name = ev["e"]
+        if name == "Flush":
+            asked.add(ev["dev"])
         if name == "Crash":
             if out is not None and not crashed:
                 out.append((n, {"e": "Crash"}))
@@ -664,7 +668,7 @@ def project_block(events, shape, loaded, log, block, bit):
                     out.append((n, {"e": "Altered", "lead": lead, "trail": trail}))
                 out.append((n, {"e": name, "lead": lead, "trail": trail, "generation": ev["generation"],
                                 "first": ev["first"], "dirty": ev["dirty"], "writable": ev["writable"],
-                                "bit": is_set}))
+                                "bit": is_set, "asked": ev["dev"] in asked}))
                 newest = max(newest, ev["generation"])
             dev, crashed, altered, replaced = ev["dev"], False, False, False
             continue
@@ -842,8 +846,10 @@ def project_copies(events, slot, sector):
     [(line, event)]); events are those of copy_traces.
 
     It follows one table at a time, as project_block does. A piece starts where a table reads the block in both
-    copies, and ends where the test changes the lower device itself. The CRCs are numbered as they come."""
+    copies, and ends where the test changes the lower device itself. The CRCs are numbered as they come. The flushes a
+    table sends at its first resume come before its event Resume (D50), and are put after it."""
     pieces = []
+    opening = {}        # the first flushes of the tables not resumed yet, by table: whether each succeeded
     numbers = {}
     out = None
     dev = None
@@ -875,6 +881,9 @@ def project_copies(events, slot, sector):
         if name == "TakeOver":
             over = ev["dev"]
             continue
+        if name == "Resume" and ev["dev"] == dev and not crashed:
+            # The same table read its bitmaps again, as it was shut at its last resume (D50)
+            continue
         if name == "Resume":
             if out is not None:
                 if over == ev["dev"] and not crashed:
@@ -883,11 +892,19 @@ def project_copies(events, slot, sector):
                     if not crashed:
                         put(n, "Crash")
                     put(n, "Resume")
-            dev, crashed, flushed, loading = ev["dev"], False, False, {}
+                for ok in opening.get(ev["dev"], []):
+                    put(n, "Flush", ok=ok)
+            dev, crashed, loading = ev["dev"], False, {}
+            flushed = any(opening.pop(dev, []))
+            continue
+        if name == "Flush" and ev["dev"] != dev:
+            opening.setdefault(ev["dev"], []).append(ev["ok"])
             continue
         if crashed or ev.get("dev") != dev:
             continue
         mine = ev.get("mask", 0xff) >> sector & 1 == 1
+        if name == "Suspend":
+            flushed = False
         if name == "Flush":
             flushed |= ev["ok"]
             if out is not None and (not ev["ok"] or len(out) < FLUSHES or

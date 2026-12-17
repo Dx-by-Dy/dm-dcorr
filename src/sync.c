@@ -9,7 +9,6 @@
 #include "trace.h"
 
 /// @brief Flushes the lower device, counting a failure
-/// @details A flush that succeeds records that the lower device has flushed since the table was created.
 /// @return 0, or the error of the flush
 static int cache_flush_lower(struct cache *cache)
 {
@@ -22,22 +21,45 @@ static int cache_flush_lower(struct cache *cache)
         dcorr_error(cache->dc->ti, DCORR_ALL_GROUPS);
         return r;
     }
-    cache->lower_flushed = true;
     return 0;
 }
 
-/// @brief Makes sure the lower device has flushed since the table was created, before a settle
+/// @brief Flushes the lower device at a resume, before the table reads anything, or shuts the table (D50)
 /// @details
-/// A settle reads a chunk and puts the CRC of what it reads into the trailing
-/// copy with FUA. Data written before the table was created, by an earlier
-/// table or before a crash of the host, may still be only in the cache of the
-/// drive; a settle that took its CRC would leave the chunk matching neither
-/// copy once the drive lost it. So the first settle of a table flushes first;
-/// any sync does it as well.
-/// @return 0, or the error of the flush
-int cache_flush_before_settle(struct cache *cache)
+/// What a table reads may be only in the cache of the drive: written by an
+/// earlier table before a restart of the host, or by this one before a suspend
+/// whose sync failed. A settle, a write back or a bit of the log that took it
+/// for durable would leave a chunk with no CRC of its data, or a stripe
+/// written to unmarked, once the drive lost it. After this flush all of it is
+/// durable.
+///
+/// A drive that refuses a flush may drop what it could not write and go on
+/// without it, so the flush is sent again, CACHE_OPEN_FLUSHES times in all.
+/// If all are refused, the table is shut until its next resume: it serves
+/// reads, and writes nothing to the lower device, as what it reads may be gone
+/// later. Requests that write fail in dcorr_map, the worker only rebuilds
+/// reads, with nothing written in place, and a suspend does not sync.
+///
+/// Expected execution context - preresume, before anything is read; no request and no worker runs, may sleep.
+void cache_open(struct cache *cache)
 {
-    return cache->lower_flushed ? 0 : cache_flush_lower(cache);
+    unsigned int refused = 0;
+
+    while (refused < CACHE_OPEN_FLUSHES && cache_flush_lower(cache))
+        refused++;
+    cache->shut = refused == CACHE_OPEN_FLUSHES;
+    if (cache->shut)
+        DCORR_DEV_ERR(cache->dc->ti, "the lower device refused %u flushes at the resume: the device only reads until it is suspended and resumed again\n",
+                      refused);
+    else if (refused)
+        DCORR_DEV_WARN(cache->dc->ti, "the lower device refused %u flushes at the resume, the next one succeeded: it may have lost writes\n",
+                       refused);
+}
+
+/// @brief Whether the table is shut: it writes nothing to the lower device, see cache_open
+bool cache_shut(const struct cache *cache)
+{
+    return cache->shut;
 }
 
 /// @brief Flushes the lower device, writes the bitmap, completes the flushes from above, then writes the
@@ -169,11 +191,12 @@ void cache_complete_flushes(struct cache *cache, struct bio_list *flushes)
 /// until the trailing copy is written. So once half the areas are busy, the
 /// worker waits for the jobs in flight and runs cache_sync, which unpins them
 /// all; otherwise the areas could run out with the worker waiting for one. If
-/// that sync fails, the pins stay, and the worker stops writing back.
+/// that sync fails, the pins stay, and the worker stops writing back. A table
+/// shut pins nothing and does not sync.
 /// @return 0, or the error of the sync
 int cache_crowded_flush(struct cache *cache)
 {
-    if (!metadata_crowded(cache->dc->metadata))
+    if (cache->shut || !metadata_crowded(cache->dc->metadata))
         return 0;
 
     cache_wait_until(cache, !cache_peek_jobs(cache));

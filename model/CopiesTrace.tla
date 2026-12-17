@@ -35,9 +35,10 @@ C == 1
 (* data sent lands; trailed: the trailing copy took the CRC in this sync;   *)
 (* left: the copies of the block the driver may leave unwritten, as it said *)
 (* so; read: the data just read to settle the chunk; flushed: the device has *)
-(* flushed since the resume of the table.                                   *)
+(* flushed since the resume of the table; asked: it was told to, though it   *)
+(* may have refused, and the table is shut then (D50).                      *)
 Aside == [put |-> None, read |-> None, sent |-> [x \in Copy |-> None], lands |-> TRUE, trailed |-> FALSE,
-          left |-> {}, flushed |-> FALSE]
+          left |-> {}, flushed |-> FALSE, asked |-> FALSE]
 
 Value(v) == IF v = 0 THEN Empty ELSE v
 NoneSent == \A x \in Copy : aside.sent[x] = None
@@ -53,7 +54,7 @@ Syncing == ram.pc = "copies"
 (* SyncZero.                                                                *)
 SetLead(v) ==
     /\ v # Empty /\ Idle /\ NoJob /\ Loaded /\ Held # {} /\ Ready(C)
-    /\ C \in ram.bit => aside.flushed
+    /\ aside.flushed
     /\ ram' = [ram EXCEPT !.L[C] = v, !.cache[C] = v, !.job = [chunks |-> {C}, step |-> "lead"]]
     /\ hist' = [hist EXCEPT ![C] = Stored(@, v)]
     /\ UNCHANGED <<dev, vol, out, env, n, aside>>
@@ -170,11 +171,11 @@ MarkZero ==
 
 -----------------------------------------------------------------------------
 (* The area read, Load: what each copy that read holds is what the device   *)
-(* has, or is learnt now.                                                   *)
+(* has, or is learnt now. Not before the flush of the resume.               *)
 Found(x, v) == View(x, C) \in {v, Untold}
 Learn(x, v) == [dev EXCEPT ![x][C] = IF vol[x][C] = None THEN v ELSE @]
 LoadAs(readable, set, lead, trail) ==
-    /\ ram.pc # "down" /\ NoJob /\ ram.since = {} /\ ram.zero = {}
+    /\ ram.pc # "down" /\ NoJob /\ ram.since = {} /\ ram.zero = {} /\ aside.asked
     /\ readable = {} \/ set = (C \in ram.bit)
     /\ set /\ "L" \in readable => Found("L", lead)
     /\ set /\ "T" \in readable => Found("T", trail)
@@ -186,7 +187,7 @@ LoadAs(readable, set, lead, trail) ==
                           !.T = IF "T" \in readable THEN now("T") ELSE IF "L" \in readable THEN now("L") ELSE Only(Untold),
                           !.bad = Copy \ readable,
                           !.filled = IF Cardinality(readable) = 1 THEN Copy \ readable ELSE {}, !.failed = {}]
-    /\ aside' = [Aside EXCEPT !.flushed = aside.flushed]
+    /\ aside' = [Aside EXCEPT !.flushed = aside.flushed, !.asked = TRUE]
     /\ UNCHANGED <<vol, env, n, hist>>
 
 (* ReadAgain. *)
@@ -200,7 +201,7 @@ Again(x, set, v) ==
 
 -----------------------------------------------------------------------------
 (* A flush of the lower device: the one the sync is at, or one of another   *)
-(* reason, as before the first settle, when data in flight may be left out. *)
+(* reason, as at a resume, when data in flight may be left out. *)
 Durable == env' = [env EXCEPT !.bits = Only({C \in ram.bit})]
 Flush(ok) ==
     /\ ram.pc # "down" /\ (~Idle => NoneSent)
@@ -213,7 +214,7 @@ Flush(ok) ==
          [] ram.pc = "idle" /\ ok  -> UNCHANGED <<ram, env>>
          [] ram.pc = "last"        -> ram' = [ram EXCEPT !.pc = "idle"] /\ UNCHANGED env
          [] OTHER                  -> ~ok /\ ram.pc # "copies" /\ ram' = [ram EXCEPT !.pc = "idle"] /\ UNCHANGED env
-    /\ aside' = [aside EXCEPT !.flushed = @ \/ (ok /\ ram.pc \in {"flush", "idle"})]
+    /\ aside' = [aside EXCEPT !.flushed = @ \/ (ok /\ ram.pc \in {"flush", "idle"}), !.asked = TRUE]
     /\ UNCHANGED <<out, hist>>
 
 (* The steps of the sync no event tells: its start; the bitmap with nothing *)
@@ -243,7 +244,7 @@ Forgets(r) == [r EXCEPT !.L = NoBlock, !.T = NoBlock, !.bad = {}, !.filled = {},
 Suspend(ok) ==
     /\ Idle /\ NoJob /\ (ok => ram.since = {} /\ ram.zero = {})
     /\ ram' = Forgets(ram)
-    /\ aside' = [Aside EXCEPT !.flushed = aside.flushed /\ ok]
+    /\ aside' = Aside
     /\ UNCHANGED <<dev, vol, out, env, n, hist>>
 Crashes ==
     /\ \E kept \in SUBSET DOMAIN dev :
@@ -301,7 +302,7 @@ TraceInit ==
          ram = [Start(IF TraceBit THEN {C} ELSE {}, {}, FALSE) EXCEPT !.pc = pc, !.L = Only(lead), !.T = Only(trail)]
     /\ \E bits \in {{TraceBit}, BOOLEAN} : env = [bits |-> Only(bits), clean |-> {C}, par |-> Only(Zero), held |-> {}]
     /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, losses |-> 0, failures |-> 0, unread |-> 0, damage |-> 0]
-    /\ l = 1 /\ aside = [Aside EXCEPT !.flushed = TraceFlushed] /\ TLCSet(1, 0)
+    /\ l = 1 /\ aside = [Aside EXCEPT !.flushed = TraceFlushed, !.asked = TRUE] /\ TLCSet(1, 0)
 
 (* Register 1 holds the most events taken in any behaviour, see Trace.tla. *)
 TraceNext ==

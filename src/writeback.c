@@ -886,15 +886,14 @@ void cache_abandon_entry(struct cache *cache, struct cache_entry *entry)
 ///
 /// If the sync of a barrier fails, nothing has become durable and the street
 /// may not be written back: the error is returned, and the caller gives the
-/// write back up. So it does if the flush before the first settle of the
-/// table fails, see cache_flush_before_settle.
-/// @return 0, or the error of the sync of the barrier or of the flush before a settle
+/// write back up. What was there before this resume is durable since its
+/// flush, see cache_open.
+/// @return 0, or the error of the sync of the barrier
 static int cache_prepare_street(struct cache *cache, struct metadata_area *area, struct cache_entry *const *entries,
                                 unsigned int nr)
 {
     struct metadata_cache *metadata = cache->dc->metadata;
     bool barrier = false;
-    bool settle = false;
     int r;
 
     spin_lock(&cache->lock);
@@ -914,8 +913,6 @@ static int cache_prepare_street(struct cache *cache, struct metadata_area *area,
         if (metadata_written_since_flush(metadata, area, entry->slot) ||
             (entry->unwritten && cache->clears != cache->synced_clears))
             barrier = true;
-        if (!entry->unwritten)
-            settle = true;
     }
 
     if (barrier)
@@ -923,13 +920,6 @@ static int cache_prepare_street(struct cache *cache, struct metadata_area *area,
         cache_wait_until(cache, !cache_peek_jobs(cache));
         atomic64_inc(&cache->stats->barriers);
         r = cache_sync(cache, NULL, false);
-        if (r)
-            return r;
-    }
-
-    if (settle)
-    {
-        r = cache_flush_before_settle(cache);
         if (r)
             return r;
     }
@@ -1114,8 +1104,8 @@ static bool cache_under_pressure(struct cache *cache) __must_hold(&cache->lock)
 /// A chunk under write back, or written back since the last flush, is left:
 /// its trailing copy is written by the next sync, or it is settled before its
 /// next write back. Only the worker starts write backs, so neither changes
-/// while it settles; a read of the chunk meanwhile takes either copy. If the
-/// flush before the first settle of the table fails, the chunks are left.
+/// while it settles; a read of the chunk meanwhile takes either copy. A table
+/// shut leaves them all, see cache_open.
 ///
 /// Expected execution context - the worker, may sleep.
 static void cache_settle_reads(struct cache *cache)
@@ -1129,6 +1119,8 @@ static void cache_settle_reads(struct cache *cache)
     memcpy(slots, cache->settles, nr * sizeof(slots[0]));
     cache->nr_settles = 0;
     spin_unlock(&cache->lock);
+    if (cache->shut)
+        return;
 
     for (unsigned int i = 0; i < nr; i++)
     {
@@ -1142,9 +1134,6 @@ static void cache_settle_reads(struct cache *cache)
         spin_unlock(&cache->lock);
         if (busy)
             continue;
-
-        if (cache_flush_before_settle(cache))
-            return;
 
         area = metadata_get(metadata, slots[i]);
         if (!metadata_written_since_flush(metadata, area, slots[i]))
@@ -1187,6 +1176,10 @@ static void cache_settle_reads(struct cache *cache)
 /// again. The next pass of the worker tries the lower device again. Parity
 /// entries given up so mark their stripes for their resync.
 ///
+/// In a table shut it only rebuilds reads, see cache_open: no request that
+/// writes comes, and what a suspend that failed left in RAM stays there for
+/// the next resume.
+///
 /// It runs on an ordered workqueue of its own, never in io_wq, so it may wait
 /// for jobs, for places among the reads and jobs in flight and for reads in
 /// flight: their completions run there.
@@ -1216,6 +1209,8 @@ void cache_worker(struct work_struct *work)
 
     cache_settle_reads(cache);
     cache_rebuild_reads(cache);
+    if (cache->shut)
+        goto out;
 
     spin_lock(&cache->lock);
     flushes = cache->flushes;
@@ -1328,6 +1323,7 @@ void cache_worker(struct work_struct *work)
     }
     spin_unlock(&cache->lock);
 
+out:
     dcorr_worker_end(cookie);
 }
 

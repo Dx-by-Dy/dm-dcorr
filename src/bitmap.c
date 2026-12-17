@@ -412,8 +412,9 @@ out:
 ///
 /// Expected execution context - preresume, may sleep.
 /// @param maps The bitmaps, in the order they lie in a header, the first right after the superblock
+/// @param shut Whether the table is shut, so that they are read again at its next resume, see bitmap_blocks_forget
 /// @return 0, or -ENOMEM, which fails the resume
-int bitmap_blocks_load_once(struct bitmap_blocks *const *maps, unsigned int nr)
+int bitmap_blocks_load_once(struct bitmap_blocks *const *maps, unsigned int nr, bool shut)
 {
     unsigned int first = 0;
     int r;
@@ -431,8 +432,35 @@ int bitmap_blocks_load_once(struct bitmap_blocks *const *maps, unsigned int nr)
         return r;
     }
     for (unsigned int m = first; m < nr; m++)
+    {
         maps[m]->loaded = true;
+        maps[m]->unsure = shut;
+    }
     return 0;
+}
+
+/// @brief Forgets a bitmap that a table shut has read, so that the next resume reads it again (D50)
+/// @details
+/// The copies were read while the lower device refused to flush, so it may
+/// have dropped one of them since. The table has changed nothing in the
+/// bitmap. One it had before, or took from the table it replaced, holds bits
+/// the device does not, and stays.
+///
+/// Expected execution context - postsuspend, once the worker is cancelled.
+/// @return Whether it was forgotten
+bool bitmap_blocks_forget(struct bitmap_blocks *map)
+{
+    if (!map->unsure)
+        return false;
+
+    atomic64_sub(bitmap_weight(map->read_only, map->nr_blocks), map->invalid);
+    bitmap_zero(map->dirty, map->nr_blocks);
+    bitmap_zero(map->trail_first, map->nr_blocks);
+    bitmap_zero(map->read_only, map->nr_blocks);
+    map->loaded = false;
+    map->unsure = false;
+
+    return true;
 }
 
 /// @brief Frees what bitmap_blocks_init allocated; the struct itself belongs to the caller

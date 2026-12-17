@@ -33,10 +33,13 @@ void cache_queue_settle(struct cache *cache, u64 slot);
 void cache_queue_rebuild(struct cache *cache, struct lower_read *read);
 void cache_flush(struct cache *cache, struct bio *bio);
 void cache_discard(struct cache *cache, struct bio *bio);
+void cache_open(struct cache *cache);
+bool cache_shut(const struct cache *cache);
 void cache_suspend(struct cache *cache);
 void cache_resume(struct cache *cache);
 void cache_clears_unsynced(struct cache *cache);
 void cache_resync_logged(struct cache *cache);
+void cache_forget_logged(struct cache *cache);
 void cache_counters(struct cache *cache, unsigned long *dirty, unsigned long *failed, unsigned long *resync,
                     unsigned long *deferred);
 int cache_defer_enable(struct cache *cache, unsigned int mb);

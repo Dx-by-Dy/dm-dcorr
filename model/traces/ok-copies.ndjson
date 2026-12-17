@@ -1,4 +1,5 @@
 {"e": "Note", "text": "A chunk first written, the sync with its bit, and written again."}
+{"e": "Flush", "dev": "a", "ok": true}
 {"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
 {"e": "CopyLoad", "dev": "a", "block": 0, "lead": 1, "trail": 1}
 {"e": "EntrySet", "dev": "a", "slot": 3, "block": 0, "copy": 1, "mask": 255, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}

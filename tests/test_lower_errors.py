@@ -638,7 +638,8 @@ def reload_upper(faulty):
         "discarded",
     ],
 )
-def test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table(faulty, change):
+@pytest.mark.parametrize("refused", ["at the suspend", "at the resume too"])
+def test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table(faulty, change, refused):
     """The suspend of the old table writes its bitmap; when its sync fails, the bits it changed since the last
     good sync are only in its RAM, and the new table takes them instead of reading the device.
 
@@ -647,6 +648,9 @@ def test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table(fault
     reads zeros, not its old data; its bit is still set on the device, so its first write back under the new
     table takes a barrier. The positive control is test_a_reload_keeps_the_bits_the_old_table_sets in
     test_bitmap.py, where the suspend writes the bitmap.
+
+    With the flushes of the resume refused too, the new table is shut (D50): it has the bitmap all the same, and keeps
+    it for the next resume, as the device does not have those bits.
     """
     if change == "written":
         start = NEW_CHUNK * DATA_SECTORS
@@ -661,11 +665,20 @@ def test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table(fault
     faulty.load(f"flakey {faulty.lower} 0 0 1 1 error_writes")
     try:
         with kernel_messages() as messages:
+            if refused == "at the suspend":
+                run("dmsetup", "suspend", UPPER_NAME)
+                faulty.load(f"linear {faulty.lower} 0")
             reload_upper(faulty)
     finally:
         faulty.load(f"linear {faulty.lower} 0")
     assert any("took the bitmap of the table it replaces" in message for message in messages), messages
     assert faulty.upper.read(start, DATA_SECTORS) == expected
+    assert device_status()["shut"] == (refused == "at the resume too")
+    if refused == "at the resume too":
+        run("dmsetup", "suspend", UPPER_NAME)
+        run("dmsetup", "resume", UPPER_NAME)
+        assert device_status()["shut"] == 0
+        assert faulty.upper.read(start, DATA_SECTORS) == expected
 
     if change == "discarded":
         update = pattern("update", 1)

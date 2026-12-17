@@ -1,4 +1,5 @@
-{"e": "Note", "text": "A sync does not write the trailing copy of a chunk, which is then written back again.", "fails": 15}
+{"e": "Note", "text": "A sync does not write the trailing copy of a chunk, which is then written back again.", "fails": 16}
+{"e": "Flush", "dev": "a", "ok": true}
 {"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
 {"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 1, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
 {"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}

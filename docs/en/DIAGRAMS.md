@@ -172,7 +172,7 @@ flowchart TD
     checks -- no --> refuse
     checks -- yes --> claim{"Another device of the driver on the same UUID, not a reload of this one?"}
     claim -- yes --> refuse
-    claim -- no --> resume(["First resume: take the bitmap the replaced table failed to write, or read the header of every group, check superblocks 2 and on, load the bitmap"])
+    claim -- no --> resume(["Resume: flush the lower device, three times at most; refused, the table only reads. The first one: take the bitmap the replaced table failed to write, or read the header of every group, check superblocks 2 and on, load the bitmap"])
 ```
 
 Covered by [`test_superblock.py`](../../tests/test_superblock.py): `test_a_device_without_a_superblock_is_refused`,

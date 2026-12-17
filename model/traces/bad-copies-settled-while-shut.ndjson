@@ -1,0 +1,22 @@
+{"e": "Note", "text": "A table whose flushes were refused at its resume settles a chunk.", "fails": 22}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
+{"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 1, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
+{"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
+{"e": "CopyLoad", "dev": "a", "block": 0, "lead": 1, "trail": 1}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "EntrySet", "dev": "a", "slot": 3, "block": 0, "copy": 1, "mask": 255, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
+{"e": "CopyWrite", "dev": "a", "block": 0, "copy": 1, "fua": true}
+{"e": "CopyDone", "dev": "a", "block": 0, "copy": 1, "ok": true}
+{"e": "ChunkWrite", "dev": "a", "slot": 3, "block": 0, "mask": 255}
+{"e": "ChunkEnd", "dev": "a", "slot": 3, "block": 0, "mask": 255, "ok": true}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "Crash"}
+{"e": "Flush", "dev": "b", "ok": false}
+{"e": "Flush", "dev": "b", "ok": false}
+{"e": "Flush", "dev": "b", "ok": false}
+{"e": "Resume", "dev": "b", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
+{"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 1, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
+{"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
+{"e": "CopyLoad", "dev": "b", "block": 0, "lead": 1, "trail": 1}
+{"e": "ChunkRead", "dev": "b", "slot": 3, "block": 0, "mask": 255, "ok": true, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}

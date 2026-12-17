@@ -56,7 +56,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D47](#d47-what-a-mechanism-costs-is-tested-the-benchmark-only-measures) | 2026-12-13 | What a mechanism costs in bytes and requests below is tested as its correctness is, against what its design says; a benchmark only measures | In force since K10g |
 | [D48](#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them) | 2026-12-13 | The models: the contract on top as a monitor of the history, a model per mechanism with interface guarantees stated over that history, slices across the mechanisms | Chosen; to be done in K10h |
 | [D49](#d49-how-many-faults-at-once-the-driver-stands) | 2026-12-16 | How many faults at once the driver stands: one with any crashes, two of one cause without silent wrong data, more only where it is cheap | In force; the faults open today are measured by it in K10i |
-| [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything) | 2026-12-17 | A table flushes the lower device at every resume before it reads anything; if that is refused three times it is shut: it reads, and writes nothing until the next resume | Checked by the model checker; the driver is to follow |
+| [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything) | 2026-12-17 | A table flushes the lower device at every resume before it reads anything; if that is refused three times it is shut: it reads, and writes nothing until the next resume | Checked by the model checker; in the code, its traces checked |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1910,7 +1910,7 @@ small scale to check where they meet.
   of a block are checked, as with the bits. Not checked there: a rebuild of a chunk, which `model/Trace.tla` checks, and a
   read from above, which gives no event; `Kept` and `Served` of the model, which do not hold once a request fails.
 - The flush of the resume (2026-12-17), D50: the models of the slice, the copies, the bitmaps, the sync and the change of the table have it, and
-  the table shut, before the driver does. So 56, 61 and 65 are in them no more, though the driver has them still.
+  the table shut; the driver followed on 2026-12-18. So 56, 61, 65 and 67 are in neither any more.
 - A fault the models reproduce and the driver still has is a known fault: a configuration that names the invariant it
   breaks, and passes only while it is broken.
 
@@ -1976,14 +1976,14 @@ numbers in [FINDINGS.md](FINDINGS.md):
 - 54, a refused write with a crash, and 55, a lost write beside a discard, are one fault each and lose what a flush
   acknowledged, point 1: to be fixed. Both fixes are cheap, and that of 55 closes the ack window where there is no crash.
 - 56, a refused flush at a suspend with a crash after the same table is resumed, is one fault and loses what a flush
-  acknowledged, point 1: to be fixed, in one line.
+  acknowledged, point 1: fixed on 2026-12-18 by [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything).
 - 60 is one refused flush where it drops data, point 1, and that beside damage where it drops parity, point 3: to be
   fixed with 53 and the order of the sync.
 - 66 is one refused flush, with no crash, and reads wrong data for good, point 1: to be fixed, after the rule of 55, which it
   needs. 67 is one refused flush with a restart of the host and a loss of power, point 1; 68 was two refused flushes, point 2,
   and shaped D50 before any code.
 - 61 and 65 need no fault at all, only a restart of the host and a loss of power, and 61 loses what a flush acknowledged,
-  point 1: to be fixed, with 56 and 67, by the flush of [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything). 62 is no fault of the drive either: a table that may not write must not.
+  point 1: fixed, with 56 and 67, by the flush of [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything). 62 is no fault of the drive either: a table that may not write must not.
 - The fault 63 showed, a lost write and damage of another member, is two independent ones, point 3: closed where there is no
   crash by the fix of 55, which costs nothing.
 - A flush that lies, one that succeeds with its writes still in the cache of the drive, is one fault, and today breaks
@@ -2050,4 +2050,6 @@ changes under reads in flight.
 
 **Checked.** The slice and the models of the copies, the bitmaps, the sync and the change of the table take the flush of the resume, a
 refusal of it that may drop writes, and the table shut, with any number of refusals before it is; seven mutations break it.
-`model/Parity.tla` has no restart of the host, and is as it was.
+`model/Parity.tla` has no restart of the host, and is as it was. In the driver since 2026-12-18: `test_resume.py` shows 56, 61
+and 67 on the driver before it and not after, on the emulated drive, with a loss of power at every request that makes anything
+durable; a trace is refused where a table reads a bitmap or a copy of the metadata before it has told the device to flush.

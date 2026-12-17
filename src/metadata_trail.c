@@ -588,9 +588,9 @@ static int metadata_read_chunk(struct metadata_cache *mc, u64 slot)
 /// sector whose metadata block failed in one copy counts as equal to the other.
 ///
 /// The chunk must not have been written back since the last flush of the
-/// lower device, see metadata_written_since_flush, and the lower device must
-/// have flushed since the table was created, so that what the read returns is
-/// durable. Before a write back, no read of the chunk may be in flight, and
+/// lower device, see metadata_written_since_flush; what was there before has been
+/// durable since the flush of the resume, see cache_open, so that what the read
+/// returns is durable. Before a write back, no read of the chunk may be in flight, and
 /// none may start; reads alone may go on, as only the trailing copy changes, to
 /// what the leading one holds.
 ///

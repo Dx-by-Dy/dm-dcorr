@@ -63,7 +63,7 @@ struct dcorr_stats
     /// @brief Copies of blocks of the bitmap that failed to write
     atomic64_t bitmap_write_errors;
 
-    /// @brief Writes, discards and write zeroes refused in a read only range
+    /// @brief Writes, discards and write zeroes refused, in a read only range or by a table shut
     atomic64_t refused_writes;
 
     /// @brief Discards that reached the target, those covering no whole chunk among them

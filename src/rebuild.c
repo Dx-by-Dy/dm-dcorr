@@ -85,7 +85,8 @@ enum cache_rebuild_ready
     /// @brief Its chunk has an entry in the cache: after the write back of it
     CACHE_REBUILD_LATER,
 
-    /// @brief Its chunk failed to write back: the read fails
+    /// @brief Its chunk failed to write back, or the table is shut with data or parity of the stripe in RAM: the
+    /// read fails
     CACHE_REBUILD_REFUSED,
 };
 
@@ -106,7 +107,9 @@ void cache_queue_rebuild(struct cache *cache, struct lower_read *read)
 /// that the parity on the device encodes the data on the device, unless the
 /// stripe is marked for its resync. Only the worker starts write backs, so this
 /// holds until it goes on. A write back that fails to sync marks the stripes it
-/// gives up, whose parity entries then hold nothing, so the loop goes on.
+/// gives up, whose parity entries then hold nothing, so the loop goes on. A
+/// table shut writes nothing back, see cache_open: with an entry left by a
+/// suspend that failed the parity on the device may not be that of the data.
 ///
 /// Expected execution context - the worker, may sleep.
 /// @param slot The slot of the chunk read
@@ -127,7 +130,7 @@ static enum cache_rebuild_ready cache_rebuild_ready(struct cache *cache, u64 slo
         entry = cache_find(cache, slot);
         if (entry)
         {
-            ready = entry->state == CACHE_FAILED ? CACHE_REBUILD_REFUSED : CACHE_REBUILD_LATER;
+            ready = entry->state == CACHE_FAILED || cache->shut ? CACHE_REBUILD_REFUSED : CACHE_REBUILD_LATER;
             break;
         }
 
@@ -143,6 +146,11 @@ static enum cache_rebuild_ready cache_rebuild_ready(struct cache *cache, u64 slo
         if (!busy && !dirty)
         {
             ready = CACHE_REBUILD_NOW;
+            break;
+        }
+        if (cache->shut)
+        {
+            ready = CACHE_REBUILD_REFUSED;
             break;
         }
         if (busy)
@@ -478,6 +486,7 @@ static bool cache_rebuild_cleared(struct cache *cache, u64 member, struct page *
 /// rebuilt are written in place, each run of them apart, as the range may have
 /// gaps; a failed write is an error of its own, and
 /// leaves the chunk damaged, which the next read rebuilds again (D42, point 5).
+/// A table shut does not write them, see cache_open.
 ///
 /// In a marked stripe a sector that this first try does not rebuild is tried
 /// with the cleared data members among the unknowns, then each by its entry,
@@ -687,6 +696,8 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
                                          layout->parity_columns) ||
                        (marked && (again & erased[own])) || third_lost;
     result->rebuilt = erased[own];
+    if (cache->shut)
+        return 0;
     // Each run of the sectors rebuilt apart: those between, outside the range, may not have been read
     r = 0;
     for (first = 0; first < DCORR_CHUNK_SECTORS && !r; first = last)
@@ -820,9 +831,10 @@ void cache_rebuild_reads(struct cache *cache)
         if (!status && rebuilt)
         {
             atomic64_add(rebuilt, &cache->stats->rebuilt);
-            DCORR_DEV_WARN_LIMIT(dc->ti, DCORR_LIMIT_REBUILT, "rebuilt %u sectors of the read at sector %llu (lower sector %llu) from the parity of its stripe, and wrote them in place\n",
+            DCORR_DEV_WARN_LIMIT(dc->ti, DCORR_LIMIT_REBUILT, "rebuilt %u sectors of the read at sector %llu (lower sector %llu) from the parity of its stripe%s\n",
                                  rebuilt, (unsigned long long)read->sector,
-                                 (unsigned long long)layout_data_sector(layout, read->sector));
+                                 (unsigned long long)layout_data_sector(layout, read->sector),
+                                 cache->shut ? "" : ", and wrote them in place");
         }
         lower_read_end(read, status);
     }

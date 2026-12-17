@@ -1227,7 +1227,8 @@ It keeps the invariants of [the order of the sync](#the-order-of-the-sync) throu
 [`table-log-not-read`](../../model/MUTATIONS) (ClearAfterParity) and [`table-resumed-without-a-flush`](../../model/MUTATIONS) (TrailAfterData). `KnownForgotten.cfg`, the driver as it is, breaks NoSilent. Given holds of a live
 table only, as a suspended one has no CRC in RAM: `TGiven`.
 A table flushes the device at its resume before it reads anything, or, with that flush refused, is shut until the next resume
-([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)); the driver does not do so yet:
+([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)). In the driver: `src/sync.c`: `cache_open`;
+`src/dm-dcorr.c`: `dcorr_preresume`. Tests of the driver: [`test_resume.py`](../../tests/test_resume.py).
 
 ```tla
 Opens(r) ==

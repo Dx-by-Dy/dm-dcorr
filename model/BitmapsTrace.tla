@@ -55,7 +55,7 @@ ChangeOther(clear) ==
 
 -----------------------------------------------------------------------------
 (* A flush of the lower device: that of the step the sync is at, or one the *)
-(* block has no part in, as before a settle or for other blocks.            *)
+(* block has no part in, as for other blocks.                               *)
 Flush(ok) ==
     \/ SyncFlush1 \/ SyncFlush2 \/ SyncFlush3
     \/ /\ ram.pc \notin {"flush1", "flush2", "flush3"}
@@ -110,6 +110,7 @@ Done(e) ==
 (* read. A table that may not write has no block to write. altered: the     *)
 (* test changed the copies itself before, so they are what the table read,  *)
 (* whatever the bit in each, and only the choice between them is checked.   *)
+(* asked: the table told the device to flush before it read (D50).          *)
 Invalid == 0
 Generation(i, e) == IF i = 1 THEN e.lead ELSE e.trail
 ChosenBy(valid, e) ==
@@ -117,7 +118,7 @@ ChosenBy(valid, e) ==
     ELSE [Chosen(valid) EXCEPT !.dirty = FALSE, !.ro = TRUE, !.first = IF valid = {1} THEN 2 ELSE 1]
 Take(e) ==
     LET valid == {i \in Copy : Generation(i, e) # Invalid} IN
-    /\ ram.pc = "down"
+    /\ ram.pc = "down" /\ e.asked
     /\ \A i \in valid : dev[i] # Torn /\ dev[i].gen = Generation(i, e)
     /\ ram' = ChosenBy(valid, e)
     /\ ram'.gen = e.generation /\ ram'.first = e.first /\ ram'.dirty = e.dirty

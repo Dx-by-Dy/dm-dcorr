@@ -116,32 +116,6 @@ in a run, **From reading** means it was only found in the code.
   two parts, neither enough alone (run): a chunk written back since the last sync, whose write back did not fail, is
   accepted by its leading copy only; and a discard waits for the parity entries of its stripes. The same rule for a
   read from above closes the ack window where there is no crash, at no cost (run).
-- **A table resumed after its suspend failed to sync settles by data not durable.** From reading on 2026-12-16,
-  reproduced then in the model of the change of the table; not run in the VM. When the sync
-  of a suspend fails, `cache_suspend` unpins the areas and drops the metadata, and with them which chunks were written
-  back since the last flush. A new table flushes before its first settle (`cache_flush_before_settle`), but
-  `lower_flushed` is never set back, so the same table, resumed, does not: it reads the chunk from the cache of the
-  drive, finds that only the leading copy accepts it, and puts that CRC into the trailing copy with FUA. A crash that
-  drops the data leaves the old data, which a flush acknowledged, with no CRC that accepts it: its reads fail, unless
-  the parity gives a value. Needs a flush refused at a suspend, as of `dmsetup suspend` and `resume` or a snapshot,
-  and a crash. Fix: the flush at every resume of
-  [D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything), which the models have; with it they pass
-  (run).
-- **A table acts on what it read as if the medium had it.** Found on 2026-12-17 in the slice model
-  and in the model of the bitmaps, once a restart of the host with the drive powered was in them, an idea of an outside review. What a table reads at its first resume may be
-  only in the cache of the drive, and it flushes before its first settle and before its first write back of a chunk
-  whose bit is set (`cache_flush_before_settle`), not otherwise. (1) Run in the VM: a chunk written back, its trailing
-  copy still older; a discard of it, the clear of its bit only in the cache; the host restarts, the new table finds the
-  bit clear and writes the leading copy with no flush (`cache_prepare_street`); the power goes: the bit is set again, the
-  leading copy is newer than the data, the trailing one older, and the read fails, also of data a flush acknowledged. The
-  same comes with no restart, after a suspend whose sync failed, a removal and a new table (run in the model). (2) Not
-  run in the VM: one copy of a block of the log only in the cache, the new table writes the other, and a loss of power
-  tears it: the old copy alone is left, and a stripe written to before is not marked. (3) Not run in the VM, from an
-  outside review: the first flush of the table is refused and drops a copy the table has read already, the next one
-  succeeds, and RAM keeps what was read, so a write back goes on with no settle; after a loss of power no copy accepts the
-  data. Fix: a flush at every resume before anything is read, and a table shut until the next resume if it is refused three times
-  ([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)), which closes the item before too. The
-  models have it and pass (run); the driver does not yet. A flush before the first write of a table, the fix thought of first, leaves (3) (run).
 - **A suspend whose sync failed forgets what may not be durable.** Found on 2026-12-17 by an outside review, confirmed by
   reading, reproduced in the model of the change of the table (`model/cfg/table/KnownForgotten.cfg`); not run in the VM. The first flush
   of the sync is refused and the drive drops the data of a chunk; `cache_suspend` unpins the areas, and which chunks were
@@ -154,7 +128,7 @@ in a run, **From reading** means it was only found in the code.
   crash in the ack window the item on a failed flush below stays.
 - **A table that may not write writes to the lower device.** From reading on 2026-12-17, run in the VM; the slice model has
   it (`model/cfg/slice/KnownReadOnlyWrites.cfg`). `cache_settle_reads` writes the trailing copy of a chunk a read found with copies
-  that differ, with a flush before it, and `cache_rebuild_chunk` the sectors it rebuilt, in place; only the bitmaps ask
+  that differ, and `cache_rebuild_chunk` the sectors it rebuilt, in place; only the bitmaps ask
   `dm_table_get_mode`. Such a table is what one loads to look at a device without changing it, and with the item on the
   log of such a table below a value rebuilt wrongly is written too. Fix: neither of the two in such a table, the data rebuilt given to
   the read alone.

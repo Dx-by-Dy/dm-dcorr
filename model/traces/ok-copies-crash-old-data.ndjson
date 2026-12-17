@@ -1,4 +1,5 @@
 {"e": "Note", "text": "A crash after the leading copy and before the data: the data matches the trailing copy, and nothing is to settle."}
+{"e": "Flush", "dev": "a", "ok": true}
 {"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
 {"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 1, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
 {"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
@@ -8,6 +9,7 @@
 {"e": "CopyWrite", "dev": "a", "block": 0, "copy": 1, "fua": true}
 {"e": "CopyDone", "dev": "a", "block": 0, "copy": 1, "ok": true}
 {"e": "Crash"}
+{"e": "Flush", "dev": "b", "ok": true}
 {"e": "Resume", "dev": "b", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
 {"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 1, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
 {"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}

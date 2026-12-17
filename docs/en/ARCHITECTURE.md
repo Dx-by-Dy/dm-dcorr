@@ -98,7 +98,7 @@ The terms of the project, in the order they build on each other. The source file
 | Model of the bitmaps | The model of one block of the bitmap of written chunks or of the bitmap of dirty stripes, in its two copies with generations, with the copies of the metadata, the parity and the sync as their interface guarantees (D48); `model/Bitmaps.tla` | Shows which copy of a block a resume takes after a refused write, a torn one or a copy that does not read |  |
 | Model of the sync | The model of one stripe of two data members and a parity through the passes of the worker and their syncs, with the bitmaps, the copies of the metadata and the arithmetic of the parity as their interface guarantees (D48); `model/Sync.tla` | Shows in which order the writes of the mechanisms become durable, and what one member of a stripe does to another between two syncs |  |
 | Model of the change of the table | The model of a suspend, also one whose sync fails, and of what follows it: the same table resumed, a reload, a removal, over the steps of the model of the sync (D48); `model/Table.tla` | Shows what of its RAM a table keeps, hands over, reads again or forgets |  |
-| Known fault | A configuration of a model that names the invariant it breaks, as the driver has that fault today (D48); `model/Known*.cfg` | Keeps a fault found reproduced until it is fixed, and tells when it is gone |  |
+| Known fault | A configuration of a model that names the invariant it breaks, as the driver has that fault today (D48); `model/cfg/*/Known*.cfg` | Keeps a fault found reproduced until it is fixed, and tells when it is gone |  |
 
 **Parity**
 

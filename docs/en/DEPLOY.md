@@ -316,8 +316,9 @@ reference: every configuration is checked by TLC once more at the end of the cor
 [TODO](TODO.md#models-of-the-protocols)).
 
 ```bash
-tools/tlc.py                              # every configuration in model/
+tools/tlc.py                              # every configuration in model/cfg
 tools/tlc.py M1.cfg                       # one of them
+tools/tlc.py sync                         # those of one model, a directory of model/cfg
 tools/tlc.py --simulate M2d.cfg           # simulated, as Sim.cfg, for a quicker look at a large one
 tools/tlc.py --checker tlc M1.cfg         # by TLC
 tools/tlc.py --memory 24g Lived.cfg       # with more memory for the checker than its default
@@ -326,6 +327,11 @@ tools/tlc.py --mutations two-log-writes   # one of them
 tools/tlc.py --traces                     # the traces of model/traces: ok-* pass, bad-* fail where they say
 tools/tlc.py --trace run.ndjson           # a trace of the driver is a behaviour of the model, each stripe apart
 ```
+
+The models are the modules of `model/`, and their configurations are in `model/cfg`, a directory for each model, named here
+by their file alone, as no two have one name: `parity` for `model/Parity.tla`, `contract` for `model/ParityContract.tla`,
+`slice` for `model/ChunkSlice.tla`, `copies`, `bitmaps`, `sync` and `table`. A known fault, `Known*.cfg`, is beside the others of
+its model.
 
 `Sim.cfg` is simulated rather than checked whole: the checker follows random behaviours from the start and checks each,
 200,000 of up to 300 steps by default (`--behaviours`, `--depth`). A simulation finds no proof, only no error in what it

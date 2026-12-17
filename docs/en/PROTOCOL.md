@@ -7,7 +7,7 @@ to the damage. The terms are in the [glossary](ARCHITECTURE.md#glossary). `tools
 excerpt of the model is found in it word for word, a line `\* ...` skipping the lines between two runs; that each
 mutation named is in `model/MUTATIONS` with the invariant named; and that each function named exists in its file.
 
-The stories here use one example, as [the configuration `M1.cfg`](../../model/M1.cfg) of the model does: a stripe S
+The stories here use one example, as [the configuration `M1.cfg`](../../model/cfg/parity/M1.cfg) of the model does: a stripe S
 of 2 + 1, its data members A and B and its parity P.
 
 ## Rules

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Check the TLA+ models of the driver (model/, D37, D48) with a model checker, tlx or TLC.
 
-    tools/tlc.py [CONFIG...]           check the model with each configuration, all by default
+    tools/tlc.py [CONFIG...]           check the model with each configuration, all by default; a directory of
+                                       model/cfg, as sync, stands for those in it
     tools/tlc.py --mutations [NAME...] check that TLC fails on each mutation of model/MUTATIONS
     tools/tlc.py --trace FILE...       check that each trace of the driver is a behaviour of the model;
                                        exit 1 when the model refuses one, 2 when one could not be checked
     tools/tlc.py --traces [NAME...]    check the traces of model/traces: ok-* pass, bad-* fail where they say
 
+The configurations are in model/cfg, a directory for each model, and are named without it: no two have one name.
 A configuration checks model/Parity.tla, or the module a line of its own names, as
 '\\* Module: ParityContract'. One with a line '\\* Known fault: NoSilent' reproduces a fault of the driver as it is, not
 fixed yet: it passes while the checker finds that invariant broken.
@@ -61,6 +63,7 @@ TRACE_HEAP = "1g"
 
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = ROOT / "model"
+CONFIGS = MODEL / "cfg"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "dcorr-tla"
 JAR = CACHE / f"tla2tools-{VERSION}.jar"
 TLX = CACHE / f"tlx-{TLX_VERSION}" / "tlx"
@@ -120,17 +123,36 @@ def fetch_tlx():
         sys.exit(f"tlc: {TLX} does not match its SHA-256, remove it and run again")
 
 
+def config_path(cfg):
+    """The file of a configuration, whatever directory of model/cfg it is in."""
+    found = list(CONFIGS.glob(f"*/{cfg}"))
+    if len(found) != 1:
+        sys.exit(f"tlc: {len(found)} configurations {cfg} in {CONFIGS}, not one")
+    return found[0]
+
+
+def named_configs(names):
+    """The configurations named, each by its name, its path or the directory of model/cfg it is in; all without names."""
+    configs = []
+    for name in names or sorted(path.name for path in CONFIGS.iterdir()):
+        name = Path(name).name
+        if (CONFIGS / name).is_dir():
+            configs += sorted(path.name for path in (CONFIGS / name).glob("*.cfg"))
+        else:
+            configs.append(config_path(name).name)
+    return configs
+
+
 def module_of(cfg):
     """The module a configuration checks: Parity, unless a line of its own names another, '\\* Module: NAME'."""
-    found = re.search(r"^\\\* Module: (\w+)$", (MODEL / cfg).read_text(), re.M)
+    found = re.search(r"^\\\* Module: (\w+)$", config_path(cfg).read_text(), re.M)
     return found[1] if found else "Parity"
 
 
 def known_fault(cfg):
     """The invariant a configuration is known to break, as '\\* Known fault: NAME' in a line of its own, or None:
     the model of the driver as it is reproduces a fault not fixed yet."""
-    path = MODEL / cfg
-    found = path.exists() and re.search(r"^\\\* Known fault: (\w+)$", path.read_text(), re.M)
+    found = re.search(r"^\\\* Known fault: (\w+)$", config_path(cfg).read_text(), re.M)
     return found[1] if found else None
 
 
@@ -158,7 +180,7 @@ def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, i
         for name, text in (files or {}).items():
             (Path(tmp) / name).write_text(text)
         if not files or cfg not in files:
-            shutil.copy(MODEL / cfg, tmp)
+            shutil.copy(config_path(cfg), tmp)
         simulate = cfg.startswith("Sim") or cfg in SIMULATE
         if simulate:
             # TLC follows num behaviours in each worker: share them out.
@@ -1114,7 +1136,7 @@ def main():
                         help="behaviours a simulation follows, 200000 by default")
     parser.add_argument("--depth", type=int, default=300,
                         help="the length of a behaviour of a simulation, 300 by default")
-    parser.add_argument("names", nargs="*", help="configurations, names of mutations, or traces")
+    parser.add_argument("names", nargs="*", help="configurations or directories of them, names of mutations, or traces")
     args = parser.parse_args()
     global CHECKER, JOBS, ON
     CHECKER = args.checker
@@ -1122,7 +1144,7 @@ def main():
     JOBS = max(1, args.jobs)
     fetch_tlx() if CHECKER == "tlx" else fetch_jar()
     if args.simulate:
-        SIMULATE.update(args.names)
+        SIMULATE.update(named_configs(args.names))
     if args.trace:
         refused, unchecked = check_traces(args.names)
         print("==> PASSED" if not refused + unchecked else "==> FAILED")
@@ -1132,8 +1154,7 @@ def main():
     elif args.mutations:
         bad = check_mutations(args.names, args.workers)
     else:
-        configs = args.names or sorted(p.name for p in MODEL.glob("*.cfg"))
-        bad = check(configs, args.workers, args.traces, args.depth, args.memory)
+        bad = check(named_configs(args.names), args.workers, args.traces, args.depth, args.memory)
     print("==> PASSED" if bad == 0 else "==> FAILED")
     sys.exit(1 if bad else 0)
 

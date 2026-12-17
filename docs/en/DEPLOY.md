@@ -335,8 +335,11 @@ The configurations without `d` keep D = 0, the protocol of D37; those with `d` d
 by tlx on 12 cores, on the model of D44; on 2026-12-11 the model of the leading copy of D42 and of the tries by the
 entries of D44 was checked whole on `M1.cfg`, `M1d.cfg`, `R2d.cfg`, `R3.cfg` and `Live.cfg`, whose rows give those
 results, and the others simulated, 200,000 behaviours each, all passed: by the user's choice, they are checked whole
-again after the presentation of about 2026-12-17. The times are of tlx 0.2.1, but for `Lived.cfg`; 0.3.0 took up to a
-fifth longer on the five configurations it checked whole. Every configuration is checked whole but `Sim.cfg`,
+again after the fixes of the correction stage that change the model. On
+2026-12-17 the device of the model got the write of its cache at any time and a refused flush that drops a write (D48): the
+rows of `M1.cfg`, `M1d.cfg` and `R3.cfg` give that model, checked whole, with 1.4 to 1.6 times the states of before; the
+others passed 200,000 behaviours each, and their rows give the model before it. The times are of tlx 0.2.1, but for those
+three and `Lived.cfg`; 0.3.0 took up to a fifth longer on the five configurations it checked whole. Every configuration is checked whole but `Sim.cfg`,
 `M2d.cfg` and `Lived.cfg`: since the model of D40 lets more steps interleave, `M2d.cfg` takes hours whole, so it is
 simulated (`--simulate --behaviours 100000`). Checked whole by TLC on 2026-12-06, `M2d.cfg` was stopped after 10 h at
 depth 38, with 4,817,948,853 distinct states, 644,813,912 still on the queue and 240 GB of states on the disk; it is
@@ -351,69 +354,70 @@ for it for ever: `tools/tlc.py` stops TLC then and reports an error.
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 71,844,184 | 84 s |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 99,758,090 | 141 s |
 | `M2.cfg` | one stripe of 2 + 2 | 3,141,129,098 | 144 min |
 | `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 1,208,275,660 | 53 min |
 | `Faults.cfg` | `M1.cfg` with two crashes and two failures | 1,224,067,584 | 23 min |
 | `Live.cfg` | the liveness of `M1.cfg` | 143,666,185 | 9 min |
-| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 302,948,797 | 6 min |
+| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 420,725,978 | 10 min |
 | `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 55 s |
 | `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 2,730,650,793 | 165 min |
 | `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 2,492,918,460 | 87 min |
 | `Lived.cfg` | the liveness of `M1d.cfg`, simulated | 200,004 behaviours | 4 min |
 | `R2d.cfg` | one stripe of 2 + 2 with D up to 1, two members damaged, a crash and three writes | 351,847,711 | 9 min |
-| `R3.cfg` | one stripe of 3 + 2, two members damaged, no crash: the tries by the entries of D44 | 29,722,185 | 63 s |
+| `R3.cfg` | one stripe of 3 + 2, two members damaged, no crash: the tries by the entries of D44 | 47,805,906 | 116 s |
 | `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 5 min |
 
 The contract monitor ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them))
 has configurations of its own, which check `NoSilent` alone on `model/ParityContract.tla`: the steps of
 `model/Parity.tla` with the reads, the flushes and the FUA writes from above, and the history of one sector. A
 configuration names its module in a line of its own, `\* Module: ParityContract`; without one it checks
-`model/Parity.tla`. Checked whole on 2026-12-16 by tlx 0.3.0 on 12 cores, D up to 1 in each:
+`model/Parity.tla`. Checked whole on 2026-12-17 by tlx 0.3.0 on 12 cores, D up to 1 in each:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `ContractM1d.cfg` | one stripe of 2 + 1, three writes, a crash, a slot damaged | 135,221,263 | 112 s |
-| `ContractCrashd.cfg` | one stripe of 2 + 1, two writes, two crashes, a slot damaged | 17,111,758 | 13 s |
-| `ContractFaultsd.cfg` | one stripe of 2 + 1, two writes, a crash, a failure, a slot damaged | 50,056,562 | 40 s |
-| `ContractR2d.cfg` | one stripe of 2 + 2, two writes, a crash, two slots damaged | 154,875,913 | 175 s |
-| `ContractS2d.cfg` | two stripes of 2 + 1, two writes, a crash | 27,067,716 | 41 s |
+| `ContractM1d.cfg` | one stripe of 2 + 1, three writes, a crash, a slot damaged | 148,527,885 | 149 s |
+| `ContractCrashd.cfg` | one stripe of 2 + 1, two writes, two crashes, a slot damaged | 17,657,596 | 13 s |
+| `ContractFaultsd.cfg` | one stripe of 2 + 1, two writes, a crash, a failure, a slot damaged | 62,635,291 | 55 s |
+| `ContractR2d.cfg` | one stripe of 2 + 2, two writes, a crash, two slots damaged | 171,966,831 | 173 s |
+| `ContractS2d.cfg` | two stripes of 2 + 1, two writes, a crash | 27,306,534 | 45 s |
 | `ContractW2d.cfg` | two stripes of 3 + 2, one write, a crash | 1,288,614 | 4 s |
 
 On the four configurations of the review the monitor came from, it gave the states of the review to the state.
 
-The slice of one chunk, `model/ChunkSlice.tla`, takes seconds on each of its configurations (2026-12-16):
+The slice of one chunk, `model/ChunkSlice.tla`, takes seconds on each of its configurations (2026-12-17); TLC gives the
+same states:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `SliceNew.cfg` | a chunk never written, three writes or discards, two crashes | 2,499,146 | 3 s |
-| `SliceOld.cfg` | the same, the chunk written before | 5,068,308 | 5 s |
-| `SliceFaults.cfg` | two writes, two crashes, damage and a failed flush of the lower device | 6,358,157 | 5 s |
-| `SliceTables.cfg` | two writes, two crashes, under tables that may not write too | 532,842 | 1 s |
+| `SliceNew.cfg` | a chunk never written, three writes or discards, two crashes | 3,362,829 | 4 s |
+| `SliceOld.cfg` | the same, the chunk written before | 6,757,733 | 6 s |
+| `SliceFaults.cfg` | two writes, two crashes, damage and a failed flush of the lower device, which may drop a write of the metadata | 11,300,233 | 9 s |
+| `SliceTables.cfg` | two writes, two crashes, under tables that may not write too | 665,540 | 1 s |
 
 The model of the copies of the metadata, `model/Copies.tla`, two chunks in one metadata block, takes less than a minute on
-each (2026-12-16):
+each (2026-12-17); TLC gives the same states:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `CopiesTwo.cfg` | both chunks written before, three writes or discards, a crash | 3,014,088 | 7 s |
-| `CopiesNew.cfg` | one of them never written, three writes or discards, two crashes | 4,532,905 | 20 s |
-| `CopiesFails.cfg` | two requests refused, of the write backs and the flushes before the copies, a crash | 1,822,333 | 7 s |
-| `CopiesRefused.cfg` | any one request refused, two crashes; of no wrong data only | 1,755,608 | 9 s |
-| `CopiesUnread.cfg` | a copy of the block that stops reading, twice, a crash | 3,690,260 | 6 s |
-| `CopiesDamage.cfg` | damage to the data or an entry, any one request refused, a crash; of no wrong data only | 9,306,345 | 31 s |
-| `CopiesLost.cfg` | a write lost, two crashes, no discard and no flush from above; of no wrong data only | 74,548 | under 1 s |
-| `CopiesLostDiscard.cfg` | a write lost beside discards, no crash and no flush from above; of no wrong data only | 89,290 | under 1 s |
+| `CopiesTwo.cfg` | both chunks written before, three writes or discards, a crash | 4,059,128 | 11 s |
+| `CopiesNew.cfg` | one of them never written, three writes or discards, two crashes | 5,498,051 | 26 s |
+| `CopiesFails.cfg` | two requests refused, of the write backs and the flushes before the copies, a crash | 2,295,561 | 9 s |
+| `CopiesRefused.cfg` | any one request refused, a refused flush dropping a write of the block or not, two crashes; of no wrong data only | 3,242,770 | 17 s |
+| `CopiesUnread.cfg` | a copy of the block that stops reading, twice, a crash | 4,717,204 | 10 s |
+| `CopiesDamage.cfg` | damage to the data or an entry, any one request refused, a crash; of no wrong data only | 13,100,128 | 48 s |
+| `CopiesLost.cfg` | a write lost, two crashes, no discard and no flush from above; of no wrong data only | 89,334 | 1 s |
+| `CopiesLostDiscard.cfg` | a write lost beside discards, no crash and no flush from above; of no wrong data only | 176,162 | under 1 s |
 
 The model of the bitmaps, `model/Bitmaps.tla`, one block of either bitmap with the bits of two chunks or two stripes, takes
-seconds on each (2026-12-16); TLC gives the same states:
+seconds on each (2026-12-17); TLC gives the same states:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `BitmapsWritten.cfg` | the bitmap of written chunks: four writes or discards, two crashes | 562,222 | under 1 s |
-| `BitmapsWrittenFails.cfg` | three writes or discards, two crashes, any two requests refused, a refused flush dropping nothing | 2,483,871 | 2 s |
-| `BitmapsLog.cfg` | the log: four writes, two crashes | 57,168 | under 1 s |
-| `BitmapsLogFails.cfg` | three writes, two crashes, any two requests refused, a refused flush dropping copies of the block or not | 489,403 | under 1 s |
+| `BitmapsWritten.cfg` | the bitmap of written chunks: four writes or discards, two crashes | 713,199 | 1 s |
+| `BitmapsWrittenFails.cfg` | three writes or discards, two crashes, any two requests refused, a refused flush dropping nothing | 3,098,075 | 2 s |
+| `BitmapsLog.cfg` | the log: four writes, two crashes | 60,294 | under 1 s |
+| `BitmapsLogFails.cfg` | three writes, two crashes, any two requests refused, a refused flush dropping copies of the block or not | 520,287 | under 1 s |
 
 The model of the sync, `model/Sync.tla`, a stripe of 2 + 1 through the passes of the worker and its syncs, takes seconds on
 each (2026-12-16); TLC gives the same states:
@@ -452,6 +456,8 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownReadOnly.cfg` | a crash, a table that may not write, then damage: the old data rebuilt | NoSilent |
 | `KnownLostTrail.cfg` | a write of the trailing copy lost, a deferred write cut by a crash, a table that may not write: data older than an acknowledged flush | NoSilent |
 | `KnownLastFlush.cfg` | the last flush of a sync fails, a write back cut by a crash: no copy of the CRC accepts the data | Available |
+| `KnownDroppedOld.cfg` | a flush refused and the data dropped with it: in the ack window a read takes the old data, without a crash | NoSilent |
+| `KnownDroppedRebuild.cfg` | a flush refused and the parity dropped with it, then the data damaged: the old data rebuilt | NoSilent |
 | `KnownOneCopy.cfg` | a write of the trailing copy refused, the next write back cut by a crash: no copy of the CRC accepts the data | Kept |
 | `KnownUnreadLead.cfg` | a crash, the leading copy then unread, a write back of the chunk only it accepts cut by a crash: the same | Kept |
 | `KnownRefusedCopy.cfg` | a crash, then a write of a copy of the block refused: the chunk only that copy accepts fails its reads | Served |
@@ -478,7 +484,7 @@ that may not write, which the slice has, and a bitmap taken over by the next tab
 members, and leaves out the deferred parity, the tombstone and the copies of the bitmaps; a last flush of a sync that fails
 is in the slice.
 
-Each of the 104 mutations of `model/MUTATIONS` gives the violation it expects, in about two minutes for all of them with
+Each of the 105 mutations of `model/MUTATIONS` gives the violation it expects, in under three minutes for all of them with
 tlx.
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

@@ -690,6 +690,7 @@ def trace_files(k, m, d, events):
     Places = {big}
     DeferMax = {m}
     NewEntries = {big * m}
+    Dropping = {{}}
     MaxWrites = {writes + discards}
     MaxCrashes = {big}
     MaxFailures = {big}
@@ -924,6 +925,7 @@ def copy_files(lead, trail, is_set, flushed, events):
     Written = {{}}
     Losing = {{}}
     Failing = {{"data", "L", "T", "flush", "last"}}
+    Dropping = {{}}
     Unreading = {{}}
     Damaging = {{}}
     Discards = TRUE

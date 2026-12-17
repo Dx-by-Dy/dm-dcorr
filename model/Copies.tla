@@ -20,8 +20,8 @@
 (* stripe here. The tombstone counts as zeros, as neither accepts data.    *)
 (*                                                                         *)
 (* A write without FUA completes into the volatile cache of the device,    *)
-(* vol; a flush makes all of them durable; a crash keeps any of them, each *)
-(* entry of a block for itself.                                            *)
+(* vol; a flush makes all of them durable, the device any of them when it  *)
+(* likes, and a crash keeps any of them, each entry of a block for itself. *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -32,6 +32,7 @@ CONSTANTS
     Written,        \* those chunks
     Losing,         \* the writes the device may lose: of "data", "L", "T"
     Failing,        \* the requests that may fail: of "data", "L", "T", "flush", and "last", the last flush of a sync
+    Dropping,       \* what a flush that fails may drop of, some of one write: "data", "L", "T"
     Unreading,      \* the copies of the block that may stop reading, and read again later: of "L", "T"
     Damaging,       \* what damage may hit: of "data", "L", "T"
     Discards,       \* whether discards come from above
@@ -112,10 +113,29 @@ FlushOk ==
     /\ dev' = [x \in DOMAIN dev |-> Block(x)]
     /\ vol' = NoVol
     /\ UNCHANGED n
-FlushFails(which) ==
+
+(* The device writes some of its cache to the medium unasked. *)
+Destage ==
+    /\ Up
+    /\ \E x \in DOMAIN dev, c \in Chunks :
+         vol[x][c] # None /\ dev' = [dev EXCEPT ![x][c] = vol[x][c]] /\ vol' = [vol EXCEPT ![x][c] = None]
+    /\ UNCHANGED <<out, ram, env, n, hist>>
+
+(* A flush that fails leaves the cache of the device as it was, or without  *)
+(* some of one write, and the next flush then succeeds without it. A read   *)
+(* gives then what it gave before: zeros for a chunk whose bit was clear,   *)
+(* which is durable while its first data is in the cache. h: the history    *)
+(* to go on from.                                                           *)
+FlushFails(which, h) ==
     /\ "fails" \in Ends(which)
     /\ n' = Count(n, "fails")
-    /\ UNCHANGED <<dev, vol>>
+    /\ UNCHANGED dev
+    /\ \/ vol' = vol /\ hist' = h
+       \/ \E x \in Dropping : \E S \in (SUBSET {c \in Chunks : vol[x][c] # None}) \ {{}} :
+            /\ vol' = [vol EXCEPT ![x] = [c \in Chunks |-> IF c \in S THEN None ELSE @[c]]]
+            /\ hist' = [c \in Chunks |-> IF x = "data" /\ c \in S
+                                         THEN WriteLost(h[c], IF env.bits[c] = {FALSE} THEN Zero ELSE dev["data"][c])
+                                         ELSE h[c]]
 
 -----------------------------------------------------------------------------
 (* What the copies say, metadata_entries_locked: a copy that failed is       *)
@@ -329,9 +349,8 @@ SyncFlush ==
           /\ ram' = [ram EXCEPT !.pc = "bits", !.flushed = TRUE]
           /\ env' = [env EXCEPT !.bits = [c \in Chunks |-> @[c] \cup {c \in ram.bit}]]
           /\ UNCHANGED hist
-       \/ /\ FlushFails("flush")
+       \/ /\ FlushFails("flush", Answer(FALSE))
           /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
-          /\ hist' = Answer(FALSE)
           /\ UNCHANGED env
     /\ UNCHANGED out
 
@@ -341,9 +360,8 @@ SyncBits ==
           /\ ram' = [ram EXCEPT !.pc = "lead", !.serving = FALSE, !.clears = FALSE]
           /\ hist' = Answer(TRUE)
           /\ UNCHANGED <<dev, vol, n>>
-       \/ /\ Dirty /\ FlushFails("flush")
+       \/ /\ Dirty /\ FlushFails("flush", Answer(FALSE))
           /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
-          /\ hist' = Answer(FALSE)
           /\ UNCHANGED env
     /\ UNCHANGED out
 
@@ -384,9 +402,8 @@ SyncTrail ==
 
 SyncLast ==
     /\ ram.pc = "last"
-    /\ FlushOk \/ FlushFails("last")
+    /\ (FlushOk /\ hist' = Ended(hist)) \/ FlushFails("last", Ended(hist))
     /\ ram' = [ram EXCEPT !.pc = "idle"]
-    /\ hist' = Ended(hist)
     /\ UNCHANGED <<out, env>>
 
 -----------------------------------------------------------------------------
@@ -433,9 +450,9 @@ Resume ==
 (* area (metadata_unpin_all), the bitmap is taken over and its clears count *)
 (* as not durable (D27), and the device has not flushed yet.                *)
 Reload ==
-    /\ Idle /\ ram.job = None /\ Drained /\ FlushFails("flush")
+    /\ Idle /\ ram.job = None /\ Drained
+    /\ FlushFails("flush", [c \in Chunks |-> Completed(hist[c], FALSE)])
     /\ ram' = Load(Start(ram.bit, Chunks \ env.clean, Dirty))
-    /\ hist' = [c \in Chunks |-> Completed(hist[c], FALSE)]
     /\ UNCHANGED <<out, env>>
 
 -----------------------------------------------------------------------------
@@ -449,7 +466,7 @@ Next ==
     \/ \E x \in Unreading : StopsReading(x)
     \/ FlushAbove \/ LoadAgain \/ FlushFirst \/ LeadWrite \/ DataWrite
     \/ SyncStart \/ SyncFlush \/ SyncBits \/ SyncZero \/ SyncTrail \/ SyncLast
-    \/ Crash \/ Resume \/ Reload
+    \/ Destage \/ Crash \/ Resume \/ Reload
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

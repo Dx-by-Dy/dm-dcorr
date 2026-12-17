@@ -395,7 +395,7 @@ Recomputed(st) == ~resync[st] /\ op[st] = None /\ NoPar(st)
 Recomputed(st) == ~resync[st]
 >>>
 
-## discard-zeroes-crc M1.cfg CrcCovers
+## discard-zeroes-crc R2d.cfg CrcCovers
 A discard zeroes the copies of the CRC of the member at once, not at the sync that makes the clear durable: a crash
 before that sync leaves the bit set on the device and the old data, which no copy accepts any more.
 <<<
@@ -496,6 +496,26 @@ A discard of a member that is not deferred, in a stripe with deferred members, l
             /\ pent' = DropPar(st, job)
 >>>
 
+## written-twice-without-a-flush R2d.cfg CrcCovers
+A member written back twice with no flush between: its copies keep the CRCs of the last value and of the one before both. Only the device writing its cache unasked shows it.
+<<<
+    /\ crc' = [crc EXCEPT ![d] = @ \cup {j.val}]
+    /\ \/ /\ vol' = [vol EXCEPT ![d] = j.val]
+===
+    /\ \/ /\ crc' = [crc EXCEPT ![d] = (IF vol[d] # dur[d] THEN @ \ {fresh[d]} ELSE @) \cup {j.val}]
+          /\ vol' = [vol EXCEPT ![d] = j.val]
+>>>
+<<<
+          /\ fresh' = [fresh EXCEPT ![d] = None]
+          /\ job' = [job EXCEPT ![d] = None]
+          /\ dent' = [dent EXCEPT ![d].wb = FALSE]
+===
+          /\ crc' = [crc EXCEPT ![d] = @ \cup {j.val}]
+          /\ fresh' = [fresh EXCEPT ![d] = None]
+          /\ job' = [job EXCEPT ![d] = None]
+          /\ dent' = [dent EXCEPT ![d].wb = FALSE]
+>>>
+
 ## read-past-the-cache ContractM1d.cfg NoSilent
 A read from above takes the data of the device though the cache holds newer.
 <<<
@@ -577,7 +597,7 @@ A chunk whose copies differ after a crash is written back without a settle.
 The bitmap of written chunks is written before the flush that makes its data durable.
 <<<
     /\ \/ /\ Flushed
-          /\ ram' = [ram EXCEPT !.pc = "bits"]
+          /\ ram' = [ram EXCEPT !.pc = "bits", !.psince = FALSE]
 ===
     /\ \/ /\ UNCHANGED <<dev, vol, n>>
           /\ ram' = [ram EXCEPT !.pc = "bits"]
@@ -672,14 +692,12 @@ Trailing == ram.since
 A sync whose first flush failed forgets the chunks written back since the last flush (E9 of FINDINGS.md).
 <<<
           /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
-          /\ hist' = Answer(FALSE)
           /\ UNCHANGED env
     /\ UNCHANGED out
 
 SyncBits ==
 ===
           /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.since = {}, !.failed = {}]
-          /\ hist' = Answer(FALSE)
           /\ UNCHANGED env
     /\ UNCHANGED out
 

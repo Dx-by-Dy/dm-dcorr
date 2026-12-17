@@ -205,7 +205,7 @@ Flush(ok) ==
     /\ ram.pc # "down" /\ (~Idle => NoneSent)
     /\ \/ ok /\ FlushOk
        \/ ok /\ At({"sent"}) /\ UNCHANGED <<dev, vol, n>>
-       \/ ~ok /\ FlushFails("flush")
+       \/ ~ok /\ FlushFails("flush", hist)
     /\ CASE ram.pc = "flush" /\ ok -> /\ ram' = [ram EXCEPT !.pc = "bits", !.flushed = TRUE]
                                       /\ env' = [env EXCEPT !.bits[C] = @ \cup {C \in ram.bit}]
          [] ram.pc = "bits" /\ ok  -> ram' = [ram EXCEPT !.pc = "copies", !.clears = FALSE] /\ Durable

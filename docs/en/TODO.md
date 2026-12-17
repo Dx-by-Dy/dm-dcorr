@@ -225,11 +225,18 @@ in a run, **From reading** means it was only found in the code.
   MPG3xxxAH](https://www.manualsdir.com/manuals/101166/fujitsu-mpg3xxxah.html?page=123),
   [MHV2160BT](https://www.manualsdir.com/manuals/102359/fujitsu-mhv2160bt.html?page=178); the text of ACS not
   checked). The driver has dropped the data from RAM by then, so after the next flush that succeeds it counts as
-  durable: a lost write the drive did tell of. A sector of data is found by its CRC and rebuilt, if its parity is on
-  the device: where the refused flush was amid a pass, the flush from above may be acknowledged with the parity still
+  durable: a lost write the drive did tell of. After the next sync a sector of data is found by its CRC and rebuilt, if
+  its parity is on the device: where the refused flush was amid a pass, the flush from above may be acknowledged with the parity still
   in RAM, and a crash then loses the data (`model/KnownDroppedData.cfg`). A sector of parity leaves its stripe clean
   in the log with a parity behind its data, the protection lost unseen (`model/KnownDroppedParity.cfg`). Both were
-  reproduced in the model of the sync, not in the VM. Fix, to weigh with the order of the sync. Marking for a resync
+  reproduced in the model of the sync, not in the VM. Until that sync the trailing copy still accepts the value before, so
+  the old data also reads as good, found on 2026-12-17 in the slice, not run in the VM: the data dropped, a read in the ack
+  window gives the old data after a flush covered the new (`model/KnownDroppedOld.cfg`); the parity dropped and the data
+  then damaged, the rebuild gives the old data, with no flush from above needed (`model/KnownDroppedRebuild.cfg`). A chunk
+  written back since the last sync accepted by its leading copy only closes both while there is no crash, but not with
+  one: after a crash in the ack window the old data passes by the trailing copy, and in a stripe resynced after a crash,
+  whose chunk is not settled yet, the rebuild takes the old data by it (run). Fix, to weigh with the order of the sync, which
+  has to put the trailing copies before the flushes from above, and a resync to settle what it reads. Marking for a resync
   the stripes written back since the last good flush closes the second but not the first, and drops the parity entries
   that alone may have the data: a loss without a crash (run). So the data and the parity have to be read back, the
   fresh ones by their leading copy, or kept in RAM until a flush succeeds.
@@ -468,7 +475,7 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
 
 ## Models of the protocols
 
-- **The models of the mechanisms are not checked against the driver yet, and the scrub has none.** `model/Parity.tla`
+- **The models of the sync and of the change of the table are not checked against the driver yet, and the scrub has none.** `model/Parity.tla`
   (D37, D39, with the rebuild at a read of D42 and discard of D43) is checked whole by the model checker within small
   bounds, and the traces of the tests of parity against it (D40); of the others where the order of the writes to the
   device and a crash meet, the copies of the metadata and the bitmaps have theirs since 2026-12-16, `model/Copies.tla`
@@ -487,7 +494,8 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   after the documentation and before the fixes of those faults: a model per mechanism, its neighbours as their
   interface guarantees over the history of the contract: the protocol of parity and of the log, the copies of the
   metadata, the two bitmaps with their copies and generations, the sync, the change of the table, all built by
-  2026-12-16; the traces of each, not yet. The configurations of the known faults fail until the step that fixes them.
+  2026-12-16, and the traces of the bitmaps and of the copies, by 2026-12-17; those of the sync and of the change of the
+  table wait for the order of the sync that the fixes choose. The configurations of the known faults fail until the step that fixes them.
   The scrub gets its model in its own step, on the same frame.
 - **Two configurations are only simulated.** Since D40 lets more steps interleave, `M2d.cfg` takes hours whole: TLC did
   not end it in 10 h (see [DEPLOY](DEPLOY.md#checking-the-model)); the other three simulated until then, `M2.cfg`,
@@ -496,8 +504,9 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   configuration by TLC, the reference (the user's choice of 2026-12-08). Since D44 `Lived.cfg` does not fit in the
   memory of the host of the checks, 32 GB: it is simulated until a host with more memory checks it whole (the user's
   choice of 2026-12-11). The model of 2026-12-11, the leading copy (D42) and the tries by the entries (D44), is checked
-  whole on `M1.cfg`, `M1d.cfg`, `R2d.cfg`, `R3.cfg` and `Live.cfg`, the others simulated: whole again after the
-  presentation of about 2026-12-17 (the user's choice of 2026-12-11).
+  whole on `M1.cfg`, `M1d.cfg`, `R2d.cfg`, `R3.cfg` and `Live.cfg`, the others simulated. The device that writes its
+  cache when it likes and drops a write at a refused flush (D48) is checked whole on `M1.cfg`, `M1d.cfg` and `R3.cfg`, the
+  others simulated: whole again after the fixes of the known faults (the user's choice of 2026-12-17).
 - **The models are proven only to the bounds of a check.** D48 joins them under the contract monitor, by their
   interface guarantees and by slices, all checked by the model checker within bounds. For a guarantee at any length
   of a behaviour and any size: an inductive invariant, `LogCovers` first, checked by the model checker or Apalache,

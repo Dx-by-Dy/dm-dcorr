@@ -21,7 +21,8 @@
 (*                                                                         *)
 (* A write without FUA completes into the volatile cache of the device,    *)
 (* vol, one with FUA is there while in flight; a crash leaves the old      *)
-(* copy, the new one, or a torn one, whose CRC fails.                      *)
+(* copy, the new one, or a torn one, whose CRC fails. The device writes    *)
+(* what its cache holds to the medium when it likes.                       *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -111,6 +112,17 @@ FlushOk ==
     /\ low' = [b \in Bits |-> IF Kind = "log" THEN [low[b] EXCEPT !.d = IF @ = "done" THEN "safe" ELSE @]
                               ELSE [d |-> Gives(b), v |-> Zero]]
     /\ UNCHANGED n
+(* The device writes some of its cache to the medium unasked: a copy in it, *)
+(* but one in flight with FUA, or the data and the entries of a chunk.      *)
+InFlight(i) == (ram.pc = "set" /\ i = ram.first) \/ ram.second = i
+Destage ==
+    /\ Up
+    /\ \/ /\ \E i \in Copy : /\ vol[i] # None /\ ~InFlight(i)
+                              /\ dev' = [dev EXCEPT ![i] = vol[i]] /\ vol' = [vol EXCEPT ![i] = None]
+          /\ UNCHANGED low
+       \/ /\ \E b \in Bits : low[b].v # Zero /\ low' = [low EXCEPT ![b] = [d |-> low[b].v, v |-> Zero]]
+          /\ UNCHANGED <<dev, vol>>
+    /\ UNCHANGED <<ram, n, hist>>
 (* A flush that fails leaves the cache of the device as it was, or, if      *)
 (* Drops, without some copies: the next flush then succeeds without them.   *)
 FlushFails ==
@@ -352,7 +364,7 @@ Next ==
     \/ \E S \in (SUBSET Bits) \ {{}} : LogSet(S)
     \/ FlushAbove \/ LogSetDone \/ LogSecondDone
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRestWritten \/ SyncRestLog \/ SyncFlush3
-    \/ Crash \/ Resume
+    \/ Destage \/ Crash \/ Resume
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

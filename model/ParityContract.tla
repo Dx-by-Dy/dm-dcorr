@@ -96,7 +96,7 @@ RebuildAbove(d) == Rebuild(d) /\ HistoryOf(d, Returned(hist, job'[d].val))
 (* unseen.                                                                *)
 Unseen ==
     \/ CrashSlot \/ Recover \/ SyncStart \/ Done
-    \/ \E s \in Slots : Damage(s)
+    \/ \E s \in Slots : Damage(s) \/ Destage(s)
     \/ \E n \in 0..DeferMax : SetD(n)
     \/ \E st \in Stripes : SetLog(st) \/ OpCompute(st) \/ OpEnd(st) \/ ResyncEmpty(st) \/ MarkResync(st)
                            \/ (\E D \in SUBSET DataOf(st) : StartOp(st, D))

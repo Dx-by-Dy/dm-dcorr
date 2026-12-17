@@ -730,7 +730,9 @@ CrcCovers == Up => \A d \in DataSlots : job[d] = None /\ bitRam[d] => View(d) \i
 ```
 
 - **Kept by:** [A discard marks its stripe, after the log](#a-discard-marks-its-stripe-after-the-log).
-- **Broken by:** [`discard-zeroes-crc`](../../model/MUTATIONS) (CrcCovers).
+- **Broken by:** [`discard-zeroes-crc`](../../model/MUTATIONS) (CrcCovers), and
+  [`written-twice-without-a-flush`](../../model/MUTATIONS) (CrcCovers), which only a device that writes its cache when it
+  likes shows.
 
 ### FreshRight
 

@@ -15,9 +15,10 @@
 (* that of a flush is here. Parity.tla has what this leaves out.           *)
 (*                                                                         *)
 (* A write to the device completes into its volatile cache, vol; a flush   *)
-(* makes all of them durable; a crash keeps any of them. So the writes of  *)
-(* one batch of the driver are one step: which of them were sent, done or  *)
-(* on the medium at a crash is the choice of the crash.                    *)
+(* makes all of them durable, the device any of them when it likes, and a  *)
+(* crash keeps any of them. So the writes of one batch of the driver are   *)
+(* one step: which of them were sent, done or on the medium at a crash is  *)
+(* the choice of the crash. A flush that fails may drop one of them.       *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -26,6 +27,7 @@ CONSTANTS
     Seed,           \* X at the start: Zero, never written, or a value, written and settled
     DeferMax,       \* D, 0 or 1
     Losses,         \* the places whose writes the device may lose: of "data", "L", "T", "W1", "W2", "G1", "G2"
+    Dropping,       \* the places one of whose writes a flush that fails may drop from the cache of the device
     Unread,         \* the copies that may not read at a resume: of "W1", "W2", "G1", "G2"
     ReadOnly,       \* whether a table may be read only: a set of BOOLEAN
     Flushes,        \* whether flushes come from above
@@ -63,11 +65,12 @@ NoVol == [x \in Places |-> None]
 (* back. disc: a discard waits. since: written back since the last flush.    *)
 (* zero: its entries wait to be zeroed. clears: a clear of the bitmap is not *)
 (* durable yet. pent: the parity entry, a change of X or its whole value.    *)
-(* new: the parity of new data. job: the write back under way.               *)
+(* psince: the parity written back since the last flush. new: the parity of  *)
+(* new data. job: the write back under way.                                  *)
 Start(l, t, w, g, ro, blocked) ==
     [pc |-> "idle", l |-> l, t |-> t, w |-> w, g |-> g, marked |-> g.bit /\ ~ro, stuck |-> FALSE,
-     cache |-> None, disc |-> FALSE, since |-> FALSE, zero |-> FALSE, clears |-> FALSE, pent |-> None, new |-> None,
-     job |-> None, serving |-> FALSE, sent |-> {}, ro |-> ro, blocked |-> blocked]
+     cache |-> None, disc |-> FALSE, since |-> FALSE, zero |-> FALSE, clears |-> FALSE, pent |-> None, psince |-> FALSE,
+     new |-> None, job |-> None, serving |-> FALSE, sent |-> {}, ro |-> ro, blocked |-> blocked]
 Bit(gen, bit, first, dirty) == [gen |-> gen, bit |-> bit, first |-> first, dirty |-> dirty]
 
 Init ==
@@ -96,7 +99,29 @@ Send(ws, fua, lost) ==
 (* A flush of the lower device, and the end of writes with FUA in flight. *)
 Landed(S) == [x \in Places |-> IF x \in S /\ vol[x] # None THEN vol[x] ELSE dev[x]]
 Flushed == dev' = Landed(Places) /\ vol' = NoVol /\ UNCHANGED n
-FlushFails == n.failures < MaxFailures /\ n' = [n EXCEPT !.failures = @ + 1] /\ UNCHANGED <<dev, vol>>
+
+(* The device writes some of its cache to the medium unasked. The copies of *)
+(* the log in it are in flight with FUA, see LogSecond, or wait for flush3. *)
+Destage ==
+    /\ ram.pc # "down"
+    /\ \E x \in Places \ {"G1", "G2"} :
+         vol[x] # None /\ dev' = [dev EXCEPT ![x] = vol[x]] /\ vol' = [vol EXCEPT ![x] = None]
+    /\ UNCHANGED <<ram, n, hist>>
+
+(* What a read gave before the write of X still in the cache of the device: *)
+(* zeros, whatever lies below, if its bit was clear, which is durable then. *)
+Before == IF (IF dev["W2"].gen > dev["W1"].gen THEN dev["W2"] ELSE dev["W1"]).bit THEN dev["data"] ELSE Zero
+
+(* A flush that fails leaves the cache of the device as it was, or without  *)
+(* one write, and the next flush then succeeds without it. h: the history   *)
+(* to go on from.                                                           *)
+FlushFails(h) ==
+    /\ n.failures < MaxFailures /\ n' = [n EXCEPT !.failures = @ + 1]
+    /\ UNCHANGED dev
+    /\ \/ vol' = vol /\ hist' = h
+       \/ \E x \in Dropping :
+            /\ vol[x] # None /\ vol' = [vol EXCEPT ![x] = None]
+            /\ hist' = IF x = "data" THEN WriteLost(h, Before) ELSE h
 
 Idle == ram.pc = "idle"
 Writable == ~ram.ro /\ ~ram.blocked
@@ -242,10 +267,10 @@ DataWrite ==
 (* parity; with a barrier of its own. A stripe operation writes it beside    *)
 (* the data.                                                                 *)
 ParityWrite ==
-    /\ ram.pent # None /\ ram.g.bit /\ Writable /\ vol["par"] = None
+    /\ ram.pent # None /\ ram.g.bit /\ Writable /\ ~ram.psince
     /\ Idle \/ (ram.pc \in {"lead", "data"} /\ ram.job.kind = "op")
     /\ vol' = [vol EXCEPT !["par"] = IF ram.pent.whole \/ View("par") = ram.pent.old THEN ram.pent.val ELSE Garbage]
-    /\ ram' = [ram EXCEPT !.pent = None]
+    /\ ram' = [ram EXCEPT !.pent = None, !.psince = TRUE]
     /\ UNCHANGED <<dev, n, hist>>
 
 (* The resync: X read and verified, or zeros with its bit clear, or rebuilt  *)
@@ -300,11 +325,10 @@ SyncStart ==
 SyncFlush1 ==
     /\ ram.pc = "flush1"
     /\ \/ /\ Flushed
-          /\ ram' = [ram EXCEPT !.pc = "bits"]
+          /\ ram' = [ram EXCEPT !.pc = "bits", !.psince = FALSE]
           /\ UNCHANGED hist
-       \/ /\ FlushFails
+       \/ /\ FlushFails(Failed(hist))
           /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
-          /\ hist' = Failed(hist)
 
 SyncBits ==
     /\ ram.pc = "bits"
@@ -319,11 +343,10 @@ SyncBits ==
 SyncFlush2 ==
     /\ ram.pc = "flush2"
     /\ \/ /\ Flushed
-          /\ ram' = [ram EXCEPT !.pc = "ack", !.sent = {"W"}]
+          /\ ram' = [ram EXCEPT !.pc = "ack", !.sent = {"W"}, !.psince = FALSE]
           /\ UNCHANGED hist
-       \/ /\ FlushFails
+       \/ /\ FlushFails(Failed(hist))
           /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
-          /\ hist' = Failed(hist)
 
 SyncAck ==
     /\ ram.pc = "ack"
@@ -360,12 +383,12 @@ SyncFlush3 ==
                /\ dev' = Landed(Places)
                /\ vol' = [x \in Places |-> IF x \in DOMAIN ws \ lost THEN ws[x] ELSE None]
                /\ n' = [n EXCEPT !.losses = @ + Cardinality(lost)]
-          /\ ram' = [ram EXCEPT !.pc = "idle", !.sent = {},
+          /\ ram' = [ram EXCEPT !.pc = "idle", !.sent = {}, !.psince = FALSE,
                                 !.g = IF "G" \in ram.sent THEN [@ EXCEPT !.first = 1] ELSE @]
-       \/ /\ FlushFails
+          /\ hist' = SyncEnded(hist)
+       \/ /\ FlushFails(SyncEnded(hist))
           /\ ram' = [ram EXCEPT !.pc = "idle", !.sent = {},
                                 !.g = IF "G" \in ram.sent THEN [@ EXCEPT !.dirty = TRUE] ELSE @]
-    /\ hist' = SyncEnded(hist)
 
 -----------------------------------------------------------------------------
 (* Faults. *)
@@ -418,7 +441,7 @@ Next ==
     \/ SetLog \/ LogSecond \/ Settle \/ LeadWrite \/ DataWrite \/ ParityWrite \/ Resync \/ CatchUp \/ Discard
     \/ \E kind \in {"op", "defer", "rmw"} : StartWriteBack(kind)
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
-    \/ Damage \/ Crash \/ Resume
+    \/ Destage \/ Damage \/ Crash \/ Resume
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

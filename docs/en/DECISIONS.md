@@ -1849,9 +1849,16 @@ small scale to check where they meet.
   cannot show what one member does to another; the pass of the worker for a flush from above, with syncs amid it, and a
   refused flush that may drop one write. It promises the others an order, stated on what is durable: `FlushKept`,
   `TrailAfterData`, `CrcKept`, `ClearAfterParity`; and `Given` and `AckedGiven`, that a member, or what a flush acknowledged
-  of it, passes its CRC or is rebuilt. Two faults of the driver came out of it. Its device also writes its cache to the
-  medium when it likes, which the other models leave out: without that a missing barrier went unseen. With that step added
-  the slice, the models of the copies and of the bitmaps pass all the same (run).
+  of it, passes its CRC or is rebuilt. Two faults of the driver came out of it.
+- The device of the models (2026-12-17). That of the model of the sync writes its cache to the medium when it likes
+  (`Destage`), without which a missing barrier went unseen there, and a refused flush may drop a write of it (`Dropping`),
+  as in the model of the bitmaps before it. Both are in all the models since. `model/Parity.tla` takes the first only
+  while another write of the slot is in flight: before that no read and no crash can tell the medium from the cache, and
+  taken at any time it more than doubled the states of `M1.cfg`. A slot whose write was dropped fails its CRC there, as one
+  damaged does, since that model does not tell the two copies of a CRC apart; that the trailing copy accepts the value
+  before until the next sync is left to the slice and to the model of the sync. The slice and the model of the copies keep
+  `NoSilent` with a write of the metadata dropped; with one of the data or of the parity the slice gave one more fault, 60
+  in [FINDINGS.md](FINDINGS.md).
 - The model of the change of the table (2026-12-16), `model/Table.tla`, takes the steps of the model of the sync as they
   are, and adds the suspend, the same table resumed, a reload and a removal. What a table that failed to sync loses with it
   is no loss of power: the next table gives an older value, one a crash could have left, and it is no more durable than
@@ -1947,6 +1954,8 @@ numbers in [FINDINGS.md](FINDINGS.md):
   acknowledged, point 1: to be fixed. Both fixes are cheap, and that of 55 closes the ack window where there is no crash.
 - 56, a refused flush at a suspend with a crash after the same table is resumed, is one fault and loses what a flush
   acknowledged, point 1: to be fixed, in one line.
+- 60 is one refused flush where it drops data, point 1, and that beside damage where it drops parity, point 3: to be
+  fixed with 53 and the order of the sync.
 - The fix of the ack window is the dear one: four flushes before a flush from above completes instead of two. A drive
   that loses what it acknowledged at a power fault likely ignores flushes too, and then more of them may not help:
   before that fix is chosen, the orders weighed and versions in the format are to be tried on a model of such a drive.

@@ -11,8 +11,10 @@
 (* its CRC.                                                                *)
 (*                                                                         *)
 (* The lower device has a volatile cache: a write completes into it, a     *)
-(* flush makes it durable, a crash keeps for each slot its durable value,  *)
-(* its cached value or a write in flight. The log of dirty stripes is one  *)
+(* flush makes it durable, the device also writes any of it to the medium  *)
+(* when it likes, a crash keeps for each slot its durable value, its       *)
+(* cached value or a write in flight, and a flush that fails may drop one  *)
+(* write (Dropping). The log of dirty stripes is one                       *)
 (* block, written whole and at once; the two copies of D32 make it so.     *)
 (* The bitmap of written chunks reaches the device at the second step of a *)
 (* sync, whole; its own protocol is checked by the tests of the driver.    *)
@@ -63,6 +65,7 @@ CONSTANTS
     Places,         \* lower requests in flight
     DeferMax,       \* the largest D: data members of a stripe written with its parity deferred
     NewEntries,     \* the pool of the parity of new data, M entries for each deferred stripe
+    Dropping,       \* what a flush that fails may drop from the cache of the device, one: of "data", "par"
     MaxWrites, MaxCrashes, MaxFailures, MaxDamage, MaxDChanges,
     None, Bad, Garbage, \* model values
     Tomb            \* the tombstone in the copies of a CRC: a value no data has
@@ -307,6 +310,18 @@ Damage(s) ==
     /\ damages' = damages + 1
     /\ UNCHANGED <<dur, vol, crc, fresh, bitRam, bitDur, logv, cachev, defv, ctlv, dctl,
                    writes, crashes, failures, dchanges>>
+
+(* The device writes its cache to the medium when it likes, so that a write *)
+(* over one not flushed may leave the first, the second or neither. Only   *)
+(* while that second write is in flight: until then a read gives the same, *)
+(* and a crash may leave the same, whether the first is on the medium or   *)
+(* in the cache; taken at any time the states are more than twice as many. *)
+Destage(s) ==
+    /\ Up /\ vol[s] # None /\ job[s] # None /\ job[s].phase = "write"
+    /\ dur' = [dur EXCEPT ![s] = vol[s]]
+    /\ vol' = [vol EXCEPT ![s] = None]
+    /\ bad' = [bad EXCEPT ![s] = FALSE]
+    /\ UNCHANGED <<crc, fresh, bitRam, bitDur, logv, cachev, defv, ctlv, dctl, cntv>>
 
 (* The user sets D at run time. *)
 SetD(n) ==
@@ -864,8 +879,21 @@ DiscardFails(d) ==
 (* the stripes outside its projection too.                                *)
 SyncDue ==
     \/ \E s \in Slots : vol[s] # None
+    \/ \E d \in DataSlots : fresh[d] # None
     \/ bitRam # bitDur \/ logStale
     \/ \E st \in Stripes : Clearable(st)
+
+(* A flush that fails may drop a write from the cache of the device, and   *)
+(* the next one then succeeds without it. Its slot fails its CRC from then *)
+(* on, as one damaged does: dur keeps what was written, which is what the  *)
+(* slot should hold. That until the next sync the trailing copy still      *)
+(* accepts what is really there is in ChunkSlice.tla and Sync.tla.         *)
+FlushDrops ==
+    \E s \in Slots :
+        /\ vol[s] # None /\ (IF IsData(s) THEN "data" ELSE "par") \in Dropping
+        /\ dur' = [dur EXCEPT ![s] = vol[s]]
+        /\ vol' = [vol EXCEPT ![s] = None]
+        /\ bad' = [bad EXCEPT ![s] = TRUE]
 
 SyncFlush ==
     /\ Worker /\ logIO = <<>>
@@ -873,12 +901,13 @@ SyncFlush ==
     /\ \/ /\ dur' = [s \in Slots |-> View(s)]
           /\ vol' = [s \in Slots |-> None]
           /\ syncPhase' = "bits"
-          /\ UNCHANGED <<failures, guard>>
+          /\ UNCHANGED <<bad, failures, guard>>
        \/ /\ CanFail
           /\ failures' = failures + 1
           /\ guard' = TRUE
-          /\ UNCHANGED <<dur, vol, syncPhase>>
-    /\ UNCHANGED <<bad, crc, fresh, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, disc, dlim,
+          /\ FlushDrops \/ UNCHANGED <<dur, vol, bad>>
+          /\ UNCHANGED syncPhase
+    /\ UNCHANGED <<crc, fresh, bitRam, bitDur, logv, cachev, defv, mode, crashLeft, disc, dlim,
                    writes, crashes, damages, dchanges>>
 
 SyncStart == SyncDue /\ SyncFlush
@@ -966,7 +995,7 @@ Done == Quiet /\ UNCHANGED vars
 Env ==
     \/ \E d \in DataSlots, v \in Values : Write(d, v)
     \/ \E d \in DataSlots : DiscardReq(d)
-    \/ \E s \in Slots : Damage(s)
+    \/ \E s \in Slots : Damage(s) \/ Destage(s)
     \/ \E n \in 0..DeferMax : SetD(n)
     \/ Crash
 

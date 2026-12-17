@@ -114,8 +114,8 @@ VARIABLES
     dur,        \* the durable value of each slot
     vol,        \* the value in the volatile cache of the device, or None
     bad,        \* the slot is damaged: it reads as Bad until written
-    crc,        \* the values the two copies of the CRC of a data slot accept: the
-                \* last written and those durable at the last sync, over-approximated;
+    crc,        \* the values the two copies of the CRC of a data slot accept: those
+                \* written since a sync last made them one, over-approximated;
                 \* {Tomb} the tombstone of a member discarded, {} zeros
     fresh,      \* the value of a data slot written back since the last sync in this
                 \* table, which its leading copy of the CRC holds and the device too; or None
@@ -932,7 +932,11 @@ SyncBits ==
 Clearing == {st \in Stripes : Clearable(st)}
 
 (* A sync that ends has written the trailing copies of the metadata after  *)
-(* its flush: both copies of the CRC of a slot then hold its durable data. *)
+(* its flush, of the slots written back since the last one: both copies of *)
+(* the CRC of such a slot then hold its durable data. Those of the others  *)
+(* stay as they are, also where they differ after a crash or a failed      *)
+(* write: what makes them one, the settle, is not here but in Copies.tla,  *)
+(* so crc may hold a value longer than the driver does, never shorter.     *)
 (* Those of a slot whose bit is clear match no data (D26): zeros, as the   *)
 (* format leaves them, or the tombstone of a member discarded while the    *)
 (* parity of its stripe on the device may still encode its data (D44).     *)
@@ -945,7 +949,7 @@ Recomputed(st) == ~resync[st] /\ op[st] = None /\ NoPar(st)
 Zeroable(st) == Recomputed(st) \/ Cleared(st) = DataIdx
 Zeroing == {d \in DataSlots : ~bitRam[d] /\ crc[d] # {} /\ Zeroable(d[1])}
 Synced(clean) ==
-    [d \in DataSlots |-> IF bitRam[d] THEN {dur[d]}
+    [d \in DataSlots |-> IF bitRam[d] THEN IF fresh[d] # None THEN {dur[d]} ELSE crc[d]
                          ELSE IF crc[d] = {} \/ d \in clean THEN {}
                          ELSE {Tomb}]
 

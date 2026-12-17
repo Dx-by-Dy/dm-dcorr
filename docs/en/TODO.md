@@ -36,7 +36,8 @@ in a run, **From reading** means it was only found in the code.
   reload takes the bitmap the old table failed to write, but after `dmsetup remove` no table is left to take it,
   so the chunks first written since the last good sync read as zeros under the next table, and those discarded
   since then read their old data. The destructor says how many blocks are lost. Fix, if it matters: keep the
-  bitmap in the module by UUID for the next table, with a check that the device did not change in between.
+  bitmap in the module by UUID for the next table, with a check that the device did not change in between. A reload as a
+  table read only loses them too, from reading on 2026-12-17: it takes the bitmap over, and never writes it.
 - **After a failed sync of a suspend, the entries of the chunks discarded before it are not zeroed.** By decision
   on 2026-11-30 (D26, D27): the marks are in the metadata areas, which the suspend drops, so in a range read only
   later those chunks read their old data. Fix, if it matters: keep the marks with the bitmap.
@@ -124,6 +125,33 @@ in a run, **From reading** means it was only found in the code.
   drops the data leaves the old data, which a flush acknowledged, with no CRC that accepts it: its reads fail, unless
   the parity gives a value. Needs a flush refused at a suspend, as of `dmsetup suspend` and `resume` or a snapshot,
   and a crash. Fix: `lower_flushed` cleared at each resume; with that the model passes (run).
+- **A table acts on what it read as if the medium had it.** Found on 2026-12-17 in the slice model
+  (`model/KnownHostRestart.cfg`) and in the model of the bitmaps (`model/KnownHostRestartLog.cfg`), once a restart of the
+  host with the drive powered was in them, an idea of an outside review. What a table reads at its first resume may be
+  only in the cache of the drive, and it flushes before its first settle and before its first write back of a chunk
+  whose bit is set (`cache_flush_before_settle`), not otherwise. (1) Run in the VM: a chunk written back, its trailing
+  copy still older; a discard of it, the clear of its bit only in the cache; the host restarts, the new table finds the
+  bit clear and writes the leading copy with no flush (`cache_prepare_street`); the power goes: the bit is set again, the
+  leading copy is newer than the data, the trailing one older, and the read fails, also of data a flush acknowledged. The
+  same comes with no restart, after a suspend whose sync failed, a removal and a new table (run in the model). (2) Not
+  run in the VM: one copy of a block of the log only in the cache, the new table writes the other, and a loss of power
+  tears it: the old copy alone is left, and a stripe written to before is not marked. Fix: a flush before the first write of a
+  table whatever it is, one for a table, also before the first bit of the log (`stripe_log_set`); with that the models pass, the
+  slice with two crashes and a restart (run). With that flush refused, and a copy dropped with it, (2) is
+  still there (run): the table has to read the two copies of the block again after it.
+- **A table that may not write writes to the lower device.** From reading on 2026-12-17, run in the VM; the slice model has
+  it (`model/KnownReadOnlyWrites.cfg`). `cache_settle_reads` writes the trailing copy of a chunk a read found with copies
+  that differ, with a flush before it, and `cache_rebuild_chunk` the sectors it rebuilt, in place; only the bitmaps ask
+  `dm_table_get_mode`. Such a table is what one loads to look at a device without changing it, and with the item on the
+  log of such a table below a value rebuilt wrongly is written too. Fix: neither of the two in such a table, the data rebuilt given to
+  the read alone.
+- **A lost write and damage of another member, changed alike, give old data.** Found on 2026-12-17 by an outside review,
+  reproduced in the model of the sync once its parity was an XOR (`model/KnownSameChange.cfg`); not run in the VM. Until
+  the sync the trailing copy of a chunk accepts its data before. The write of one member lost, its old data passes, and
+  the parity less that old data gives for another member, damaged, its data before as well, if both changed by the same
+  difference, as two files of zeros written over with the same bytes; its trailing copy accepts it. Two independent faults,
+  closed where that is cheap (D49): the rule of the item on a stripe operation above, a chunk written back since the last sync accepted
+  by its leading copy only, closes it while there is no crash, not with one (run).
 - **A chunk is written back with one copy of its CRC on the device.** Found on 2026-12-16 in the model of the copies
   (`model/KnownOneCopy.cfg`, `model/KnownUnreadLead.cfg`), confirmed by reading; not run in the VM. The write back
   puts the new CRC over the leading copy and relies on the trailing one for the data below until it is replaced. When
@@ -483,7 +511,7 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   What `model/Parity.tla` assumes of its neighbours is too coarse, "a read checked by its CRCs tells damaged data from
   good": two outside reviews of 2026-12-13 found faults between the mechanisms that no model alone could see (see
   [Integrity and durability](#integrity-and-durability)); its other assumptions hide them too: no write is lost, the
-  CRCs of a chunk are one set, not two copies written apart, `Synced` writes the trailing copies at once, and
+  CRCs of a chunk are one set, not two copies written apart, a sync writes the trailing copies at once, and
   `Recover` takes the one bitmap on the device, with no choice between copies. Since 2026-12-16 the contract monitor
   of the second review is over the model, with a read from above (`model/Contract.tla`, `model/ParityContract.tla`),
   and holds, as those faults are outside it. A slice model of one chunk, after that of the second review,

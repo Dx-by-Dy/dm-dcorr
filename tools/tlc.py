@@ -747,6 +747,7 @@ def block_files(log, generation, is_set, events):
     Flushes = FALSE
     MaxWrites = {big}
     MaxCrashes = {big}
+    MaxRestarts = 0
     MaxFailures = {big}
     MaxLosses = 0
     MaxUnread = {big}
@@ -932,6 +933,7 @@ def copy_files(lead, trail, is_set, flushed, events):
     Flushes = FALSE
     MaxWrites = {big}
     MaxCrashes = {big}
+    MaxRestarts = 0
     MaxLosses = 0
     MaxFailures = {big}
     MaxUnread = 0

@@ -1859,6 +1859,26 @@ small scale to check where they meet.
   before until the next sync is left to the slice and to the model of the sync. The slice and the model of the copies keep
   `NoSilent` with a write of the metadata dropped; with one of the data or of the parity the slice gave one more fault, 60
   in [FINDINGS.md](FINDINGS.md).
+- The restart of the host (2026-12-17), from an outside review: the RAM is lost, and the device keeps its power and its
+  cache. A crash in the models was a loss of power alone, after which what is read is durable; here a table reads what may
+  be only in the cache. The contract has a step for it, `RamLost` (the user's choice): a read then gives what the device
+  holds, and nothing has become durable by it, so a loss of power later may still give any value allowed before. That
+  is what a bare drive does: what was not flushed is there after a reset and gone after a loss of power. Of the writes under
+  way any may not have come to the device, and one with FUA may have come no further than its cache. The slice and the
+  models of the copies, the bitmaps, the sync and the change of the table take the step; two faults of the driver came out of
+  it, 61 and 65 in [FINDINGS.md](FINDINGS.md). `model/Parity.tla` does not (the user's choice): tried on a copy, `M1.cfg` with a
+  restart in place of its crash passed, 73,841,505 states, and with both did not end in 10 minutes; its one bitmap is
+  durable as it is written, so it cannot tell what is only in the cache.
+- The table that may not write (2026-12-17) is in the slice as the code is, which settles and writes what it rebuilt in
+  place under it: `ReadOnlyKept`, broken by a known fault, 62.
+- The parity of the model of the sync (2026-12-17) stays the vector of the members it encodes, so that a wrong one shows,
+  but a rebuild gives what the XOR gives, with the values 0 to 3, also where the others are no longer what the parity
+  encodes, and only the CRC of the member can tell. It cost no states. With damage beside a lost write it gives 63.
+- The status of a flush from above (2026-12-17), `StatusKept` in the model of the sync: a history of values cannot tell a flush
+  acknowledged wrongly where the data refused equals the data before. The driver is right there.
+- A sync in `model/Parity.tla` made the copies of every CRC one; since 2026-12-17 only those of the chunks written back since the
+  last sync, as the driver does, 64. The settle is not there: the copies of a CRC are one set, which may hold a value longer
+  than the driver does, never shorter.
 - The model of the change of the table (2026-12-16), `model/Table.tla`, takes the steps of the model of the sync as they
   are, and adds the suspend, the same table resumed, a reload and a removal. What a table that failed to sync loses with it
   is no loss of power: the next table gives an older value, one a crash could have left, and it is no more durable than
@@ -1956,6 +1976,15 @@ numbers in [FINDINGS.md](FINDINGS.md):
   acknowledged, point 1: to be fixed, in one line.
 - 60 is one refused flush where it drops data, point 1, and that beside damage where it drops parity, point 3: to be
   fixed with 53 and the order of the sync.
+- 61 and 65 need no fault at all, only a restart of the host and a loss of power, and 61 loses what a flush acknowledged,
+  point 1: to be fixed, by one flush for a table. 62 is no fault of the drive either: a table that may not write must not.
+- The fault 63 showed, a lost write and damage of another member, is two independent ones, point 3: closed where there is no
+  crash by the fix of 55, which costs nothing.
+- A flush that lies, one that succeeds with its writes still in the cache of the drive, is one fault, and today breaks
+  point 1 (run on 2026-12-17 in the model of the sync, two members, three writes, a crash): as the first or the second flush
+  of a sync it breaks every invariant there, `NoSilent` among them; as the last one it leaves data no copy of its CRC accepts,
+  after a crash in the next write back, but gives no wrong data, and what a flush acknowledged is still rebuilt; as the flush before the first settle of a table it breaks nothing
+  where the host was not restarted. The orders weighed for 36 are to be given the same.
 - The fix of the ack window is the dear one: four flushes before a flush from above completes instead of two. A drive
   that loses what it acknowledged at a power fault likely ignores flushes too, and then more of them may not help:
   before that fix is chosen, the orders weighed and versions in the format are to be tried on a model of such a drive.

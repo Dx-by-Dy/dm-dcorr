@@ -22,7 +22,9 @@
 (* A write without FUA completes into the volatile cache of the device,    *)
 (* vol, one with FUA is there while in flight; a crash leaves the old      *)
 (* copy, the new one, or a torn one, whose CRC fails. The device writes    *)
-(* what its cache holds to the medium when it likes.                       *)
+(* what its cache holds to the medium when it likes. A restart of the host *)
+(* with the device powered leaves its cache as it was, but for a write      *)
+(* under way, which may not have come there, or come torn.                  *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -36,7 +38,7 @@ CONSTANTS
     Unreading,      \* the copies that may not read at a resume
     Discards,       \* whether discards come from above
     Flushes,        \* whether flushes do
-    MaxWrites, MaxCrashes, MaxFailures, MaxLosses, MaxUnread,
+    MaxWrites, MaxCrashes, MaxRestarts, MaxFailures, MaxLosses, MaxUnread,
     None, Torn      \* model values: nothing, a copy whose CRC fails
 
 INSTANCE Contract
@@ -59,13 +61,13 @@ vars == <<dev, vol, low, ram, n, hist>>
 Block(gen, bits) == [gen |-> gen, bits |-> bits]
 NoVol == [i \in Copy |-> None]
 
-(* pc: what the worker is at; "down" after a crash. gen, bits: the block in  *)
-(* RAM. first: the copy written first. dirty: to be written. pend: its first *)
-(* copy went in this sync. second: the second copy of the log in flight.     *)
-(* ro: the range read only. cache: what waits for its write back. zero: the  *)
-(* chunks discarded whose entries wait to be zeroed. marked: the stripes     *)
-(* that wait for their resync. serving: the sync completes the flush from    *)
-(* above.                                                                    *)
+(* pc: what the worker is at; "down" after a crash, "off" after a restart of *)
+(* the host. gen, bits: the block in RAM. first: the copy written first.     *)
+(* dirty: to be written. pend: its first copy went in this sync. second: the *)
+(* second copy of the log in flight. ro: the range read only. cache: what    *)
+(* waits for its write back. zero: the chunks discarded whose entries wait   *)
+(* to be zeroed. marked: the stripes that wait for their resync. serving:    *)
+(* the sync completes the flush from above.                                  *)
 Start(gen, bits, first, dirty, ro) ==
     [pc |-> "idle", gen |-> gen, bits |-> bits, first |-> first, dirty |-> dirty, pend |-> FALSE, second |-> None,
      ro |-> ro, cache |-> {}, zero |-> {}, marked |-> IF Kind = "log" THEN bits ELSE {}, serving |-> FALSE]
@@ -80,11 +82,11 @@ Init ==
     /\ vol = NoVol
     /\ low = [b \in Bits |-> [d |-> IF Kind = "log" THEN "safe" ELSE IF b \in Seed THEN Data ELSE None, v |-> Zero]]
     /\ ram = Start(1, Seed, 1, FALSE, FALSE)
-    /\ n = [writes |-> 0, crashes |-> 0, failures |-> 0, losses |-> 0, unread |-> 0]
+    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, failures |-> 0, losses |-> 0, unread |-> 0]
     /\ hist = [b \in Bits |-> NewHistory(IF b \in Seed THEN Data ELSE Zero)]
 
 -----------------------------------------------------------------------------
-Up == ram.pc # "down"
+Up == ram.pc \notin {"down", "off"}
 Idle == ram.pc = "idle"
 (* v is Zero while the cache of the device holds nothing over d. *)
 Gives(b) == IF low[b].v # Zero THEN low[b].v ELSE low[b].d
@@ -333,14 +335,35 @@ Crash ==
     /\ n' = [n EXCEPT !.crashes = @ + 1]
     /\ hist' = [b \in Bits |-> PowerLost(hist[b])]
 
+(* Of a stripe whose parity entry was still to come only the resync makes   *)
+(* the parity right. What a read gives then, Resume tells.                  *)
+UnderWay == (IF ram.second = None THEN {} ELSE {ram.second}) \cup
+            CASE ram.pc = "set" -> {ram.first}
+                              [] ram.pc \in {"flush2", "flush3"} -> {i \in Copy : vol[i] # None}
+                              [] OTHER -> {}
+HostRestart ==
+    /\ Up /\ n.restarts < MaxRestarts
+    /\ \E left1, left2 \in {None, Torn} \cup {vol[i] : i \in Copy} :
+         LET left == [i \in Copy |-> IF i = 1 THEN left1 ELSE left2] IN
+         /\ \A i \in Copy : left[i] \in IF i \in UnderWay THEN {None, vol[i], Torn} ELSE {vol[i]}
+         /\ vol' = left
+    /\ IF Kind = "log"
+       THEN low' = [b \in Bits |-> [low[b] EXCEPT !.d = IF @ = "sent" THEN "cut" ELSE @]]
+       ELSE \E unsent \in SUBSET {b \in Bits : ram.pc = "flush3" /\ low[b].v = None} :
+              low' = [b \in Bits |-> IF b \in unsent THEN [low[b] EXCEPT !.v = Zero] ELSE low[b]]
+    /\ ram' = [Start(0, {}, 1, FALSE, FALSE) EXCEPT !.pc = "off"]
+    /\ n' = [n EXCEPT !.restarts = @ + 1]
+    /\ UNCHANGED <<dev, hist>>
+
 (* bitmap_blocks_choose, on a table that may write: of two valid copies the *)
 (* one of the larger generation, the leading one if they are equal, the     *)
 (* older to be written first; one alone as it is, the other to be written   *)
 (* first; with none every bit set, and the range read only, or, for the     *)
 (* log, the block to be written from generation 0.                          *)
+Held(i) == IF vol[i] # None THEN vol[i] ELSE dev[i]
 Chosen(valid) ==
-    LET lead == dev[1]
-        trail == dev[2] IN
+    LET lead == Held(1)
+        trail == Held(2) IN
     CASE valid = {1, 2} -> IF trail.gen > lead.gen THEN Start(trail.gen, trail.bits, 1, TRUE, FALSE)
                            ELSE Start(lead.gen, lead.bits, IF trail.gen < lead.gen THEN 2 ELSE 1, trail.gen < lead.gen,
                                       FALSE)
@@ -349,12 +372,14 @@ Chosen(valid) ==
       [] valid = {} -> Start(0, Bits, 1, Kind = "log", Kind = "written")
 
 Resume ==
-    /\ ram.pc = "down"
+    /\ ~Up
     /\ \E out \in SUBSET Unreading :
          /\ n.unread + Cardinality(out) <= MaxUnread
-         /\ ram' = Chosen({i \in Copy \ out : dev[i] # Torn})
+         /\ ram' = Chosen({i \in Copy \ out : Held(i) # Torn})
          /\ n' = [n EXCEPT !.unread = @ + Cardinality(out)]
-    /\ UNCHANGED <<dev, vol, low, hist>>
+    /\ hist' = IF ram.pc = "down" THEN hist
+               ELSE [b \in Bits |-> RamLost(hist[b], IF b \in ram'.bits THEN Gives(b) ELSE Zero)]
+    /\ UNCHANGED <<dev, vol, low>>
 
 -----------------------------------------------------------------------------
 (* Once nothing is left to do, the state repeats: no deadlock. *)
@@ -364,7 +389,7 @@ Next ==
     \/ \E S \in (SUBSET Bits) \ {{}} : LogSet(S)
     \/ FlushAbove \/ LogSetDone \/ LogSecondDone
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRestWritten \/ SyncRestLog \/ SyncFlush3
-    \/ Destage \/ Crash \/ Resume
+    \/ Destage \/ Crash \/ HostRestart \/ Resume
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

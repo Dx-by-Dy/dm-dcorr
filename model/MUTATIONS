@@ -588,16 +588,16 @@ NoBarrier == TRUE
 ## no-settle SliceOld.cfg Available
 A chunk whose copies differ after a crash is written back without a settle.
 <<<
-/\ ram.g.bit /\ NoBarrier /\ ~SettleDue
+/\ Known /\ NoBarrier /\ ~SettleDue
 ===
-/\ ram.g.bit /\ NoBarrier
+/\ Known /\ NoBarrier
 >>>
 
 ## bits-before-data SliceNew.cfg Available
 The bitmap of written chunks is written before the flush that makes its data durable.
 <<<
     /\ \/ /\ Flushed
-          /\ ram' = [ram EXCEPT !.pc = "bits", !.psince = FALSE]
+          /\ ram' = [ram EXCEPT !.pc = "bits", !.psince = FALSE, !.flushed = TRUE]
 ===
     /\ \/ /\ UNCHANGED <<dev, vol, n>>
           /\ ram' = [ram EXCEPT !.pc = "bits"]
@@ -888,7 +888,7 @@ IF trail.gen < lead.gen THEN Start(trail.gen
 ## sync-without-the-first-flush SyncOrder.cfg TrailAfterData
 A sync does not flush the data written back before it completes the flushes from above.
 <<<
-    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "bits", !.flushed = TRUE] /\ UNCHANGED hist
+    /\ \/ FlushOk("flush1") /\ ram' = [ram EXCEPT !.pc = "bits", !.flushed = TRUE] /\ UNCHANGED hist
 ===
     /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "bits", !.flushed = TRUE] /\ UNCHANGED hist
 >>>
@@ -896,7 +896,7 @@ A sync does not flush the data written back before it completes the flushes from
 ## sync-without-the-second-flush SyncNew.cfg TrailAfterData
 The flushes from above are completed before a flush has made the bitmap of written chunks durable.
 <<<
-    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+    /\ \/ FlushOk("flush2") /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
 ===
     /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
 >>>
@@ -967,9 +967,9 @@ SyncBits
 ## sync-failed-acknowledged SyncFails.cfg FlushKept
 A flush from above is acknowledged though a write back of its pass failed.
 <<<
-    /\ hist' = Answer(ram.failed = {})
+       /\ hist' = Answer(ok)
 ===
-    /\ hist' = Answer(TRUE)
+       /\ hist' = Answer(TRUE)
 >>>
 
 ## sync-given-up-acknowledged SyncFails.cfg FlushKept
@@ -999,25 +999,25 @@ A new table reads the bitmap of written chunks from the device though the old on
 ## table-bitmap-not-written TableFails.cfg FlushKept
 A new table that took the bitmap of the old one does not write the blocks the old one failed to write.
 <<<
-!.dirty = ram.dirty, !.clears = ram.dirty]
+!.dirty = TRUE, !.clears = TRUE] ELSE Opened
 ===
-!.clears = ram.dirty]
+!.dirty = FALSE, !.clears = TRUE] ELSE [Opened EXCEPT !.dirty = FALSE]
 >>>
 
 ## table-log-not-read TableFails.cfg ClearAfterParity
 A new table does not mark the stripe whose bit is set in the log.
 <<<
-       /\ ram' = [Start(Reads("L"), Reads("T"), bit, ReadLog) EXCEPT !.dirty
+!.dirty = TRUE, !.clears = TRUE] ELSE Opened
 ===
-       /\ ram' = [Start(Reads("L"), Reads("T"), bit, ReadLog) EXCEPT !.marked = FALSE, !.dirty
+!.dirty = TRUE, !.clears = TRUE, !.marked = FALSE] ELSE [Opened EXCEPT !.marked = FALSE]
 >>>
 
 ## table-settle-without-a-flush TableFails.cfg TrailAfterData
 A new table settles before the lower device has flushed since it was created.
 <<<
-!.dirty = ram.dirty, !.clears = ram.dirty]
+!.dirty = TRUE, !.clears = TRUE] ELSE Opened
 ===
-!.dirty = ram.dirty, !.clears = ram.dirty, !.flushed = TRUE]
+!.dirty = TRUE, !.clears = TRUE, !.flushed = TRUE] ELSE [Opened EXCEPT !.flushed = TRUE]
 >>>
 
 ## table-suspend-without-a-sync TableClean.cfg Clean
@@ -1026,4 +1026,28 @@ A suspend ends once all is written back, without a sync.
 Ended == Idle /\ ~ram.taken
 ===
 Ended == Idle /\ ram.due = {}
+>>>
+
+## sync-status-not-told SyncSame.cfg StatusKept
+A flush from above succeeds though an entry failed, whose data is what was there before: only its status is wrong.
+<<<
+    /\ LET ok == ram.failed = {} IN
+===
+    /\ LET ok == TRUE IN
+>>>
+
+## ram-lost-makes-durable SliceRestart.cfg CopiesSound
+The contract takes what the device holds after a restart of the host as durable, though its cache may hold it alone.
+<<<
+    [h EXCEPT !.last = IF @ = None THEN None ELSE v, !.powered = @ \/ (h.last # None /\ v = None),
+===
+    [h EXCEPT !.last = IF @ = None THEN None ELSE v, !.can = IF v \in @ THEN {v} ELSE @, !.powered = FALSE,
+>>>
+
+## sync-rebuild-unchecked SyncDamage.cfg NoSilent
+A rebuild gives what the arithmetic gives without the CRC of the member.
+<<<
+Rebuilt(c) == {v \in Solved(c) : Takes(v, c)}
+===
+Rebuilt(c) == Solved(c)
 >>>

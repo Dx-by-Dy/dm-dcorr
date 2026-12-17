@@ -30,38 +30,38 @@ word. An error fixed on the way and written nowhere is not here, so the counts a
 
 ## What found them
 
-60 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
+65 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
 findings made since both did.
 
 | Way | There since | Findings | In the model | Out of it | Numbers |
 | --- | --- | --- | --- | --- | --- |
-| A review by an outside model, given the documents and the model | 2026-12-12 | 9 | 3 | 6 | 34 to 41, 43 |
-| Reading the driver beside the model | 2026-12-03 | 13 | 9 | 4 | 13, 14, 23 to 25, 29 to 31, 51 to 53, 55, 56 |
+| A review by an outside model, given the documents and the model | 2026-12-12 | 11 | 5 | 6 | 34 to 41, 43, 63, 64 |
+| Reading the driver beside the model | 2026-12-03 | 14 | 10 | 4 | 13, 14, 23 to 25, 29 to 31, 51 to 53, 55, 56, 62 |
 | The trace of a test, checked against the model | 2026-12-06 | 7 | 4 | 0 | 15 to 18, 20, 22, 26 |
 | A test of the driver, under the debug kernel with KASAN and lockdep | Before the model | 6 | 1 | 5 | 6 to 9, 12, 21 |
 | The model checker on `model/Parity.tla`, whole or by simulation, with its own invariants | 2026-12-03 | 6 | 6 | 0 | 1 to 4, 11, 19 |
 | The model of the copies of the metadata, `model/Copies.tla` | 2026-12-16 | 4 | 4 | 0 | 46 to 49 |
 | A mutation of the driver that no test caught | Before the model | 6 | 5 | 1 | 10, 28, 32, 57 to 59 |
 | Drawing the diagrams and the chain from requirement to test | 2026-12-13 | 2 | 1 | 1 | 42, 44 |
-| The slice model of one chunk, `model/ChunkSlice.tla` | 2026-12-16 | 2 | 2 | 0 | 45, 60 |
+| The slice model of one chunk, `model/ChunkSlice.tla` | 2026-12-16 | 3 | 2 | 1 | 45, 60, 61 |
 | A mutation of a model that the model checker did not find | 2026-12-03 | 1 | 1 | 0 | 50 |
 | The same tests on the smallest pools, where the ordinary ones pass | Before the model | 1 | 0 | 1 | 5 |
 | The model checker on `model/Parity.tla` under the contract monitor, `model/ParityContract.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | The model of the sync, `model/Sync.tla` | 2026-12-16 | 1 | 0 | 1 | 54 |
-| The model of the bitmaps, `model/Bitmaps.tla` | 2026-12-16 | 0 | 0 | 0 | None |
+| The model of the bitmaps, `model/Bitmaps.tla` | 2026-12-16 | 1 | 0 | 1 | 65 |
 | The model of the change of the table, `model/Table.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | The trace of a test, checked against the model of the bitmaps, `model/BitmapsTrace.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | The trace of a test, checked against the model of the copies of the metadata, `model/CopiesTrace.tla` | 2026-12-17 | 0 | 0 | 0 | None |
 | Reading the driver or the protocol by itself | Before the model | 1 | 0 | 1 | 27 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
-36 are within the bounds of the models, 21 out of them; the other 3 are of the trace itself.
+39 are within the bounds of the models, 23 out of them; the other 3 are of the trace itself.
 
 | Where the error was | Findings | Numbers |
 | --- | --- | --- |
-| The driver alone | 25 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49, 51, 52, 54, 56 |
+| The driver alone | 28 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49, 51, 52, 54, 56, 61, 62, 65 |
 | The protocol | 12 | 1 to 4, 11, 19, 34 to 37, 53, 60 |
-| The model, the driver right | 9 | 13, 18, 22, 24, 26, 31, 41, 42, 50 |
+| The model, the driver right | 11 | 13, 18, 22, 24, 26, 31, 41, 42, 50, 63, 64 |
 | The tests, a gap | 6 | 10, 28, 32, 57 to 59 |
 | The events of the trace | 3 | 15 to 17 |
 | The protocol and the driver alike | 3 | 25, 30, 55 |
@@ -71,7 +71,7 @@ What the table does not show, so no share of it is the worth of a way:
 
 - **The order of the work.** The model is checked before the code, so what it finds never reaches the tests: whether
   they would have found it is not known.
-- **The effort.** The tests ran many times a day, the outside reviews came five times.
+- **The effort.** The tests ran many times a day, the outside reviews came six times.
 - **The same error before each way.** That takes an experiment: a set of broken drivers, chosen before it, each given to
   the tests, to the traces and, as a mutation, to the model. The broken drivers traced so far are positive controls of
   the traces, chosen to be refused: of one that sends a street before the bits of the log, 2 runs of 66 failed, and the
@@ -143,6 +143,11 @@ The dates are of 2026.
 | 58 | 12-17 | Tests | No test looked at the trailing copy after a write back that failed: a driver that puts the CRCs of the refused data there too, so that after a crash neither copy accepts the old data below, passed every test | A mutation, traced as a positive control of the traces of the copies of the metadata | In | The traces refuse it, 11 of 142 (run), at the same moment | `test_a_write_back_that_failed_leaves_the_trailing_copy`, in the step that found it |
 | 59 | 12-17 | Tests | No test asked for the flush before the first settle of a table: a driver without it, which puts into the trailing copy the CRC of data that may be only in the cache of the drive, passed every test | A mutation, traced as a positive control of the traces of the copies of the metadata | In | The traces refuse it, 25 of 142 (run), at the same moment | `test_the_first_settle_of_a_table_flushes_first`, in the step that found it |
 | 60 | 12-17 | Protocol | Finding 53 took data a refused flush dropped to be always found by its CRC. Until the next sync the trailing copy accepts the value before: the data dropped reads as the old in the ack window, after a flush covered the new, without an error; the parity dropped and the data then damaged, the old data is rebuilt, without an error | The slice, once its refused flush may drop a write | In: the model of the sync drops a write too, but no configuration asked it for `NoSilent` | No test drops a write at a refused flush (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 61 | 12-17 | Driver | The first write back of a chunk by a table flushes before it only if the bit of the chunk is set. After a restart of the host, or a removal after a suspend that failed to sync, the clear of a discard may be only in the cache of the drive: the write back goes over the leading copy, a loss of power brings the old bit back, and no copy of the CRC accepts the data, also data a flush acknowledged. A read error, no wrong data | The slice, with a restart of the host in it, an idea of an outside review | Out: no restart of the host with the drive powered | Run in the VM: no flush before the leading copy, then `EIO`; the models of the copies, of the sync and of the change of the table find it too (run) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 62 | 12-17 | Driver | A table that may not write writes to the lower device: the trailing copy at a settle after a read, and the sectors rebuilt, in place | Reading, beside the slice, for an answer to an outside review | In: the slice had it as it should be, not as it is | Run in the VM: both writes seen; no test looks at the writes of such a table | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 63 | 12-17 | Model | The parity was the vector of the members it encodes, and a rebuild took a value only where the others were what it encodes. The arithmetic gives a value all the same: a write of one member lost and another one damaged, both changed by the same difference, give the old data of the damaged one, without an error | An outside review | In | No mutation: the models passed (run) | The XOR in `model/Sync.tla`, in the step that found it; the fault of the driver it showed is open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 64 | 12-17 | Model | A sync in `model/Parity.tla` made the two copies of the CRC one for every chunk, the driver does so only for those written back or discarded since the last sync: after a crash the older value stays accepted until a settle, which the model did not show | An outside review | In | The traces passed (run), as no event tells | In the step that found it; `M1.cfg`, `M1d.cfg` and `R3.cfg` pass whole without it (run) |
+| 65 | 12-17 | Driver | A table sets a bit of the log with no flush before it. After a restart of the host one copy of the block may be only in the cache of the drive: the write of the other, torn by a loss of power, leaves the old copy alone, and a stripe written to before the restart is not marked. Its protection lost, unseen; or both copies torn, and the whole block is recomputed | The model of the bitmaps, with a restart of the host in it | Out: no restart of the host with the drive powered | The slice does not tear a block (reasoned); no test has such a restart (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 
 ## Before the model
 

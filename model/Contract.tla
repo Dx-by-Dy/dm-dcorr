@@ -22,19 +22,21 @@ CONSTANT None
 (* can: the values the sector may have after a loss of power now.          *)
 (* last: the last value written from above since the resume, or None, when *)
 (* after a crash the sector may still have any value of can.               *)
+(* powered: last is None with no power lost since can was settled, so the  *)
+(* first read settles last, not can.                                       *)
 (* lost: the value before a write the device lost, which a read may give   *)
 (* until a flush from above is acknowledged or a sync ends; or None.       *)
 (* flush: the flush or FUA write from above not completed yet, with the    *)
 (* value it covers, the last one as it was submitted, or None if it covers *)
 (* none, and the values written since; or None.                            *)
 (* wrong: a read from above succeeded with a value not allowed.            *)
-NewHistory(v) == [can |-> {v}, last |-> None, lost |-> None, flush |-> None, wrong |-> FALSE]
+NewHistory(v) == [can |-> {v}, last |-> None, powered |-> FALSE, lost |-> None, flush |-> None, wrong |-> FALSE]
 
 NoSilentIn(h) == ~h.wrong
 
 (* A write or a discard from above changed the sector to v. *)
 Stored(h, v) ==
-    [h EXCEPT !.can = @ \cup {v}, !.last = v, !.lost = None,
+    [h EXCEPT !.can = @ \cup {v}, !.last = v, !.powered = FALSE, !.lost = None,
               !.flush = IF @ = None THEN None ELSE [@ EXCEPT !.later = @ \cup {v}]]
 
 (* A flush from above covers the value the sector has as it is submitted; *)
@@ -52,7 +54,17 @@ Completed(h, ok) ==
     ELSE IF ~ok \/ h.flush.covers = None THEN [h EXCEPT !.flush = None]
     ELSE [h EXCEPT !.can = {h.flush.covers} \cup h.flush.later, !.flush = None, !.lost = None]
 
-PowerLost(h) == [h EXCEPT !.last = None, !.lost = None, !.flush = None]
+PowerLost(h) == [h EXCEPT !.last = None, !.powered = FALSE, !.lost = None, !.flush = None]
+
+(* What the driver held in RAM is gone, by a restart of the host or with    *)
+(* its table, and the device kept its power: a read gives v, what the      *)
+(* device holds now, its cache included, or None if it fails. Nothing has  *)
+(* become durable by it, so can stays: a loss of power later may still     *)
+(* give any value of it, as of a bare drive (the choice of 2026-12-17).    *)
+(* A sector a loss of power before left open is still so.                  *)
+RamLost(h, v) ==
+    [h EXCEPT !.last = IF @ = None THEN None ELSE v, !.powered = @ \/ (h.last # None /\ v = None),
+              !.lost = None, !.flush = None]
 
 (* The device lost a write of the sector, which holds before still. *)
 WriteLost(h, before) == [h EXCEPT !.lost = before]
@@ -61,7 +73,9 @@ SyncEnded(h) == [h EXCEPT !.lost = None]
 Allowed(h) == IF h.last = None THEN h.can ELSE {v \in h.can : v = h.last \/ v = h.lost}
 
 (* A read from above succeeded with v. The first one after a crash settles *)
-(* which of the values the sector has, also for the crashes to come.       *)
+(* which of the values the sector has, also for the crashes to come; with  *)
+(* no power lost, only for the reads to come.                              *)
 Returned(h, v) ==
-    [h EXCEPT !.wrong = @ \/ v \notin Allowed(h), !.can = IF h.last = None THEN {v} ELSE @]
+    [h EXCEPT !.wrong = @ \/ v \notin Allowed(h), !.can = IF h.last = None /\ ~h.powered THEN {v} ELSE @,
+              !.last = IF h.powered THEN v ELSE @, !.powered = FALSE]
 =============================================================================

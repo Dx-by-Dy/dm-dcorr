@@ -51,10 +51,6 @@ Suspended ==
     /\ table' = "suspended"
     /\ UNCHANGED <<dev, vol, n, hist, changes>>
 
-(* What a read gives of the device, its cache included. *)
-Reads(x) == [c \in Chunks |-> IF vol[x][c] # None THEN vol[x][c] ELSE dev[x][c]]
-ReadLog == IF vol.G # None THEN vol.G ELSE dev.G
-
 (* The same table again: the CRCs are read again, the rest is in RAM. *)
 ResumeSame ==
     /\ table = "suspended" /\ "resume" \in Changes
@@ -65,22 +61,17 @@ ResumeSame ==
 (* The entries that failed to write back are lost with the table, which the *)
 (* kernel log tells; with the bitmap not written and not taken over, so is  *)
 (* what was first written or discarded since the last good sync. No power   *)
-(* is lost, so what the next table gives becomes the last value, and is no  *)
-(* more durable than it was; it has to be one a crash could have left.      *)
+(* is lost, see RamLost.                                                    *)
 Forgets(S, L, T, bit) ==
-    [c \in Chunks |->
-        IF c \notin S THEN hist[c]
-        ELSE LET v == IF c \notin bit THEN Zero ELSE IF Data(c) \in {L[c], T[c]} THEN Data(c) ELSE None IN
-             [hist[c] EXCEPT !.last = v, !.lost = None, !.wrong = @ \/ v \notin hist[c].can \cup {None}]]
+    [c \in Chunks |-> IF c \in S THEN RamLost(hist[c], Gives(L, T, bit, c)) ELSE hist[c]]
 
 (* Another table in its place: it takes the bitmap of the old one if that   *)
 (* has a block to write, with its clears not durable, and else reads it;    *)
 (* the log it always reads, and marks the stripe by it.                     *)
-ReadBits == {c \in Chunks : Reads("W")[c]}
 Reload ==
     /\ table = "suspended" /\ "reload" \in Changes
     /\ LET bit == IF ram.dirty THEN ram.bit ELSE ReadBits IN
-       /\ ram' = [Start(Reads("L"), Reads("T"), bit, ReadLog) EXCEPT !.dirty = ram.dirty, !.clears = ram.dirty]
+       /\ ram' = IF ram.dirty THEN [Opened EXCEPT !.bit = bit, !.dirty = TRUE, !.clears = TRUE] ELSE Opened
        /\ hist' = Forgets(Dirty, Reads("L"), Reads("T"), bit)
     /\ table' = "live"
     /\ UNCHANGED <<dev, vol, n, changes>>
@@ -88,7 +79,7 @@ Reload ==
 (* A removal, and a table created later with no crash between. *)
 Remove ==
     /\ table = "suspended" /\ "remove" \in Changes
-    /\ ram' = Start(Reads("L"), Reads("T"), ReadBits, ReadLog)
+    /\ ram' = Opened
     /\ hist' = Forgets(IF ram.dirty THEN Chunks ELSE Dirty, Reads("L"), Reads("T"), ReadBits)
     /\ table' = "live"
     /\ UNCHANGED <<dev, vol, n, changes>>
@@ -108,7 +99,8 @@ TNext ==
     \/ table = "live" /\ (Above \/ TakeFlush \/ Resume) /\ Same
     \/ (table = "live" \/ (table = "ending" /\ ~Ended)) /\ Worker /\ Same
     \/ Destage /\ Same
-    \/ Crash /\ table' = "live" /\ UNCHANGED changes
+    \/ (Crash \/ IF table # "live" /\ Ended THEN HostRestartWith({vol}) ELSE HostRestart)
+       /\ table' = "live" /\ UNCHANGED changes
     \/ Suspend \/ Suspended \/ ResumeSame \/ Reload \/ Remove
     \/ UNCHANGED tvars
 
@@ -124,5 +116,5 @@ TGiven == table = "live" => Given
 Clean == table = "suspended" /\ n.failures = 0 =>
     /\ Dirty = {} /\ ~ram.dirty /\ ram.pent = None
     /\ dev.W = [c \in Chunks |-> c \in ram.bit] /\ (dev.G => ram.stuck)
-    /\ n.crashes = 0 => \A c \in ram.bit : dev.L[c] = dev.T[c]
+    /\ n.crashes = 0 /\ n.restarts = 0 => \A c \in ram.bit : dev.L[c] = dev.T[c]
 =============================================================================

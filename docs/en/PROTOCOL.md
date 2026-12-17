@@ -478,7 +478,7 @@ Recomputed(st) == ~resync[st] /\ op[st] = None /\ NoPar(st)
 Zeroable(st) == Recomputed(st) \/ Cleared(st) = DataIdx
 Zeroing == {d \in DataSlots : ~bitRam[d] /\ crc[d] # {} /\ Zeroable(d[1])}
 Synced(clean) ==
-    [d \in DataSlots |-> IF bitRam[d] THEN {dur[d]}
+    [d \in DataSlots |-> IF bitRam[d] THEN IF fresh[d] # None THEN {dur[d]} ELSE crc[d]
                          ELSE IF crc[d] = {} \/ d \in clean THEN {}
                          ELSE {Tomb}]
 ```
@@ -505,7 +505,21 @@ FUA writes from above beside them; the history of the sector read is in `model/C
 Allowed(h) == IF h.last = None THEN h.can ELSE {v \in h.can : v = h.last \/ v = h.lost}
 \* ...
 Returned(h, v) ==
-    [h EXCEPT !.wrong = @ \/ v \notin Allowed(h), !.can = IF h.last = None THEN {v} ELSE @]
+    [h EXCEPT !.wrong = @ \/ v \notin Allowed(h), !.can = IF h.last = None /\ ~h.powered THEN {v} ELSE @,
+              !.last = IF h.powered THEN v ELSE @, !.powered = FALSE]
+```
+
+A loss of power leaves the sector with any value of `can`, and the first read after it settles which. A restart of the
+host, or a table gone with what it had in RAM, leaves what the device holds, its cache included, and makes nothing
+durable: a loss of power later may still give any value of `can`, as of a bare drive. `model/Parity.tla` has no such step,
+the slice and the models of the copies, the bitmaps, the sync and the change of the table do.
+
+```tla
+PowerLost(h) == [h EXCEPT !.last = None, !.powered = FALSE, !.lost = None, !.flush = None]
+\* ...
+RamLost(h, v) ==
+    [h EXCEPT !.last = IF @ = None THEN None ELSE v, !.powered = @ \/ (h.last # None /\ v = None),
+              !.lost = None, !.flush = None]
 ```
 
 - **Kept by:** all the rules together, and by what the model takes of its neighbours: no write is lost, the copies of a
@@ -514,7 +528,8 @@ Returned(h, v) ==
 - **Broken by:** [`read-past-the-cache`](../../model/MUTATIONS) (NoSilent),
   [`read-past-the-bit`](../../model/MUTATIONS) (NoSilent), [`read-unchecked`](../../model/MUTATIONS) (NoSilent),
   [`flush-before-bits`](../../model/MUTATIONS) (NoSilent), [`flush-before-write-back`](../../model/MUTATIONS) (NoSilent),
-  [`flush-ignores-failure`](../../model/MUTATIONS) (NoSilent).
+  [`flush-ignores-failure`](../../model/MUTATIONS) (NoSilent). Of the history itself:
+  [`ram-lost-makes-durable`](../../model/MUTATIONS) (CopiesSound), on the slice.
 
 ### NoGarbage
 
@@ -1025,7 +1040,7 @@ CopiesSound: of the versions of the chunk the device can still give, in its plac
 one the contract allows. Broken by [`marked-takes-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound).
 
 ```tla
-WrittenSound == ram.pc # "down" /\ ram.cache = None /\ ~ram.w.bit => Zero \in Allowed(hist)
+WrittenSound == Up /\ ram.cache = None /\ ~ram.w.bit => Zero \in Allowed(hist)
 ```
 
 WrittenSound: a bit clear in the bitmap of written chunks only where the contract allows zeros. Broken by
@@ -1033,12 +1048,19 @@ WrittenSound: a bit clear in the bitmap of written chunks only where the contrac
 
 ```tla
 LogSound ==
-    ram.pc # "down" /\ ~ram.g.bit /\ ram.pent = None /\ View("data") # Bad =>
+    Up /\ ~ram.g.bit /\ ram.pent = None /\ View("data") # Bad =>
         View("par") = IF ram.w.bit THEN View("data") ELSE Zero
 ```
 
 LogSound: a stripe with its bit clear in the log has the parity of its data. Broken by
 [`log-cleared-early`](../../model/MUTATIONS) (LogSound) and [`older-copy-chosen`](../../model/MUTATIONS) (LogSound).
+
+```tla
+ReadOnlyKept == ~ram.wrote
+```
+
+ReadOnlyKept: a table that may not write leaves the device as it is. `KnownReadOnlyWrites.cfg`, the driver as it is, breaks
+it.
 
 ## The copies of the metadata
 
@@ -1137,8 +1159,10 @@ take for the newer one. No mutation breaks it alone: `KnownRestart.cfg`, the dri
 
 `model/Sync.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the sync:
 one stripe of two data members and a parity, the passes of the worker for a flush from above, with syncs of barriers and of
-crowded areas amid them, and the order in which the writes of every mechanism become durable. The bitmaps, the copies of the
-metadata and the arithmetic of the parity are their interface guarantees. Besides [NoSilent](#nosilent) it keeps the
+crowded areas amid them, and the order in which the writes of every mechanism become durable. The bitmaps and the copies of the
+metadata are their interface guarantees; the parity is known by the members it encodes, so that a wrong one shows, and a
+rebuild gives what the XOR of a parity and the other members gives, so that a wrong value of it shows too, by
+[`sync-rebuild-unchecked`](../../model/MUTATIONS) (NoSilent). Besides [NoSilent](#nosilent) it keeps the
 invariants below, the first four on what is durable, so whatever a crash leaves; where the driver as it is breaks them are
 its known faults, in [DEPLOY](DEPLOY.md#checking-the-model).
 
@@ -1180,6 +1204,16 @@ Given: with no write lost, a member read from the device passes its CRC or is re
 member whose last value a flush acknowledged. No mutation breaks them alone: `KnownLostMember.cfg` and
 `KnownDroppedData.cfg`, the driver as it is, break the second.
 
+```tla
+StatusKept == ~ram.misled
+```
+
+StatusKept: a flush from above completes with an error while an entry it covers has failed, also where the data refused is
+what was there before, which no value read tells. Broken by [`sync-status-not-told`](../../model/MUTATIONS) (StatusKept).
+
+A flush of the lower device that succeeds with nothing made durable, `Lying`, is there to weigh orders of the sync, not
+checked today, as the driver does not stand one: see [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands).
+
 ## The change of the table
 
 `model/Table.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the change of
@@ -1197,7 +1231,7 @@ bitmap was taken over: it is there for the entries of a discard to be zeroed fir
 Clean == table = "suspended" /\ n.failures = 0 =>
     /\ Dirty = {} /\ ~ram.dirty /\ ram.pent = None
     /\ dev.W = [c \in Chunks |-> c \in ram.bit] /\ (dev.G => ram.stuck)
-    /\ n.crashes = 0 => \A c \in ram.bit : dev.L[c] = dev.T[c]
+    /\ n.crashes = 0 /\ n.restarts = 0 => \A c \in ram.bit : dev.L[c] = dev.T[c]
 ```
 
 Clean: after a suspend with nothing refused, all the next table needs is durable on the device. Broken by

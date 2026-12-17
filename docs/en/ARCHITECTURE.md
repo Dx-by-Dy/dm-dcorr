@@ -91,6 +91,7 @@ The terms of the project, in the order they build on each other. The source file
 | Benchmark | A measurement of the speed, the latency or the memory of the driver, with no answer that is right, at the baselines (D47) | Compares versions and drives, and sets the budget of the cost at the baseline of stage 3 |  |
 | Clean run | A run of `tools/write-cost.py clean` on a committed version, whose rows join the statistics of their series in `tools/write-cost.json`; a series starts anew where a change of the cost is accepted (D47) | Tells a change of the cost from the usual distance between the counts and the paper |  |
 | Contract monitor | A part of the models that keeps the history of the writes acknowledged by a flush or FUA, the values a sector may read after a crash and the value a read has fixed, with the invariant that no read from above succeeds with another value, `NoSilent` (D48); `model/Contract.tla` | The contract with the layer above as the specification every model is checked against |  |
+| Restart of the host | The host starts again, after a panic or a reset, while the lower device keeps its power: what the driver held in RAM is gone, what the cache of the device holds is not, and is no more durable for it. A crash in the models is a loss of power, which takes both (D48) | Shows what a table takes for durable though only the cache of the device holds it |  |
 | Interface guarantee | What a mechanism promises the others, stated over the history of the contract monitor: as, which values a copy of a CRC may accept for its slot (D48) | Lets a model of one mechanism stand on its neighbours without modelling them, and shows a promise too weak where a fault hides |  |
 | Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48); `model/ChunkSlice.tla` is that of one chunk | Checks where the models of the mechanisms meet |  |
 | Model of the copies | The model of the copies of the metadata and their CRCs, the chunks of one metadata block in its leading and trailing copy, with the bitmaps, the log, the parity and the sync as their interface guarantees (D48); `model/Copies.tla` | Shows what a write of a block does to the entries of its other chunks, and the faults of a block |  |
@@ -143,7 +144,7 @@ code does, "Stage" is where the rest is done.
 | **A write cut short by a crash**, torn at 512 bytes on some SSDs | 3 of 15 SSDs under power faults | Two copies of the metadata, the leading one durable before the data | Each sector reads its old or its new data | Done, except a crash together with a lost metadata block of the other copy | |
 | **A range reads back as zeros**: discarded by mistake, the mapping of an FTL lost, never written | No field data, only the mechanisms | A nonzero seed; the bitmap of written chunks says the chunk holds data | Rebuilt, as damaged data, for a chunk that was written; zeros, without a read, for one that was not | Done, unless the range covers both copies of the metadata of a chunk, about 4 MiB from its leading copy to its trailing one: then a read error, see [TODO.md](TODO.md#integrity-and-durability) | |
 | **A lost write**: acknowledged, even flushed, but not on the medium | 0.04% of nearline and 0.007% of enterprise HDDs in 17 months; 8 of 15 SSDs and 1 of 2 HDDs lost or reordered completed writes at a power fault | Data and metadata are separate writes: once the sync after a write back has written the trailing copies, both copies hold the new CRC | Rebuilt from the parity, which the write back updated; a read error if it cannot be | Detected and rebuilt after that sync, at once for a first write. Not detected before it, which is a fault from the moment a flush is acknowledged, in the ack window (D48), nor when both copies of the metadata are lost with the data, nor after a crash in the ack window, which keeps the old CRC in the trailing copy | Correction: a scrub against the parity may find the rest |
-| **A misdirected write**: the data lands on another sector | Counted with lost writes; not seen under power faults | The CRC of the sector hit; its own place as a lost write; the logical sector and a salt per device in the seed | Rebuilt, as damaged data | Detected unless the data equals that of the sector hit | |
+| **A misdirected write**: the data lands on another sector | Counted with lost writes; not seen under power faults | The CRC of the sector hit; its own place as a lost write; the logical sector and a salt per device in the seed | Rebuilt, as damaged data | Detected unless the data equals that of the sector hit, or its version before while the trailing copy still accepts it: before the sync, and after a crash until the settle | |
 | **A write fails** | Rare: the drive remaps a bad place first, so an error that reaches the host means its spare is gone or the region is in a bad way | An error of the lower device | The chunk stays in RAM and is retried, every flush fails meanwhile, new writes are refused when such chunks fill the cache, reads go on. No reserved area | Done | |
 | **The drive is near its end** | After the first error 14 to 39 times more likely to fail within 60 days; but over half of failed HDDs gave no warning | Every error and mismatch | Counters in `dmsetup status` and a device mapper event, so that the user moves the data off | Done | |
 
@@ -181,7 +182,8 @@ The filesystem journal relies on 1 and 2 for the order of its writes, and on 3 w
 the last commit to find the end of the journal, and a read error there stops the mount.
 
 All five hold today. Point 3 holds through the two copies of the metadata, except after a crash together with a
-lost metadata block of the other copy, or when the lower device fails to flush. A discard, like a write, is durable once
+lost metadata block of the other copy, when the lower device fails to flush, or after a restart of the host followed by a
+loss of power, a known fault, see [TODO.md](TODO.md#integrity-and-durability). A discard, like a write, is durable once
 a flush after it completes.
 
 ## On-disk format
@@ -638,7 +640,9 @@ discarded chunks stay as they were.
 
 The first settle of a table, before a write back or after a read, flushes the lower device first unless a sync
 has: data written before the table was created, by an earlier table or before a crash of the host, may still be
-only in the cache of the drive, and a settle must take the CRC of durable data. A table resumed after its own suspend
+only in the cache of the drive, and a settle must take the CRC of durable data. The first write back of a chunk whose bit
+is clear, and the first bit set in the log, do not flush, a known fault, and a table that may not write settles too,
+another, see [TODO.md](TODO.md#integrity-and-durability). A table resumed after its own suspend
 failed to sync does not flush again, a known fault, see [TODO.md](TODO.md#integrity-and-durability). If that flush fails, the write
 back is given up, as for a barrier, and the settles after reads are left.
 

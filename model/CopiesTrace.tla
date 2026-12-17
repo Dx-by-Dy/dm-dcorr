@@ -298,8 +298,8 @@ TraceInit ==
     /\ \E pc \in {"idle", "copies"} :
          ram = [Start(IF TraceBit THEN {C} ELSE {}, {}, FALSE) EXCEPT !.pc = pc, !.L = Only(lead), !.T = Only(trail),
                                                                       !.flushed = TraceFlushed]
-    /\ \E bits \in {{TraceBit}, BOOLEAN} : env = [bits |-> Only(bits), clean |-> {C}, par |-> Only(Zero)]
-    /\ n = [writes |-> 0, crashes |-> 0, losses |-> 0, failures |-> 0, unread |-> 0, damage |-> 0]
+    /\ \E bits \in {{TraceBit}, BOOLEAN} : env = [bits |-> Only(bits), clean |-> {C}, par |-> Only(Zero), held |-> {}]
+    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, losses |-> 0, failures |-> 0, unread |-> 0, damage |-> 0]
     /\ l = 1 /\ aside = Aside /\ TLCSet(1, 0)
 
 (* Register 1 holds the most events taken in any behaviour, see Trace.tla. *)

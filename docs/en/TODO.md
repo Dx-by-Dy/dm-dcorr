@@ -118,11 +118,11 @@ in a run, **From reading** means it was only found in the code.
   [D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds): the model of the change of the table passes with it (`model/cfg/table/TableForgotten.cfg`, run), the driver is to
   follow. After a crash in the ack window the item on a failed flush below stays.
 - **A table that may not write writes to the lower device.** From reading on 2026-12-17, run in the VM; the slice model has
-  it (`model/cfg/slice/KnownReadOnlyWrites.cfg`). `cache_settle_reads` writes the trailing copy of a chunk a read found with copies
+  it. `cache_settle_reads` writes the trailing copy of a chunk a read found with copies
   that differ, and `cache_rebuild_chunk` the sectors it rebuilt, in place; only the bitmaps ask
   `dm_table_get_mode`. Such a table is what one loads to look at a device without changing it, and with the item on the
   log of such a table below a value rebuilt wrongly is written too. Fix: neither of the two in such a table, the data rebuilt given to
-  the read alone.
+  the read alone: chosen in [D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device), the slice passes with it (`model/cfg/slice/SliceTables.cfg`, run), the driver is to follow.
 - **A chunk is written back with one copy of its CRC on the device.** Found on 2026-12-16 in the model of the copies
   (`model/cfg/copies/KnownOneCopy.cfg`, `model/cfg/copies/KnownUnreadLead.cfg`), confirmed by reading; not run in the VM. The write back
   puts the new CRC over the leading copy and relies on the trailing one for the data below until it is replaced. When
@@ -251,7 +251,9 @@ in a run, **From reading** means it was only found in the code.
   read only is what one loads to look at a device after a crash. The second review adds a case with no damage: a
   lost write of a trailing copy, then a deferred write of the chunk cut by a crash, and the read only table rebuilds
   the data before both from the parity, accepted by the stale trailing copy. Fix: mark them in RAM without the
-  resync, so that a rebuild takes the rule of a marked stripe (D42, point 4); in its model that closed both.
+  resync, so that a rebuild takes the rule of a marked stripe (D42, point 4); in its model that closed both. Chosen in
+  [D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device): the slice passes with it (`model/cfg/slice/SliceReadOnly.cfg`, `model/cfg/slice/SliceLostTrail.cfg`, run), the driver
+  is to follow.
 - **A discard leaves the entries of a chunk whose bit is clear.** From reading, by the same review:
   `cache_zero_cleared` takes such entries as matching no data, but after a crash before the first copy of the bitmap
   of a first write back, or a write back that failed and still landed, the leading copy holds the CRC of data on the

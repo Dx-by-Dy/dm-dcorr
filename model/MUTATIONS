@@ -1235,6 +1235,31 @@ Resume == ~Up /\ Opened(FALSE) /\ Durable
 Resume == ~Up /\ Opened(FALSE) /\ UNCHANGED <<dev, vol, low>>
 >>>
 
+## slice-read-only-marks-nothing SliceReadOnly.cfg NoSilent
+A table read only does not mark the stripe by the log, as it cannot resync it: after a crash and damage the rebuild takes
+a value the trailing copy alone accepts (finding 62, D53).
+<<<
+    [pc |-> "idle", l |-> l, t |-> t, w |-> w, g |-> g, marked |-> g.bit, stuck |-> FALSE,
+===
+    [pc |-> "idle", l |-> l, t |-> t, w |-> w, g |-> g, marked |-> g.bit /\ ~ro, stuck |-> FALSE,
+>>>
+
+## slice-read-only-settles SliceTables.cfg ReadOnlyKept
+A table read only settles a chunk after a read, as `cache_settle_reads` does (finding 62).
+<<<
+    /\ Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
+===
+    /\ Idle /\ SettleDue /\ ~ram.shut
+>>>
+
+## slice-read-only-rebuilds-in-place SliceReadOnly.cfg ReadOnlyKept
+A table read only writes a value it rebuilt in place, as `cache_rebuild_chunk` does (finding 62).
+<<<
+    /\ IF ram.shut \/ ram.ro THEN UNCHANGED <<dev, vol, n, ram>>
+===
+    /\ IF ram.shut THEN UNCHANGED <<dev, vol, n, ram>>
+>>>
+
 ## shut-table-writes SliceOpening.cfg Available
 A table whose flushes were refused at its resume writes all the same.
 <<<

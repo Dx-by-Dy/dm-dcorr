@@ -400,13 +400,15 @@ same states:
 | `SliceNew.cfg` | a chunk never written, three writes or discards, two crashes | 3,222,163 | 4 s |
 | `SliceOld.cfg` | the same, the chunk written before | 6,077,105 | 7 s |
 | `SliceFaults.cfg` | two writes, two crashes, damage and a failed flush of the lower device, which may drop a write of the metadata | 10,273,631 | 10 s |
-| `SliceTables.cfg` | two writes, two crashes, under tables that may not write too | 626,236 | 1 s |
+| `SliceTables.cfg` | two writes, two crashes, under tables read only too, which write nothing (D53) | 624,116 | 1 s |
 | `SliceRestart.cfg` | three writes or discards, a restart of the host and a crash | 9,454,025 | 11 s |
 | `SliceOpening.cfg` | the same, two flushes of a resume refused, each of which may drop any write: the table may be shut (D50) | 27,186,681 | 32 s |
 | `SliceWindow.cfg` | a write of data lost, no crash: no read in the ack window takes the old data (D51) | 2,083 | under 1 s |
 | `SliceDroppedOld.cfg` | a flush refused and a write of data dropped with it: the same after the next flush from above (D51) | 110,824 | 1 s |
 | `SliceDroppedRebuild.cfg` | a flush refused and the parity dropped with it, then the data damaged: the old data not rebuilt (D51) | 332,904 | 1 s |
 | `SliceLastFlush.cfg` | the last flush of a sync refused, a write back cut by a crash: the chunk stays written since the last flush, and its write back waits for a sync (D52) | 723,685 | 1 s |
+| `SliceReadOnly.cfg` | a crash, a table read only, then damage: the old data not rebuilt, as it marks the stripe by the log (D53) | 5,020 | under 1 s |
+| `SliceLostTrail.cfg` | a write of the trailing copy lost, a deferred write cut by a crash, a table read only: no data older than an acknowledged flush (D53) | 47,263 | 1 s |
 
 The model of the copies of the metadata, `model/Copies.tla`, two chunks in one metadata block, takes a minute and a half at most on
 each (2026-12-18); TLC gives the same states:
@@ -486,9 +488,6 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownOldWritten.cfg` | the same after two crashes, with no flush from above: the new data, then zeros | NoSilent |
 | `KnownNoWritten.cfg` | both copies of that bitmap unread at one resume and read at the next: data, then zeros | NoSilent |
 | `KnownOneLog.cfg`, `KnownLostLog.cfg` | the newer copy of the log unread after a crash, or its write lost, then damage: the old data rebuilt | NoSilent |
-| `KnownReadOnly.cfg` | a crash, a table that may not write, then damage: the old data rebuilt | NoSilent |
-| `KnownReadOnlyWrites.cfg` | a crash, then a read under a table that may not write: it settles the chunk on the device | ReadOnlyKept |
-| `KnownLostTrail.cfg` | a write of the trailing copy lost, a deferred write cut by a crash, a table that may not write: data older than an acknowledged flush | NoSilent |
 | `KnownOneCopy.cfg` | a write of the trailing copy refused, the next write back cut by a crash: no copy of the CRC accepts the data | Kept |
 | `KnownUnreadLead.cfg` | a crash, the leading copy then unread, a write back of the chunk only it accepts cut by a crash: the same | Kept |
 | `KnownRefusedCopy.cfg` | a crash, then a write of a copy of the block refused: the chunk only that copy accepts fails its reads | Served |
@@ -508,11 +507,11 @@ The slice writes a block of a bitmap whole or not at all, and leaves out a lost 
 parity, failed writes other than a flush, and unread metadata blocks; the last two are in the model of the copies. That
 leaves out the parity and the bitmaps themselves, a write back of a part of a chunk, and the tombstone, which counts as
 zeros there. The model of the bitmaps has the torn blocks and the refused writes of both bitmaps; it leaves out a table
-that may not write, which the slice has, and a bitmap taken over by the next table (D27), which the model of the change of the table has. The model of the sync has one stripe with both its
+read only, which the slice has, and a bitmap taken over by the next table (D27), which the model of the change of the table has. The model of the sync has one stripe with both its
 members, one of them deferred at most (D = m = 1, without the guard of a group after an error), and leaves out the tombstone
 and the copies of the bitmaps; a last flush of a sync that fails is in the slice, and in the model of the sync since D52.
 
-Each of the 131 mutations of `model/MUTATIONS` gives the violation it expects, in under four minutes for all of them with
+Each of the 134 mutations of `model/MUTATIONS` gives the violation it expects, in under four minutes for all of them with
 tlx.
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

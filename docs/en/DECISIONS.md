@@ -59,6 +59,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything) | 2026-12-17 | A table flushes the lower device at every resume before it reads anything; if that is refused three times it is shut: it reads, and writes nothing until the next resume | Checked by the model checker; in the code, its traces checked |
 | [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) | 2026-12-18 | A fresh chunk, written back since the last sync, is accepted by its leading copy only; a discard writes back the parity entries of its stripes before it marks them | Checked by the model checker; in the code |
 | [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) | 2026-12-18 | The pin marks stay until the last flush of a sync succeeds: kept by a suspend whose sync failed and handed to the next table as the bitmap is, and kept by a sync whose last flush is refused | Checked by the model checker; in the code to follow |
+| [D53](#d53-a-table-read-only-writes-nothing-to-the-lower-device) | 2026-12-18 | A table read only writes nothing to the lower device: it marks the stripes of the log in RAM, settles nothing and gives what it rebuilds to the read alone | Checked by the model checker; in the code to follow |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1873,7 +1874,8 @@ small scale to check where they meet.
   restart in place of its crash passed, 73,841,505 states, and with both did not end in 10 minutes; its one bitmap is
   durable as it is written, so it cannot tell what is only in the cache.
 - The table that may not write (2026-12-17) is in the slice as the code is, which settles and writes what it rebuilt in
-  place under it: `ReadOnlyKept`, broken by a known fault, 62.
+  place under it: `ReadOnlyKept`, broken by a known fault, 62. Since 2026-12-19 the slice has it as D53 says, a table read
+  only that marks its stripe by the log and writes nothing.
 - The parity of the model of the sync (2026-12-17) stays the vector of the members it encodes, so that a wrong one shows,
   but a rebuild gives what the XOR gives, with the values 0 to 3, also where the others are no longer what the parity
   encodes, and only the CRC of the member can tell. It cost no states. With damage beside a lost write it gives 63.
@@ -2000,7 +2002,8 @@ numbers in [FINDINGS.md](FINDINGS.md):
   D52 too. 67 is one refused flush with a restart of the host and a loss of power, point 1; 68 was two refused flushes, point 2,
   and shaped D50 before any code.
 - 61 and 65 need no fault at all, only a restart of the host and a loss of power, and 61 loses what a flush acknowledged,
-  point 1: fixed, with 56 and 67, by the flush of [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything). 62 is no fault of the drive either: a table that may not write must not.
+  point 1: fixed, with 56 and 67, by the flush of [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything). 62 is no fault of the drive either: a table that may not write must not; closed in the models by
+  [D53](#d53-a-table-read-only-writes-nothing-to-the-lower-device) on 2026-12-19, with 38, the driver to follow.
 - The fault 63 showed, a lost write and damage of another member, is two independent ones, point 3: closed where there is no
   crash by the fix of 55, [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), which costs nothing.
 - A flush that lies, one that succeeds with its writes still in the cache of the drive, is one fault, and today breaks
@@ -2212,3 +2215,38 @@ settles none of its chunks written back since the last flush; and the barrier of
 an entry to zero, which covers every discard of a chunk written. So the model of the change of the table no longer shows
 the flush of D50 needed where the same table is resumed; it does for a reload, a new table and a restart of the host, and
 D50 stays. In the driver: to follow.
+
+## D53. A table read only writes nothing to the lower device
+
+**Why a choice was needed.** A **table read only**, loaded without the right to write to the lower device, is what one loads
+to look at a device without changing it, after a crash among others. Only the bitmaps ask `dm_table_get_mode`; the rest of
+the driver goes on as in any table ([FINDINGS.md](FINDINGS.md)):
+
+- it writes to the lower device: the trailing copy of a chunk a read found with copies that differ (`cache_settle_reads`), and
+  the sectors it rebuilt, in place (`cache_rebuild_chunk`) (62);
+- it marks no stripe of the log, as it cannot run the resync (`cache_resync_logged`), so after a crash a rebuild in a stripe
+  dirty in the log takes what either copy of the CRC accepts, not what the rule of a stripe marked asks
+  ([D42](#d42-the-rebuild-at-a-read), point 4): after damage, or a lost write of a trailing copy and a deferred write cut by
+  a crash, the data before is rebuilt, without an error (38).
+
+**Options.** Refuse to load such a table; let it write the metadata, a settle, but not the data; or let it write nothing
+and keep in RAM what it would have written: the marks of the stripes by the log, and the values it rebuilds, given to the
+read alone.
+
+**Chosen**, on 2026-12-18, the user's choice: a table read only writes nothing to the lower device. It reads the log and marks
+its stripes in RAM, so that a rebuild there takes the rule of a stripe marked; it settles nothing; it gives the reader what it
+rebuilt and writes it nowhere. With [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) it goes by the
+pin marks and the bitmap it takes over, and writes neither.
+
+**What it closes.** 62; 38, both of its cases.
+
+**What it does not close.** Nothing is repaired: a chunk whose copies differ is settled, and a damaged one rewritten, by the
+next table that may write, and each read of a damaged chunk rebuilds it again.
+
+**What it costs.** Nothing below; a rebuild for each read of a damaged chunk instead of one.
+
+**Checked.** The slice: a table read only marks its stripe by the log, settles nothing and writes nothing it rebuilds.
+`KnownReadOnly.cfg`, `KnownReadOnlyWrites.cfg` and `KnownLostTrail.cfg` pass as ordinary configurations: `SliceReadOnly.cfg`,
+`SliceLostTrail.cfg`, and `SliceTables.cfg`, which had the same constants as the second and now checks `ReadOnlyKept` too.
+Three mutations break it: the stripe not marked, a settle and a rebuild in place under such a table. In the driver: to
+follow.

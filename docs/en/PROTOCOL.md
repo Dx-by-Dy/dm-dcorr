@@ -1061,8 +1061,23 @@ LogSound: a stripe with its bit clear in the log has the parity of its data. Bro
 ReadOnlyKept == ~ram.wrote
 ```
 
-ReadOnlyKept: a table that may not write leaves the device as it is. `KnownReadOnlyWrites.cfg`, the driver as it is, breaks
-it.
+ReadOnlyKept: a table read only leaves the device as it is ([D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device)). Broken by
+[`slice-read-only-settles`](../../model/MUTATIONS) (ReadOnlyKept) and [`slice-read-only-rebuilds-in-place`](../../model/MUTATIONS)
+(ReadOnlyKept).
+
+```tla
+    [pc |-> "idle", l |-> l, t |-> t, w |-> w, g |-> g, marked |-> g.bit, stuck |-> FALSE,
+\* ...
+    /\ IF ram.shut \/ ram.ro THEN UNCHANGED <<dev, vol, n, ram>>
+\* ...
+    /\ Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
+```
+
+A table read only marks the stripe by the log in RAM, though it cannot resync it, so that a rebuild there takes the rule of a
+stripe marked; it settles nothing, and gives what it rebuilds to the read alone ([D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device)). Keeps NoSilent after a crash and
+damage, or a lost write of the trailing copy, and ReadOnlyKept. Broken by [`slice-read-only-marks-nothing`](../../model/MUTATIONS)
+(NoSilent) and the two above. In the driver: to follow (`src/writeback.c`: `cache_settle_reads`; `src/parity.c`: `cache_resync_logged`;
+`src/rebuild.c`: `cache_rebuild_chunk`).
 
 ## The copies of the metadata
 

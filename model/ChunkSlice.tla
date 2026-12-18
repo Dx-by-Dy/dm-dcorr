@@ -32,7 +32,7 @@ CONSTANTS
     Failing,        \* the flushes that may fail: of "sync", those of a sync, and "open", those of a resume
     Dropping,       \* the places one of whose writes a flush that fails may drop from the cache of the device
     Unread,         \* the copies that may not read at a resume: of "W1", "W2", "G1", "G2"
-    ReadOnly,       \* whether a table may be read only: a set of BOOLEAN
+    ReadOnly,       \* whether a table may be read only, D53: a set of BOOLEAN
     Flushes,        \* whether flushes come from above
     ReadsInSync,    \* whether reads come from above during a sync too, not only beside an idle worker
     MaxWrites, MaxCrashes, MaxRestarts, MaxLosses, MaxUnread, MaxDamage, MaxFailures,
@@ -64,18 +64,19 @@ NoVol == [x \in Places |-> None]
 (* at; "down" after a crash, "off" after a restart of the host. l, t: the    *)
 (* copies of the CRC. w, g: the bit of X and of its stripe, with the         *)
 (* generation of the block, the copy to write first and whether it is to be  *)
-(* written. marked: the stripe waits for its resync; stuck: it could not be  *)
-(* recomputed. cache: the data of X to write back. disc: a discard waits.    *)
+(* written. marked: the stripe waits for its resync, by the log also in a    *)
+(* table read only (D53); stuck: it could not be recomputed. cache: the     *)
+(* data of X to write back. disc: a discard waits.                           *)
 (* since: written back since the last flush. zero: its entries wait to be    *)
 (* zeroed. clears: a clear of the bitmap is not durable yet. pent: the       *)
 (* parity entry, a change of X or its whole value.                           *)
 (* psince: the parity written back since the last flush. new: the parity of  *)
 (* new data. job: the write back under way. second: the copy of the log in   *)
-(* flight with FUA. wrote: the table may not write, and did. shut: the       *)
+(* flight with FUA. wrote: the table is read only, and wrote. shut: the       *)
 (* flushes of the resume were refused, so nothing is written until the next  *)
 (* one; while the table is not up, that one of them was.                     *)
 Start(l, t, w, g, ro, blocked) ==
-    [pc |-> "idle", l |-> l, t |-> t, w |-> w, g |-> g, marked |-> g.bit /\ ~ro, stuck |-> FALSE,
+    [pc |-> "idle", l |-> l, t |-> t, w |-> w, g |-> g, marked |-> g.bit, stuck |-> FALSE,
      cache |-> None, disc |-> FALSE, since |-> FALSE, zero |-> FALSE, clears |-> FALSE, pent |-> None, psince |-> FALSE,
      new |-> None, job |-> None, serving |-> FALSE, sent |-> {}, ro |-> ro, blocked |-> blocked,
      second |-> {}, wrote |-> FALSE, shut |-> FALSE]
@@ -185,14 +186,14 @@ ReadAbove ==
     /\ UNCHANGED <<dev, vol, ram, n>>
 
 (* A read that fails its CRC is rebuilt by the worker, and the value written *)
-(* in place, with no CRC and no bit, also by a table that may not write, but *)
-(* not by one shut.                                                          *)
+(* in place, with no CRC and no bit, but not by a table read only or shut,   *)
+(* which give the value and write nothing (D53).                             *)
 RebuildAbove ==
     /\ Idle /\ ram.cache = None /\ Rebuilds
     /\ hist' = Returned(hist, Solved)
-    /\ IF ram.shut THEN UNCHANGED <<dev, vol, n>>
-       ELSE \E lost \in Lost([data |-> Solved]) : Send([data |-> Solved], {}, lost)
-    /\ ram' = [ram EXCEPT !.wrote = ram.ro /\ ~ram.shut]
+    /\ IF ram.shut \/ ram.ro THEN UNCHANGED <<dev, vol, n, ram>>
+       ELSE /\ \E lost \in Lost([data |-> Solved]) : Send([data |-> Solved], {}, lost)
+            /\ ram' = [ram EXCEPT !.wrote = ram.ro]
 
 -----------------------------------------------------------------------------
 (* The worker. *)
@@ -224,10 +225,10 @@ LogSecond ==
 
 (* X read whose copies differ and whose data only the leading one accepts:   *)
 (* the trailing one gets that CRC with FUA, before a write back of X or      *)
-(* after a read, also by a table that may not write, but not by one shut.    *)
+(* after a read, but not by a table read only or shut (D53).                 *)
 SettleDue == ram.w.bit /\ ~ram.since /\ ram.l # ram.t /\ ram.l # Empty /\ View("data") = ram.l
 Settle ==
-    /\ Idle /\ SettleDue /\ ~ram.shut
+    /\ Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
     /\ \E lost \in Lost([T |-> ram.l]) : Send([T |-> ram.l], {"T"}, lost)
     /\ ram' = [ram EXCEPT !.t = ram.l, !.wrote = ram.ro]
     /\ UNCHANGED hist
@@ -504,7 +505,7 @@ NoSilent == NoSilentIn(hist)
 (* Whether a read from above goes to the device now. *)
 Below == Up /\ ram.cache = None /\ ram.w.bit
 
-(* A table that may not write leaves the device as it is. *)
+(* A table read only leaves the device as it is (D53). *)
 ReadOnlyKept == ~ram.wrote
 
 (* X fails no read but for damage, a lost write or a copy of a bitmap that   *)

@@ -99,13 +99,13 @@ in a run, **From reading** means it was only found in the code.
   (`model/cfg/slice/SliceLastFlush.cfg`, `model/cfg/sync/SyncLastFlush.cfg`, `model/cfg/table/TableLastFlush.cfg`, run), the
   driver is to follow.
 - **A write over an entry that failed hides the failure from the flush.** Found on 2026-12-16 in the model of the sync
-  (`model/cfg/sync/KnownRewritten.cfg`), confirmed by reading; not run in the VM. A pass for a flush from above writes back a
+  and confirmed by reading; not run in the VM. A pass for a flush from above writes back a
   chunk, the drive refuses it, and the entry counts in `nr_failed`. A write from above over it makes it dirty again
   (`cache_mark_dirty`) and lowers the count, and `cache_complete_flushes` reads the count only at the end of the pass:
   the flush is acknowledged, though what it covered is in RAM alone, and a crash loses it. So it goes for an entry
   given up after a refused flush. Needs one refused request, a write to the same chunk before the pass ends, and a
-  crash. Fix: the pass remembers that an entry failed, whatever becomes of the entry; with that the model passes
-  (run).
+  crash. Fix: the pass remembers that an entry failed, whatever becomes of the entry; the model of the sync has it since
+  2026-12-19 and passes (`model/cfg/sync/SyncOverFailed.cfg`, run), the driver is to follow.
 - **A suspend whose sync failed forgets what may not be durable.** Found on 2026-12-17 by an outside review, confirmed by
   reading, reproduced in the model of the change of the table; not run in the VM. The first flush
   of the sync is refused and the drive drops the data of a chunk; `cache_suspend` unpins the areas, and which chunks were

@@ -1989,7 +1989,8 @@ numbers in [FINDINGS.md](FINDINGS.md):
   37, as both are the choice of a copy. 53 is weighed in K10i, with the order of the sync.
 - 54, a refused write with a crash, and 55, a lost write beside a discard, are one fault each and lose what a flush
   acknowledged, point 1: to be fixed. Both fixes are cheap; that of 55, [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), closes the ack window where there is no
-  crash, and is in the code since 2026-12-18.
+  crash, and is in the code since 2026-12-18; that of 54, the pass that remembers a failure, is in the model of the sync since
+  2026-12-19, the driver to follow.
 - 56, a refused flush at a suspend with a crash after the same table is resumed, is one fault and loses what a flush
   acknowledged, point 1: fixed on 2026-12-18 by [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything).
 - 60 is one refused flush where it drops data, point 1, and that beside damage where it drops parity, point 3: closed where

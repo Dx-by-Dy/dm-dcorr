@@ -33,7 +33,8 @@ TInit == Init /\ table = "live" /\ changes = 0
 (* stripe, and a sync ends it, whether it succeeds or not.                  *)
 Suspend ==
     /\ table = "live" /\ Works /\ ~ram.taken /\ NoFlush /\ changes < MaxChanges
-    /\ ram' = [ram EXCEPT !.taken = TRUE, !.broken = FALSE, !.due = Dirty, !.failed = {}, !.ending = TRUE]
+    /\ ram' = [ram EXCEPT !.taken = TRUE, !.broken = FALSE, !.due = Dirty, !.failed = {}, !.erred = FALSE,
+                          !.ending = TRUE]
     /\ table' = "ending" /\ changes' = changes + 1
     /\ UNCHANGED <<dev, vol, n, hist>>
 

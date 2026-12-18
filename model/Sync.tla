@@ -79,8 +79,9 @@ Par == IF vol.par # None THEN vol.par ELSE dev.par
 (* pent: the parity entry, see Delta. parity: what the last write of the     *)
 (* parity wrote, or None, psince: since the last flush. taken: the pass of   *)
 (* the worker has a flush from above, due: the members it has still to write *)
-(* back, failed: those that failed; broken: a sync amid it failed, so that   *)
-(* it ends with what is left undone. serving: the sync completes that flush. *)
+(* back, failed: those that failed, erred: that one did, whatever came over *)
+(* it since; broken: a sync amid it failed, so that it ends with what is    *)
+(* left undone. serving: the sync completes that flush.                     *)
 (* misled: it completed one with success though an entry had failed. shut,   *)
 (* own: see Opens; shut, while the table is not up: one refused already.     *)
 (* defer: the member deferred, or None; nent: the parity of new data, which  *)
@@ -90,7 +91,7 @@ Start(L, T, bit, log) ==
     [pc |-> "idle", L |-> L, T |-> T, bit |-> bit, dirty |-> FALSE, log |-> log, relog |-> FALSE, marked |-> log,
      stuck |-> FALSE, cache |-> All(None), since |-> {}, unsure |-> {}, zero |-> {}, clears |-> FALSE,
      pent |-> None, parity |-> None, psince |-> FALSE, taken |-> FALSE, broken |-> FALSE, due |-> {},
-     failed |-> {}, serving |-> FALSE, misled |-> FALSE, shut |-> FALSE, own |-> FALSE,
+     failed |-> {}, erred |-> FALSE, serving |-> FALSE, misled |-> FALSE, shut |-> FALSE, own |-> FALSE,
      defer |-> None, nent |-> None, ending |-> FALSE]
 
 Init ==
@@ -206,7 +207,8 @@ Member(c) ==
 -----------------------------------------------------------------------------
 (* From above. An entry the pass has picked takes no write until it is      *)
 (* written back. One over an entry that failed makes it dirty, no longer    *)
-(* failed (cache_mark_dirty).                                               *)
+(* failed (cache_mark_dirty); the pass still knows that one failed, and     *)
+(* completes its flush with an error.                                       *)
 WriteAbove(c, v) ==
     /\ Up /\ ~ram.shut /\ c \notin ram.due /\ n.writes < MaxWrites
     /\ Rewrites \/ ~ram.taken \/ c \notin ram.failed
@@ -242,7 +244,7 @@ RebuildAbove(c) ==
 Dirty == {c \in Chunks : ram.cache[c] # None}
 TakeFlush ==
     /\ Works /\ ~ram.taken /\ ~NoFlush
-    /\ ram' = [ram EXCEPT !.taken = TRUE, !.broken = FALSE, !.due = Dirty, !.failed = {}]
+    /\ ram' = [ram EXCEPT !.taken = TRUE, !.broken = FALSE, !.due = Dirty, !.failed = {}, !.erred = FALSE]
     /\ UNCHANGED <<dev, vol, n, hist>>
 
 (* The bit of the stripe, before the first write to it. *)
@@ -320,7 +322,7 @@ WriteBack(c) ==
                  \/ end # "ok" /\ vol' = [vol EXCEPT !.L[c] = None]
               /\ ram' = IF end = "fails"
                         THEN [Marks(ram) EXCEPT !.L[c] = v, !.since = @ \cup {c}, !.unsure = @ \cup {c},
-                                                !.due = @ \ {c}, !.failed = @ \cup {c}, !.defer = defer,
+                                                !.due = @ \ {c}, !.failed = @ \cup {c}, !.erred = TRUE, !.defer = defer,
                                                 !.nent = nent]
                         ELSE [ram EXCEPT !.L[c] = v, !.since = @ \cup {c}, !.due = @ \ {c}, !.cache[c] = None,
                                          !.bit = @ \cup {c}, !.dirty = @ \/ c \notin ram.bit, !.pent = pent,
@@ -425,7 +427,7 @@ SyncFlush2 ==
 
 SyncAck ==
     /\ ram.pc = "ack"
-    /\ LET ok == ram.failed = {} IN
+    /\ LET ok == ram.failed = {} /\ ~ram.erred IN
        /\ hist' = Answer(ok)
        /\ ram' = [ram EXCEPT !.pc = "rest", !.taken = @ /\ ~ram.serving, !.serving = FALSE, !.clears = FALSE,
                              !.misled = ram.serving /\ ok /\ ram.failed # {}]

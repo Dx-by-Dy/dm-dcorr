@@ -1113,6 +1113,15 @@ NoBarrier == ~ram.since /\ ~ram.zero /\ (ram.w.bit \/ ~ram.clears)
 NoBarrier == ~ram.since /\ (ram.w.bit \/ ~ram.clears)
 >>>
 
+## sync-rewrite-hides-the-failure SyncOverFailed.cfg FlushKept
+A write from above over an entry that failed takes it off what the pass knows of failures, as `cache_mark_dirty` lowers the
+count of failed entries: the flush from above is acknowledged with that data only in RAM (finding 54).
+<<<
+    /\ LET ok == ram.failed = {} /\ ~ram.erred IN
+===
+    /\ LET ok == ram.failed = {} IN
+>>>
+
 ## sync-fresh-passes-by-either-copy SyncLostMember.cfg NoSilent
 A fresh chunk passes by its trailing copy too, in a read and as a member of a stripe operation (finding 55).
 <<<
@@ -1198,7 +1207,7 @@ TRUE
 ## sync-status-not-told SyncSame.cfg StatusKept
 A flush from above succeeds though an entry failed, whose data is what was there before: only its status is wrong.
 <<<
-    /\ LET ok == ram.failed = {} IN
+    /\ LET ok == ram.failed = {} /\ ~ram.erred IN
 ===
     /\ LET ok == TRUE IN
 >>>

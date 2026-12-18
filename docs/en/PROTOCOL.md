@@ -1237,6 +1237,15 @@ StatusKept == ~ram.misled
 StatusKept: a flush from above completes with an error while an entry it covers has failed, also where the data refused is
 what was there before, which no value read tells. Broken by [`sync-status-not-told`](../../model/MUTATIONS) (StatusKept).
 
+```tla
+    /\ LET ok == ram.failed = {} /\ ~ram.erred IN
+```
+
+A pass for a flush from above remembers that an entry failed to write back, whatever comes over the entry before the pass
+ends: a write from above makes the entry dirty and no longer failed, but the flush still completes with an error. Keeps
+FlushKept. Broken by [`sync-rewrite-hides-the-failure`](../../model/MUTATIONS) (FlushKept). In the driver: to follow
+(`src/cache.c`: `cache_mark_dirty`; `src/sync.c`: `cache_complete_flushes`).
+
 A flush of the lower device that succeeds with nothing made durable, `Lying`, is there to weigh orders of the sync, not
 checked today, as the driver does not stand one: see [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands).
 

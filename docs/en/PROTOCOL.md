@@ -1236,11 +1236,15 @@ Passes(c) == Data(c) \in Accepts(c)
 A fresh chunk, written back since the last sync with a write back that did not fail, passes by its leading copy alone, in a
 read from above, as a member of a stripe operation, as the old data of read-modify-write, and in a rebuild in a stripe not
 marked ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)): the trailing copy may still accept the data before a write the drive lost or a refused flush dropped. Keeps
-NoSilent and AckedGiven. Broken by [`sync-fresh-passes-by-either-copy`](../../model/MUTATIONS) (NoSilent) and
-[`sync-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS) (NoSilent); in the slice by [`slice-fresh-read-by-either-copy`](../../model/MUTATIONS) (NoSilent) and
+NoSilent and AckedGiven. A parity written since the last sync is fresh too, for a rebuild, so `ParityGood` takes it by its
+leading copy alone. Broken by [`sync-fresh-passes-by-either-copy`](../../model/MUTATIONS) (NoSilent) and
+[`sync-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS) (NoSilent), the parity and the value taken together, as either
+alone stands one fault; in the slice by [`slice-fresh-read-by-either-copy`](../../model/MUTATIONS) (NoSilent) and
 [`slice-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS) (NoSilent), in the model of the copies by
-[`copies-fresh-by-either-copy`](../../model/MUTATIONS) (NoSilent). In the driver: to follow (`src/read.c`: `lower_read_check`; `src/parity.c`:
-`cache_member_mismatches`; `src/rebuild.c`: `cache_rebuild_take`).
+[`copies-fresh-by-either-copy`](../../model/MUTATIONS) (NoSilent). In the driver: `src/read.c`: `lower_read_check`; `src/parity.c`:
+`cache_member_mismatches`; `src/rebuild.c`: `cache_rebuild_member`, `cache_rebuild_take`. Tests of the driver:
+[`test_fresh.py`](../../tests/test_fresh.py), [`test_lost_writes.py`](../../tests/test_lost_writes.py):
+`test_lost_data_of_a_rewrite_is_rebuilt_at_once`.
 
 ### A discard after the parity entries
 
@@ -1252,8 +1256,9 @@ Discard(c) ==
 A discard of a member written marks its stripe, and the mark drops the deltas of its parity entries, the only place the new
 data of a member whose write the drive lost may still be: so it waits until they are written back ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)). The parity of new
 data of a member deferred stays until the resync. Keeps AckedGiven. Broken by [`sync-discard-drops-the-parity-entry`](../../model/MUTATIONS) (AckedGiven),
-and the parity of new data by [`sync-mark-drops-the-parity-of-new-data`](../../model/MUTATIONS) (AckedGiven). In the driver: to follow
-(`src/cache.c`: `cache_discard_part`).
+and the parity of new data by [`sync-mark-drops-the-parity-of-new-data`](../../model/MUTATIONS) (AckedGiven). In the driver:
+`src/cache.c`: `cache_discard_parity`. Tests of the driver: [`test_fresh.py`](../../tests/test_fresh.py):
+`test_a_lost_write_beside_a_discard_of_another_member`, `test_a_lost_deferred_write_beside_a_discard_of_another_member`.
 
 ## The change of the table
 

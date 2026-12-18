@@ -57,7 +57,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D48](#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them) | 2026-12-13 | The models: the contract on top as a monitor of the history, a model per mechanism with interface guarantees stated over that history, slices across the mechanisms | Chosen; to be done in K10h |
 | [D49](#d49-how-many-faults-at-once-the-driver-stands) | 2026-12-16 | How many faults at once the driver stands: one with any crashes, two of one cause without silent wrong data, more only where it is cheap | In force; the faults open today are measured by it in K10i |
 | [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything) | 2026-12-17 | A table flushes the lower device at every resume before it reads anything; if that is refused three times it is shut: it reads, and writes nothing until the next resume | Checked by the model checker; in the code, its traces checked |
-| [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) | 2026-12-18 | A fresh chunk, written back since the last sync, is accepted by its leading copy only; a discard writes back the parity entries of its stripes before it marks them | Checked by the model checker; the driver is to follow |
+| [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) | 2026-12-18 | A fresh chunk, written back since the last sync, is accepted by its leading copy only; a discard writes back the parity entries of its stripes before it marks them | Checked by the model checker; in the code |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1974,19 +1974,19 @@ Two things the count does not show:
 numbers in [FINDINGS.md](FINDINGS.md):
 
 - 45, 46, 47 and 49 are one fault with a crash, point 1: to be fixed. So is the ack window, 36. 49 is closed by
-  [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) where its crash comes before the write back that is lost, not
+  [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) on 2026-12-18 where its crash comes before the write back that is lost, not
   with a second crash after it.
 - 48 is two refused writes, as of a dying drive, and can read wrong data, point 2: to be fixed.
 - 51, found after this decision, is one refused flush with a crash, and reads wrong data, point 1: to be fixed. 52 is one
   copy unread with two crashes: it loses no data by itself, but the protection of a stripe, unseen; it goes with the fix of
   37, as both are the choice of a copy. 53 is weighed in K10i, with the order of the sync.
 - 54, a refused write with a crash, and 55, a lost write beside a discard, are one fault each and lose what a flush
-  acknowledged, point 1: to be fixed. Both fixes are cheap, and that of 55, [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only),
-  closes the ack window where there is no crash.
+  acknowledged, point 1: to be fixed. Both fixes are cheap; that of 55, [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), closes the ack window where there is no
+  crash, and is in the code since 2026-12-18.
 - 56, a refused flush at a suspend with a crash after the same table is resumed, is one fault and loses what a flush
   acknowledged, point 1: fixed on 2026-12-18 by [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything).
 - 60 is one refused flush where it drops data, point 1, and that beside damage where it drops parity, point 3: closed where
-  there is no crash by [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only); with a crash, to be fixed with 53
+  there is no crash by [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) on 2026-12-18; with a crash, to be fixed with 53
   and the order of the sync.
 - 66 is one refused flush, with no crash, and reads wrong data for good, point 1: to be fixed, after the rule of 55,
   [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), which it needs. 67 is one refused flush with a restart of the host and a loss of power, point 1; 68 was two refused flushes, point 2,
@@ -2095,8 +2095,8 @@ recomputed; or the entry written back before the mark.
 **Chosen**, on 2026-12-18, the user's choice:
 
 1. The sectors of a fresh chunk are accepted by its leading copy only: in a read from above, as a member of a stripe
-   operation or the old data of read-modify-write, and in a rebuild in a stripe not marked. In a stripe marked, a rebuild
-   asks that already (D42, point 4). A chunk whose write back failed may hold either version below, and both copies still
+   operation or the old data of read-modify-write, as a member a rebuild reads, the parities among them, and for the value a
+   rebuild takes in a stripe not marked. In a stripe marked, a rebuild asks that already (D42, point 4). A chunk whose write back failed may hold either version below, and both copies still
    accept it.
 2. A discard of a member written waits until the parity entries of its stripes are written back, then marks them. The parity
    of new data of a stripe with a member deferred stays until the resync, as it does, and the rebuild of that member takes
@@ -2116,7 +2116,17 @@ followed by its parity yet.
 **What it changes in the checks.** The zeroing of the entries of a chunk discarded has no positive control in the models any
 more: without a crash the leading copy of its next write back rejects the data discarded, and with one 60 lets it pass
 anyway. It is still needed for a range read only after both copies of a block of its bitmap are lost, which no model has.
+In a rebuild the rule has two halves, the parity read and the value taken, and against one fault, a parity a refused flush
+dropped, either is enough alone: a mutation of one half is caught neither by the model nor by the tests, both together are
+(69 in [FINDINGS.md](FINDINGS.md)). The value taken still guards two faults, as that parity read by a copy of its CRC that
+failed and was replaced by the other.
 
 **Checked.** The model of the sync, with a member deferred now, of the change of the table, the slice and the model of the
 copies take the rule; six known faults of them pass as ordinary configurations, seven mutations break the rule, and two
-more the deferred parity of the model of the sync. The driver is to follow.
+more the deferred parity of the model of the sync. In the driver since 2026-12-18: `test_fresh.py` shows 55, with the parity
+entry written back or still in the cache and with a member deferred, and the parity a refused flush dropped (60), on the
+emulated drive, and `test_lost_writes.py` a lost write rebuilt at its first read, all failing on the driver before it. Five
+mutations of the driver are caught, on the ordinary pools: the rule taken out of a read, of a member of a stripe operation, of
+the members a rebuild reads, of the parity and the value of a rebuild together, and the wait of the discard; the parity alone
+and the value alone are not, as above. On the smallest pools only the discard is caught, as the driver syncs by itself there
+before the reads that would show the others.

@@ -1039,8 +1039,14 @@ Passes(c) == Data(c) \in {ram.L[c], ram.T[c]} \ {Empty}
 >>>
 
 ## sync-fresh-rebuilt-by-either-copy SyncDropped.cfg NoSilent
-A rebuild in a stripe not marked takes for a fresh chunk a value its trailing copy accepts: the parity a refused flush
-dropped gives the old data of a member damaged after a read gave the new (finding 60).
+A rebuild takes a parity written since the last sync by its trailing copy too, and in a stripe not marked a value that the
+trailing copy of a fresh chunk accepts: the parity a refused flush dropped gives the old data of a member damaged after a
+read gave the new (finding 60). Either half alone is caught by the other.
+<<<
+ParityGood == (ram.parity = None \/ Par = ram.parity) /\ \A d \in Chunks : Par[d] # Garbage
+===
+ParityGood == (ram.parity = None \/ Par = ram.parity \/ ram.psince) /\ \A d \in Chunks : Par[d] # Garbage
+>>>
 <<<
     IF ram.marked THEN v = ram.L[c] /\ v # Empty /\ (Fresh(c) \/ v = ram.T[c]) ELSE v \in Accepts(c)
 ===

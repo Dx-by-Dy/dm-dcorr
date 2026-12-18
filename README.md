@@ -43,8 +43,8 @@ flowchart TD
 - **A crash leaves old or new data, never a false error.** The CRCs are kept in two copies, written in an order
   that survives a write cut short, so the driver never mistakes an interrupted write for damage.
   [Contract](docs/en/ARCHITECTURE.md#contract-with-the-layer-above)
-- **Lost writes are caught.** A write the drive acknowledged and dropped fails its CRC once the next flush has
-  passed, and is rebuilt from the parity. [Diagram](docs/en/DIAGRAMS.md#lost-writes)
+- **Lost writes are caught.** A write the drive acknowledged and dropped fails its CRC at the first read after it,
+  and is rebuilt from the parity. [Diagram](docs/en/DIAGRAMS.md#lost-writes)
 - **A failing drive keeps working where it can.** A sector that does not read is rebuilt, or fails only the requests
   over it; a write that fails stays in RAM and is retried, and flushes fail until it is written.
   [Errors](docs/en/ARCHITECTURE.md#errors)
@@ -111,7 +111,7 @@ sudo dmsetup remove dcorr
 
 | Stage | What | State |
 | --- | --- | --- |
-| Test base | 642 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
+| Test base | 646 tests in a VM: data, damage, crashes replayed from a log, failing drives, filesystems, load | Done |
 | Cache | A write back cache of its own, flushes and FUA | Done |
 | Integrity and format | Groups and superblocks, two copies of the CRCs, the bitmap of written chunks, discard | Done |
 | Device mapper integration | Counters, the event, the table, queue limits, write zeroes; this documentation | Done |

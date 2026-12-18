@@ -626,9 +626,64 @@ static void cache_trace_discard(struct cache *cache, enum dcorr_trace_stripe e, 
         cache_trace(cache, e, slot + i, -1, -1);
 }
 
+/// @brief Writes back the dirty parity entries of the stripes of the chunks a discard clears, before it marks them
+/// @details
+/// The mark drops what the parity entries of a stripe hold, see
+/// cache_mark_resync, and the delta of a member whose write the drive lost
+/// may be the only place its new data is left: written back first, the
+/// parity has it, and the resync rebuilds the member from it, as a fresh
+/// member passes by its leading copy only (D51). All the dirty parity entries
+/// go, as for a rebuild, see cache_rebuild_ready; one whose write back fails
+/// marks its stripe, and holds nothing more. The parity of new data of a
+/// stripe with deferred members is not dropped by the mark, so it waits for
+/// nothing.
+///
+/// Expected execution context - the worker, with no write back of data in flight; may sleep.
+/// @param slot  The slot number of the first chunk
+/// @param nr    Number of chunks
+/// @param found The chunks written, whose stripes the discard marks
+static void cache_discard_parity(struct cache *cache, u64 slot, unsigned int nr, const unsigned long *found)
+{
+    spin_lock(&cache->lock);
+    for (;;)
+    {
+        LIST_HEAD(picked);
+        bool dirty = false;
+        bool busy = false;
+        unsigned int i;
+
+        for_each_set_bit(i, found, nr)
+        {
+            for (unsigned int p = 0; p < cache->parity_columns; p++)
+            {
+                struct cache_entry *entry = cache_find(cache, cache_parity_slot(cache, slot + i, p));
+
+                if (!entry)
+                    continue;
+                dirty |= entry->state == CACHE_DIRTY;
+                busy |= entry->state != CACHE_DIRTY;
+            }
+        }
+        if (busy)
+        {
+            cache_wait(cache);
+            continue;
+        }
+        if (!dirty)
+            break;
+
+        cache_pick_parity(cache, &picked, true);
+        spin_unlock(&cache->lock);
+        cache_write_back_picked_parity(cache, &picked);
+        spin_lock(&cache->lock);
+    }
+    spin_unlock(&cache->lock);
+}
+
 /// @brief Carries out a discard of chunks of one interleave unit whose stripes share a block of the log
 /// @details
-/// The bits of the stripes of the chunks written are set in the log of dirty
+/// The dirty parity entries of the stripes of the chunks written are written
+/// back first, see cache_discard_parity. The bits of the stripes of the chunks written are set in the log of dirty
 /// stripes and waited for before anything is dropped or cleared (D43, point 2):
 /// a sync may make the clear durable before the stripes are recomputed, as that
 /// of crowded areas or of a first write back after the discard, and after a
@@ -666,6 +721,7 @@ static int cache_discard_part(struct cache *cache, u64 slot, unsigned int nr, in
     spin_unlock(&cache->lock);
     if (any)
     {
+        cache_discard_parity(cache, slot, nr, found);
         r = stripe_log_set(cache->dc->log, cache_stripe_index(cache, slot), nr, found);
         if (r)
         {

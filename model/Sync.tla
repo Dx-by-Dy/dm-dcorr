@@ -172,19 +172,21 @@ Fresh(c) == c \in ram.since \ ram.unsure
 Accepts(c) == (IF Fresh(c) THEN {ram.L[c]} ELSE {ram.L[c], ram.T[c]}) \ {Empty}
 Passes(c) == Data(c) \in Accepts(c)
 
-(* The rebuild of c: the parity, if its CRC accepts it, less the others,    *)
-(* each read and verified, a discarded one as zeros or as its data below    *)
-(* (D44). A wrong value comes out where the parity does not encode them so, *)
-(* and only the CRC of c can tell, by the rule of the stripe (D42, point 4). *)
-(* The trailing copy of the CRC of the parity accepts the parity before     *)
-(* until the sync. With a member deferred, the parity on the device encodes *)
-(* its old data: another member is solved with it among the unknowns, two   *)
-(* of them for m = 1, so it is not; the deferred one from the parity of new *)
-(* data, which encodes it alone (D42, point 3).                             *)
+(* The rebuild of c: the parity, if its CRC accepts it, less the others,   *)
+(* each read and verified, a discarded one as zeros or as its data below   *)
+(* (D44). A wrong value comes out where the parity does not encode them    *)
+(* so, and only the CRC of c can tell, by the rule of the stripe (D42,     *)
+(* point 4). The parity written since the last sync is fresh as a member   *)
+(* is: its leading copy alone accepts it, not the parity before (D51);     *)
+(* after a crash RAM knows no parity, and either copy accepts what is      *)
+(* below. With a member deferred, the parity on the device encodes its old *)
+(* data: another member is solved with it among the unknowns, two of them  *)
+(* for m = 1, so it is not; the deferred one from the parity of new data,  *)
+(* which encodes it alone (D42, point 3).                                  *)
 Xor(a, b) == <<<<0, 1, 2, 3>>, <<1, 0, 3, 2>>, <<2, 3, 0, 1>>, <<3, 2, 1, 0>>>>[a + 1][b + 1]
 RECURSIVE Sum(_, _)
 Sum(v, S) == IF S = {} THEN Zero ELSE LET d == CHOOSE x \in S : TRUE IN Xor(v[d], Sum(v, S \ {d}))
-ParityGood == (ram.parity = None \/ Par = ram.parity \/ ram.psince) /\ \A d \in Chunks : Par[d] # Garbage
+ParityGood == (ram.parity = None \/ Par = ram.parity) /\ \A d \in Chunks : Par[d] # Garbage
 Others(c) == {d \in Chunks \ {c} : d \notin ram.bit /\ Data(d) # Bad}
 Takes(v, c) ==
     IF ram.marked THEN v = ram.L[c] /\ v # Empty /\ (Fresh(c) \/ v = ram.T[c]) ELSE v \in Accepts(c)

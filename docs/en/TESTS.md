@@ -1,6 +1,6 @@
 # Driver tests
 
-642 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+646 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 642 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 601 tests, 1 of them skipped
+deploy/vm.sh test                                     # all 646 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 605 tests, 1 of them skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 58 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
@@ -510,7 +510,7 @@ block of the bitmap, then `linear` again; each test checks on the lower device t
 
 | Test | Cases | Checks |
 | ---- | ----- | ------ |
-| `test_lost_data_of_a_rewrite_reads_old_until_the_flush_then_is_rebuilt` | 2 | A whole chunk and one sector: before the flush the old data reads without an error; after it the old data fails the CRC, and the new data is rebuilt from the parity, which its write back updated, and written in place: `crc_mismatches` and `rebuilt` grow by the sectors lost, and it reads after the target is created again; the other sectors keep the old data |
+| `test_lost_data_of_a_rewrite_is_rebuilt_at_once` | 2 | A whole chunk and one sector: the chunk is fresh until the sync, so the old data fails the leading copy at the first read, before the flush (D51), and the new data is rebuilt from the parity, which its write back updated, and written in place: `crc_mismatches` and `rebuilt` grow by the sectors lost, and nothing more is rebuilt after the flush; it reads after the target is created again; the other sectors keep the old data. Before D51 the old data read until the flush |
 | `test_lost_data_of_a_first_write_is_rebuilt_at_once` | 1 | A chunk never written: its zeros fail the CRC, the new data is rebuilt at once, and reads after a flush and a recreation |
 | `test_a_lost_leading_copy_is_covered_by_the_trailing_one` | 1 | The leading metadata sector dropped: the new data reads before and after the flush and a recreation, the copies differ on the device; the next write back reads the chunk to settle it, with no mismatch, and the copies are equal again |
 | `test_data_lost_with_both_copies_of_its_metadata_passes_as_old` | 1 | The blind spot, pinned, in group 1, which udev does not read: the data and both metadata sectors dropped through the flush: the old data reads without an error after the target is created again. A read before that would find the old data failing the CRC the driver holds in RAM, rebuild the new data and write it in place, where the old CRCs on the device fail it afterwards. Its control is the rewrite test, which differs only in the trailing copy |
@@ -610,6 +610,18 @@ the states the contract allows, never an error.
 | `test_a_table_that_was_shut_reads_the_bitmap_again` | 1 | A table shut reads zeros by the clear of a bit in the cache of the drive; a flush of its next resume is refused and drops it: the chunk reads its data then, is written, and reads after any loss of power |
 | `test_a_table_shut_rebuilds_without_a_write` | 1 | A damaged sector under a table shut: read rebuilt, the drive gets no write; opened, the table writes it in place |
 | `test_a_table_shut_keeps_the_data_it_could_not_write` | 1 | Every write and flush refused from the suspend on: the data is in RAM alone and reads, over two resumes; with the drive well it is durable after a flush |
+
+### `test_fresh.py`: a fresh chunk by its leading copy only (4 tests)
+
+On the [emulated drive](#how-a-test-runs), a chunk A, never read by udev, and another data member of its stripe, both written and
+flushed; then the drive loses the write back of A, or a refused flush drops the parity, and the data before must not pass by the
+trailing copy of the CRC, which still holds it until the sync (D51). Each fails on the driver before D51.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_lost_write_beside_a_discard_of_another_member` | 2 | The write back of A lost, then the other member discarded, which marks the stripe, its parity entry written back by age or still in the cache: after a flush A reads its new data, rebuilt. Before D51 the resync took the old data of A into the parity, and A failed its reads (finding 55) |
+| `test_a_lost_deferred_write_beside_a_discard_of_another_member` | 1 | The same with D = 1, A written back deferred (`deferred_chunks` 1): A is rebuilt from the parity of new data, or from the parity of its catch-up |
+| `test_a_parity_dropped_does_not_rebuild_the_old_data` | 1 | `normal_pools`. The flush of the sync after the write back of A refused, dropping both parities of the stripe; A reads new, then is damaged below: its read fails, where before D51 the rebuild gave the old data, which the trailing copy accepted (finding 60) |
 
 ### `test_lifecycle.py`: the device and the module come and go (4 tests)
 
@@ -1514,3 +1526,22 @@ Then `deploy/farm.py trace` on the files of the traces, the driver with D50 (run
 refused, the cases of `test_a_reload_after_a_failed_suspend_takes_the_bitmap_of_the_old_table` refused at the resume too: a table
 shut reads its log again at its next resume and says `Resume` again, which the projection on the copies took for a new table after a
 crash. It goes on with the same table since; all the traces of that run checked again on the host with it.
+
+A fresh chunk by its leading copy only (D51), on 2026-12-18 with `deploy/farm.py mutate`: the 4 tests of `test_fresh.py` and the 9
+of `test_lost_writes.py`, on both pools (runs `20261218-222157-mutate`, `20261218-223833-mutate`). Failed are the tests on the
+ordinary pools, then on the smallest, where the driver syncs by itself before the reads that would show the rule, and the test of
+the parity dropped is skipped:
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| A read from above takes a fresh sector by its trailing copy too | 2, 0 | Both cases of `test_lost_data_of_a_rewrite_is_rebuilt_at_once` |
+| A member of a stripe operation, the same | 3, 0 | The three cases of a lost write beside a discard |
+| The members a rebuild reads, the same | 5, 0 | The rewrite test and the three cases beside a discard: the member read is not erased, so its old data comes out |
+| The value a rebuild takes in a stripe not marked, the same | 0, 0 | Not caught: the parity a refused flush dropped is fresh too, and fails as a member first |
+| The parity a rebuild reads, the same | 0, 0 | Not caught: the value taken is refused then |
+| The parity and the value taken, both | 1, 0 | `test_a_parity_dropped_does_not_rebuild_the_old_data` |
+| A discard marks its stripes with their parity entries unwritten | 1, 1 | `test_a_lost_write_beside_a_discard_of_another_member[in the cache]` |
+
+Then `deploy/farm.py trace` on the files of the traces, the driver with D51 (run `20261218-224318-trace`): 499 taken, 41 skipped,
+none refused; a discard writes back the parity entries of its stripes between its `DiscardReq` and its `Discard`, which the model
+takes as it takes any write back of parity there.

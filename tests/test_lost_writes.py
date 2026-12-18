@@ -5,9 +5,9 @@ A faulty device sits between the driver and the lower device: `linear` everywher
 after a write from above and before its write back, by age, so that only the write back is lost, then
 the plain table again.
 
-The threat model says what to expect: the data of a write back lost passes as the old contents until the
-flush after it, as the trailing copy still holds the old CRC, and fails its CRC after it; a first write lost
-fails at once; a lost copy of metadata or of a block of the bitmap is covered by the other copy; data lost
+The threat model says what to expect: the data of a write back lost fails its CRC at once, as the chunk is fresh
+until the sync after it and only its leading copy, with the new CRC, accepts it (D51); a first write lost fails at
+once too; a lost copy of metadata or of a block of the bitmap is covered by the other copy; data lost
 with both copies of its metadata passes as old for ever. Data that fails its CRC is rebuilt from the parity of its
 stripe, which the write back updated, and written in place (D42): so a lost write of data alone is found and
 repaired once its CRC is durable.
@@ -133,17 +133,15 @@ OLD = pattern("old", 3 * DATA_SECTORS)[DATA_SECTORS * 512 :][: DATA_SECTORS * 51
 # the two there hold, so the driver flushes by itself before the flush this test expects to be the first.
 @pytest.mark.normal_pools
 @pytest.mark.parametrize("sectors", [DATA_SECTORS, 1], ids=["whole chunk", "one sector"])
-def test_lost_data_of_a_rewrite_reads_old_until_the_flush_then_is_rebuilt(lossy, sectors):
-    """Before the flush the trailing copy holds the CRC of the old data, so the old data passes; the flush
-    puts the CRC of the new data into it, and then the old data fails it: the new data is rebuilt from the parity
-    and written in place, so it reads also after the target is created again."""
+def test_lost_data_of_a_rewrite_is_rebuilt_at_once(lossy, sectors):
+    """Before the flush the trailing copy still holds the CRC of the old data, but the chunk is fresh, so only the
+    leading one, with the CRC of the new data, counts (D51): the old data fails it, the new data is rebuilt from the
+    parity at the first read and written in place, so it reads after the flush and after the target is created again."""
     slot = lossy.data(FIRST)
     new = pattern("new", sectors)
     lossy.write_back_lost(FIRST, new, slot)
     assert lossy.lower.read(*slot) == OLD, "dm-flakey did not drop the write back"
 
-    assert lossy.upper.read(FIRST, DATA_SECTORS) == OLD
-    lossy.upper.flush_settled()
     before = device_status()
     assert lossy.upper.read(FIRST, DATA_SECTORS) == new + OLD[sectors * 512 :]
     status = device_status()
@@ -151,6 +149,9 @@ def test_lost_data_of_a_rewrite_reads_old_until_the_flush_then_is_rebuilt(lossy,
         sectors,
         sectors,
     ), status
+    lossy.upper.flush_settled()
+    assert lossy.upper.read(FIRST, DATA_SECTORS) == new + OLD[sectors * 512 :]
+    assert device_status()["rebuilt"] == status["rebuilt"]
     lossy.recreate_upper()
     assert lossy.upper.read(FIRST, DATA_SECTORS) == new + OLD[sectors * 512 :]
 

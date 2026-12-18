@@ -76,10 +76,14 @@ struct lower_read
     /// @brief Number of sectors of bio
     u8 nr_sectors;
 
+    /// @brief The fresh sectors of the chunk, written back since the last sync, see metadata_copy_entries (D51)
+    u8 fresh;
+
     /// @brief The chunk was written back since the last flush of the lower device, see metadata_copy_entries
     bool written;
 
-    /// @brief Copies of the entry of the chunk, by enum metadata_copy; a sector passes if it matches either
+    /// @brief Copies of the entry of the chunk, by enum metadata_copy; a sector passes if it matches either, but a
+    /// fresh one only the leading copy
     struct metadata_entry md[METADATA_COPIES];
 
     /// @brief bi_iter of bio before it is sent, as the lower device uses it up, for the check of the CRCs

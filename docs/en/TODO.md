@@ -47,16 +47,15 @@ in a run, **From reading** means it was only found in the code.
 - **A crash together with a lost metadata block of the other copy fails the chunks that were in flight.** By
   decision: between the write back of a chunk and the flush after it, only the trailing copy has the CRC of the
   old data and only the leading one that of the new. Fix, if the threat model asks for it: a third copy, or ECC.
-- **A lost write passes as the old contents until the sync after its write back.** Confirmed by `test_lost_writes.py`,
-  by decision of the threat model, but only until a flush from above is acknowledged, see the item on the flush below:
-  until its trailing copies are written the trailing copy holds the old CRC, and the read accepts it; after them the
-  old data fails its CRC and the new is rebuilt from the parity, which the write back updated (D42). A crash in the
-  ack window keeps the old CRC, see below. A write lost together with both copies of its metadata passes for ever,
-  which a test pins; read before the table is replaced, it is rebuilt in place from the CRC the driver holds in RAM,
-  and the old CRCs on the device then fail it. Fix, for the correction stage: parity computed from the data in RAM,
-  not from what is read back, would make such a stripe disagree, and P+Q can tell which member is wrong, so a scrub
-  could find the chunk and rebuild it. Until the sync, the fresh chunk accepted by its leading copy only of [D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) finds the
-  lost write at the first read after its write back, with no crash; the models have it, the driver does not yet.
+- **A lost write passes as the old contents after a crash before the sync, or with both copies of its metadata.**
+  Confirmed by `test_lost_writes.py`, by decision of the threat model. A write back lost fails its CRC at its first read,
+  as the chunk is fresh until the sync after it and only its leading copy counts ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)), and the new data is rebuilt
+  from the parity. A crash between the write back and that sync forgets which chunks were fresh, and the trailing copy
+  accepts the old data again, see the item on a crash in the ack window below. A write lost together with both copies of
+  its metadata passes for ever, which a test pins; read before the table is replaced, it is rebuilt in place from the CRC
+  the driver holds in RAM, and the old CRCs on the device then fail it. Fix, for the correction stage: parity computed
+  from the data in RAM, not from what is read back, would make such a stripe disagree, and P+Q can tell which member is
+  wrong, so a scrub could find the chunk and rebuild it.
 - **A drive that acknowledges every write and makes none is not found out.** From reading, 2026-12-15; not run. Such a
   drive keeps a state of before, whole and consistent: the old data, CRCs, parity and bitmaps. While the device runs, a
   read finds it only where the driver still holds in RAM what it wrote: the new CRCs of a region whose area was not
@@ -83,14 +82,6 @@ in a run, **From reading** means it was only found in the code.
   takes more than m of them at m = 2. Fix, if a single bound is wanted: tell the bound of the last group, or leave
   it out of the data, or, as the outside review of 2026-12-14 proposes with its layouts B and C (D46), no short group:
   the last full group made longer, up to twice, so that the distance of its members stays G / c or more.
-- **A flush is acknowledged while a lost write still reads as the old data.** From reading, 2026-12-16; not run. The
-  contract allows the data before a lost write only until a flush from above is acknowledged (the user's choice,
-  [D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)), but a sync completes
-  the flushes from above before it writes the trailing copies, so in the ack window a read still takes the old data by
-  its old CRC, without a crash. Fix: that of the next item, as each order weighed there writes the trailing copies first; or
-  a chunk written back since the last sync accepted by its leading copy only, which costs nothing and closes this one, see
-  the item on a stripe operation below: chosen in [D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), the models pass with it (`model/cfg/slice/SliceWindow.cfg`, run), the
-  driver is to follow.
 - **A failed last flush of a sync leaves a chunk with no barrier.** Found on 2026-12-16 in the slice model
   (`model/cfg/slice/KnownLastFlush.cfg`), confirmed by reading; not run in the VM. A sync writes the trailing copies, takes them
   into RAM and unpins the areas (`metadata_write_trails`), then flushes; if that flush fails, it only returns the error.
@@ -108,18 +99,6 @@ in a run, **From reading** means it was only found in the code.
   given up after a refused flush. Needs one refused request, a write to the same chunk before the pass ends, and a
   crash. Fix: the pass remembers that an entry failed, whatever becomes of the entry; with that the model passes
   (run).
-- **A stripe operation takes the old data of a lost write into the parity.** From reading on 2026-12-16, reproduced in
-  the model of the sync; not run in the VM. Until the sync the trailing copy of a chunk
-  written back accepts its old data. A stripe operation that reads the chunk as a member then takes either copy
-  (`cache_member_mismatches`, which is told that the chunk was written since the last flush and does not use it), so
-  when the drive lost the write, the parity is computed from the old data, over the one that still had the new. After
-  the sync nothing gives the new data: the reads fail, also of what a flush acknowledged, with no crash. A discard of
-  another member is enough, as it marks the stripe, and it drops the parity entry with the delta of the write. Fix, of
-  two parts, neither enough alone (run): a chunk written back since the last sync, whose write back did not fail, is
-  accepted by its leading copy only; and a discard waits for the parity entries of its stripes. The same rule for a
-  read from above closes the ack window where there is no crash, at no cost (run). Chosen in [D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only): the model of the sync
-  passes with it (`model/cfg/sync/SyncLostMember.cfg`, run), with a member deferred too, whose parity of new data stays until
-  the resync; the driver is to follow.
 - **A suspend whose sync failed forgets what may not be durable.** Found on 2026-12-17 by an outside review, confirmed by
   reading, reproduced in the model of the change of the table (`model/cfg/table/KnownForgotten.cfg`); not run in the VM. The first flush
   of the sync is refused and the drive drops the data of a chunk; `cache_suspend` unpins the areas, and which chunks were
@@ -128,22 +107,14 @@ in a run, **From reading** means it was only found in the code.
   with no crash. The parity on the device may still have the new data, but a direct read passes, and the resync after a
   reload writes the parity from the old. Fix, of two parts, neither enough alone (run): the marks kept over a failed suspend and
   handed to the next table, as the bitmap is (D27), which closes the item on the entries of the chunks discarded too; and the rule
-  of the item on a stripe operation above, a chunk written back since the last sync accepted by its leading copy only, [D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only),
-  which the models have. After a crash in the ack window the item on a failed flush below stays.
+  of [D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), a fresh chunk accepted by its leading copy only, in the code since 2026-12-18. After a crash in the ack window
+  the item on a failed flush below stays.
 - **A table that may not write writes to the lower device.** From reading on 2026-12-17, run in the VM; the slice model has
   it (`model/cfg/slice/KnownReadOnlyWrites.cfg`). `cache_settle_reads` writes the trailing copy of a chunk a read found with copies
   that differ, and `cache_rebuild_chunk` the sectors it rebuilt, in place; only the bitmaps ask
   `dm_table_get_mode`. Such a table is what one loads to look at a device without changing it, and with the item on the
   log of such a table below a value rebuilt wrongly is written too. Fix: neither of the two in such a table, the data rebuilt given to
   the read alone.
-- **A lost write and damage of another member, changed alike, give old data.** Found on 2026-12-17 by an outside review,
-  reproduced in the model of the sync once its parity was an XOR; not run in the VM. Until
-  the sync the trailing copy of a chunk accepts its data before. The write of one member lost, its old data passes, and
-  the parity less that old data gives for another member, damaged, its data before as well, if both changed by the same
-  difference, as two files of zeros written over with the same bytes; its trailing copy accepts it. Two independent faults,
-  closed where that is cheap (D49): the rule of the item on a stripe operation above, a chunk written back since the last sync accepted
-  by its leading copy only, closes it while there is no crash, not with one (run): chosen in [D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), the model of the sync passes
-  with it (`model/cfg/sync/SyncSameChange.cfg`, run), the driver is to follow.
 - **A chunk is written back with one copy of its CRC on the device.** Found on 2026-12-16 in the model of the copies
   (`model/cfg/copies/KnownOneCopy.cfg`, `model/cfg/copies/KnownUnreadLead.cfg`), confirmed by reading; not run in the VM. The write back
   puts the new CRC over the leading copy and relies on the trailing one for the data below until it is replaced. When
@@ -169,16 +140,14 @@ in a run, **From reading** means it was only found in the code.
   CRC then goes into the trailing copy on the device. No copy accepts the data below any more; a rebuild may give the
   value of a write cut by the crash instead, after a read had given the one before it. Needs a crash and two refused
   writes. Fix: no settle of such a block; with that the model passes (run).
-- **A crash just after a discard leaves its entries for good.** Found on 2026-12-16 in the model of the copies and in the
-  slice, confirmed by reading; not run in the VM. A sync makes the clear of
-  the bit durable and zeroes the entries after it (D26); a crash between the two leaves both copies with the CRC of
-  the data discarded, and no resume zeroes them. The chunk reads as zeros, as it should, until its next write back; if
-  the drive loses the data of that one, the trailing copy accepts the data discarded, and the read gives it without an
-  error, where a lost first write is found at once otherwise. Fix: with that of the entries a discard leaves, below,
-  or a first write back accepted by its leading copy alone until the sync, as in the order that passed the model of
-  the second review below. The second is chosen in [D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only): the model of the copies passes with it
-  (`model/cfg/copies/CopiesOldEntries.cfg`, run); a second crash, after the write back that is lost, leaves the item, as it
-  leaves the ack window. The driver is to follow.
+- **Two crashes, one just after a discard, give back the data discarded.** Found on 2026-12-16 in the model of the
+  copies and in the slice, confirmed by reading; not run in the VM. A sync makes the clear of the bit durable and zeroes
+  the entries after it (D26); a crash between the two leaves both copies with the CRC of the data discarded, and no
+  resume zeroes them. The chunk reads as zeros, as it should. If the drive loses the data of its next write back, the
+  leading copy rejects the data discarded while the chunk is fresh ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), `model/cfg/copies/CopiesOldEntries.cfg`, run);
+  but a second crash before the sync after that write back leaves the trailing copy, which accepts it, and the read
+  gives it without an error, as the item on the ack window below. Fix: with that of the entries a discard leaves, below,
+  or with that of the ack window.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector
@@ -256,8 +225,8 @@ in a run, **From reading** means it was only found in the code.
   window gives the old data after a flush covered the new; the parity dropped and the data
   then damaged, the rebuild gives the old data, with no flush from above needed. A chunk
   written back since the last sync accepted by its leading copy only closes both while there is no crash, but not with
-  one ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), the models pass with it: `model/cfg/slice/SliceDroppedOld.cfg`, `model/cfg/slice/SliceDroppedRebuild.cfg` and
-  `model/cfg/sync/SyncDropped.cfg`, run): after a crash in the ack window the old data passes by the trailing copy, and in a stripe resynced after a crash,
+  one ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), in the code since 2026-12-18, `test_a_parity_dropped_does_not_rebuild_the_old_data`; the models pass with it:
+  `model/cfg/slice/SliceDroppedOld.cfg`, `model/cfg/slice/SliceDroppedRebuild.cfg` and `model/cfg/sync/SyncDropped.cfg`, run): after a crash in the ack window the old data passes by the trailing copy, and in a stripe resynced after a crash,
   whose chunk is not settled yet, the rebuild takes the old data by it (run). Fix, to weigh with the order of the sync, which
   has to put the trailing copies before the flushes from above, and a resync to settle what it reads. Marking for a resync
   the stripes written back since the last good flush closes the second but not the first, and drops the parity entries

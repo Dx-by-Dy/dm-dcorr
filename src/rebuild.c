@@ -22,7 +22,11 @@
  * their CRC, solves the code for those of the chunk read at each offset, and
  * takes a value only if a copy of the CRC of the chunk accepts it, trying
  * each choice of the parities in turn, as a stale one may pass its own CRC
- * by the trailing copy in a stripe marked for its resync. The read
+ * by the trailing copy in a stripe marked for its resync. Of a fresh chunk,
+ * written back since the last sync, only the leading copy counts, for the
+ * members read as for the value taken: the trailing one may still accept the
+ * data before a write the drive lost, and a parity a refused flush dropped
+ * gives that data back (D51). The read
  * gets the data, and the sectors rebuilt are written in place, without parity
  * and without the bit of the log: the parity encodes them already.
  *
@@ -245,7 +249,7 @@ static u8 cache_rebuild_member(struct cache *cache, u64 member, struct page *pag
         if (!(range & BIT(i)))
             continue;
         crc = data_crc_sector(dc->sb.salt_crc, sector + i, data + (i << SECTOR_SHIFT));
-        if (crc != md[METADATA_LEAD].crc[i] && crc != md[METADATA_TRAIL].crc[i])
+        if (crc != md[METADATA_LEAD].crc[i] && ((*fresh & BIT(i)) || crc != md[METADATA_TRAIL].crc[i]))
         {
             erased |= BIT(i);
             mismatches++;
@@ -329,7 +333,8 @@ static void cache_rebuild_sector(struct cache *cache, struct page *const *pages,
 /// passes: a parity may be stale and still pass its CRC by the trailing copy,
 /// in a stripe marked for its resync, and the next choice then gives the
 /// right value. With no bound, by decision of the user on 2026-12-11, see
-/// TODO_OPTIMIZATION.md. The value is taken if a copy of the CRC accepts it;
+/// TODO_OPTIMIZATION.md. The value is taken if a copy of the CRC accepts it,
+/// the leading one for a sector written back since the last sync (D51);
 /// in a stripe marked for its resync if the leading copy accepts it and
 /// either the trailing one does too or the sector was written back since the
 /// last sync, so that the leading copy holds the CRC of what the device
@@ -389,9 +394,9 @@ static bool cache_rebuild_take(struct cache *cache, u64 slot, const struct metad
         crc = data_crc_sector(cache->dc->sb.salt_crc, sector, data + (i << SECTOR_SHIFT));
         lead = (copies & BIT(METADATA_LEAD)) && crc == md[METADATA_LEAD].crc[i];
         trail = (copies & BIT(METADATA_TRAIL)) && crc == md[METADATA_TRAIL].crc[i];
-        // In a marked stripe the trailing copy may accept the data before a write back not synced, and after a
+        // The trailing copy may accept the data before a write back not synced, and in a marked stripe after a
         // crash the leading one data that never reached the device
-        if (marked ? lead && (trail || (fresh & BIT(i))) : lead || trail)
+        if (marked ? lead && (trail || (fresh & BIT(i))) : lead || (trail && !(fresh & BIT(i))))
             return true;
 
         // The next choice: the last index that can still move moves, those after it follow it

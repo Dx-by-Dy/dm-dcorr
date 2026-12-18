@@ -886,13 +886,14 @@ sequenceDiagram
     else
         Map->>W: queue it
         W->>W: wait for the write backs in flight
+        W->>Low: the dirty parity entries of the stripes of the chunks written, as the mark drops them (D51)
         W->>Low: the stripes of the chunks written set in the log, FUA, waited for
         alt the log failed to write
             W-->>Up: error, nothing dropped nor cleared from there on
         else
             W->>W: in one hold of the lock - drop the entries of its whole chunks, clear their bits, count a clear, mark their stripes for the resync
             W->>W: mark the chunks whose bit was set in the area of their region, pinned
-            W-->>Up: complete - nothing but the log written below
+            W-->>Up: complete - nothing but the parity entries and the log written below
         end
     end
     Note over Low: the bit is still set on the device until the next sync
@@ -916,9 +917,12 @@ Covered by [`test_discard.py`](../../tests/test_discard.py) (all); [`test_crash.
 [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_discard_touching_a_read_only_block_fails_whole`,
 `test_a_zeroed_chunk_in_a_read_only_block_never_reads_its_old_data`; [`test_rebuild.py`](../../tests/test_rebuild.py):
 `test_a_sync_before_the_resync_leaves_a_tombstone_the_rebuild_takes`,
-`test_the_tombstones_go_once_the_stripe_has_no_data_left`. The rules: [A discard marks its stripe, after the
-log](PROTOCOL.md#a-discard-marks-its-stripe-after-the-log), [The tombstone until the parity
-follows](PROTOCOL.md#the-tombstone-until-the-parity-follows). In the driver: `src/cache.c`: `cache_discard_part`;
+`test_the_tombstones_go_once_the_stripe_has_no_data_left`; [`test_fresh.py`](../../tests/test_fresh.py):
+`test_a_lost_write_beside_a_discard_of_another_member`. The rules: [A discard marks its stripe, after the
+log](PROTOCOL.md#a-discard-marks-its-stripe-after-the-log), [A discard after the parity
+entries](PROTOCOL.md#a-discard-after-the-parity-entries), [The tombstone until the parity
+follows](PROTOCOL.md#the-tombstone-until-the-parity-follows). In the driver: `src/cache.c`: `cache_discard_part`,
+`cache_discard_parity`;
 `src/parity.c`: `cache_tomb`, `cache_zero_tombs`.
 
 ## Write zeroes
@@ -1024,8 +1028,8 @@ A write acknowledged by the lower device and never on its medium.
 ```mermaid
 flowchart TD
     lost(["A write back, partly lost"]) --> what{"What was lost?"}
-    what -- "data of a rewrite" --> a1["Before the flush: the old data reads, the trailing copy matches it"]
-    a1 --> a2["After the flush: both copies hold the new CRC, the old data fails it, the new is rebuilt from the parity"]
+    what -- "data of a rewrite" --> a1["Until the sync the chunk is fresh: only the leading copy, with the new CRC, counts (D51)"]
+    a1 --> a2["The old data fails it at the first read, the new is rebuilt from the parity and written in place"]
     what -- "data of a first write" --> b1["Rebuilt at once: zeros below match neither copy, through the seed"]
     what -- "the leading metadata block" --> c1["The trailing copy covers it, the next write back settles it"]
     what -- "the trailing metadata block, or a crash before it" --> t1["The old CRC stays until the chunk is read or written back; a read of the new data settles it, and the old data put back fails and is rebuilt"]
@@ -1033,7 +1037,7 @@ flowchart TD
     what -- "data and both metadata copies" --> e1["The old data passes once the table is replaced: the blind spot, for the scrub of the correction stage"]
 ```
 
-Covered by [`test_lost_writes.py`](../../tests/test_lost_writes.py) (all); the seed by
+Covered by [`test_lost_writes.py`](../../tests/test_lost_writes.py) (all) and [`test_fresh.py`](../../tests/test_fresh.py) (all); the seed by
 [`test_corruption.py`](../../tests/test_corruption.py): `test_zeroed_chunk_is_detected`,
 `test_chunk_copied_elsewhere_is_detected`, `test_sectors_swapped_inside_a_chunk_with_their_crcs_are_detected`,
 `test_a_zeroed_region_with_its_chunks_written_is_rebuilt`, `test_a_region_shifted_whole_with_its_metadata_is_rebuilt`,

@@ -8,7 +8,10 @@
 /// @details
 /// Computes the CRC of each data sector of the bio, see data_crc_bio, and
 /// compares it with both copies of the entry of the chunk: a sector passes if
-/// it matches either. Every sector of the bio is checked, so that
+/// it matches either, but a fresh one, written back since the last sync, only
+/// if it matches the leading copy, which holds the CRC of what that write back
+/// put below; the trailing copy may still accept the data before a write the
+/// drive lost or a refused flush dropped (D51). Every sector of the bio is checked, so that
 /// crc_mismatches counts the damaged sectors, not the reads. On a mismatch,
 /// sets the status of the read and logs the first damaged sector and how many
 /// there are. A sector that matched only the leading copy hands the chunk to
@@ -33,7 +36,7 @@ static void lower_read_check(struct lower_read *read)
     {
         unsigned int sector_idx = read->first_sector + i;
         bool lead_ok = lead->crc[sector_idx] == crc[i];
-        bool trail_ok = trail->crc[sector_idx] == crc[i];
+        bool trail_ok = !(read->fresh & BIT(sector_idx)) && trail->crc[sector_idx] == crc[i];
 
         DCORR_DEBUG("sector=%llu, sector_idx=%u, lead_crc=%llu, trail_crc=%llu, computed_crc=%llu\n",
                     (unsigned long long)(read->sector + i),
@@ -222,7 +225,7 @@ void lower_read_init(struct lower_read *read, struct bio *bio, struct dcorr_ctx 
     read->mismatched = false;
     read->first_sector = (u8)(read->sector % DCORR_CHUNK_SECTORS);
     read->nr_sectors = bio_sectors(bio);
-    read->status = metadata_copy_entries(dc->metadata, read->node.slot, read->md, &read->written, NULL, NULL);
+    read->status = metadata_copy_entries(dc->metadata, read->node.slot, read->md, &read->written, NULL, &read->fresh);
     read->saved_iter = bio->bi_iter;
 
     INIT_WORK(&read->submit_work, lower_read_submit_work);

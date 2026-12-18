@@ -532,7 +532,9 @@ static int cache_read_column(struct cache *cache, u64 slot, unsigned int n)
 /// @details
 /// A member read by a stripe operation, or the old data or the old parity read
 /// by read-modify-write. A sector passes if it matches either copy of the
-/// metadata, as for a read from above.
+/// metadata, but a fresh one only the leading copy, as for a read from above,
+/// see lower_read_check: else the old data of a write the drive lost would go
+/// into the parity (D51).
 /// @return Their number, or -1 if the metadata of the chunk cannot be read
 static int cache_member_mismatches(struct cache *cache, u64 slot, const u8 *data, u8 skip)
 {
@@ -541,8 +543,9 @@ static int cache_member_mismatches(struct cache *cache, u64 slot, const u8 *data
     struct metadata_entry md[METADATA_COPIES];
     int mismatches = 0;
     bool written;
+    u8 fresh;
 
-    if (metadata_copy_entries(cache->dc->metadata, slot, md, &written, NULL, NULL))
+    if (metadata_copy_entries(cache->dc->metadata, slot, md, &written, NULL, &fresh))
         return -1;
 
     for (unsigned int i = 0; i < DCORR_CHUNK_SECTORS; i++)
@@ -552,7 +555,7 @@ static int cache_member_mismatches(struct cache *cache, u64 slot, const u8 *data
         if (skip & BIT(i))
             continue;
         crc = data_crc_sector(cache->dc->sb.salt_crc, sector + i, data + (i << SECTOR_SHIFT));
-        if (crc != md[METADATA_LEAD].crc[i] && crc != md[METADATA_TRAIL].crc[i])
+        if (crc != md[METADATA_LEAD].crc[i] && ((fresh & BIT(i)) || crc != md[METADATA_TRAIL].crc[i]))
             mismatches++;
     }
 

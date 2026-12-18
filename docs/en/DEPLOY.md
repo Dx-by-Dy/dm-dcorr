@@ -455,7 +455,7 @@ at most, takes seconds on each (2026-12-18, every configuration with `Defers = T
 | `SyncLost.cfg` | three writes, one write of data or parity lost, no discard and no crash; of the data acknowledged only | 3,536,376 | 5 s |
 | `SyncLostMember.cfg` | a write of a member lost, deferred or not, a discard of another before the sync: the new data rebuilt (D51) | 262,611 | under 1 s |
 | `SyncSameChange.cfg` | a write of a member lost, another damaged, both changed by the same difference: the old data not rebuilt (D51) | 90,748 | under 1 s |
-| `SyncDropped.cfg` | a flush refused and the parity dropped with it, then a member damaged: the old data not rebuilt (D51) | 996,412 | 2 s |
+| `SyncDropped.cfg` | a flush refused and the parity dropped with it, then a member damaged: the old data not rebuilt (D51) | 994,920 | 2 s |
 
 The model of the change of the table, `model/Table.tla`, the steps of `model/Sync.tla` with a suspend and what follows it,
 takes less than a minute on each (2026-12-18, one member deferred at most); TLC gives the same states:

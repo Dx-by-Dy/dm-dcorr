@@ -1080,8 +1080,11 @@ CopiesSound ==
 ```
 
 CopiesSound, as in the slice: of the versions of a chunk the device can still give, a read takes only one the contract
-allows, though the parity of a stripe marked may give any value here. Broken by [`marked-chunk-by-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound),
-[`settle-takes-the-block`](../../model/MUTATIONS) (CopiesSound) and [`entries-not-zeroed`](../../model/MUTATIONS) (CopiesSound).
+allows, though the parity of a stripe marked may give any value here. Broken by [`marked-chunk-by-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound)
+and [`settle-takes-the-block`](../../model/MUTATIONS) (CopiesSound). The zeroing of the entries of a chunk discarded is no longer
+needed here: a fresh chunk passes by its leading copy alone ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)), and with a crash in the ack window the data before
+passes anyway (60), so no mutation shows it; it stays for a range read only after both copies of its block of the bitmap are
+lost.
 
 ```tla
 OnDevice(c) == {View("L", c), View("T", c)}
@@ -1164,7 +1167,9 @@ one stripe of two data members and a parity, the passes of the worker for a flus
 crowded areas amid them, and the order in which the writes of every mechanism become durable. The bitmaps and the copies of the
 metadata are their interface guarantees; the parity is known by the members it encodes, so that a wrong one shows, and a
 rebuild gives what the XOR of a parity and the other members gives, so that a wrong value of it shows too, by
-[`sync-rebuild-unchecked`](../../model/MUTATIONS) (NoSilent). Besides [NoSilent](#nosilent) it keeps the
+[`sync-rebuild-unchecked`](../../model/MUTATIONS) (NoSilent). One member may be deferred, D = m = 1
+([D39](DECISIONS.md#d39-deferred-parity)), with its parity of new data, the catch-up, and the rebuild of that member from it,
+without the guard of a group after an error. Besides [NoSilent](#nosilent) it keeps the
 invariants below, the first four on what is durable, so whatever a crash leaves; where the driver as it is breaks them are
 its known faults, in [DEPLOY](DEPLOY.md#checking-the-model).
 
@@ -1174,7 +1179,8 @@ FlushKept == \A c \in Chunks : Durable(c) \in hist[c].can
 ```
 
 FlushKept: what is durable is never older than what an acknowledged flush from above covered. Broken by
-[`sync-failed-acknowledged`](../../model/MUTATIONS) (FlushKept) and [`sync-given-up-acknowledged`](../../model/MUTATIONS) (FlushKept).
+[`sync-failed-acknowledged`](../../model/MUTATIONS) (FlushKept), [`sync-given-up-acknowledged`](../../model/MUTATIONS) (FlushKept) and
+[`sync-without-the-first-flush`](../../model/MUTATIONS) (FlushKept).
 
 ```tla
 TrailAfterData == \A c \in Chunks : dev.W[c] /\ dev.L[c] = dev.T[c] => dev.data[c] = dev.T[c]
@@ -1182,7 +1188,7 @@ CrcKept == \A c \in Chunks : dev.W[c] => dev.data[c] \in {dev.L[c], dev.T[c]}
 ```
 
 TrailAfterData: the trailing copy of a CRC follows the data it accepts. Broken by
-[`sync-without-the-first-flush`](../../model/MUTATIONS) (TrailAfterData), [`sync-without-the-second-flush`](../../model/MUTATIONS) (TrailAfterData),
+[`sync-without-the-second-flush`](../../model/MUTATIONS) (TrailAfterData),
 [`sync-trails-with-the-leads`](../../model/MUTATIONS) (TrailAfterData), [`sync-entries-with-the-bits`](../../model/MUTATIONS) (TrailAfterData),
 [`sync-pins-lost`](../../model/MUTATIONS) (TrailAfterData), [`resume-without-a-flush-sync`](../../model/MUTATIONS) (TrailAfterData) and [`sync-failed-data-trailed`](../../model/MUTATIONS) (TrailAfterData). CrcKept: under a bit set one of
 the copies accepts the data below. Broken by [`sync-no-barrier`](../../model/MUTATIONS) (CrcKept) and
@@ -1192,19 +1198,22 @@ the copies accepts the data below. Broken by [`sync-no-barrier`](../../model/MUT
 ClearAfterParity == ~dev.G => \A c \in Chunks : dev.par[c] = Durable(c)
 ```
 
-ClearAfterParity: a stripe whose bit is clear in the log has the parity of its data. Broken by
-[`sync-log-before-the-parity`](../../model/MUTATIONS) (ClearAfterParity) and [`sync-log-of-a-marked-stripe`](../../model/MUTATIONS) (ClearAfterParity).
+ClearAfterParity: a stripe whose bit is clear in the log has the parity of its data, so not one with a member deferred.
+Broken by [`sync-log-before-the-parity`](../../model/MUTATIONS) (ClearAfterParity), [`sync-log-of-a-marked-stripe`](../../model/MUTATIONS) (ClearAfterParity)
+and [`sync-log-of-a-deferred-stripe`](../../model/MUTATIONS) (ClearAfterParity).
 
 ```tla
-Given == Idle /\ ram.pent = None => \A c \in Chunks : Below(c) => Passes(c) \/ Rebuilds(c)
+Given == Idle /\ ram.pent = None /\ ~n.exposed => \A c \in Chunks : Below(c) => Passes(c) \/ Rebuilds(c)
 \* ...
 AckedGiven ==
-    Idle /\ ram.pent = None => \A c \in Chunks : Below(c) /\ Cardinality(hist[c].can) = 1 => Passes(c) \/ Rebuilds(c)
+    Idle /\ ram.pent = None /\ ~n.exposed =>
+        \A c \in Chunks : Below(c) /\ Cardinality(hist[c].can) = 1 => Passes(c) \/ Rebuilds(c)
 ```
 
 Given: with no write lost, a member read from the device passes its CRC or is rebuilt. AckedGiven: with one lost too, for a
-member whose last value a flush acknowledged. No mutation breaks them alone: `KnownLostMember.cfg` and
-`KnownDroppedData.cfg`, the driver as it is, break the second.
+member whose last value a flush acknowledged. Neither asks it of a member hit by a fault while another was deferred, beyond
+the protection of m - D, none here (`n.exposed`). Broken by [`sync-discard-drops-the-parity-entry`](../../model/MUTATIONS) (AckedGiven) and
+[`sync-mark-drops-the-parity-of-new-data`](../../model/MUTATIONS) (AckedGiven); `KnownDroppedData.cfg`, the driver as it is, breaks the second.
 
 ```tla
 StatusKept == ~ram.misled
@@ -1215,6 +1224,36 @@ what was there before, which no value read tells. Broken by [`sync-status-not-to
 
 A flush of the lower device that succeeds with nothing made durable, `Lying`, is there to weigh orders of the sync, not
 checked today, as the driver does not stand one: see [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands).
+
+### A fresh chunk by its leading copy only
+
+```tla
+Fresh(c) == c \in ram.since \ ram.unsure
+Accepts(c) == (IF Fresh(c) THEN {ram.L[c]} ELSE {ram.L[c], ram.T[c]}) \ {Empty}
+Passes(c) == Data(c) \in Accepts(c)
+```
+
+A fresh chunk, written back since the last sync with a write back that did not fail, passes by its leading copy alone, in a
+read from above, as a member of a stripe operation, as the old data of read-modify-write, and in a rebuild in a stripe not
+marked ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)): the trailing copy may still accept the data before a write the drive lost or a refused flush dropped. Keeps
+NoSilent and AckedGiven. Broken by [`sync-fresh-passes-by-either-copy`](../../model/MUTATIONS) (NoSilent) and
+[`sync-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS) (NoSilent); in the slice by [`slice-fresh-read-by-either-copy`](../../model/MUTATIONS) (NoSilent) and
+[`slice-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS) (NoSilent), in the model of the copies by
+[`copies-fresh-by-either-copy`](../../model/MUTATIONS) (NoSilent). In the driver: to follow (`src/read.c`: `lower_read_check`; `src/parity.c`:
+`cache_member_mismatches`; `src/rebuild.c`: `cache_rebuild_take`).
+
+### A discard after the parity entries
+
+```tla
+Discard(c) ==
+    /\ Discards /\ Works /\ ~ram.taken /\ n.writes < MaxWrites /\ (c \in ram.bit => Known /\ ram.pent = None)
+```
+
+A discard of a member written marks its stripe, and the mark drops the deltas of its parity entries, the only place the new
+data of a member whose write the drive lost may still be: so it waits until they are written back ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)). The parity of new
+data of a member deferred stays until the resync. Keeps AckedGiven. Broken by [`sync-discard-drops-the-parity-entry`](../../model/MUTATIONS) (AckedGiven),
+and the parity of new data by [`sync-mark-drops-the-parity-of-new-data`](../../model/MUTATIONS) (AckedGiven). In the driver: to follow
+(`src/cache.c`: `cache_discard_part`).
 
 ## The change of the table
 
@@ -1241,10 +1280,11 @@ bitmap was taken over: it is there for the entries of a discard to be zeroed fir
 
 ```tla
 Clean == table = "suspended" /\ n.failures = 0 =>
-    /\ Dirty = {} /\ ~ram.dirty /\ ram.pent = None
+    /\ Dirty = {} /\ ~ram.dirty /\ ram.pent = None /\ ram.defer = None
     /\ dev.W = [c \in Chunks |-> c \in ram.bit] /\ (dev.G => ram.stuck)
     /\ n.crashes = 0 /\ n.restarts = 0 => \A c \in ram.bit : dev.L[c] = dev.T[c]
 ```
 
-Clean: after a suspend with nothing refused, all the next table needs is durable on the device. Broken by
-[`table-suspend-without-a-sync`](../../model/MUTATIONS) (Clean).
+Clean: after a suspend with nothing refused, all the next table needs is durable on the device, and no member is left
+deferred, as a suspend catches every stripe up. Broken by [`table-suspend-without-a-sync`](../../model/MUTATIONS) (Clean) and
+[`sync-suspend-without-the-catch-up`](../../model/MUTATIONS) (Clean).

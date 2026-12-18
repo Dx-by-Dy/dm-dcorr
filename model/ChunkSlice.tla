@@ -141,8 +141,12 @@ Writable == ~ram.ro /\ ~ram.blocked /\ ~ram.shut
 Writing == ram.pc \in {"log", "lead", "data"}
 
 -----------------------------------------------------------------------------
-(* Data read from the device passes if either copy of its CRC accepts it. *)
-Passes(v) == v \in {ram.l, ram.t} \ {Empty}
+(* A value read from the device, or rebuilt, passes if either copy of its   *)
+(* CRC accepts it; when X is fresh, written back since the last flush, only *)
+(* the leading copy, which holds the CRC of what the device holds, as the   *)
+(* trailing one may accept the data before a write the device lost or      *)
+(* dropped (lower_read_check, cache_member_mismatches, cache_rebuild_take). *)
+Passes(v) == IF ram.since THEN v = ram.l /\ v # Empty ELSE v \in {ram.l, ram.t} \ {Empty}
 DataPasses == Passes(View("data"))
 
 (* The rebuild of X, with no parity entry pending: from the parity of new    *)

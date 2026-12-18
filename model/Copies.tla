@@ -150,18 +150,24 @@ FlushFails(which, h) ==
 (* What the copies say, metadata_entries_locked: a copy that failed is       *)
 (* taken from the other; failed in both, the chunks of the block fail.      *)
 Held == Copy \ ram.bad
+Fresh(c) == c \in ram.since \ ram.failed
 Entry(x, c) == IF x \in Held THEN ram[x][c] ELSE ram[Other(x)][c]
-Accepts(v, c) == Held # {} /\ v \notin {Empty, Bad} /\ v \in {Entry("L", c), Entry("T", c)}
+(* A value read or rebuilt passes if a copy accepts it; of a fresh chunk    *)
+(* only the leading one, which holds the CRC of what the device holds, as   *)
+(* the trailing one may accept the data before a write the device lost      *)
+(* (lower_read_check, cache_rebuild_take).                                  *)
+Accepts(v, c) ==
+    /\ Held # {} /\ v \notin {Empty, Bad}
+    /\ v \in IF Fresh(c) THEN {Entry("L", c)} ELSE {Entry("L", c), Entry("T", c)}
 Passes(c) == Accepts(View("data", c), c)
 (* What a table that has just read the block gives a read of c. *)
 Reading(r, c) ==
     IF Copy \ r.bad # {} /\ View("data", c) \in {r.L[c], r.T[c]} \ {Empty, Bad} THEN View("data", c) ELSE None
-Fresh(c) == c \in ram.since \ ram.failed
 
-(* The value a rebuild takes, cache_rebuild_take: from the parity, accepted *)
-(* by either copy; in a stripe marked by the leading one, and by the        *)
-(* trailing one too or the chunk is fresh (D42, point 4), both copies held  *)
-(* for themselves.                                                          *)
+(* The value a rebuild takes, cache_rebuild_take: from the parity, as a   *)
+(* read takes it, see Accepts; in a stripe marked by the leading one, and   *)
+(* by the trailing one too or the chunk is fresh (D42, point 4), both       *)
+(* copies held for themselves.                                              *)
 Solves(c) == IF c \in ram.marked THEN Versions ELSE {env.par[c]}
 Takes(v, c) ==
     IF c \in ram.marked

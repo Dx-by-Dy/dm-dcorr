@@ -746,14 +746,6 @@ In a stripe marked for its resync a rebuilt value is taken if either copy of the
     THEN Accepts(v, c)
 >>>
 
-## entries-not-zeroed CopiesLostDiscard.cfg CopiesSound
-A sync leaves the entries of the chunks discarded as they were.
-<<<
-       THEN LET entries == [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE ram.L[c]] IN
-===
-       THEN LET entries == ram.L IN
->>>
-
 ## bits-before-the-flush BitmapsWritten.cfg Backed
 The first copy of the bitmap of written chunks is written before the flush that makes its data durable.
 <<<
@@ -887,7 +879,7 @@ IF trail.gen > lead.gen THEN Start(trail.gen
 IF trail.gen < lead.gen THEN Start(trail.gen
 >>>
 
-## sync-without-the-first-flush SyncOrder.cfg TrailAfterData
+## sync-without-the-first-flush SyncOrder.cfg FlushKept
 A sync does not flush the data written back before it completes the flushes from above.
 <<<
     /\ \/ FlushOk("flush1") /\ ram' = [ram EXCEPT !.pc = "bits"] /\ UNCHANGED hist
@@ -940,9 +932,9 @@ The entries of the chunks discarded are zeroed beside the clear of their bits, n
 ## sync-log-before-the-parity SyncOrder.cfg ClearAfterParity
 A sync clears the bit of a stripe whose parity entry is not written back.
 <<<
-Clearable == ram.log /\ ~ram.marked /\ ram.pent = None /\ Dirty = {}
+Clearable == ram.log /\ ~ram.marked /\ ram.pent = None /\ ram.defer
 ===
-Clearable == ram.log /\ ~ram.marked /\ Dirty = {}
+Clearable == ram.log /\ ~ram.marked /\ ram.defer
 >>>
 
 ## sync-log-of-a-marked-stripe SyncOrder.cfg ClearAfterParity
@@ -1036,6 +1028,82 @@ A suspend ends once all is written back, without a sync.
 Ended == Idle /\ ~ram.taken
 ===
 Ended == Idle /\ ram.due = {}
+>>>
+
+## sync-fresh-passes-by-either-copy SyncLostMember.cfg NoSilent
+A fresh chunk passes by its trailing copy too, in a read and as a member of a stripe operation (finding 55).
+<<<
+Passes(c) == Data(c) \in Accepts(c)
+===
+Passes(c) == Data(c) \in {ram.L[c], ram.T[c]} \ {Empty}
+>>>
+
+## sync-fresh-rebuilt-by-either-copy SyncDropped.cfg NoSilent
+A rebuild in a stripe not marked takes for a fresh chunk a value its trailing copy accepts: the parity a refused flush
+dropped gives the old data of a member damaged after a read gave the new (finding 60).
+<<<
+    IF ram.marked THEN v = ram.L[c] /\ v # Empty /\ (Fresh(c) \/ v = ram.T[c]) ELSE v \in Accepts(c)
+===
+    IF ram.marked THEN v = ram.L[c] /\ v # Empty /\ (Fresh(c) \/ v = ram.T[c]) ELSE v \in {ram.L[c], ram.T[c]} \ {Empty}
+>>>
+
+## slice-fresh-read-by-either-copy SliceWindow.cfg NoSilent
+The data of X read from the device passes by the trailing copy too while X is fresh: the old data of a write the device
+lost, in the ack window (finding 60).
+<<<
+DataPasses == Passes(View("data"))
+===
+DataPasses == View("data") \in {ram.l, ram.t} \ {Empty}
+>>>
+
+## slice-fresh-rebuilt-by-either-copy SliceDroppedRebuild.cfg NoSilent
+A rebuild of X takes a value the trailing copy accepts while X is fresh, in a stripe not marked (finding 60).
+<<<
+(Solved = ram.t \/ ram.since) ELSE Passes(Solved)
+===
+(Solved = ram.t \/ ram.since) ELSE Solved \in {ram.l, ram.t} \ {Empty}
+>>>
+
+## copies-fresh-by-either-copy CopiesOldEntries.cfg NoSilent
+A fresh chunk passes by its trailing copy too: the data discarded comes back, as a crash left its entries.
+<<<
+    /\ v \in IF Fresh(c) THEN {Entry("L", c)} ELSE {Entry("L", c), Entry("T", c)}
+===
+    /\ v \in {Entry("L", c), Entry("T", c)}
+>>>
+
+## sync-discard-drops-the-parity-entry SyncLostMember.cfg AckedGiven
+A discard marks the stripe before its parity entry is written back, and the mark drops the delta of a member whose write
+the device lost (finding 55).
+<<<
+(c \in ram.bit => Known /\ ram.pent = None)
+===
+(c \in ram.bit => Known)
+>>>
+
+## sync-mark-drops-the-parity-of-new-data SyncLostMember.cfg AckedGiven
+A mark of the stripe gives back the parity of new data at once, not after the resync: a deferred member whose write the
+device lost is not rebuilt.
+<<<
+Marks(r) == [r EXCEPT !.marked = TRUE, !.pent = None]
+===
+Marks(r) == [r EXCEPT !.marked = TRUE, !.pent = None, !.defer = None, !.nent = None]
+>>>
+
+## sync-log-of-a-deferred-stripe SyncNew.cfg ClearAfterParity
+A sync clears the bit of a stripe with a member deferred, whose parity on the device encodes its old data.
+<<<
+Clearable == ram.log /\ ~ram.marked /\ ram.pent = None /\ ram.defer = None /\ Dirty = {}
+===
+Clearable == ram.log /\ ~ram.marked /\ ram.pent = None /\ Dirty = {}
+>>>
+
+## sync-suspend-without-the-catch-up TableClean.cfg Clean
+The pass of a suspend ends with a member still deferred.
+<<<
+(ram.ending => ram.defer = None)
+===
+TRUE
 >>>
 
 ## sync-status-not-told SyncSame.cfg StatusKept

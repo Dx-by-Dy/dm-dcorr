@@ -29,11 +29,11 @@ TInit == Init /\ table = "live" /\ changes = 0
 -----------------------------------------------------------------------------
 (* cache_suspend: no request from above is under way. The entries that      *)
 (* failed are tried again; then, as for a flush from above, all that is     *)
-(* dirty is written back, its parity and the resync of the stripe, and a    *)
-(* sync ends it, whether it succeeds or not.                                *)
+(* dirty is written back, its parity, the resync and the catch-up of the    *)
+(* stripe, and a sync ends it, whether it succeeds or not.                  *)
 Suspend ==
     /\ table = "live" /\ Works /\ ~ram.taken /\ NoFlush /\ changes < MaxChanges
-    /\ ram' = [ram EXCEPT !.taken = TRUE, !.broken = FALSE, !.due = Dirty, !.failed = {}]
+    /\ ram' = [ram EXCEPT !.taken = TRUE, !.broken = FALSE, !.due = Dirty, !.failed = {}, !.ending = TRUE]
     /\ table' = "ending" /\ changes' = changes + 1
     /\ UNCHANGED <<dev, vol, n, hist>>
 
@@ -43,11 +43,12 @@ Ended == Idle /\ ~ram.taken
 (* metadata_unpin_all and metadata_drop: which members were written back    *)
 (* since the last flush, and which entries wait to be zeroed, is forgotten, *)
 (* and the CRCs in RAM are. The bits, the marks of the stripe, the parity   *)
-(* entry and the entries that failed stay with the table.                   *)
+(* entry, the parity of new data and the entries that failed stay with the  *)
+(* table.                                                                   *)
 Suspended ==
     /\ table = "ending" /\ Ended
     /\ ram' = [ram EXCEPT !.since = {}, !.unsure = {}, !.zero = {}, !.psince = FALSE, !.parity = None,
-                          !.L = All(Empty), !.T = All(Empty)]
+                          !.L = All(Empty), !.T = All(Empty), !.ending = FALSE]
     /\ table' = "suspended"
     /\ UNCHANGED <<dev, vol, n, hist, changes>>
 
@@ -102,7 +103,7 @@ Above ==
     \/ \E c \in Chunks : ReadAbove(c) \/ RebuildAbove(c) \/ Discard(c) \/ (\E v \in Values : WriteAbove(c, v))
 Worker ==
     \/ \E c \in Chunks : Settle(c) \/ WriteBack(c)
-    \/ SetLog \/ ParityWrite \/ Resync
+    \/ SetLog \/ ParityWrite \/ Resync \/ CatchUp
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
 
 TNext ==
@@ -124,7 +125,7 @@ TGiven == table = "live" => Given
 (* log are on the medium, only a stripe that cannot be recomputed keeps its *)
 (* bit, and the copies of a CRC agree, but where a crash left them apart.   *)
 Clean == table = "suspended" /\ n.failures = 0 =>
-    /\ Dirty = {} /\ ~ram.dirty /\ ram.pent = None
+    /\ Dirty = {} /\ ~ram.dirty /\ ram.pent = None /\ ram.defer = None
     /\ dev.W = [c \in Chunks |-> c \in ram.bit] /\ (dev.G => ram.stuck)
     /\ n.crashes = 0 /\ n.restarts = 0 => \A c \in ram.bit : dev.L[c] = dev.T[c]
 =============================================================================

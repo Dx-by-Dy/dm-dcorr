@@ -2,9 +2,9 @@
 (***************************************************************************)
 (* The model of the change of the table (D48): a suspend, also one whose   *)
 (* sync fails, then the same table resumed, another in its place, which    *)
-(* takes over the bitmap the old one failed to write (D27), or a removal   *)
-(* and a table created later, as src/dm-dcorr.c, cache_suspend,            *)
-(* metadata_drop and written_take_over do it today.                        *)
+(* takes over the bitmap and the pin marks the old one failed to write    *)
+(* (D27, D52), or a removal and a table created later, as src/dm-dcorr.c,  *)
+(* cache_suspend, metadata_drop and written_take_over are to do it.        *)
 (*                                                                         *)
 (* It takes the steps of Sync.tla as they are, so the stripe, the sync,    *)
 (* the device and the faults are those; here is what of the RAM of the     *)
@@ -40,15 +40,17 @@ Suspend ==
 (* Its last sync is over, and the worker does nothing more. *)
 Ended == Idle /\ ~ram.taken
 
-(* metadata_unpin_all and metadata_drop: which members were written back    *)
-(* since the last flush, and which entries wait to be zeroed, is forgotten, *)
-(* and the CRCs in RAM are. The bits, the marks of the stripe, the parity   *)
-(* entry, the parity of new data and the entries that failed stay with the  *)
-(* table.                                                                   *)
+(* metadata_drop: the CRCs in RAM are forgotten. The pin marks, which      *)
+(* members and parity were written back since the last flush, whose write   *)
+(* back failed and which entries wait to be zeroed, stay with the table     *)
+(* after a sync that failed, as the bits, the mark of the stripe, the       *)
+(* parity entry, the parity of new data and the entries that failed do      *)
+(* (D52); so does what the parity written since the last flush has in its   *)
+(* leading copy, which the device holds whatever the flush dropped.         *)
 Suspended ==
     /\ table = "ending" /\ Ended
-    /\ ram' = [ram EXCEPT !.since = {}, !.unsure = {}, !.zero = {}, !.psince = FALSE, !.parity = None,
-                          !.L = All(Empty), !.T = All(Empty), !.ending = FALSE]
+    /\ ram' = [ram EXCEPT !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+                          !.ending = FALSE]
     /\ table' = "suspended"
     /\ UNCHANGED <<dev, vol, n, hist, changes>>
 
@@ -62,7 +64,9 @@ SuspendShut ==
 (* Each of the three below flushes the device first, see Opens. *)
 RefusesNext == table = "suspended" /\ Refuses /\ Same
 
-(* The same table again: the CRCs are read again, the rest is in RAM. *)
+(* The same table again: the CRCs are read again, the rest is in RAM, the   *)
+(* pin marks with it, so a member written back since the last flush is      *)
+(* still fresh, and its trailing copy is written by the next sync.          *)
 ResumeSame ==
     /\ table = "suspended" /\ "resume" \in Changes
     /\ Opens([ram EXCEPT !.L = Reads("L"), !.T = Reads("T")])
@@ -78,20 +82,30 @@ Forgets(S, L, T, bit) ==
 
 (* Another table in its place: it takes the bitmap of the old one if that   *)
 (* has a block to write, with its clears not durable, and else reads it;    *)
-(* the log it always reads, and marks the stripe by it.                     *)
+(* the log it always reads, and marks the stripe by it. It takes the pin    *)
+(* marks of the old one too (D52), empty but after a sync that failed, and  *)
+(* holds them as its own, which a resume refused does not make it forget;   *)
+(* so what it gives a read of a member fresh by them only the leading copy  *)
+(* decides.                                                                 *)
+PinMarks(r) == [r EXCEPT !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince,
+                         !.parity = ram.parity, !.own = @ \/ ram.since # {} \/ ram.zero # {} \/ ram.psince]
 Reload ==
     /\ table = "suspended" /\ "reload" \in Changes
     /\ LET bit == IF ram.dirty THEN ram.bit ELSE ReadBits IN
-       /\ Opens(IF ram.dirty THEN [Opened EXCEPT !.bit = bit, !.dirty = TRUE, !.clears = TRUE, !.own = TRUE] ELSE Opened)
-       /\ hist' = Forgets(Dirty, Reads("L"), Reads("T"), bit)
+       /\ Opens(PinMarks(
+            IF ram.dirty THEN [Opened EXCEPT !.bit = bit, !.dirty = TRUE, !.clears = TRUE, !.own = TRUE] ELSE Opened))
+       /\ hist' = Forgets(Dirty, Reads("L"), [c \in Chunks |-> IF Fresh(c) THEN Empty ELSE Reads("T")[c]], bit)
     /\ table' = "live"
     /\ UNCHANGED changes
 
-(* A removal, and a table created later with no crash between. *)
+(* A removal, and a table created later with no crash between. The pin     *)
+(* marks go with the old table as its bitmap does, which the kernel log     *)
+(* tells: what was written back or discarded since the last flush is lost   *)
+(* as an entry that failed is.                                              *)
 Remove ==
     /\ table = "suspended" /\ "remove" \in Changes
     /\ Opens(Opened)
-    /\ hist' = Forgets(IF ram.dirty THEN Chunks ELSE Dirty, Reads("L"), Reads("T"), ReadBits)
+    /\ hist' = Forgets(IF ram.dirty THEN Chunks ELSE Dirty \cup ram.since \cup ram.zero, Reads("L"), Reads("T"), ReadBits)
     /\ table' = "live"
     /\ UNCHANGED changes
 

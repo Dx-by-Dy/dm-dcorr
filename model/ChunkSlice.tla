@@ -233,8 +233,10 @@ Settle ==
     /\ UNCHANGED hist
 
 (* A write back waits for a sync if X was written since the last flush, or   *)
-(* if its bit is clear while a clear is not durable (the barrier).            *)
-NoBarrier == ~ram.since /\ (ram.w.bit \/ ~ram.clears)
+(* its entries wait to be zeroed, or if its bit is clear while a clear is   *)
+(* not durable (the barrier). Both marks stay until the last flush of a     *)
+(* sync succeeds (D52).                                                     *)
+NoBarrier == ~ram.since /\ ~ram.zero /\ (ram.w.bit \/ ~ram.clears)
 
 (* The stripe cannot be updated by a delta: it is marked for its resync, and *)
 (* the parity entry drops what it holds.                                     *)
@@ -326,7 +328,9 @@ Discard ==
 (* The sync, src/sync.c: flush; the first copy of the bitmap of written       *)
 (* chunks; flush; the flushes from above completed; the trailing copy of the *)
 (* CRC, the zeroed entries, the second copy of that bitmap and the first of  *)
-(* the log cleared; flush; the second copy of the log.                       *)
+(* the log cleared; flush; the second copy of the log. X stays written      *)
+(* since the last flush, and its entries to be zeroed, until that last      *)
+(* flush succeeds (D52).                                                    *)
 Drained == ram.cache = None /\ ~ram.disc /\ ram.pent = None /\ (ram.marked => ram.stuck)
 Clearable == ram.g.bit /\ ~ram.marked /\ ram.pent = None /\ ram.new = None /\ ram.cache = None
              /\ ~(ram.disc /\ ram.w.bit)
@@ -387,7 +391,7 @@ SyncRest ==
             !.pc = IF places = {} THEN "idle" ELSE "flush3",
             !.l = IF ram.zero THEN Empty ELSE @,
             !.t = IF ram.zero THEN Empty ELSE IF ram.since THEN ram.l ELSE @,
-            !.since = FALSE, !.zero = FALSE,
+            !.since = places # {} /\ @, !.zero = places # {} /\ @,
             !.w = IF "W" \in ram.sent THEN Bit(@.gen, @.bit, 1, FALSE) ELSE @,
             !.g = IF clear THEN Bit(@.gen + 1, gbit, @.first, FALSE) ELSE @,
             !.sent = IF clear THEN {"G"} ELSE {}]
@@ -401,7 +405,8 @@ SyncFlush3 ==
                /\ dev' = Landed(Places)
                /\ vol' = [x \in Places |-> IF x \in DOMAIN ws \ lost THEN ws[x] ELSE None]
                /\ n' = [n EXCEPT !.losses = @ + Cardinality(lost)]
-               /\ ram' = [ram EXCEPT !.pc = "idle", !.sent = {}, !.psince = FALSE, !.second = DOMAIN ws \ lost,
+               /\ ram' = [ram EXCEPT !.pc = "idle", !.sent = {}, !.psince = FALSE, !.since = FALSE, !.zero = FALSE,
+                                     !.second = DOMAIN ws \ lost,
                                      !.g = IF "G" \in ram.sent THEN [@ EXCEPT !.first = 1] ELSE @]
           /\ hist' = SyncEnded(hist)
        \/ /\ FlushFails("sync", SyncEnded(hist))

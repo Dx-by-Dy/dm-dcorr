@@ -1260,6 +1260,26 @@ and the parity of new data by [`sync-mark-drops-the-parity-of-new-data`](../../m
 `src/cache.c`: `cache_discard_parity`. Tests of the driver: [`test_fresh.py`](../../tests/test_fresh.py):
 `test_a_lost_write_beside_a_discard_of_another_member`, `test_a_lost_deferred_write_beside_a_discard_of_another_member`.
 
+### The pin marks until the last flush
+
+```tla
+Ready(c) ==
+    /\ c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+\* ...
+       /\ ram' = [ram EXCEPT !.pc = IF sent THEN "flush3" ELSE "idle", !.L = L, !.T = T,
+                             !.since = IF sent THEN @ ELSE {}, !.unsure = IF sent THEN @ ELSE {},
+                             !.zero = IF sent THEN @ ELSE {}, !.psince = sent /\ @, !.relog = clear, !.log = @ /\ ~Clearable]
+```
+
+A sync takes the pin marks off only once its last flush succeeds ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)): refused, the trailing copies and the zeroed entries
+of its last batch may not be on the device, so the chunks stay written since the last flush, fresh, and the next sync writes
+the batch again; a chunk whose entries wait to be zeroed takes the barrier too, so that they are not zeroed over a write back
+after the discard. Keeps CrcKept and TrailAfterData after a refused last flush, and NoSilent after two refused flushes and a
+resume of the table. Broken by [`sync-pin-marks-before-the-last-flush`](../../model/MUTATIONS) (NoSilent) and
+[`sync-zeroed-without-a-barrier`](../../model/MUTATIONS) (TrailAfterData); in the slice by [`slice-pin-marks-before-the-last-flush`](../../model/MUTATIONS) (Available)
+and [`slice-zeroed-without-a-barrier`](../../model/MUTATIONS) (Available). In the driver: to follow (`src/metadata_trail.c`:
+`metadata_write_trails`; `src/sync.c`: `cache_sync`; `src/writeback.c`: the barrier).
+
 ## The change of the table
 
 `model/Table.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the change of
@@ -1267,8 +1287,8 @@ the table: the steps of `model/Sync.tla` as they are, and a suspend, also one wh
 a reload, which takes over the bitmap the old table failed to write
 ([D27](DECISIONS.md#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write)), or a removal and a table created later.
 It keeps the invariants of [the order of the sync](#the-order-of-the-sync) through all of them. Broken by
-[`table-bitmap-not-taken-over`](../../model/MUTATIONS) (NoSilent), [`table-bitmap-not-written`](../../model/MUTATIONS) (FlushKept),
-[`table-log-not-read`](../../model/MUTATIONS) (ClearAfterParity) and [`table-resumed-without-a-flush`](../../model/MUTATIONS) (TrailAfterData). `KnownForgotten.cfg`, the driver as it is, breaks NoSilent. Given holds of a live
+[`table-bitmap-not-taken-over`](../../model/MUTATIONS) (NoSilent), [`table-bitmap-not-written`](../../model/MUTATIONS) (TrailAfterData),
+[`table-log-not-read`](../../model/MUTATIONS) (ClearAfterParity) and [`table-resumed-without-a-flush`](../../model/MUTATIONS) (TrailAfterData). Given holds of a live
 table only, as a suspended one has no CRC in RAM: `TGiven`.
 A table flushes the device at its resume before it reads anything, or, with that flush refused, is shut until the next resume
 ([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)). In the driver: `src/sync.c`: `cache_open`;
@@ -1279,6 +1299,21 @@ Opens(r) ==
     \/ ram' = [r EXCEPT !.shut = FALSE, !.own = TRUE] /\ FlushOk("open")
     \/ ram.shut /\ ram' = [r EXCEPT !.shut = TRUE] /\ UNCHANGED <<dev, vol, n>>
 ```
+
+```tla
+PinMarks(r) == [r EXCEPT !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince,
+                         !.parity = ram.parity, !.own = @ \/ ram.since # {} \/ ram.zero # {} \/ ram.psince]
+```
+
+A suspend whose sync failed keeps the pin marks, though it drops the CRCs; the same table resumed holds them, and a reload hands
+them to the new table as the bitmap ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)), which holds them as its own, also if its resume is refused: a member written back
+since the last flush stays fresh, and the next sync writes its trailing copy. A removal loses them, which the model counts as
+an entry lost with the table. Keeps NoSilent where a refused flush of the suspend dropped a write, with no crash. Broken by
+[`table-suspend-forgets-the-pin-marks`](../../model/MUTATIONS) (NoSilent), [`table-suspend-forgets-the-written-back`](../../model/MUTATIONS) (NoSilent),
+[`table-suspend-forgets-the-failed`](../../model/MUTATIONS) (TGiven), [`table-pin-marks-not-handed-over`](../../model/MUTATIONS) (NoSilent) and
+[`table-removal-keeps-the-history`](../../model/MUTATIONS) (NoSilent). The mark of the parity and those of the entries to zero have no positive
+control, see D52. In the driver: to follow (`src/cache.c`: `cache_suspend`; `src/metadata_trail.c`: `metadata_unpin_all`;
+`src/written.c`: `written_take_over`).
 
 No mutation shows that the barrier of D27 is needed, a first write back of a chunk with its bit clear waiting for a sync after a
 bitmap was taken over: it is there for the entries of a discard to be zeroed first, and the new table does not zero them.

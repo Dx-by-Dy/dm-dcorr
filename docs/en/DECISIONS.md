@@ -58,6 +58,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D49](#d49-how-many-faults-at-once-the-driver-stands) | 2026-12-16 | How many faults at once the driver stands: one with any crashes, two of one cause without silent wrong data, more only where it is cheap | In force; the faults open today are measured by it in K10i |
 | [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything) | 2026-12-17 | A table flushes the lower device at every resume before it reads anything; if that is refused three times it is shut: it reads, and writes nothing until the next resume | Checked by the model checker; in the code, its traces checked |
 | [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) | 2026-12-18 | A fresh chunk, written back since the last sync, is accepted by its leading copy only; a discard writes back the parity entries of its stripes before it marks them | Checked by the model checker; in the code |
+| [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) | 2026-12-18 | The pin marks stay until the last flush of a sync succeeds: kept by a suspend whose sync failed and handed to the next table as the bitmap is, and kept by a sync whose last flush is refused | Checked by the model checker; in the code to follow |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1916,6 +1917,9 @@ small scale to check where they meet.
   the parity of new data, the catch-up and the rebuild of that member from it; the catch-up of a suspend is in the model of the
   change of the table. The guard of a group after an error is left out, so a member may be deferred whatever came before, and
   `Given` does not ask for a member hit by a fault while another was deferred, beyond the protection of m - D, none there (D39).
+- The pin marks (2026-12-19), with D52: the model of the change of the table keeps them over a suspend and hands them over,
+  and what a reload gives a read of a member fresh by them follows its leading copy; the model of the sync refuses its last
+  flush in a configuration for the first time, and with the slice takes the marks off at that flush only.
 - A fault the models reproduce and the driver still has is a known fault: a configuration that names the invariant it
   breaks, and passes only while it is broken.
 
@@ -1975,7 +1979,8 @@ numbers in [FINDINGS.md](FINDINGS.md):
 
 - 45, 46, 47 and 49 are one fault with a crash, point 1: to be fixed. So is the ack window, 36. 49 is closed by
   [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) on 2026-12-18 where its crash comes before the write back that is lost, not
-  with a second crash after it.
+  with a second crash after it. 45 is closed in the models by
+  [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) on 2026-12-19, the driver to follow.
 - 48 is two refused writes, as of a dying drive, and can read wrong data, point 2: to be fixed.
 - 51, found after this decision, is one refused flush with a crash, and reads wrong data, point 1: to be fixed. 52 is one
   copy unread with two crashes: it loses no data by itself, but the protection of a stripe, unseen; it goes with the fix of
@@ -1989,7 +1994,10 @@ numbers in [FINDINGS.md](FINDINGS.md):
   there is no crash by [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) on 2026-12-18; with a crash, to be fixed with 53
   and the order of the sync.
 - 66 is one refused flush, with no crash, and reads wrong data for good, point 1: to be fixed, after the rule of 55,
-  [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), which it needs. 67 is one refused flush with a restart of the host and a loss of power, point 1; 68 was two refused flushes, point 2,
+  [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), which it needs; closed in the models by
+  [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) on 2026-12-19, the driver to follow. 70, found
+  after this decision, is two refused flushes, as of a dying drive, and reads wrong data, point 2: closed in the models by
+  D52 too. 67 is one refused flush with a restart of the host and a loss of power, point 1; 68 was two refused flushes, point 2,
   and shaped D50 before any code.
 - 61 and 65 need no fault at all, only a restart of the host and a loss of power, and 61 loses what a flush acknowledged,
   point 1: fixed, with 56 and 67, by the flush of [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything). 62 is no fault of the drive either: a table that may not write must not.
@@ -2130,3 +2138,77 @@ mutations of the driver are caught, on the ordinary pools: the rule taken out of
 the members a rebuild reads, of the parity and the value of a rebuild together, and the wait of the discard; the parity alone
 and the value alone are not, as above. On the smallest pools only the discard is caught, as the driver syncs by itself there
 before the reads that would show the others.
+
+## D52. The pin marks stay until the last flush of a sync succeeds
+
+**Why a choice was needed.** The **pin marks** of an area say which of its chunks were written back since the last flush,
+of them which write backs failed and which sectors succeeded, and which chunks a discard cleared, whose entries wait to be
+zeroed: what a sync needs to write the trailing copies and zero the entries, and what tells a fresh chunk
+([D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)). Two places dropped them before the device had made their
+writes durable ([FINDINGS.md](FINDINGS.md)):
+
+- a suspend whose sync is refused unpins every area and drops it (`metadata_unpin_all`): when the drive dropped the data of a
+  chunk with that flush, no later sync writes its trailing copy, which accepts the data before for good, and the next table,
+  or the same one resumed, acknowledges a flush and then reads that data, without an error and with no crash (66); the
+  entries of the chunks discarded before it are not zeroed either;
+- a sync takes the marks off as it writes the trailing copies, before the last flush (`metadata_write_trails`): refused, the
+  copies may not be on the device, the next write back of the chunk takes no barrier, and a crash in it leaves data no copy
+  accepts (45); with the data dropped by a refused flush before it, a suspend and a resume, the trailing copy dropped with the
+  last flush accepts the data before, without an error: two refused flushes, as of a dying drive (70), against point 2 of
+  [D49](#d49-how-many-faults-at-once-the-driver-stands).
+
+**Options.** For a suspend whose sync failed: keep the marks alone, the CRCs read again by the next resume; or keep the pinned
+areas whole, their CRCs in RAM. For what the next table does with them: hold them as its own, so its chunks with a mark are
+fresh and its first sync writes their trailing copies (V1); or write the trailing copies at the resume, after its flush (V3).
+For the last flush: take the marks off once it succeeds, as after a refused first flush, or write the trailing copies again
+at once.
+
+**Chosen**, points 1 and 2 on 2026-12-18, the user's choice, the marks alone and V1; point 3 in the night of 2026-12-19, once
+70 was found, under the user's leave to decide what the models find, to be confirmed:
+
+1. A suspend whose sync failed keeps the pin marks of every area it drops, the parity slots among them; the CRCs go, and the
+   next resume reads them again. The same table resumed holds them as before; a reload hands them to the new table as the
+   bitmap is handed over ([D27](#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write)), also to a table read only,
+   which goes by them and writes nothing. A removal loses them, as it loses the bitmap, and the destructor says how many
+   chunks they were.
+2. The next table holds them as its own: a chunk with a mark of a write back that did not fail is fresh, accepted by its
+   leading copy only; its write back waits for a sync, and that sync writes its trailing copy and zeroes the entries of the
+   chunks discarded. A table shut by its resume keeps them for the next resume, as it keeps a bitmap taken over.
+3. A sync takes the pin marks off only once its last flush succeeds. Refused, they stay, so the next write back of such a
+   chunk waits for a sync, which writes the trailing copies and zeroes the entries again. A chunk whose entries wait to be
+   zeroed takes that barrier too, so that the zeroing does not come over a write back after the discard.
+
+**What it closes.** 66, with D51, which it needs; 45; 70; the entries of the chunks discarded before a suspend whose sync
+failed, which are now zeroed by the next sync.
+
+**What it does not close.** A removal after such a suspend, a limit as for the bitmap. A crash: RAM loses the marks, so in
+the ack window the data before passes by the trailing copy again (60 and 36 with a crash).
+
+**V3, tried on a copy of the model of the change of the table.** The trailing copies written by a sync before the table does
+anything else passes every configuration of the change of the table, with 2 to 5% fewer states, as it is one of the orders
+V1 allows. It does not spare the marks: the entries of the chunks discarded wait for the bitmap to be durable, so the marks
+are handed over all the same, and the resume gets a sync of its own.
+
+**What it costs.** For each area a suspend drops after a refused sync, its marks: 3 bits and a byte per chunk, 1.4 KiB for an area of
+1024 chunks, 45 KiB at most for the 32 areas of the metadata cache, until the next table takes them or is removed. A refused last flush keeps the areas
+pinned until a sync succeeds, as a refused first flush does; on a drive that goes on refusing, the crowded flush comes sooner.
+
+**What it changes in the checks.** The mark of the parity written since the last flush has no positive control within the
+bounds of D49: what a rebuild takes, the fresh member checked by its leading copy, stands its loss, as in 69; it is kept as
+the mark of any slot. The marks of the entries to zero have none either, as D51 says. A reload gives the layer above, for a
+chunk fresh by the marks, what its leading copy accepts, so the history of the model of the change of the table follows the
+marks too.
+
+**Checked.** The model of the change of the table keeps the marks over a suspend and hands them over; the model of the sync
+and the slice take them off at the last flush only, and a chunk whose entries wait to be zeroed takes the barrier.
+`KnownForgotten.cfg` and `KnownLastFlush.cfg` pass as ordinary configurations, `TableForgotten.cfg` and `SliceLastFlush.cfg`;
+new are `TableDropped.cfg`, `TableLastFlush.cfg`, two refused flushes, and `SyncLastFlush.cfg`, the first configuration of
+the model of the sync with its last flush refused, which breaks CrcKept on the model before (45). Nine mutations break it:
+the marks forgotten, whole or which were written back or failed, not handed over, the removal not counted, taken off before
+the last flush in the model of the sync and in the slice, and the barrier of an entry to zero in both. Three mutations
+before it moved: a new table that does not write the bitmap it took over now breaks TrailAfterData first, as the entries
+handed over are zeroed under a bit still set; a resume without its flush is shown by a reload, as the same table resumed
+settles none of its chunks written back since the last flush; and the barrier of a clear is broken together with that of
+an entry to zero, which covers every discard of a chunk written. So the model of the change of the table no longer shows
+the flush of D50 needed where the same table is resumed; it does for a reload, a new table and a restart of the host, and
+D50 stays. In the driver: to follow.

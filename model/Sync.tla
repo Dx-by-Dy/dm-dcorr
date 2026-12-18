@@ -274,10 +274,10 @@ Delta(p, c, old, new) ==
 Marks(r) == [r EXCEPT !.marked = TRUE, !.pent = None]
 
 (* A write back waits for a sync, the barrier, if its chunk was written     *)
-(* back since the last flush, or its bit is clear while a clear is not      *)
-(* durable; and for the settle.                                             *)
+(* back since the last flush, or its entries wait to be zeroed, or its bit  *)
+(* is clear while a clear is not durable; and for the settle.               *)
 Ready(c) ==
-    /\ c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+    /\ c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
 
 (* The ways a write back of c may go: "op", a stripe operation in a stripe  *)
 (* marked, which reads the others; "rmw", read-modify-write; "defer", its   *)
@@ -432,7 +432,9 @@ SyncAck ==
     /\ UNCHANGED <<dev, vol, n>>
 
 (* The trailing copies of the members written back, the entries of those    *)
-(* discarded, and the clear of the log, in one batch.                       *)
+(* discarded, and the clear of the log, in one batch. The pin marks stay    *)
+(* until the flush after it succeeds, as the device may drop the batch      *)
+(* (D52): refused, the next sync writes it again.                           *)
 SyncRest ==
     /\ ram.pc = "rest"
     /\ LET trails == {c \in ram.since : Fresh(c)} \ ram.zero
@@ -443,15 +445,17 @@ SyncRest ==
        /\ vol' = [vol EXCEPT !.T = [c \in Chunks |-> IF c \in trails \cup ram.zero THEN T[c] ELSE @[c]],
                              !.L = [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE @[c]],
                              !.G = IF clear THEN ram.log /\ ~Clearable ELSE @]
-       /\ ram' = [ram EXCEPT !.pc = IF sent THEN "flush3" ELSE "idle", !.L = L, !.T = T, !.since = {}, !.unsure = {},
-                             !.zero = {}, !.psince = FALSE, !.relog = clear, !.log = @ /\ ~Clearable]
+       /\ ram' = [ram EXCEPT !.pc = IF sent THEN "flush3" ELSE "idle", !.L = L, !.T = T,
+                             !.since = IF sent THEN @ ELSE {}, !.unsure = IF sent THEN @ ELSE {},
+                             !.zero = IF sent THEN @ ELSE {}, !.psince = sent /\ @, !.relog = clear, !.log = @ /\ ~Clearable]
        /\ hist' = IF sent THEN hist ELSE [c \in Chunks |-> SyncEnded(hist[c])]
     /\ UNCHANGED <<dev, n>>
 
 SyncFlush3 ==
     /\ ram.pc = "flush3"
     /\ LET ended == [c \in Chunks |-> SyncEnded(hist[c])] IN
-       \/ FlushOk("flush3") /\ ram' = [ram EXCEPT !.pc = "idle", !.relog = FALSE] /\ hist' = ended
+       \/ FlushOk("flush3") /\ ram' = [ram EXCEPT !.pc = "idle", !.relog = FALSE, !.since = {}, !.unsure = {}, !.zero = {},
+                                                 !.psince = FALSE] /\ hist' = ended
        \/ FlushFails("last", ended) /\ ram' = [ram EXCEPT !.pc = "idle"]
 
 -----------------------------------------------------------------------------

@@ -580,7 +580,7 @@ The data of a write back is sent before the leading copy of its CRC is durable.
 ## no-barrier SliceOld.cfg Available
 A chunk written back since the last flush is written back again without a sync: three versions, two copies of the CRC.
 <<<
-NoBarrier == ~ram.since /\ (ram.w.bit \/ ~ram.clears)
+NoBarrier == ~ram.since /\ ~ram.zero /\ (ram.w.bit \/ ~ram.clears)
 ===
 NoBarrier == TRUE
 >>>
@@ -906,15 +906,16 @@ A write back writes the trailing copy of its CRC with the leading one, before it
 ## sync-no-barrier SyncOrder.cfg CrcKept
 A chunk written back since the last flush is written back again without a sync.
 <<<
-    /\ c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+    /\ c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
 ===
-    /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+    /\ c \notin ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
 >>>
 
 ## sync-no-barrier-after-a-clear SyncOrder.cfg CrcKept
-A chunk discarded is written back before the clear of its bit is durable.
+A chunk discarded is written back before the clear of its bit is durable: neither the clear nor its entries to zero hold
+it back.
 <<<
-    /\ c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+    /\ c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
 ===
     /\ c \notin ram.since /\ ~SettleDue(c)
 >>>
@@ -990,8 +991,9 @@ A new table reads the bitmap of written chunks from the device though the old on
     /\ LET bit == ReadBits IN
 >>>
 
-## table-bitmap-not-written TableFails.cfg FlushKept
-A new table that took the bitmap of the old one does not write the blocks the old one failed to write.
+## table-bitmap-not-written TableFails.cfg TrailAfterData
+A new table that took the bitmap of the old one does not write the blocks the old one failed to write: the next sync zeroes
+the entries of a chunk discarded, handed over by the pin marks, while its bit is still set on the device.
 <<<
 !.dirty = TRUE, !.clears = TRUE, !.own = TRUE] ELSE Opened)
 ===
@@ -1006,8 +1008,9 @@ A new table does not mark the stripe whose bit is set in the log.
 !.dirty = TRUE, !.clears = TRUE, !.own = TRUE, !.marked = FALSE] ELSE [Opened EXCEPT !.marked = FALSE])
 >>>
 
-## table-resumed-without-a-flush TableResumes.cfg TrailAfterData
-A table resumed after a suspend that failed to sync settles with no flush of the lower device before it.
+## table-resumed-without-a-flush TableFails.cfg TrailAfterData
+A table after a suspend that failed to sync settles with no flush of the lower device before it. A reload shows it: the same
+table resumed keeps its pin marks, so it settles none of the chunks written back since the last flush (D52).
 <<<
     \/ ram' = [r EXCEPT !.shut = FALSE, !.own = TRUE] /\ FlushOk("open")
 ===
@@ -1028,6 +1031,86 @@ A suspend ends once all is written back, without a sync.
 Ended == Idle /\ ~ram.taken
 ===
 Ended == Idle /\ ram.due = {}
+>>>
+
+## table-suspend-forgets-the-pin-marks TableForgotten.cfg NoSilent
+A suspend whose sync failed forgets the pin marks with the areas, as metadata_unpin_all does (finding 66).
+<<<
+    /\ ram' = [ram EXCEPT !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+===
+    /\ ram' = [ram EXCEPT !.since = {}, !.unsure = {}, !.zero = {}, !.psince = FALSE, !.parity = None,
+                          !.L = All(Empty), !.T = All(Empty),
+>>>
+
+## table-suspend-forgets-the-written-back TableForgotten.cfg NoSilent
+A suspend whose sync failed keeps the pin marks but which members were written back since the last flush.
+<<<
+    /\ ram' = [ram EXCEPT !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+===
+    /\ ram' = [ram EXCEPT !.since = {}, !.unsure = {}, !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+>>>
+
+## table-suspend-forgets-the-failed TableFails.cfg TGiven
+A suspend whose sync failed keeps the pin marks but which write backs failed: a member whose write back failed is
+taken for fresh, and its old data, which the leading copy does not accept, fails to read.
+<<<
+    /\ ram' = [ram EXCEPT !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+===
+    /\ ram' = [ram EXCEPT !.unsure = {}, !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+>>>
+
+## table-pin-marks-not-handed-over TableForgotten.cfg NoSilent
+A new table after a suspend whose sync failed does not take the pin marks of the old one.
+<<<
+PinMarks(r) == [r EXCEPT
+===
+PinMarks(r) == r
+PinMarksNot(r) == [r EXCEPT
+>>>
+
+## table-removal-keeps-the-history TableForgotten.cfg NoSilent
+A removal after a suspend whose sync failed loses the pin marks, and the model does not count it as lost: the limit
+the kernel log tells is a fault without it.
+<<<
+    /\ hist' = Forgets(IF ram.dirty THEN Chunks ELSE Dirty \cup ram.since \cup ram.zero, Reads("L"), Reads("T"), ReadBits)
+===
+    /\ hist' = Forgets(IF ram.dirty THEN Chunks ELSE Dirty, Reads("L"), Reads("T"), ReadBits)
+>>>
+
+## sync-pin-marks-before-the-last-flush TableLastFlush.cfg NoSilent
+The last batch of a sync takes the pin marks off before its flush succeeds: refused, and the trailing copy dropped with it,
+a member whose data a flush before dropped passes by that copy after a resume (finding 70).
+<<<
+                             !.since = IF sent THEN @ ELSE {}, !.unsure = IF sent THEN @ ELSE {},
+                             !.zero = IF sent THEN @ ELSE {}, !.psince = sent /\ @, !.relog = clear, !.log = @ /\ ~Clearable]
+===
+                             !.since = {}, !.unsure = {},
+                             !.zero = {}, !.psince = FALSE, !.relog = clear, !.log = @ /\ ~Clearable]
+>>>
+
+## sync-zeroed-without-a-barrier SyncLastFlush.cfg TrailAfterData
+A chunk whose entries wait to be zeroed is written back before a sync, as the last flush that would make them durable was
+refused: the next sync zeroes the entries of the new data.
+<<<
+    /\ c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+===
+    /\ c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+>>>
+
+## slice-pin-marks-before-the-last-flush SliceLastFlush.cfg Available
+The same in the slice: a write back after the last flush refused takes no barrier (finding 45).
+<<<
+            !.since = places # {} /\ @, !.zero = places # {} /\ @,
+===
+            !.since = FALSE, !.zero = FALSE,
+>>>
+
+## slice-zeroed-without-a-barrier SliceLastFlush.cfg Available
+The same in the slice: the entries of X wait to be zeroed and its write back takes no barrier.
+<<<
+NoBarrier == ~ram.since /\ ~ram.zero /\ (ram.w.bit \/ ~ram.clears)
+===
+NoBarrier == ~ram.since /\ (ram.w.bit \/ ~ram.clears)
 >>>
 
 ## sync-fresh-passes-by-either-copy SyncLostMember.cfg NoSilent

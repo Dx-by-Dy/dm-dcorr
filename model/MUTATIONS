@@ -705,11 +705,13 @@ SyncBits ==
 >>>
 
 ## pinned-area-dropped CopiesTwo.cfg Kept
-An area with chunks written back since the last flush is dropped and read again.
+An area with chunks written back since the last flush is dropped and read again, and its pin marks with it.
 <<<
-    /\ Up /\ ram.job = None /\ ram.since = {} /\ ram.zero = {}
+    /\ Up /\ ram.job = None /\ (ram.shut \/ (ram.since = {} /\ ram.zero = {}))
+    /\ ram' = PinMarks(Load(ram))
 ===
     /\ Up /\ ram.job = None
+    /\ ram' = Load(ram)
 >>>
 
 ## resume-without-a-flush-copies CopiesRestart.cfg Kept

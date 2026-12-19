@@ -97,13 +97,17 @@ void metadata_zero(struct metadata_cache *mc, struct metadata_area *area, const 
 /// Expected execution context - the worker of the data cache, which holds the
 /// area, with no write back in flight.
 /// @param chunks The chunks, by their index in the region
+/// @param alone  Set to whether the area was not pinned before, so that the caller may write it at once, see
+///               metadata_write_tombs
 /// @return Whether any chunk was marked; the area is pinned then
-bool metadata_zero_tombs(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks)
+bool metadata_zero_tombs(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks,
+                         bool *alone)
 {
     bool any = false;
     unsigned int chunk;
 
     spin_lock(&mc->lock);
+    *alone = !area->pinned;
     for_each_set_bit(chunk, chunks, DCORR_MAX_REGION_CHUNKS)
     {
         bool tomb = false;
@@ -126,13 +130,17 @@ bool metadata_zero_tombs(struct metadata_cache *mc, struct metadata_area *area, 
     return any;
 }
 
-/// @brief Whether a chunk was written back since the last flush, so it needs one before the next write back
+/// @brief Whether a chunk was written back since the last flush, or waits for its entries to be zeroed, so it needs a
+/// sync before the next write back
+/// @details The sync zeroes the entries of a chunk discarded until its last flush succeeds, so a write back before that
+/// would have its CRC zeroed (D52, point 3).
 bool metadata_written_since_flush(struct metadata_cache *mc, struct metadata_area *area, u64 slot)
 {
+    unsigned int chunk = metadata_area_chunk(area, slot);
     bool written;
 
     spin_lock(&mc->lock);
-    written = test_bit(metadata_area_chunk(area, slot), area->written);
+    written = test_bit(chunk, area->written) || test_bit(chunk, area->zeroed);
     spin_unlock(&mc->lock);
 
     return written;
@@ -152,16 +160,38 @@ static struct metadata_area *metadata_next_pinned(struct metadata_cache *mc)
     return area;
 }
 
-/// @brief Forgets the written and zeroed chunks of an area taken by metadata_next_pinned and lets its pin go
-static void metadata_unpin(struct metadata_cache *mc, struct metadata_area *area)
+/// @brief The record of the pin marks kept for a region, or NULL; the lock must be held
+static struct metadata_marks *metadata_kept_find(struct metadata_cache *mc, sector_t region) __must_hold(&mc->lock)
 {
-    bool wake;
+    for (unsigned int i = 0; i < METADATA_AREAS; i++)
+    {
+        if (mc->kept[i].used && mc->kept[i].region == region)
+            return &mc->kept[i];
+    }
+    return NULL;
+}
 
-    spin_lock(&mc->lock);
+/// @brief Forgets the pin marks of an area, the written and zeroed chunks; the lock must be held
+static void metadata_marks_clear(struct metadata_area *area)
+{
     bitmap_zero(area->written, DCORR_MAX_REGION_CHUNKS);
     bitmap_zero(area->write_failed, DCORR_MAX_REGION_CHUNKS);
     bitmap_zero(area->zeroed, DCORR_MAX_REGION_CHUNKS);
     memset(area->sectors, 0, sizeof(area->sectors));
+}
+
+/// @brief Forgets the pin marks of an area taken by metadata_next_pinned and lets its pin go
+/// @param synced Whether a sync has made them durable, so that a record kept of them goes too
+static void metadata_unpin(struct metadata_cache *mc, struct metadata_area *area, bool synced)
+{
+    struct metadata_marks *kept;
+    bool wake;
+
+    spin_lock(&mc->lock);
+    metadata_marks_clear(area);
+    kept = synced ? metadata_kept_find(mc, area->region) : NULL;
+    if (kept)
+        kept->used = false;
     area->pinned = false;
     wake = metadata_put_locked(mc, area);
     spin_unlock(&mc->lock);
@@ -454,8 +484,8 @@ static unsigned int metadata_zero_leads(struct metadata_cache *mc, struct metada
     bitmap_zero(blocks, DCORR_MAX_REGION_METADATA_BLOCKS);
     bitmap_zero(tombs, DCORR_MAX_REGION_CHUNKS);
     spin_lock(&mc->lock);
+    // The marks stay until the last flush of the sync succeeds, and a sync after one refused zeroes them again (D52)
     bitmap_copy(chunks, area->zeroed, DCORR_MAX_REGION_CHUNKS);
-    bitmap_zero(area->zeroed, DCORR_MAX_REGION_CHUNKS);
     for_each_set_bit(chunk, chunks, DCORR_MAX_REGION_CHUNKS)
     {
         unsigned int index = chunk / DCORR_CHUNKS_PER_METADATA_BLOCK;
@@ -681,7 +711,10 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 
 /// into the second copy. The bitmap is durable too, so the entries of the
 /// chunks whose bits discards cleared are zeroed in both copies, or get the
 /// tombstone, see metadata_zero and metadata_zero_leads. The writes are not
-/// flushed here; the caller flushes, if any was sent.
+/// flushed here; the caller flushes, if any was sent, and takes the pins off
+/// only once that flush succeeds, see metadata_unpin_synced (D52, point 3):
+/// refused, the copies may not be on the device, so the chunks stay written
+/// since the last flush, and the next sync writes them again.
 ///
 /// Expected execution context - the worker of the data cache, or postsuspend; may sleep.
 /// @param tomb Whether the entry of a chunk a discard cleared gets the tombstone, see metadata_tomb_fn
@@ -691,26 +724,230 @@ unsigned int metadata_write_trails(struct metadata_cache *mc, metadata_tomb_fn t
 {
     struct metadata_area *area;
     unsigned int sent = 0;
+    LIST_HEAD(pinned);
 
-    while ((area = metadata_next_pinned(mc)))
-    {
+    // Nothing pins an area meanwhile, as no write back is in flight; the pins hold the areas
+    spin_lock(&mc->lock);
+    list_splice_init(&mc->pinned, &pinned);
+    spin_unlock(&mc->lock);
+
+    list_for_each_entry(area, &pinned, pin_list)
         sent += metadata_write_area_trail(mc, area, tomb, ctx);
-        metadata_unpin(mc, area);
-    }
+
+    spin_lock(&mc->lock);
+    list_splice(&pinned, &mc->pinned);
+    spin_unlock(&mc->lock);
 
     return sent;
 }
 
-/// @brief Unpins every area without writing the trailing copies
+/// @brief Writes the trailing copy of an area pinned by metadata_zero_tombs alone, and takes its pin off at once
 /// @details
-/// For a suspend whose flush of the lower device failed, so that the data
-/// written back may not be durable: the trailing copies keep the CRCs they
-/// had, and the areas can be dropped. A sync that fails otherwise keeps the
-/// pins, for the next sync to write the trailing copies.
-void metadata_unpin_all(struct metadata_cache *mc)
+/// The sync writes such areas one by one, as the data columns of a band may be
+/// more than the areas. Its pin marks go before the last flush, unlike those
+/// of a write back (D52, point 3): its chunks have their bits clear, and their
+/// entries hold the tombstone or zeros in either copy, neither of which
+/// accepts any data, so a refused last flush leaves at worst a tombstone, as a
+/// failed write does.
+///
+/// Expected execution context - the sync, which holds the area, with no write back in flight; may sleep.
+/// @return Number of metadata blocks sent to the lower device, those that failed to write among them
+unsigned int metadata_write_tombs(struct metadata_cache *mc, struct metadata_area *area, metadata_tomb_fn tomb,
+                                  void *ctx)
+{
+    unsigned int sent;
+
+    spin_lock(&mc->lock);
+    list_del_init(&area->pin_list);
+    spin_unlock(&mc->lock);
+
+    sent = metadata_write_area_trail(mc, area, tomb, ctx);
+    metadata_unpin(mc, area, false);
+
+    return sent;
+}
+
+/// @brief Takes the pin marks off every area, once the last flush of a sync succeeded
+/// @details
+/// The trailing copies and the zeroed entries metadata_write_trails sent are
+/// durable, or it sent nothing after a flush that succeeded. The records kept
+/// of their marks go too (D52, point 3).
+///
+/// Expected execution context - the worker of the data cache, or postsuspend, with no write back in flight.
+void metadata_unpin_synced(struct metadata_cache *mc)
 {
     struct metadata_area *area;
 
     while ((area = metadata_next_pinned(mc)))
-        metadata_unpin(mc, area);
+        metadata_unpin(mc, area, true);
+}
+
+/// @brief Keeps the pin marks of every pinned area and unpins it, for a suspend whose sync failed (D52, point 1)
+/// @details
+/// The data written back may not be durable, and the drive may have dropped
+/// it with the flush it refused, so the trailing copies keep the CRCs of the
+/// data before: the marks are kept in the records of the cache, as the areas
+/// are dropped and their CRCs read again at the next resume. That table, or the
+/// next one, which takes them over, holds them as its own, see
+/// metadata_take_kept_locked: its chunks written back since the last flush are
+/// fresh, and its first sync writes their trailing copies and zeroes the
+/// entries of the chunks discarded.
+///
+/// Expected execution context - postsuspend, with no write back in flight.
+void metadata_keep_marks(struct metadata_cache *mc)
+{
+    struct metadata_area *area;
+
+    while ((area = metadata_next_pinned(mc)))
+    {
+        struct metadata_marks *kept;
+
+        spin_lock(&mc->lock);
+        kept = metadata_kept_find(mc, area->region);
+        for (unsigned int i = 0; !kept && i < METADATA_AREAS; i++)
+        {
+            if (!mc->kept[i].used)
+                kept = &mc->kept[i];
+        }
+        // An area pinned holds the marks of its record, see metadata_load_kept, so a record is free for each
+        if (!WARN_ON_ONCE(!kept))
+        {
+            kept->used = true;
+            kept->region = area->region;
+            bitmap_copy(kept->written, area->written, DCORR_MAX_REGION_CHUNKS);
+            bitmap_copy(kept->write_failed, area->write_failed, DCORR_MAX_REGION_CHUNKS);
+            bitmap_copy(kept->zeroed, area->zeroed, DCORR_MAX_REGION_CHUNKS);
+            memcpy(kept->sectors, area->sectors, sizeof(kept->sectors));
+        }
+        spin_unlock(&mc->lock);
+        metadata_unpin(mc, area, false);
+    }
+}
+
+/// @brief Gives an area just read the pin marks kept for its region, pinning it if the table may write; the lock must
+/// be held
+/// @details
+/// An area that nobody pinned holds no marks of its own, but one a table read
+/// only or shut took before and let go; they are taken again from the record.
+/// A table that may write pins the area, so that its next sync writes the
+/// trailing copies and zeroes the entries, and the record stays until a sync
+/// whose last flush succeeds; one read only or shut never syncs, and holds the
+/// marks in the record alone (D52, D53).
+///
+/// Expected execution context - the load of the area, which its getter holds.
+void metadata_take_kept_locked(struct metadata_cache *mc, struct metadata_area *area) __must_hold(&mc->lock)
+{
+    struct metadata_marks *kept;
+
+    if (area->pinned)
+        return;
+    metadata_marks_clear(area);
+    kept = metadata_kept_find(mc, area->region);
+    if (!kept)
+        return;
+    bitmap_copy(area->written, kept->written, DCORR_MAX_REGION_CHUNKS);
+    bitmap_copy(area->write_failed, kept->write_failed, DCORR_MAX_REGION_CHUNKS);
+    bitmap_copy(area->zeroed, kept->zeroed, DCORR_MAX_REGION_CHUNKS);
+    memcpy(area->sectors, kept->sectors, sizeof(area->sectors));
+    if (mc->may_pin)
+        metadata_pin_locked(mc, area);
+}
+
+/// @brief Sets whether an area that takes kept pin marks is pinned: whether the table may write to the lower device
+/// @details Expected execution context - preresume, before anything is read.
+void metadata_allow_pins(struct metadata_cache *mc, bool allow)
+{
+    spin_lock(&mc->lock);
+    mc->may_pin = allow;
+    spin_unlock(&mc->lock);
+}
+
+/// @brief Reads the area of each region with pin marks kept, which pins it, in a table that may write
+/// @details
+/// So the next sync writes their trailing copies and zeroes their entries, and
+/// every record is held by an area pinned: a suspend whose sync fails again
+/// then finds a record for each of its areas, see metadata_keep_marks.
+///
+/// Expected execution context - preresume, once the lower device has flushed, see cache_open; may sleep.
+void metadata_load_kept(struct metadata_cache *mc)
+{
+    for (unsigned int i = 0; i < METADATA_AREAS; i++)
+    {
+        struct metadata_area *area;
+        sector_t region;
+        bool used;
+
+        spin_lock(&mc->lock);
+        used = mc->may_pin && mc->kept[i].used;
+        region = mc->kept[i].region;
+        spin_unlock(&mc->lock);
+        if (!used)
+            continue;
+        area = metadata_get(mc, (u64)region * mc->sb->layout.region_chunks);
+        metadata_put(mc, area);
+    }
+}
+
+/// @brief Whether a cache keeps the pin marks of any region; the lock must be held
+static bool metadata_kept_any(struct metadata_cache *mc) __must_hold(&mc->lock)
+{
+    for (unsigned int i = 0; i < METADATA_AREAS; i++)
+    {
+        if (mc->kept[i].used)
+            return true;
+    }
+    return false;
+}
+
+/// @brief Number of chunks with a pin mark kept, of a record or of an area pinned; the lock must be held
+static u64 metadata_marked_chunks(struct metadata_cache *mc) __must_hold(&mc->lock)
+{
+    DECLARE_BITMAP(chunks, DCORR_MAX_REGION_CHUNKS);
+    u64 n = 0;
+
+    for (unsigned int i = 0; i < METADATA_AREAS; i++)
+    {
+        if (!mc->kept[i].used)
+            continue;
+        bitmap_or(chunks, mc->kept[i].written, mc->kept[i].zeroed, DCORR_MAX_REGION_CHUNKS);
+        n += bitmap_weight(chunks, DCORR_MAX_REGION_CHUNKS);
+    }
+    return n;
+}
+
+/// @brief Takes the pin marks a table this one replaces kept over a suspend whose sync failed (D52, point 1)
+/// @details
+/// As the bitmap is taken over, see written_take_over: the old table is
+/// suspended, and this one has not resumed yet, so neither touches its
+/// records meanwhile; a table resumed already keeps its own.
+///
+/// Expected execution context - preresume of the first resume, before metadata_load_kept.
+/// @return Number of chunks with a mark taken, 0 if none
+u64 metadata_take_marks_over(struct metadata_cache *mc, struct metadata_cache *old)
+{
+    u64 n = 0;
+
+    spin_lock(&mc->lock);
+    spin_lock_nested(&old->lock, SINGLE_DEPTH_NESTING);
+    if (!metadata_kept_any(mc) && metadata_kept_any(old))
+    {
+        swap(mc->kept, old->kept);
+        n = metadata_marked_chunks(mc);
+    }
+    spin_unlock(&old->lock);
+    spin_unlock(&mc->lock);
+
+    return n;
+}
+
+/// @brief Number of chunks whose pin marks a removal loses, as a suspend whose sync failed kept them
+u64 metadata_kept_chunks(struct metadata_cache *mc)
+{
+    u64 n;
+
+    spin_lock(&mc->lock);
+    n = metadata_marked_chunks(mc);
+    spin_unlock(&mc->lock);
+
+    return n;
 }

@@ -83,7 +83,7 @@ The terms of the project, in the order they build on each other. The source file
 | Generation of clears | A counter of the discards that cleared a bit, and the value the last sync made durable | A first write back after a discard not yet synced syncs first | [Discard and its trap](DIAGRAMS.md#discard-and-its-trap) |
 | Metadata cache | 32 metadata areas in RAM, both copies each, kept by LRU | One lower read per region instead of one per chunk; no read before a metadata write | [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram) |
 | Pin | An area with chunks written back, or discarded, since the last flush stays in RAM | Its trailing copy is written after the flush, and the entries of the discarded chunks zeroed or given the tombstone | [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram), [A failed flush of the lower device](DIAGRAMS.md#a-failed-flush-of-the-lower-device) |
-| Pin marks | Of the chunks of an area: those written back since the last flush, of them those whose write back failed and the sectors that succeeded, and those a discard cleared, whose entries wait to be zeroed | What a sync needs to write the trailing copies and zero the entries, and what tells a fresh chunk; kept until the last flush of a sync succeeds, also over a suspend whose sync failed, and handed to the next table as the bitmap is (D52, in the models; the driver drops them at such a suspend and before that flush) | [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram) |
+| Pin marks | Of the chunks of an area: those written back since the last flush, of them those whose write back failed and the sectors that succeeded, and those a discard cleared, whose entries wait to be zeroed | What a sync needs to write the trailing copies and zero the entries, and what tells a fresh chunk; kept until the last flush of a sync succeeds, also over a suspend whose sync failed, and handed to the next table as the bitmap is (D52), in records of the metadata cache allocated with it | [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram) |
 | Crowded flush | A sync the worker makes by itself when half the areas are held or pinned | Lets pinned areas go, so that a write back never waits for ever | [A metadata area in RAM](DIAGRAMS.md#a-metadata-area-in-ram) |
 | Tree of reads | The reads of the lower device in flight, by slot number | A write back waits for the reads of its chunk, so a read never sees data and CRC of two versions | [Who waits for whom](DIAGRAMS.md#who-waits-for-whom) |
 | Unwritten read | A read of a chunk whose bit is clear | Zeros without a read of the lower device | [The read path](DIAGRAMS.md#the-read-path) |
@@ -96,7 +96,7 @@ The terms of the project, in the order they build on each other. The source file
 | Emulated drive | A block device served by the process of a test, with a volatile cache of its own, whose every request the test sees and may have refused, lost or, at a flush, dropped from the cache, and which outlives the host (`tests/drive.py`) | Shows what the driver does with one chosen fault, and what a loss of power or a restart of the host leaves at any moment |  |
 | Restart of the host | The host starts again, after a panic or a reset, while the lower device keeps its power: what the driver held in RAM is gone, what the cache of the device holds is not, and is no more durable for it. A crash in the models is a loss of power, which takes both (D48) | Shows what a table takes for durable though only the cache of the device holds it |  |
 | Shut table | A table whose flushes of the lower device at its resume were all refused: until the next resume it serves reads, writes nothing to the lower device, and fails writes, discards and flushes from above (D50) | Keeps a dying drive readable, with nothing written by what may be gone from the cache of the drive |  |
-| Table read only | A table loaded without the right to write to the lower device, `dm_table_get_mode` without `BLK_OPEN_WRITE` | Writes nothing below: marks the stripes of the log in RAM, settles nothing, and gives what it rebuilds to the read alone (D53, in the models; the driver settles and rebuilds in place, and marks nothing) |  |
+| Table read only | A table loaded without the right to write to the lower device, `dm_table_get_mode` without `BLK_OPEN_WRITE` | Writes nothing below: marks the stripes of the log in RAM, settles nothing, and gives what it rebuilds to the read alone (D53); a flush from above goes to the lower device as it is |  |
 | Interface guarantee | What a mechanism promises the others, stated over the history of the contract monitor: as, which values a copy of a CRC may accept for its slot (D48) | Lets a model of one mechanism stand on its neighbours without modelling them, and shows a promise too weak where a fault hides |  |
 | Slice model | A model of one chunk or one stripe through all the mechanisms at once, with the faults of the threat model, small enough to check whole (D48); `model/ChunkSlice.tla` is that of one chunk | Checks where the models of the mechanisms meet |  |
 | Model of the copies | The model of the copies of the metadata and their CRCs, the chunks of one metadata block in its leading and trailing copy, with the bitmaps, the log, the parity and the sync as their interface guarantees (D48); `model/Copies.tla` | Shows what a write of a block does to the entries of its other chunks, and the faults of a block |  |
@@ -582,8 +582,9 @@ The bitmap of dirty stripes is the log of D32, kept by the order of D37, points 
   flush. The driver cannot tell a crash from a table replaced: after a clean suspend only the stuck stripes and
   those whose clear failed to write keep their bit, and they are to be recomputed too, so the marks of stuck
   stripes survive a reload. A block of the log with one valid copy is repaired by the next sync; one with none has
-  every bit taken as set, all its stripes recomputed, and is written again. A table that may not write marks
-  nothing.
+  every bit taken as set, all its stripes recomputed, and is written again. A table read only marks them too, but
+  runs no resync, as it writes nothing ([D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device)): a
+  rebuild in one of them takes the rule of a stripe marked.
 
 A rebuilt chunk will be checked by the CRC of the lost member, so a stripe left stale by the log could only turn a
 rebuildable chunk into a detected error, never return wrong data (D32).
@@ -639,11 +640,23 @@ everything dirty, waits for it, and syncs:
 
 If the first flush fails, no trailing copy is written, as the data may not be on the device: the areas stay pinned
 and their chunks count as written since the last flush, so none of them is written back before a sync succeeds,
-and that sync writes their trailing copies. If the last one fails, the trailing copies count as written though they may
-not be on the device, a known fault, see [TODO.md](TODO.md#integrity-and-durability). When the sync of a barrier or of crowded areas fails, the worker
-stops: the entries it has not written back yet fail without I/O and keep their data, and a later pass or a flush
-tries the lower device again. A suspend whose sync fails unpins the areas anyway, as it drops the metadata in RAM, and the entries of the
-discarded chunks stay as they were.
+and that sync writes their trailing copies. The same if the last one fails, as the trailing copies and the zeroed entries
+may not be on the device then: the **pin marks** of an area go only once a last flush succeeds, and the next write back of
+such a chunk, or of one whose entries wait to be zeroed, waits for a sync, which writes them again
+([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)). The areas the sync pins only to replace
+tombstones by zeros are written and unpinned at once, as a band may have more data columns than the cache has areas. When the
+sync of a barrier or of crowded areas fails, the worker stops: the entries it has not written back yet fail without I/O and
+keep their data, and a later pass or a flush tries the lower device again. A suspend whose sync fails unpins the areas anyway,
+as it drops the metadata in RAM, but keeps their pin marks in records of the metadata cache, allocated with it, one for each
+area: an area read again takes the marks of its region, the same table resumed, or the next one, to which a reload hands them
+as the bitmap is, holds them as its own, and a table that may write reads those areas at its resume, so that its first sync
+writes their trailing copies and zeroes the entries of the chunks discarded. A table read only or shut holds them in the records
+alone. A removal loses them, and says how many chunks they were. In the code: `metadata_keep_marks`,
+`metadata_take_kept_locked`, `metadata_load_kept`, `metadata_unpin_synced` in `src/metadata_trail.c`.
+
+A flush from above fails also when a write back failed since the worker took it, whatever came over the chunk meanwhile: a
+write from above over an entry that failed takes it off the count of failed ones, but its data may be only in RAM when the
+pass ends (`cache->erred`).
 
 **The flush of a resume** comes before a table reads anything, at every resume, also of the same table
 ([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)). What is below may be
@@ -660,8 +673,13 @@ from above fail. `shut` of `dmsetup status` is 1, and the kernel log says it. `d
 again; a table shut then reads the bitmaps once more, as the drive may have dropped a copy it had read, but for one that is its
 own: taken from the table before ([D27](DECISIONS.md#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write)), or left
 to write, with data in RAM, by a suspend that failed. In the code: `cache_open` in `src/sync.c`, `bitmap_blocks_forget` in
-`src/bitmap.c`. A table that may not write for its mode still settles and repairs in place, a known fault, see
-[TODO.md](TODO.md#integrity-and-durability).
+`src/bitmap.c`.
+
+A **table read only**, loaded without the right to write, writes nothing to the lower device either, as a table shut does
+([D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device), `cache_writes_nothing` in `src/sync.c`): it
+settles nothing, gives what it rebuilds to the read alone, so each read of a damaged chunk rebuilds it again, and its suspend
+does not sync. It marks the stripes of the log in RAM without the resync, and goes by the pin marks it takes over. A flush
+from above goes to the lower device as it is, as the table has nothing of its own to make durable.
 
 ### Discard
 

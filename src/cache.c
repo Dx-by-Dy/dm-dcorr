@@ -828,11 +828,13 @@ void cache_discard_bios(struct cache *cache, struct bio_list *discards)
 /// the entries are written back, see cache_resync_marked.
 /// Then flushes the lower device and writes the trailing copies of the
 /// metadata, see cache_sync, so that no metadata area is pinned. If that sync
-/// fails, the trailing copies of the chunks written back since the last flush
-/// are given up and the areas unpinned anyway, as the metadata in RAM is
-/// dropped on suspend: those chunks keep their two copies different. A table
-/// shut has nothing of its own to write but what an earlier suspend that
-/// failed left, and keeps that in RAM, see cache_open.
+/// fails, the areas are unpinned anyway, as the metadata in RAM is dropped on
+/// suspend, but their pin marks are kept, see metadata_keep_marks: the same
+/// table resumed, or the next one, which takes them over, holds them as its
+/// own, and its first sync writes the trailing copies (D52). A table that
+/// writes nothing, shut or read only, has nothing of its own to write but what
+/// an earlier suspend that failed left, and keeps that in RAM, see cache_open
+/// (D53).
 ///
 /// Expected execution context - process, may sleep.
 void cache_suspend(struct cache *cache)
@@ -840,7 +842,7 @@ void cache_suspend(struct cache *cache)
     unsigned long failed;
     int r;
 
-    if (cache->shut)
+    if (cache_writes_nothing(cache))
     {
         spin_lock(&cache->lock);
         cache->suspended = true;
@@ -867,8 +869,8 @@ void cache_suspend(struct cache *cache)
     trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SUSPEND, -1, -1, -1, -1, 0, 0, 0, !r);
     if (r)
     {
-        metadata_unpin_all(cache->dc->metadata);
-        DCORR_DEV_ERR(cache->dc->ti, "the lower device failed to flush on suspend, the trailing metadata of the chunks written back since the last flush is not written\n");
+        metadata_keep_marks(cache->dc->metadata);
+        DCORR_DEV_ERR(cache->dc->ti, "the lower device failed to flush on suspend, the trailing metadata of the chunks written back since the last flush is not written; their pin marks are kept for the next resume\n");
     }
     // The second copies of the log of dirty stripes, which nothing else waits for
     stripe_log_wait(cache->dc->log);
@@ -1043,6 +1045,7 @@ struct cache *cache_create(struct dcorr_ctx *dc)
     INIT_DELAYED_WORK(&cache->worker, cache_worker);
     cache->dc = dc;
     cache->stats = &dc->stats;
+    cache->read_only = !(dm_table_get_mode(dc->ti->table) & BLK_OPEN_WRITE);
 
     cache->street_sectors = clamp_t(unsigned int, queue_max_sectors(bdev_get_queue(dc->lower->bdev)),
                                     DCORR_CHUNK_SECTORS, CACHE_STREET_CHUNKS * DCORR_CHUNK_SECTORS);

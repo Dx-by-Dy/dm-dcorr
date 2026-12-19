@@ -1666,8 +1666,10 @@ bool cache_tomb(void *ctx, u64 slot)
 /// and in each data column the members whose bit is clear are handed to
 /// metadata_zero_tombs, which marks those with a tombstone; their areas are
 /// written at once, one by one, as the data columns may be more than the
-/// areas. A tombstone that fails to be replaced stays: at worst a later
-/// rebuild in its stripe fails. The stripes not settled keep their bit.
+/// areas, see metadata_write_tombs, but an area pinned by a write back
+/// already, which the next sync writes. A tombstone that fails to be
+/// replaced stays: at worst a later rebuild in its stripe fails. The stripes
+/// not settled keep their bit.
 ///
 /// Expected execution context - the sync, with no job in flight; may sleep.
 /// @return Number of metadata blocks sent to the lower device, those that failed to write among them
@@ -1709,6 +1711,7 @@ unsigned int cache_zero_tombs(struct cache *cache)
             u64 base = layout_member_slot(layout, first, column);
             struct metadata_area *area;
             bool marked;
+            bool alone;
 
             bitmap_zero(members, DCORR_MAX_REGION_CHUNKS);
             spin_lock(&cache->lock);
@@ -1722,10 +1725,11 @@ unsigned int cache_zero_tombs(struct cache *cache)
                 continue;
 
             area = metadata_get(metadata, base);
-            marked = metadata_zero_tombs(metadata, area, members);
+            marked = metadata_zero_tombs(metadata, area, members, &alone);
+            // An area pinned by a write back already is written by the next sync, which its marks wait for (D52)
+            if (marked && alone)
+                sent += metadata_write_tombs(metadata, area, cache_tomb, cache);
             metadata_put(metadata, area);
-            if (marked)
-                sent += metadata_write_trails(metadata, cache_tomb, cache);
         }
     }
 
@@ -1985,7 +1989,9 @@ void cache_forget_logged(struct cache *cache)
 /// keep their bit, which are to be recomputed too. Their parity may not match
 /// their data, so they are recomputed before any write back gives a delta to
 /// it: the worker runs the resync at once, without waiting for a flush, see
-/// cache->resync_due. A table that may not write marks nothing.
+/// cache->resync_due. A table read only marks them too, so that a rebuild
+/// there takes the rule of a stripe marked (D42, point 4), but runs no resync,
+/// as it writes nothing (D53).
 ///
 /// Expected execution context - preresume, before the worker first runs.
 void cache_resync_logged(struct cache *cache)
@@ -1994,7 +2000,7 @@ void cache_resync_logged(struct cache *cache)
     u64 stripes = cache_stripes(cache);
     u64 marked = 0;
 
-    if (!stripe_log_loaded(log) || !log->blocks.writable)
+    if (!stripe_log_loaded(log))
         return;
 
     spin_lock(&cache->lock);
@@ -2011,7 +2017,7 @@ void cache_resync_logged(struct cache *cache)
         if (trace_dcorr_stripe_enabled())
             trace_dcorr_stripe(cache->dc->trace_id, DCORR_TRACE_LOADED, index, -1, -1, -1, 0);
     }
-    cache->resync_due = marked != 0;
+    cache->resync_due = marked != 0 && !cache->read_only;
     spin_unlock(&cache->lock);
 
     if (marked)

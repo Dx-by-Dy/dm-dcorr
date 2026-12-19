@@ -131,9 +131,10 @@ static void dcorr_unclaim(struct dcorr_ctx *dc)
     mutex_unlock(&dcorr_claims_lock);
 }
 
-/// @brief Takes the bitmap of the table this one replaces, if that one could not write all of it
+/// @brief Takes the bitmap of the table this one replaces, if that one could not write all of it, and the pin marks it
+/// kept
 /// @details
-/// See written_take_over. The table replaced is the other target in the list
+/// See written_take_over and metadata_take_marks_over (D27, D52). The table replaced is the other target in the list
 /// with the same UUID and mapped device, suspended by now; one whose
 /// constructor has not returned yet is left, and so is a table loaded after
 /// this one, which has never read its bitmap. It is destroyed only after this
@@ -148,6 +149,7 @@ static void dcorr_take_bitmap(struct dcorr_ctx *dc)
     struct mapped_device *md = dm_table_get_md(dc->ti->table);
     struct dcorr_ctx *other;
     u64 blocks = 0;
+    u64 marks = 0;
 
     mutex_lock(&dcorr_claims_lock);
     list_for_each_entry(other, &dcorr_claims, claim)
@@ -157,11 +159,18 @@ static void dcorr_take_bitmap(struct dcorr_ctx *dc)
             dm_table_get_md(other->ti->table) != md || memcmp(other->sb.uuid, dc->sb.uuid, sizeof(dc->sb.uuid)))
             continue;
         blocks = written_take_over(dc->written, other->written);
-        if (blocks)
+        marks = metadata_take_marks_over(dc->metadata, other->metadata);
+        if (blocks || marks)
             break;
     }
     mutex_unlock(&dcorr_claims_lock);
 
+    if (marks)
+    {
+        trace_dcorr_table(dc->trace_id, DCORR_TRACE_MARKS_TAKEN, -1, -1, -1, -1, 0, 0, 0, -1);
+        DCORR_DEV_WARN(dc->ti, "took the pin marks of %llu chunks from the table it replaces, whose last sync failed; the next sync writes their trailing metadata\n",
+                       (unsigned long long)marks);
+    }
     if (!blocks)
         return;
     trace_dcorr_table(dc->trace_id, DCORR_TRACE_TAKE_OVER, -1, -1, -1, -1, 0, 0, 0, -1);
@@ -291,6 +300,12 @@ static int dcorr_map(struct dm_target *ti, struct bio *bio)
         // What was read since the resume may not be durable, and the device refuses to make it so
         if (cache_shut(dc->cache))
             return DM_MAPIO_KILL;
+        // A table read only has written nothing: the lower device flushes what it holds (D53)
+        if (cache_writes_nothing(dc->cache))
+        {
+            bio_set_dev(bio, dc->lower->bdev);
+            return DM_MAPIO_REMAPPED;
+        }
         cache_flush(dc->cache, bio);
         return DM_MAPIO_SUBMITTED;
     }
@@ -622,6 +637,10 @@ static void dcorr_dtr(struct dm_target *ti)
     if (unwritten)
         DCORR_DEV_ERR(ti, "%llu blocks of the bitmap are lost, as the last sync failed to write them: the chunks first written since the last good flush will read as zeros\n",
                       (unsigned long long)unwritten);
+    unwritten = metadata_kept_chunks(dc->metadata);
+    if (unwritten)
+        DCORR_DEV_ERR(ti, "the pin marks of %llu chunks are lost, as the last sync failed: the trailing metadata of the chunks written back since the last good flush may accept their data before, and the entries of the chunks discarded are not zeroed\n",
+                      (unsigned long long)unwritten);
     metadata_cache_destroy(dc->metadata);
     stripe_log_destroy(dc->log);
     written_destroy(dc->written);
@@ -664,7 +683,9 @@ static void dcorr_postsuspend(struct dm_target *ti)
 /// takes it instead, see dcorr_take_bitmap. The bitmap of dirty stripes is
 /// always read from the device, which holds every bit the old table relied on,
 /// and the stripes whose bit is set are marked for their resync, see
-/// cache_resync_logged (D37, point 9).
+/// cache_resync_logged (D37, point 9). The areas whose pin marks a suspend that
+/// failed kept, or this table took over, are read last, which pins them in a
+/// table that may write, see metadata_load_kept (D52).
 /// @param ti DM target
 /// @return 0, or an error that fails the resume
 static int dcorr_preresume(struct dm_target *ti)
@@ -675,6 +696,7 @@ static int dcorr_preresume(struct dm_target *ti)
     int r;
 
     cache_open(dc->cache);
+    metadata_allow_pins(dc->metadata, !cache_writes_nothing(dc->cache));
     dcorr_take_bitmap(dc);
     r = bitmap_blocks_load_once(maps, ARRAY_SIZE(maps), cache_shut(dc->cache));
     if (!r && fresh)
@@ -687,6 +709,9 @@ static int dcorr_preresume(struct dm_target *ti)
                           DCORR_BITMAP_BLOCK_BITS, -1);
         cache_resync_logged(dc->cache);
     }
+    // The areas with pin marks kept or taken over, pinned for the next sync (D52)
+    if (!r)
+        metadata_load_kept(dc->metadata);
     return r;
 }
 

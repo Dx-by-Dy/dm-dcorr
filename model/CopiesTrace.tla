@@ -176,11 +176,13 @@ MarkZero ==
 -----------------------------------------------------------------------------
 (* The area read, Load: what each copy that read holds is what the device   *)
 (* has, or is learnt now. Not before the flush of the resume. An area read  *)
-(* again keeps the pin marks a suspend kept or a table handed over (D52).   *)
+(* again keeps the pin marks a suspend kept or a table handed over (D52);   *)
+(* one pinned is not dropped, but in a table shut, not flushed since its   *)
+(* resume, which pins nothing.                                              *)
 Found(x, v) == View(x, C) \in {v, Untold}
 Learn(x, v) == [dev EXCEPT ![x][C] = IF vol[x][C] = None THEN v ELSE @]
 LoadAs(readable, set, lead, trail) ==
-    /\ ram.pc # "down" /\ NoJob /\ (Loaded => ram.since = {} /\ ram.zero = {}) /\ aside.asked
+    /\ ram.pc # "down" /\ NoJob /\ (Loaded => (~aside.flushed \/ (ram.since = {} /\ ram.zero = {}))) /\ aside.asked
     /\ readable = {} \/ set = (C \in ram.bit)
     /\ set /\ "L" \in readable => Found("L", lead)
     /\ set /\ "T" \in readable => Found("T", trail)
@@ -192,7 +194,7 @@ LoadAs(readable, set, lead, trail) ==
                           !.T = IF "T" \in readable THEN now("T") ELSE IF "L" \in readable THEN now("L") ELSE Only(Untold),
                           !.bad = Copy \ readable,
                           !.filled = IF Cardinality(readable) = 1 THEN Copy \ readable ELSE {},
-                          !.failed = IF Loaded THEN {} ELSE @]
+                          !.failed = IF Loaded /\ aside.flushed THEN {} ELSE @]
     /\ aside' = [Aside EXCEPT !.flushed = aside.flushed, !.asked = TRUE]
     /\ UNCHANGED <<vol, env, n, hist>>
 

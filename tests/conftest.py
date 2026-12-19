@@ -385,7 +385,7 @@ TRACE_FIELDS = {
     "LogWrite": ("block",), "LogDone": ("block", "ok"),
     "Resume": ("k", "m", "d", "group_slots", "group_stripes", "block_stripes"), "SetD": ("d",), "Guard": ("group",),
     "SyncStart": ("ok",), "SyncBits": ("ok",), "SyncClear": (), "SyncLog": (),
-    "Flush": ("ok",), "TakeOver": (),
+    "Flush": ("ok",), "TakeOver": (), "MarksTaken": (),
     "BlockWrite": ("log", "block", "copy", "generation"), "BlockDone": ("log", "block", "copy", "generation", "ok"),
     "BitSet": ("log", "block", "bit"), "BitClear": ("log", "block", "bit"),
     "BlockTake": ("log", "block", "lead", "trail", "generation", "first", "dirty", "writable"),

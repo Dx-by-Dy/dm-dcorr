@@ -39,4 +39,7 @@ int metadata_io(struct metadata_area *area, enum metadata_copy copy, struct page
                 unsigned int first, unsigned int end, blk_opf_t opf);
 bool metadata_put_locked(struct metadata_cache *mc, struct metadata_area *area) __must_hold(&mc->lock);
 
+// metadata_trail.c
+void metadata_take_kept_locked(struct metadata_cache *mc, struct metadata_area *area) __must_hold(&mc->lock);
+
 #endif

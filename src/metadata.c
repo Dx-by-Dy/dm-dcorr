@@ -260,6 +260,7 @@ static void metadata_load(struct work_struct *work)
     spin_lock(&mc->lock);
     area->state = METADATA_VALID;
     area->failed = both;
+    metadata_take_kept_locked(mc, area);
     metadata_event(mc);
     spin_unlock(&mc->lock);
     dcorr_events_wake(&mc->events);
@@ -527,6 +528,8 @@ static void metadata_cache_free(struct metadata_cache *mc)
         __free_page(mc->chunk_page);
 
     kvfree(mc->areas);
+    // Nothing else runs: the cache is not shared yet, or the data cache is gone
+    kvfree(context_unsafe(mc->kept));
     kfree(mc);
 }
 
@@ -563,9 +566,10 @@ struct metadata_cache *metadata_cache_create(struct dm_target *ti, struct block_
     mc->written = written;
 
     mc->areas = kvcalloc(METADATA_AREAS, sizeof(*mc->areas), GFP_KERNEL);
+    mc->kept = kvcalloc(METADATA_AREAS, sizeof(*mc->kept), GFP_KERNEL);
     mc->wq = alloc_workqueue("dcorr_metadata", WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
     mc->chunk_page = alloc_page(GFP_KERNEL);
-    if (!mc->areas || !mc->wq || !mc->chunk_page)
+    if (!mc->areas || !mc->kept || !mc->wq || !mc->chunk_page)
         goto error;
 
     for (unsigned int j = 0; j < METADATA_AREA_PAGES; j++)

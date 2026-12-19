@@ -269,6 +269,7 @@ void cache_finish_entry(struct cache *cache, struct cache_entry *entry) __must_h
         entry->state = CACHE_FAILED;
         list_add_tail(&entry->list, &cache->failed);
         cache->nr_failed++;
+        cache->erred = true;
         return;
     }
 
@@ -1105,7 +1106,8 @@ static bool cache_under_pressure(struct cache *cache) __must_hold(&cache->lock)
 /// its trailing copy is written by the next sync, or it is settled before its
 /// next write back. Only the worker starts write backs, so neither changes
 /// while it settles; a read of the chunk meanwhile takes either copy. A table
-/// shut leaves them all, see cache_open.
+/// that writes nothing, shut or read only, leaves them all, see
+/// cache_writes_nothing (D53).
 ///
 /// Expected execution context - the worker, may sleep.
 static void cache_settle_reads(struct cache *cache)
@@ -1119,7 +1121,7 @@ static void cache_settle_reads(struct cache *cache)
     memcpy(slots, cache->settles, nr * sizeof(slots[0]));
     cache->nr_settles = 0;
     spin_unlock(&cache->lock);
-    if (cache->shut)
+    if (cache_writes_nothing(cache))
         return;
 
     for (unsigned int i = 0; i < nr; i++)
@@ -1176,9 +1178,9 @@ static void cache_settle_reads(struct cache *cache)
 /// again. The next pass of the worker tries the lower device again. Parity
 /// entries given up so mark their stripes for their resync.
 ///
-/// In a table shut it only rebuilds reads, see cache_open: no request that
-/// writes comes, and what a suspend that failed left in RAM stays there for
-/// the next resume.
+/// In a table that writes nothing, shut or read only, it only rebuilds reads,
+/// see cache_writes_nothing: no request that writes comes, and what a suspend
+/// that failed left in RAM stays there for the next resume.
 ///
 /// It runs on an ordered workqueue of its own, never in io_wq, so it may wait
 /// for jobs, for places among the reads and jobs in flight and for reads in
@@ -1209,12 +1211,15 @@ void cache_worker(struct work_struct *work)
 
     cache_settle_reads(cache);
     cache_rebuild_reads(cache);
-    if (cache->shut)
+    if (cache_writes_nothing(cache))
         goto out;
 
     spin_lock(&cache->lock);
     flushes = cache->flushes;
     bio_list_init(&cache->flushes);
+    // The pass serves these flushes: a write back that fails from here on fails them, see cache_complete_flushes
+    if (!bio_list_empty(&flushes))
+        cache->erred = false;
     write_all = cache->write_all;
     all = write_all || !bio_list_empty(&flushes);
     resync = all || cache->resync_due;

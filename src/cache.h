@@ -35,6 +35,7 @@ void cache_flush(struct cache *cache, struct bio *bio);
 void cache_discard(struct cache *cache, struct bio *bio);
 void cache_open(struct cache *cache);
 bool cache_shut(const struct cache *cache);
+bool cache_writes_nothing(const struct cache *cache);
 void cache_suspend(struct cache *cache);
 void cache_resume(struct cache *cache);
 void cache_clears_unsynced(struct cache *cache);

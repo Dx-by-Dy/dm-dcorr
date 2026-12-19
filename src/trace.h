@@ -70,6 +70,7 @@ enum dcorr_trace_table
     DCORR_TRACE_FLUSH,
     DCORR_TRACE_TAKE_OVER,
     DCORR_TRACE_SUSPEND,
+    DCORR_TRACE_MARKS_TAKEN,
 };
 
 /// @brief The events of a block of a bitmap, see model/Bitmaps.tla
@@ -265,7 +266,8 @@ TRACE_EVENT(dcorr_entry,
  * group and the stripes of a block of the log; SetD with d; Guard with the group, -1 for all; the steps of
  * the sync with ok; Flush, each flush of the lower device, with ok; TakeOver,
  * as the table takes the bitmap of written chunks of the one it replaces (D27),
- * which then has no BlockTake; Suspend, with ok of its last sync.
+ * which then has no BlockTake; Suspend, with ok of its last sync; MarksTaken, as
+ * the table takes the pin marks the one it replaces kept (D52).
  */
 TRACE_EVENT(dcorr_table,
             TP_PROTO(unsigned int dev, enum dcorr_trace_table e, int k, int m, int d, s64 group, u64 group_slots,
@@ -285,7 +287,8 @@ TRACE_EVENT(dcorr_table,
                                        { DCORR_TRACE_SYNC_BITS, "SyncBits" },
                                        { DCORR_TRACE_SYNC_CLEAR, "SyncClear" }, { DCORR_TRACE_SYNC_LOG, "SyncLog" },
                                        { DCORR_TRACE_FLUSH, "Flush" }, { DCORR_TRACE_TAKE_OVER, "TakeOver" },
-                                       { DCORR_TRACE_SUSPEND, "Suspend" }),
+                                       { DCORR_TRACE_SUSPEND, "Suspend" },
+                                       { DCORR_TRACE_MARKS_TAKEN, "MarksTaken" }),
                       __entry->dev, __entry->k, __entry->m, __entry->d, (long long)__entry->group,
                       (unsigned long long)__entry->group_slots, (unsigned long long)__entry->group_stripes,
                       (unsigned long long)__entry->block_stripes, __entry->ok));

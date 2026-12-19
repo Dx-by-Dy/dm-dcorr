@@ -72,12 +72,14 @@ Other(x) == IF x = "L" THEN "T" ELSE "L"
 (* from the other, and marked so, as RAM may lack a CRC the device holds.   *)
 (* since: the chunks written back since the last flush, failed: of them     *)
 (* those whose write back failed, zero: those whose entries a sync has to   *)
-(* zero: the pin marks, which pin the area. A load leaves them to Opened.   *)
+(* zero: the pin marks, which pin the area; Opened and LoadAgain keep them. *)
 Load(r) ==
     [r EXCEPT !.L = IF "L" \notin out THEN Block("L") ELSE IF "T" \notin out THEN Block("T") ELSE NoBlock,
               !.T = IF "T" \notin out THEN Block("T") ELSE IF "L" \notin out THEN Block("L") ELSE NoBlock,
               !.bad = out, !.filled = IF Cardinality(out) = 1 THEN out ELSE {},
               !.since = {}, !.failed = {}, !.zero = {}]
+(* The pin marks of the table, kept over a load (D52). *)
+PinMarks(r) == [r EXCEPT !.since = ram.since, !.failed = ram.failed, !.zero = ram.zero]
 
 (* pc: what the sync is at; "down" after a crash, "off" after a restart of   *)
 (* the host, "next" for a table that takes over the bitmap of another. bit:  *)
@@ -233,10 +235,12 @@ RebuildAbove(c) ==
 -----------------------------------------------------------------------------
 (* The area and its neighbours. *)
 
-(* An area nobody holds is dropped, and read again when it is needed. *)
+(* An area nobody holds is dropped, and read again when it is needed. Pin  *)
+(* marks pin it, but in a table shut, which holds them in a record of the  *)
+(* cache alone and takes them again with the area (D52).                    *)
 LoadAgain ==
-    /\ Up /\ ram.job = None /\ ram.since = {} /\ ram.zero = {}
-    /\ ram' = Load(ram)
+    /\ Up /\ ram.job = None /\ (ram.shut \/ (ram.since = {} /\ ram.zero = {}))
+    /\ ram' = PinMarks(Load(ram))
     /\ UNCHANGED <<dev, vol, out, env, n, hist>>
 
 (* A copy filled from the other reads again before a write of the block.    *)
@@ -479,7 +483,6 @@ HostRestart ==
 (* Refused, the flush is sent again; after some refusals, any number here,  *)
 (* the table is shut until the next resume: it reads, and writes nothing.   *)
 (* It holds the pin marks handed to it as its own (D52).                    *)
-PinMarks(r) == [r EXCEPT !.since = ram.since, !.failed = ram.failed, !.zero = ram.zero]
 Opened(bit, shut) ==
     /\ ram' = PinMarks([Load(Start(bit, Chunks \ env.clean, ram.clears)) EXCEPT !.shut = shut])
     /\ hist' = IF ram.pc # "off" THEN hist

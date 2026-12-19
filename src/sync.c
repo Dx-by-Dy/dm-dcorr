@@ -62,6 +62,20 @@ bool cache_shut(const struct cache *cache)
     return cache->shut;
 }
 
+/// @brief Whether the table writes nothing to the lower device: shut, or read only (D53)
+/// @details
+/// A table read only, loaded without the right to write, is what one loads to
+/// look at a device without changing it. As a table shut, it settles nothing,
+/// gives the reader what it rebuilds and writes it nowhere, and its suspend
+/// does not sync; it marks the stripes of the log in RAM, so that a rebuild
+/// there takes the rule of a stripe marked, but runs no resync, see
+/// cache_resync_logged. Writes from above do not reach it, and a flush from
+/// above goes to the lower device as it is, see dcorr_map.
+bool cache_writes_nothing(const struct cache *cache)
+{
+    return cache->shut || cache->read_only;
+}
+
 /// @brief Flushes the lower device, writes the bitmap, completes the flushes from above, then writes the
 /// trailing copies
 /// @details
@@ -88,7 +102,10 @@ bool cache_shut(const struct cache *cache)
 /// trailing copy is written, as the data may not be on the device: the areas
 /// stay pinned and their chunks marked as written since the last flush, so
 /// that the next sync writes their trailing copies once the lower device
-/// flushes again, and until then none of those chunks is written back.
+/// flushes again, and until then none of those chunks is written back. The
+/// same if the last flush fails, as the trailing copies and the zeroed entries
+/// may not be on the device then: the pin marks go only once it succeeds, see
+/// metadata_unpin_synced (D52, point 3).
 ///
 /// Expected execution context - the worker, or postsuspend once the worker is
 /// cancelled; may sleep.
@@ -148,6 +165,8 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
     trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_CLEAR, -1, -1, -1, -1, 0, 0, 0, -1);
     if (!sent)
     {
+        // Nothing to make durable: the pin marks go, as after a last flush that succeeds
+        metadata_unpin_synced(metadata);
         stripe_log_trace_flushed(log, true);
         trace_dcorr_table(cache->dc->trace_id, DCORR_TRACE_SYNC_LOG, -1, -1, -1, -1, 0, 0, 0, -1);
         return 0;
@@ -159,10 +178,11 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
     if (r)
     {
         stripe_log_abort(log);
-        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_SYNC_TRAIL_FLUSH, "lower flush after the trailing metadata failed, err=%d\n",
+        DCORR_DEV_ERR_LIMIT(cache->dc->ti, DCORR_LIMIT_SYNC_TRAIL_FLUSH, "lower flush after the trailing metadata failed, err=%d, trailing metadata kept for the next sync\n",
                             r);
         return r;
     }
+    metadata_unpin_synced(metadata);
     stripe_log_write_second(log);
 
     return 0;
@@ -170,16 +190,20 @@ int cache_sync(struct cache *cache, struct bio_list *flushes, bool failed)
 
 /// @brief Waits for all write backs, then completes the flushes and FUA writes
 /// @details
-/// A flush succeeds only if no entry is left that failed to write back, and the
-/// lower device flushed: it promises that the data is on the device.
+/// A flush succeeds only if no entry is left that failed to write back, no
+/// write back failed since the worker took it, and the lower device flushed:
+/// it promises that the data is on the device. A write from above over an
+/// entry that failed takes it off the count of the failed ones, but its data
+/// may be only in RAM when the flush completes, so the pass remembers the
+/// failure itself, see cache->erred (finding 54).
 void cache_complete_flushes(struct cache *cache, struct bio_list *flushes)
 {
-    unsigned long failed;
+    bool failed;
 
     cache_wait_until(cache, !cache_peek_writing(cache));
 
     spin_lock(&cache->lock);
-    failed = cache->nr_failed;
+    failed = cache->nr_failed || cache->erred;
     spin_unlock(&cache->lock);
 
     cache_sync(cache, flushes, failed);
@@ -196,7 +220,7 @@ void cache_complete_flushes(struct cache *cache, struct bio_list *flushes)
 /// @return 0, or the error of the sync
 int cache_crowded_flush(struct cache *cache)
 {
-    if (cache->shut || !metadata_crowded(cache->dc->metadata))
+    if (cache_writes_nothing(cache) || !metadata_crowded(cache->dc->metadata))
         return 0;
 
     cache_wait_until(cache, !cache_peek_jobs(cache));

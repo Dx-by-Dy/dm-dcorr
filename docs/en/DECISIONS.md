@@ -58,8 +58,8 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D49](#d49-how-many-faults-at-once-the-driver-stands) | 2026-12-16 | How many faults at once the driver stands: one with any crashes, two of one cause without silent wrong data, more only where it is cheap | In force; the faults open today are measured by it in K10i |
 | [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything) | 2026-12-17 | A table flushes the lower device at every resume before it reads anything; if that is refused three times it is shut: it reads, and writes nothing until the next resume | Checked by the model checker; in the code, its traces checked |
 | [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) | 2026-12-18 | A fresh chunk, written back since the last sync, is accepted by its leading copy only; a discard writes back the parity entries of its stripes before it marks them | Checked by the model checker; in the code |
-| [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) | 2026-12-18 | The pin marks stay until the last flush of a sync succeeds: kept by a suspend whose sync failed and handed to the next table as the bitmap is, and kept by a sync whose last flush is refused | Checked by the model checker; in the code to follow |
-| [D53](#d53-a-table-read-only-writes-nothing-to-the-lower-device) | 2026-12-18 | A table read only writes nothing to the lower device: it marks the stripes of the log in RAM, settles nothing and gives what it rebuilds to the read alone | Checked by the model checker; in the code to follow |
+| [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) | 2026-12-18 | The pin marks stay until the last flush of a sync succeeds: kept by a suspend whose sync failed and handed to the next table as the bitmap is, and kept by a sync whose last flush is refused | Checked by the model checker; in the code, its traces checked |
+| [D53](#d53-a-table-read-only-writes-nothing-to-the-lower-device) | 2026-12-18 | A table read only writes nothing to the lower device: it marks the stripes of the log in RAM, settles nothing and gives what it rebuilds to the read alone | Checked by the model checker; in the code |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1982,15 +1982,15 @@ numbers in [FINDINGS.md](FINDINGS.md):
 - 45, 46, 47 and 49 are one fault with a crash, point 1: to be fixed. So is the ack window, 36. 49 is closed by
   [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only) on 2026-12-18 where its crash comes before the write back that is lost, not
   with a second crash after it. 45 is closed in the models by
-  [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) on 2026-12-19, the driver to follow.
+  [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) on 2026-12-19, in the driver the same day.
 - 48 is two refused writes, as of a dying drive, and can read wrong data, point 2: to be fixed.
 - 51, found after this decision, is one refused flush with a crash, and reads wrong data, point 1: to be fixed. 52 is one
   copy unread with two crashes: it loses no data by itself, but the protection of a stripe, unseen; it goes with the fix of
   37, as both are the choice of a copy. 53 is weighed in K10i, with the order of the sync.
 - 54, a refused write with a crash, and 55, a lost write beside a discard, are one fault each and lose what a flush
   acknowledged, point 1: to be fixed. Both fixes are cheap; that of 55, [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), closes the ack window where there is no
-  crash, and is in the code since 2026-12-18; that of 54, the pass that remembers a failure, is in the model of the sync since
-  2026-12-19, the driver to follow.
+  crash, and is in the code since 2026-12-18; that of 54, the pass that remembers a failure, is in the model of the sync and
+  in the code since 2026-12-19.
 - 56, a refused flush at a suspend with a crash after the same table is resumed, is one fault and loses what a flush
   acknowledged, point 1: fixed on 2026-12-18 by [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything).
 - 60 is one refused flush where it drops data, point 1, and that beside damage where it drops parity, point 3: closed where
@@ -1998,13 +1998,12 @@ numbers in [FINDINGS.md](FINDINGS.md):
   and the order of the sync.
 - 66 is one refused flush, with no crash, and reads wrong data for good, point 1: to be fixed, after the rule of 55,
   [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), which it needs; closed in the models by
-  [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) on 2026-12-19, the driver to follow. 70, found
-  after this decision, is two refused flushes, as of a dying drive, and reads wrong data, point 2: closed in the models by
-  D52 too. 67 is one refused flush with a restart of the host and a loss of power, point 1; 68 was two refused flushes, point 2,
+  [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) on 2026-12-19, and in the driver the same day. 70,
+  found after this decision, is two refused flushes, as of a dying drive, and reads wrong data, point 2: closed by D52 too. 67 is one refused flush with a restart of the host and a loss of power, point 1; 68 was two refused flushes, point 2,
   and shaped D50 before any code.
 - 61 and 65 need no fault at all, only a restart of the host and a loss of power, and 61 loses what a flush acknowledged,
   point 1: fixed, with 56 and 67, by the flush of [D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything). 62 is no fault of the drive either: a table that may not write must not; closed in the models by
-  [D53](#d53-a-table-read-only-writes-nothing-to-the-lower-device) on 2026-12-19, with 38, the driver to follow.
+  [D53](#d53-a-table-read-only-writes-nothing-to-the-lower-device) on 2026-12-19, with 38, and in the driver the same day.
 - The fault 63 showed, a lost write and damage of another member, is two independent ones, point 3: closed where there is no
   crash by the fix of 55, [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), which costs nothing.
 - A flush that lies, one that succeeds with its writes still in the cache of the drive, is one fault, and today breaks
@@ -2193,9 +2192,10 @@ anything else passes every configuration of the change of the table, with 2 to 5
 V1 allows. It does not spare the marks: the entries of the chunks discarded wait for the bitmap to be durable, so the marks
 are handed over all the same, and the resume gets a sync of its own.
 
-**What it costs.** For each area a suspend drops after a refused sync, its marks: 3 bits and a byte per chunk, 1.4 KiB for an area of
-1024 chunks, 45 KiB at most for the 32 areas of the metadata cache, until the next table takes them or is removed. A refused last flush keeps the areas
-pinned until a sync succeeds, as a refused first flush does; on a drive that goes on refusing, the crowded flush comes sooner.
+**What it costs.** The records of the marks: 3 bits and a byte per chunk, 1.4 KiB for an area of 1024 chunks, 45 KiB for the
+32 areas of the metadata cache, allocated with each table, so that a suspend never fails to keep them (the user's choice of
+2026-12-19, rather than allocated by the suspend that needs them). A refused last flush keeps the areas pinned until a sync
+succeeds, as a refused first flush does; on a drive that goes on refusing, the crowded flush comes sooner.
 
 **What it changes in the checks.** The mark of the parity written since the last flush has no positive control within the
 bounds of D49: what a rebuild takes, the fresh member checked by its leading copy, stands its loss, as in 69; it is kept as
@@ -2221,7 +2221,25 @@ mutations break it there, the marks taken off before the last flush, forgotten a
 by the next table. The barrier of an entry to zero has no positive control in that model: its sync puts the chunks whose
 entries it zeroes among those written back since the last flush, which take the barrier anyway, unless the leading block may
 not be written. A table that takes the marks of the one before tells it to the trace (`MarksTaken`), and the projection on the
-copies goes on from the old table then, as after `TakeOver`. In the driver: to follow.
+copies goes on from the old table then, as after `TakeOver`.
+
+**In the driver**, 2026-12-19. A suspend whose sync failed keeps the marks of each area pinned in records of the metadata
+cache (`metadata_keep_marks`), allocated with it, one for each area, as each record is of an area pinned when the suspend
+came. An area read takes the marks of its region (`metadata_take_kept_locked`), and is pinned then if the table may write;
+a table read only or shut holds them in the record alone, as it never syncs, so they never take its areas. A table that may
+write reads the areas of all its records at its resume, once the lower device has flushed (`metadata_load_kept`), so its
+first sync writes their trailing copies; a reload hands the records over with the bitmap (`metadata_take_marks_over` in
+`dcorr_take_bitmap`), and the trace says so with `MarksTaken`. The sync writes the trailing copies of the areas pinned and
+takes the marks off only once its last flush succeeds, or it had nothing to write (`metadata_unpin_synced`); the barrier of
+a write back asks for a chunk whose entries wait to be zeroed too. A removal says how many chunks lose their marks. One
+exception, decided while the code was written: the areas the sync pins only to replace tombstones by zeros
+([D44](#d44-the-rebuild-with-a-discarded-member), point 4) are written and unpinned at once
+(`metadata_write_tombs`), as before, since a band may have more data columns than the cache has areas; their chunks have
+their bits clear, and the tombstone and zeros accept no data, so a refused last flush leaves at worst a tombstone. Tests on
+the emulated drive: [`test_pin_marks.py`](../../tests/test_pin_marks.py); thirteen of fourteen mutants of the driver fail them,
+the barrier of an entry to zero alone has no positive control here either. The trace of the copies showed that a table shut,
+which drops and reads again an area whose marks it holds in a record alone, was refused by the model of the copies, which kept
+such an area pinned: the model is wrong there, not the driver ([FINDINGS.md](FINDINGS.md), 73).
 
 ## D53. A table read only writes nothing to the lower device
 
@@ -2255,5 +2273,10 @@ next table that may write, and each read of a damaged chunk rebuilds it again.
 **Checked.** The slice: a table read only marks its stripe by the log, settles nothing and writes nothing it rebuilds.
 `KnownReadOnly.cfg`, `KnownReadOnlyWrites.cfg` and `KnownLostTrail.cfg` pass as ordinary configurations: `SliceReadOnly.cfg`,
 `SliceLostTrail.cfg`, and `SliceTables.cfg`, which had the same constants as the second and now checks `ReadOnlyKept` too.
-Three mutations break it: the stripe not marked, a settle and a rebuild in place under such a table. In the driver: to
-follow.
+Three mutations break it: the stripe not marked, a settle and a rebuild in place under such a table.
+
+**In the driver**, 2026-12-19. A table loaded without the right to write is read only (`cache->read_only`), and writes
+nothing as a table shut does (`cache_writes_nothing`): the worker settles nothing and only rebuilds reads, a rebuild is not
+written in place, the crowded flush and the sync of a suspend do not come. It marks the stripes of the log at its first
+resume, without the resync (`cache_resync_logged`), and a flush from above goes to the lower device as it is, as there is
+nothing of its own to make durable. Tests on the emulated drive: [`test_read_only.py`](../../tests/test_read_only.py).

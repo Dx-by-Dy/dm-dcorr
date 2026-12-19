@@ -1,6 +1,6 @@
 # Driver tests
 
-646 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+659 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,9 +9,9 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 646 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 605 tests, 1 of them skipped
-deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 58 of them skipped
+deploy/vm.sh test                                     # all 659 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 618 tests, 1 of them skipped
+deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 69 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
 deploy/vm.sh test test_parity.py --trace-dir /tmp/traces   # with the trace of the protocol of each test (D40)
@@ -622,6 +622,41 @@ trailing copy of the CRC, which still holds it until the sync (D51). Each fails 
 | `test_a_lost_write_beside_a_discard_of_another_member` | 2 | The write back of A lost, then the other member discarded, which marks the stripe, its parity entry written back by age or still in the cache: after a flush A reads its new data, rebuilt. Before D51 the resync took the old data of A into the parity, and A failed its reads (finding 55) |
 | `test_a_lost_deferred_write_beside_a_discard_of_another_member` | 1 | The same with D = 1, A written back deferred (`deferred_chunks` 1): A is rebuilt from the parity of new data, or from the parity of its catch-up |
 | `test_a_parity_dropped_does_not_rebuild_the_old_data` | 1 | `normal_pools`. The flush of the sync after the write back of A refused, dropping both parities of the stripe; A reads new, then is damaged below: its read fails, where before D51 the rebuild gave the old data, which the trailing copy accepted (finding 60) |
+
+### `test_pin_marks.py`: the pin marks until the last flush (9 tests)
+
+On the [emulated drive](#how-a-test-runs), the pin marks of an area kept over a suspend whose sync failed, handed to the next table,
+and kept by a sync whose last flush is refused (D52). A chunk is written old and flushed, then new; a read gives new or an error,
+never old by the trailing copy of its CRC. Each fails on the driver before D52.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_suspend_whose_sync_dropped_the_data_keeps_the_marks` | 2 | The flush of the sync of a suspend refused, dropping the data written back; the same table resumed, or a new one loaded, and flushed: the chunk does not read old (finding 66) |
+| `test_a_last_flush_refused_keeps_the_marks` | 1 | `normal_pools`. A flush refused dropping the data, then the last flush of the next sync refused dropping the trailing copy; a suspend and a resume: the chunk does not read old (finding 70) |
+| `test_a_write_back_after_a_refused_last_flush_takes_a_barrier` | 1 | `normal_pools`. The last flush of a sync refused; the next write back of the chunk takes a barrier (`barriers` grows), and the chunk reads after any loss of power in it (finding 45) |
+| `test_the_entries_of_a_discard_before_a_failed_suspend_are_zeroed` | 2 | A chunk discarded, the flush of the suspend refused, the same table or a new one flushed: both copies of its entry are zero below, and it reads zeros |
+| `test_the_entries_zeroed_before_a_refused_last_flush_are_zeroed_again` | 1 | A chunk discarded; the last flush of the sync that zeroes its entries refused, dropping the writes of both copies: after the next sync both copies of its entry are zero below |
+| `test_a_removal_after_a_failed_suspend_says_the_marks_it_loses` | 1 | `normal_pools`. The flush of the suspend refused, then a removal: the kernel log says the pin marks of how many chunks are lost |
+| `test_a_table_read_only_holds_the_marks_handed_to_it` | 1 | The flush of the sync of a suspend refused, dropping the data, then a table read only: the chunk does not read old, and the drive gets no write |
+
+### `test_read_only.py`: a table read only writes nothing (3 tests)
+
+On the [emulated drive](#how-a-test-runs), a table loaded with `dmsetup create --readonly` after the host went, the drive as a crash
+or damage left it (D53). Each fails on the driver before D53.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_table_read_only_settles_nothing` | 1 | The copies of the CRC of a chunk different, the data new: it reads new, twice, the drive gets no write, and a flush from above reaches the drive (finding 62) |
+| `test_a_table_read_only_rebuilds_without_a_write` | 1 | A damaged sector: each of two reads rebuilds it (`rebuilt` 1, then 2), the drive gets no write and keeps the damage (finding 62) |
+| `test_a_table_read_only_rebuilds_by_the_rule_of_a_stripe_marked` | 1 | `normal_pools`. A crash amid a write back, the data and the parity old below, the leading copy of the CRC new, the data damaged: the table marks the stripe by the log (`resync_pending`), and the read fails, where before the old data came back by the trailing copy (finding 38) |
+
+### `test_flush_errors.py`: a flush fails when a write back failed meanwhile (1 test)
+
+On the [emulated drive](#how-a-test-runs), what a flush from above answers when a write back it waits for fails.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_flush_fails_when_a_write_back_failed_and_was_written_over` | 1 | The leading metadata of the write back of X refused and that of Y held by the drive, while X is written again from above: the flush fails; after the next flush and a loss of power X reads its last data (finding 54) |
 
 ### `test_lifecycle.py`: the device and the module come and go (4 tests)
 
@@ -1545,3 +1580,35 @@ the parity dropped is skipped:
 Then `deploy/farm.py trace` on the files of the traces, the driver with D51 (run `20261218-224318-trace`): 499 taken, 41 skipped,
 none refused; a discard writes back the parity entries of its stripes between its `DiscardReq` and its `Discard`, which the model
 takes as it takes any write back of parity there.
+
+The pin marks until the last flush (D52), a table read only (D53) and the pass that remembers a failure (finding 54), on
+2026-12-19 with `deploy/farm.py mutate`: the tests of `test_pin_marks.py`, `test_read_only.py`, `test_flush_errors.py` and
+`test_resume.py`, on both pools (runs `20261219-153426-mutate`, and `20261219-155904-mutate` once the test of the entries zeroed
+again was added). Failed are the tests on the ordinary pools, then on the smallest, where the driver syncs by itself before
+most of what these tests refuse, so that the mutants of the marks and of the log are caught on the ordinary pools only:
+
+| Change | Failed | Where |
+| ------ | ------ | ----- |
+| A suspend whose sync failed forgets the pin marks | 6, 0 | The cases of a suspend that dropped the data, of the entries of a discard, the removal and the table read only |
+| A reload does not hand them over | 3, 0 | The reload cases and the table read only |
+| An area read does not take them | 5, 0 | As forgotten, but the removal, which still counts them |
+| The areas with marks not read at the resume | 2, 0 | Both cases of the entries of a discard before a failed suspend: no sync writes them |
+| The marks taken off before the last flush | 3, 1 | The two refused last flushes, the barrier after one, the entries zeroed again |
+| The marks taken off at a refused last flush | 2, 0 | The two refused last flushes and the barrier after one |
+| The sync forgets the entries it zeroed | 1, 1 | `test_the_entries_zeroed_before_a_refused_last_flush_are_zeroed_again`, added for it: nothing caught it before |
+| No barrier for a chunk whose entries wait to be zeroed | 0, 0 | Not caught: the sync that zeroes the entries counts the chunk written back since the last flush, which takes the barrier anyway, unless the leading block may not be written, as in the models (D52) |
+| A table read only settles | 1, 0 | `test_a_table_read_only_settles_nothing` |
+| It writes in place what it rebuilt | 2, 1 | `test_a_table_read_only_rebuilds_without_a_write`, and the table read only with marks on the ordinary pools |
+| It marks no stripe of the log | 1, 0 | `test_a_table_read_only_rebuilds_by_the_rule_of_a_stripe_marked` |
+| A flush from above in it goes to the worker | 1, 1 | A hang in `test_a_table_read_only_settles_nothing`: the worker of a table that writes nothing serves no flush |
+| The pass forgets a write back that failed | 1, 1 | `test_a_flush_fails_when_a_write_back_failed_and_was_written_over` |
+| The pass never forgets one | 2, 2 | The same, and `test_a_table_shut_keeps_the_data_it_could_not_write`, whose flushes fail for good |
+
+Then `deploy/farm.py trace` on the files of the traces, the driver with D52, D53 and the fix of 54 (run `20261219-160231-trace`): 498
+taken, 41 skipped, 1 refused: on the smallest pools, the bitmap taken over by a reload whose resume is refused too, at the second
+load of a metadata area by the table shut. The table holds the pin marks it took in a record alone, pins nothing, and reads the area
+again; the model of the copies kept the area pinned (finding 73). It does not since, and all the traces of that run are checked
+again on the host with it. The new files are not among those the farm traces, as `test_resume.py` and `test_fresh.py` are not: traced on
+the copies alone (run `20261219-170705-trace`), 18 pass and 4 are refused, the cases where a refused flush drops the data. The test
+marks the drive changed there (`Damaged`), as the projection has no drop of a write, and the projection starts a new piece at the
+next load of the block, from a table with no pin marks, which then refuses the trailing copy the marks ask for.

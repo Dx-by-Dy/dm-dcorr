@@ -491,7 +491,8 @@ static bool cache_rebuild_cleared(struct cache *cache, u64 member, struct page *
 /// rebuilt are written in place, each run of them apart, as the range may have
 /// gaps; a failed write is an error of its own, and
 /// leaves the chunk damaged, which the next read rebuilds again (D42, point 5).
-/// A table shut does not write them, see cache_open.
+/// A table that writes nothing, shut or read only, does not write them, see
+/// cache_writes_nothing, and each read of the chunk rebuilds it again (D53).
 ///
 /// In a marked stripe a sector that this first try does not rebuild is tried
 /// with the cleared data members among the unknowns, then each by its entry,
@@ -701,7 +702,7 @@ int cache_rebuild_chunk(struct cache *cache, u64 slot, u8 range, bool marked, st
                                          layout->parity_columns) ||
                        (marked && (again & erased[own])) || third_lost;
     result->rebuilt = erased[own];
-    if (cache->shut)
+    if (cache_writes_nothing(cache))
         return 0;
     // Each run of the sectors rebuilt apart: those between, outside the range, may not have been read
     r = 0;
@@ -839,7 +840,7 @@ void cache_rebuild_reads(struct cache *cache)
             DCORR_DEV_WARN_LIMIT(dc->ti, DCORR_LIMIT_REBUILT, "rebuilt %u sectors of the read at sector %llu (lower sector %llu) from the parity of its stripe%s\n",
                                  rebuilt, (unsigned long long)read->sector,
                                  (unsigned long long)layout_data_sector(layout, read->sector),
-                                 cache->shut ? "" : ", and wrote them in place");
+                                 cache_writes_nothing(cache) ? "" : ", and wrote them in place");
         }
         lower_read_end(read, status);
     }

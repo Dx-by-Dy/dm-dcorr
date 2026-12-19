@@ -1076,8 +1076,9 @@ ReadOnlyKept: a table read only leaves the device as it is ([D53](DECISIONS.md#d
 A table read only marks the stripe by the log in RAM, though it cannot resync it, so that a rebuild there takes the rule of a
 stripe marked; it settles nothing, and gives what it rebuilds to the read alone ([D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device)). Keeps NoSilent after a crash and
 damage, or a lost write of the trailing copy, and ReadOnlyKept. Broken by [`slice-read-only-marks-nothing`](../../model/MUTATIONS)
-(NoSilent) and the two above. In the driver: to follow (`src/writeback.c`: `cache_settle_reads`; `src/parity.c`: `cache_resync_logged`;
-`src/rebuild.c`: `cache_rebuild_chunk`).
+(NoSilent) and the two above. In the driver: `src/sync.c`: `cache_writes_nothing`; `src/writeback.c`: `cache_settle_reads`;
+`src/parity.c`: `cache_resync_logged`; `src/rebuild.c`: `cache_rebuild_chunk`; `src/dm-dcorr.c`: `dcorr_map`. Tests of the
+driver: [`test_read_only.py`](../../tests/test_read_only.py).
 
 ## The copies of the metadata
 
@@ -1243,8 +1244,9 @@ what was there before, which no value read tells. Broken by [`sync-status-not-to
 
 A pass for a flush from above remembers that an entry failed to write back, whatever comes over the entry before the pass
 ends: a write from above makes the entry dirty and no longer failed, but the flush still completes with an error. Keeps
-FlushKept. Broken by [`sync-rewrite-hides-the-failure`](../../model/MUTATIONS) (FlushKept). In the driver: to follow
-(`src/cache.c`: `cache_mark_dirty`; `src/sync.c`: `cache_complete_flushes`).
+FlushKept. Broken by [`sync-rewrite-hides-the-failure`](../../model/MUTATIONS) (FlushKept). In the driver: `src/writeback.c`:
+`cache_finish_entry`, `cache_worker` (`cache->erred`); `src/sync.c`: `cache_complete_flushes`. Tests of the driver:
+[`test_flush_errors.py`](../../tests/test_flush_errors.py).
 
 A flush of the lower device that succeeds with nothing made durable, `Lying`, is there to weigh orders of the sync, not
 checked today, as the driver does not stand one: see [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands).
@@ -1303,8 +1305,9 @@ resume of the table. Broken by [`sync-pin-marks-before-the-last-flush`](../../mo
 [`sync-zeroed-without-a-barrier`](../../model/MUTATIONS) (TrailAfterData); in the slice by [`slice-pin-marks-before-the-last-flush`](../../model/MUTATIONS) (Available)
 and [`slice-zeroed-without-a-barrier`](../../model/MUTATIONS) (Available); in the model of the copies by
 [`copies-pin-marks-before-the-last-flush`](../../model/MUTATIONS) and [`copies-pin-marks-lost-at-a-refused-last-flush`](../../model/MUTATIONS)
-(CopiesSound), where the barrier of an entry to zero has no positive control, see D52. In the driver: to follow (`src/metadata_trail.c`:
-`metadata_write_trails`; `src/sync.c`: `cache_sync`; `src/writeback.c`: the barrier).
+(CopiesSound), where the barrier of an entry to zero has no positive control, see D52. In the driver: `src/metadata_trail.c`:
+`metadata_write_trails`, `metadata_unpin_synced`, `metadata_zero_leads`, `metadata_written_since_flush`; `src/sync.c`:
+`cache_sync`. Tests of the driver: [`test_pin_marks.py`](../../tests/test_pin_marks.py).
 
 ## The change of the table
 
@@ -1339,8 +1342,9 @@ an entry lost with the table. Keeps NoSilent where a refused flush of the suspen
 [`table-suspend-forgets-the-failed`](../../model/MUTATIONS) (TGiven), [`table-pin-marks-not-handed-over`](../../model/MUTATIONS) (NoSilent) and
 [`table-removal-keeps-the-history`](../../model/MUTATIONS) (NoSilent); in the model of the copies by
 [`copies-pin-marks-not-handed-over`](../../model/MUTATIONS) and [`copies-pin-marks-not-held`](../../model/MUTATIONS) (CopiesSound). The mark of the parity and those of the entries to zero have no positive
-control, see D52. In the driver: to follow (`src/cache.c`: `cache_suspend`; `src/metadata_trail.c`: `metadata_unpin_all`;
-`src/written.c`: `written_take_over`).
+control, see D52. In the driver: `src/cache.c`: `cache_suspend`; `src/metadata_trail.c`: `metadata_keep_marks`,
+`metadata_take_kept_locked`, `metadata_load_kept`, `metadata_take_marks_over`; `src/dm-dcorr.c`: `dcorr_take_bitmap`,
+`dcorr_preresume`, `dcorr_dtr`. Tests of the driver: [`test_pin_marks.py`](../../tests/test_pin_marks.py).
 
 No mutation shows that the barrier of D27 is needed, a first write back of a chunk with its bit clear waiting for a sync after a
 bitmap was taken over: it is there for the entries of a discard to be zeroed first, and the new table does not zero them.

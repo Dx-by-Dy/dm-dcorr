@@ -134,8 +134,9 @@ struct metadata_area
     /// holds it reads it again.
     bool failed;
 
-    /// @brief Some chunks were written back since the last flush of the lower device; the area
-    /// holds itself until metadata_write_trails or metadata_unpin_all
+    /// @brief Some chunks were written back since the last flush of the lower device, or wait for their entries to be
+    /// zeroed; the area holds itself until a sync whose last flush succeeds, see metadata_unpin_synced, or a suspend
+    /// whose sync failed keeps its pin marks, see metadata_keep_marks
     bool pinned;
 
     /// @brief Metadata blocks of each copy that failed to read, and of the trailing copy that failed to
@@ -171,6 +172,38 @@ struct metadata_area
     struct metadata_cache *mc;
 };
 
+/// @brief The pin marks of an area, kept by the metadata cache once the area is dropped (D52)
+/// @details
+/// The marks of struct metadata_area that say which chunks were written back
+/// since the last flush, which of them failed and which sectors succeeded, and
+/// which chunks a discard cleared, whose entries wait to be zeroed. A suspend
+/// whose sync failed keeps them here, see metadata_keep_marks, as its areas go
+/// and the CRCs are read again at the next resume; the area of the region takes
+/// them when it is read, see metadata_take_kept_locked, and a reload hands them
+/// to the next table as the bitmap is, see metadata_take_marks_over. They go once
+/// a sync whose last flush succeeds has written the area, see
+/// metadata_unpin_synced.
+struct metadata_marks
+{
+    /// @brief Whether the record holds the marks of a region
+    bool used;
+
+    /// @brief The region
+    sector_t region;
+
+    /// @brief As in struct metadata_area
+    DECLARE_BITMAP(written, DCORR_MAX_REGION_CHUNKS);
+
+    /// @brief As in struct metadata_area
+    DECLARE_BITMAP(write_failed, DCORR_MAX_REGION_CHUNKS);
+
+    /// @brief As in struct metadata_area
+    u8 sectors[DCORR_MAX_REGION_CHUNKS];
+
+    /// @brief As in struct metadata_area
+    DECLARE_BITMAP(zeroed, DCORR_MAX_REGION_CHUNKS);
+};
+
 /// @brief The metadata areas of a device kept in RAM
 /// @details
 /// Everything is allocated in metadata_cache_create. An area is read from the
@@ -197,6 +230,16 @@ struct metadata_cache
 
     /// @brief Areas someone holds, the loading and the pinned among them
     unsigned int nr_busy __guarded_by(&lock);
+
+    /// @brief METADATA_AREAS records of the pin marks of areas dropped by a suspend whose sync failed, see struct
+    /// metadata_marks. Each is of an area pinned when the suspend came, and a table that may write reads the areas of
+    /// all of them at its resume, which pins them again, see metadata_load_kept: so there are never more regions with
+    /// marks than areas. Allocated with the cache, so that a suspend never fails to keep them.
+    struct metadata_marks *kept __guarded_by(&lock);
+
+    /// @brief Whether an area that takes kept marks is pinned: the table may write to the lower device, see
+    /// metadata_allow_pins. A table read only or shut holds them in the records alone, as it never syncs.
+    bool may_pin __guarded_by(&lock);
 
     /// @brief An event whenever an area is loaded or let go
     struct dcorr_events events;
@@ -246,7 +289,8 @@ void metadata_settle(struct metadata_cache *mc, struct metadata_area *area, u64 
 bool metadata_may_write_lead(struct metadata_cache *mc, struct metadata_area *area, u64 slot, u8 mask);
 bool metadata_crowded(struct metadata_cache *mc);
 void metadata_lead_add_to_bio(struct metadata_area *area, struct bio *bio, unsigned int first, unsigned int end);
-bool metadata_zero_tombs(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks);
+bool metadata_zero_tombs(struct metadata_cache *mc, struct metadata_area *area, const unsigned long *chunks,
+                         bool *alone);
 
 /// @brief Whether the entry of a chunk a discard cleared gets the tombstone at the sync, rather than zeros (D44)
 /// @details Called by the sync for each such chunk, without the lock of the metadata cache.
@@ -255,7 +299,14 @@ bool metadata_zero_tombs(struct metadata_cache *mc, struct metadata_area *area, 
 typedef bool (*metadata_tomb_fn)(void *ctx, u64 slot);
 
 unsigned int metadata_write_trails(struct metadata_cache *mc, metadata_tomb_fn tomb, void *ctx);
-void metadata_unpin_all(struct metadata_cache *mc);
+unsigned int metadata_write_tombs(struct metadata_cache *mc, struct metadata_area *area, metadata_tomb_fn tomb,
+                                  void *ctx);
+void metadata_unpin_synced(struct metadata_cache *mc);
+void metadata_keep_marks(struct metadata_cache *mc);
+void metadata_allow_pins(struct metadata_cache *mc, bool allow);
+void metadata_load_kept(struct metadata_cache *mc);
+u64 metadata_take_marks_over(struct metadata_cache *mc, struct metadata_cache *old);
+u64 metadata_kept_chunks(struct metadata_cache *mc);
 void metadata_drop(struct metadata_cache *mc);
 void metadata_trace_copies(struct metadata_area *area, enum dcorr_trace_copy e, enum metadata_copy copy,
                            unsigned int first, unsigned int end, int fua, int ok);

@@ -462,8 +462,10 @@ stateDiagram-v2
     Loading --> Held: both copies read
     Held --> Unused: the last holder lets it go
     Unused --> Held: its region needed again
+    Loading --> Pinned: pin marks kept for its region
     Held --> Pinned: a write back ended, or a discard
-    Pinned --> Unused: a sync wrote the trailing copy
+    Pinned --> Unused: the last flush of a sync succeeded
+    Pinned --> Free: a suspend whose sync failed keeps its pin marks
     Unused --> Loading: another region needs it
     Unused --> Free: a suspend
     Held: Held by a read or a job
@@ -482,10 +484,14 @@ stateDiagram-v2
 
 Another region takes the area unused longest. An area with a metadata block that failed in both copies is read again
 by the next to need it once it is unused. The worker syncs before a street once half of the areas are busy, so a read
-always finds one that is not pinned. Covered by [`test_metadata.py`](../../tests/test_metadata.py) (all);
+always finds one that is not pinned. The pin marks of an area stay until the last flush of a sync succeeds; a suspend whose
+sync failed keeps them in a record of the cache, and the area read again takes them, pinned in a table that may write,
+which reads all such areas at its resume ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)). Covered by [`test_metadata.py`](../../tests/test_metadata.py) (all);
 [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_device_works_again_once_the_sector_reads`. In the
 driver: `src/metadata.c`: `metadata_get`, `metadata_load`, `metadata_crowded`, `metadata_drop`;
-`src/metadata_trail.c`: `metadata_written`, `metadata_write_trails`; `src/sync.c`: `cache_crowded_flush`.
+`src/metadata_trail.c`: `metadata_written`, `metadata_write_trails`, `metadata_unpin_synced`, `metadata_keep_marks`,
+`metadata_take_kept_locked`, `metadata_load_kept`; `src/sync.c`: `cache_crowded_flush`. Covered too by
+[`test_pin_marks.py`](../../tests/test_pin_marks.py) (all).
 
 ## Who waits for whom
 
@@ -543,6 +549,7 @@ sequenceDiagram
         W->>Low: second copy of the log with FUA
     end
     Note over Low: both copies durable before the next write back
+    W->>W: the pin marks go, unless that flush failed
 ```
 
 Covered by [`test_durability.py`](../../tests/test_durability.py) (all);
@@ -553,7 +560,10 @@ Covered by [`test_durability.py`](../../tests/test_durability.py) (all);
 
 The same sync runs for a barrier, when half the metadata areas are busy, and on a suspend. If the first flush
 fails, the flushes from above fail and no trailing copy is written; the chunks written back stay pinned for the
-next sync: [A failed flush of the lower device](#a-failed-flush-of-the-lower-device).
+next sync: [A failed flush of the lower device](#a-failed-flush-of-the-lower-device). If the last one fails, they stay
+pinned too, and the next sync writes the trailing copies again
+([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds));
+[`test_pin_marks.py`](../../tests/test_pin_marks.py): `test_a_write_back_after_a_refused_last_flush_takes_a_barrier`.
 
 ## The life of a stripe
 

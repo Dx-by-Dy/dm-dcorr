@@ -232,6 +232,10 @@ struct cache
     unsigned long nr_dirty __guarded_by(&lock);
     unsigned long nr_writing __guarded_by(&lock);
     unsigned long nr_failed __guarded_by(&lock);
+
+    /// @brief A write back of data failed since the worker took the flushes from above it serves, whatever came over
+    /// the entry since: those flushes fail, as the data written over a failed entry may be only in RAM (finding 54)
+    bool erred __guarded_by(&lock);
     unsigned long nr_parity_free __guarded_by(&lock);
     unsigned long nr_parity_dirty __guarded_by(&lock);
     unsigned long nr_parity_writing __guarded_by(&lock);
@@ -267,6 +271,9 @@ struct cache
     /// @brief The lower device refused the flushes of the last resume, so nothing is written to it, see cache_open
     /// @details Changed only in preresume, when no request of the device and no worker runs.
     bool shut;
+
+    /// @brief The table may not write to the lower device: it writes nothing there, see cache_writes_nothing (D53)
+    bool read_only;
 
     /// @brief The worker writes back everything dirty, set during a suspend
     bool write_all __guarded_by(&lock);

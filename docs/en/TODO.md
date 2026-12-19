@@ -38,12 +38,8 @@ in a run, **From reading** means it was only found in the code.
   since then read their old data. The destructor says how many blocks are lost. Fix, if it matters: keep the
   bitmap in the module by UUID for the next table, with a check that the device did not change in between. A reload as a
   table read only loses them too, from reading on 2026-12-17: it takes the bitmap over, and never writes it. The pin marks
-  go with them by [D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds): the chunks written back since the last flush before the suspend are then not fresh, and their
-  trailing copies are not written, as the destructor is to say too.
-- **After a failed sync of a suspend, the entries of the chunks discarded before it are not zeroed.** By decision
-  on 2026-11-30 (D26, D27): the marks are in the metadata areas, which the suspend drops, so in a range read only
-  later those chunks read their old data. Fix: keep the marks with the bitmap, chosen in [D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds), the pin marks handed to the
-  next table; the models have it, the driver does not yet.
+  go with them by [D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds): the chunks written back since the last flush before the suspend are then not fresh, their
+  trailing copies are not written and the entries of the chunks discarded are not zeroed, as the destructor says too.
 - **The device cannot grow.** By decision on 2026-11-15: the size of the lower device must be the one it was
   formatted for. Fix: a feature of its own, adding groups of the same size, as `xfs_growfs` does, rewriting
   every superblock and one trailing copy of the bitmap.
@@ -85,44 +81,6 @@ in a run, **From reading** means it was only found in the code.
   takes more than m of them at m = 2. Fix, if a single bound is wanted: tell the bound of the last group, or leave
   it out of the data, or, as the outside review of 2026-12-14 proposes with its layouts B and C (D46), no short group:
   the last full group made longer, up to twice, so that the distance of its members stays G / c or more.
-- **A failed last flush of a sync leaves a chunk with no barrier.** Found on 2026-12-16 in the slice model
-  and confirmed by reading; not run in the VM. A sync writes the trailing copies, takes them
-  into RAM and unpins the areas (`metadata_write_trails`), then flushes; if that flush fails, it only returns the error.
-  The drive may have dropped those copies, but the next write back of the chunk finds nothing written since the last
-  flush and both copies equal in RAM: no barrier, no settle. A crash after its leading copy leaves the data of before
-  with a newer CRC in the leading copy and an older one in the trailing: neither accepts it, the rebuild in a dirty
-  stripe takes it only if both do, and the read fails, also for data a flush acknowledged. Needs a flush that fails and
-  then a crash. With a refused flush before it that dropped the data, a suspend and a resume, the old data passes by the
-  trailing copy, without an error: two refused flushes (finding 70, in the model of the change of the table, run). Fix: keep
-  the areas pinned and their chunks written since the last flush until that flush succeeds, as after a failed first flush,
-  and have a chunk whose entries wait to be zeroed take the barrier too: chosen in [D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds), the models pass with it
-  (`model/cfg/slice/SliceLastFlush.cfg`, `model/cfg/sync/SyncLastFlush.cfg`, `model/cfg/table/TableLastFlush.cfg`, run), the
-  driver is to follow.
-- **A write over an entry that failed hides the failure from the flush.** Found on 2026-12-16 in the model of the sync
-  and confirmed by reading; not run in the VM. A pass for a flush from above writes back a
-  chunk, the drive refuses it, and the entry counts in `nr_failed`. A write from above over it makes it dirty again
-  (`cache_mark_dirty`) and lowers the count, and `cache_complete_flushes` reads the count only at the end of the pass:
-  the flush is acknowledged, though what it covered is in RAM alone, and a crash loses it. So it goes for an entry
-  given up after a refused flush. Needs one refused request, a write to the same chunk before the pass ends, and a
-  crash. Fix: the pass remembers that an entry failed, whatever becomes of the entry; the model of the sync has it since
-  2026-12-19 and passes (`model/cfg/sync/SyncOverFailed.cfg`, run), the driver is to follow.
-- **A suspend whose sync failed forgets what may not be durable.** Found on 2026-12-17 by an outside review, confirmed by
-  reading, reproduced in the model of the change of the table; not run in the VM. The first flush
-  of the sync is refused and the drive drops the data of a chunk; `cache_suspend` unpins the areas, and which chunks were
-  written back since the last flush goes with them. No later sync writes the trailing copy, which accepts the old data for
-  good: after a resume or a reload a flush from above is acknowledged and a read gives the old data, without an error and
-  with no crash. The parity on the device may still have the new data, but a direct read passes, and the resync after a
-  reload writes the parity from the old. Fix, of two parts, neither enough alone (run): the marks kept over a failed suspend and
-  handed to the next table, as the bitmap is (D27), which closes the item on the entries of the chunks discarded too; and the rule
-  of [D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), a fresh chunk accepted by its leading copy only, in the code since 2026-12-18. The first is chosen in
-  [D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds): the model of the change of the table passes with it (`model/cfg/table/TableForgotten.cfg`, run), the driver is to
-  follow. After a crash in the ack window the item on a failed flush below stays.
-- **A table that may not write writes to the lower device.** From reading on 2026-12-17, run in the VM; the slice model has
-  it. `cache_settle_reads` writes the trailing copy of a chunk a read found with copies
-  that differ, and `cache_rebuild_chunk` the sectors it rebuilt, in place; only the bitmaps ask
-  `dm_table_get_mode`. Such a table is what one loads to look at a device without changing it, and with the item on the
-  log of such a table below a value rebuilt wrongly is written too. Fix: neither of the two in such a table, the data rebuilt given to
-  the read alone: chosen in [D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device), the slice passes with it (`model/cfg/slice/SliceTables.cfg`, run), the driver is to follow.
 - **A chunk is written back with one copy of its CRC on the device.** Found on 2026-12-16 in the model of the copies
   (`model/cfg/copies/KnownOneCopy.cfg`, `model/cfg/copies/KnownUnreadLead.cfg`), confirmed by reading; not run in the VM. The write back
   puts the new CRC over the leading copy and relies on the trailing one for the data below until it is replaced. When
@@ -245,15 +203,6 @@ in a run, **From reading** means it was only found in the code.
   block fails, and the flushes from above with it. Writing the other copy instead would risk the only good one.
   Nothing is lost: the reads go on, which is what counts, as the data is to be moved off such a drive, while the
   device runs, since the bits of the chunks first written meanwhile are only in RAM.
-- **A table that may not write marks no stripe of the log.** From reading, by the same review: `cache_resync_logged`
-  returns on such a table, as it cannot run the resync, so after a crash the stripes dirty in the log are not
-  marked, and a rebuild in one of them takes what either copy of the CRC accepts, as in the item before. A table
-  read only is what one loads to look at a device after a crash. The second review adds a case with no damage: a
-  lost write of a trailing copy, then a deferred write of the chunk cut by a crash, and the read only table rebuilds
-  the data before both from the parity, accepted by the stale trailing copy. Fix: mark them in RAM without the
-  resync, so that a rebuild takes the rule of a marked stripe (D42, point 4); in its model that closed both. Chosen in
-  [D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device): the slice passes with it (`model/cfg/slice/SliceReadOnly.cfg`, `model/cfg/slice/SliceLostTrail.cfg`, run), the driver
-  is to follow.
 - **A discard leaves the entries of a chunk whose bit is clear.** From reading, by the same review:
   `cache_zero_cleared` takes such entries as matching no data, but after a crash before the first copy of the bitmap
   of a first write back, or a write back that failed and still landed, the leading copy holds the CRC of data on the

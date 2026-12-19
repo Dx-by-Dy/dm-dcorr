@@ -1,0 +1,31 @@
+{"e": "Note", "text": "The last flush of a sync is refused: the pin marks stay (D52), and the next write back of the chunk waits for a sync, which writes its trailing copy again."}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
+{"e": "CopyLoad", "dev": "a", "block": 0, "lead": 1, "trail": 1}
+{"e": "EntrySet", "dev": "a", "slot": 3, "block": 0, "copy": 1, "mask": 255, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
+{"e": "CopyWrite", "dev": "a", "block": 0, "copy": 1, "fua": true}
+{"e": "CopyDone", "dev": "a", "block": 0, "copy": 1, "ok": true}
+{"e": "ChunkWrite", "dev": "a", "slot": 3, "block": 0, "mask": 255}
+{"e": "ChunkEnd", "dev": "a", "slot": 3, "block": 0, "mask": 255, "ok": true}
+{"e": "BitSet", "dev": "a", "log": false, "block": 0, "bit": 3}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "EntrySet", "dev": "a", "slot": 3, "block": 0, "copy": 2, "mask": 255, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
+{"e": "CopyWrite", "dev": "a", "block": 0, "copy": 2, "fua": false}
+{"e": "CopyDone", "dev": "a", "block": 0, "copy": 2, "ok": true}
+{"e": "Flush", "dev": "a", "ok": false}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "EntrySet", "dev": "a", "slot": 3, "block": 0, "copy": 2, "mask": 255, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
+{"e": "CopyWrite", "dev": "a", "block": 0, "copy": 2, "fua": false}
+{"e": "CopyDone", "dev": "a", "block": 0, "copy": 2, "ok": true}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "EntrySet", "dev": "a", "slot": 3, "block": 0, "copy": 1, "mask": 255, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
+{"e": "CopyWrite", "dev": "a", "block": 0, "copy": 1, "fua": true}
+{"e": "CopyDone", "dev": "a", "block": 0, "copy": 1, "ok": true}
+{"e": "ChunkWrite", "dev": "a", "slot": 3, "block": 0, "mask": 255}
+{"e": "ChunkEnd", "dev": "a", "slot": 3, "block": 0, "mask": 255, "ok": true}
+{"e": "Flush", "dev": "a", "ok": true}
+{"e": "EntrySet", "dev": "a", "slot": 3, "block": 0, "copy": 2, "mask": 255, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
+{"e": "CopyWrite", "dev": "a", "block": 0, "copy": 2, "fua": false}
+{"e": "CopyDone", "dev": "a", "block": 0, "copy": 2, "ok": true}
+{"e": "Flush", "dev": "a", "ok": true}

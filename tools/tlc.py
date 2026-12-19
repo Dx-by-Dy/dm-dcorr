@@ -357,6 +357,7 @@ COPY_EVENTS = {
     "EntryLoad": ("slot", "block", "copy", "crcs"), "EntrySet": ("slot", "block", "copy", "mask", "crcs"),
     "ZeroMark": ("slot", "block"), "ChunkRead": ("slot", "block", "mask", "ok", "crcs"),
     "ChunkWrite": ("slot", "block", "mask"), "ChunkEnd": ("slot", "block", "mask", "ok"),
+    "MarksTaken": (),
 }
 # What a test marks: the copy of a crash taken; copies of the blocks of a bitmap, or anything on the lower device,
 # about to be changed by the test itself; the whole lower device put back to a state of its past,
@@ -802,14 +803,14 @@ def copy_traces(events):
     common = []
     for at, (n, ev) in enumerate(events):
         name = ev["e"]
-        if name in COPY_EVENTS:
+        if name in COPY_EVENTS and "block" in ev:
             own, slots = blocks.setdefault(ev["block"], ([], {}))
             if "slot" in ev:
                 where[ev["slot"]] = ev["block"]
                 slots.setdefault(ev["slot"], []).append((at, n, ev))
             else:
                 own.append((at, n, ev))
-        elif name in MARKS or name in ("Flush", "TakeOver", "Suspend", "Resume"):
+        elif name in MARKS or name in ("Flush", "TakeOver", "MarksTaken", "Suspend", "Resume"):
             common.append((at, n, ev))
     for at, (n, ev) in enumerate(events):
         if ev["e"] in ("BitSet", "BitClear") and not ev["log"]:
@@ -847,7 +848,8 @@ def project_copies(events, slot, sector):
 
     It follows one table at a time, as project_block does. A piece starts where a table reads the block in both
     copies, and ends where the test changes the lower device itself. The CRCs are numbered as they come. The flushes a
-    table sends at its first resume come before its event Resume (D50), and are put after it."""
+    table sends at its first resume come before its event Resume (D50), and are put after it. A table that took the
+    bitmap or the pin marks of the one before goes on from it, as TakeOver."""
     pieces = []
     opening = {}        # the first flushes of the tables not resumed yet, by table: whether each succeeded
     numbers = {}
@@ -878,7 +880,8 @@ def project_copies(events, slot, sector):
         if name in ("Damaged", "Replaced"):
             out = None
             continue
-        if name == "TakeOver":
+        if name in ("TakeOver", "MarksTaken"):
+            # The next table goes on from the RAM of this one: its bitmap, or its pin marks (D27, D52)
             over = ev["dev"]
             continue
         if name == "Resume" and ev["dev"] == dev and not crashed:

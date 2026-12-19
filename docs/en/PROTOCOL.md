@@ -1301,7 +1301,9 @@ the batch again; a chunk whose entries wait to be zeroed takes the barrier too, 
 after the discard. Keeps CrcKept and TrailAfterData after a refused last flush, and NoSilent after two refused flushes and a
 resume of the table. Broken by [`sync-pin-marks-before-the-last-flush`](../../model/MUTATIONS) (NoSilent) and
 [`sync-zeroed-without-a-barrier`](../../model/MUTATIONS) (TrailAfterData); in the slice by [`slice-pin-marks-before-the-last-flush`](../../model/MUTATIONS) (Available)
-and [`slice-zeroed-without-a-barrier`](../../model/MUTATIONS) (Available). In the driver: to follow (`src/metadata_trail.c`:
+and [`slice-zeroed-without-a-barrier`](../../model/MUTATIONS) (Available); in the model of the copies by
+[`copies-pin-marks-before-the-last-flush`](../../model/MUTATIONS) and [`copies-pin-marks-lost-at-a-refused-last-flush`](../../model/MUTATIONS)
+(CopiesSound), where the barrier of an entry to zero has no positive control, see D52. In the driver: to follow (`src/metadata_trail.c`:
 `metadata_write_trails`; `src/sync.c`: `cache_sync`; `src/writeback.c`: the barrier).
 
 ## The change of the table
@@ -1335,7 +1337,8 @@ since the last flush stays fresh, and the next sync writes its trailing copy. A 
 an entry lost with the table. Keeps NoSilent where a refused flush of the suspend dropped a write, with no crash. Broken by
 [`table-suspend-forgets-the-pin-marks`](../../model/MUTATIONS) (NoSilent), [`table-suspend-forgets-the-written-back`](../../model/MUTATIONS) (NoSilent),
 [`table-suspend-forgets-the-failed`](../../model/MUTATIONS) (TGiven), [`table-pin-marks-not-handed-over`](../../model/MUTATIONS) (NoSilent) and
-[`table-removal-keeps-the-history`](../../model/MUTATIONS) (NoSilent). The mark of the parity and those of the entries to zero have no positive
+[`table-removal-keeps-the-history`](../../model/MUTATIONS) (NoSilent); in the model of the copies by
+[`copies-pin-marks-not-handed-over`](../../model/MUTATIONS) and [`copies-pin-marks-not-held`](../../model/MUTATIONS) (CopiesSound). The mark of the parity and those of the entries to zero have no positive
 control, see D52. In the driver: to follow (`src/cache.c`: `cache_suspend`; `src/metadata_trail.c`: `metadata_unpin_all`;
 `src/written.c`: `written_take_over`).
 

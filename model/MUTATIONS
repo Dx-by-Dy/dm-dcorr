@@ -723,9 +723,9 @@ A table reads the copies of the CRCs at its resume with no flush of the lower de
 >>>
 
 ## no-barrier-after-a-clear CopiesTwo.cfg Kept
-A chunk discarded is written back though the clear of its bit is not durable yet.
+A chunk discarded is written back though the clear of its bit is not durable yet, nor are its entries zeroed.
 <<<
-Ready(c) == c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+Ready(c) == c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
 ===
 Ready(c) == c \notin ram.since /\ ~SettleDue(c)
 >>>
@@ -736,6 +736,38 @@ The data of a write back is sent though the write of its leading metadata block 
 IF end = "fails" THEN Fails(ram, ram.job.chunks) ELSE [ram EXCEPT !.job.step = "data"]
 ===
 [ram EXCEPT !.job.step = "data"]
+>>>
+
+## copies-pin-marks-before-the-last-flush CopiesLastFlush.cfg CopiesSound
+A sync takes the pin marks off as it writes the trailing copy, before its last flush (45, 70).
+<<<
+    /\ LET rest(r) == [r EXCEPT !.pc = "last"] IN
+===
+    /\ LET rest(r) == [r EXCEPT !.pc = "last", !.since = {}, !.failed = {}, !.zero = {}] IN
+>>>
+
+## copies-pin-marks-lost-at-a-refused-last-flush CopiesLastFlush.cfg CopiesSound
+A sync whose last flush is refused forgets the pin marks.
+<<<
+       \/ FlushFails("last", Ended(hist)) /\ ram' = [ram EXCEPT !.pc = "idle"]
+===
+       \/ FlushFails("last", Ended(hist)) /\ ram' = [ram EXCEPT !.pc = "idle", !.since = {}, !.failed = {}, !.zero = {}]
+>>>
+
+## copies-pin-marks-not-handed-over CopiesLastFlush.cfg CopiesSound
+A suspend whose sync failed drops the pin marks with the area, as metadata_unpin_all did (66).
+<<<
+Follows(bit, clears) == PinMarks([Start(bit, {}, clears) EXCEPT !.pc = "next"])
+===
+Follows(bit, clears) == [Start(bit, {}, clears) EXCEPT !.pc = "next"]
+>>>
+
+## copies-pin-marks-not-held CopiesLastFlush.cfg CopiesSound
+The next table reads the area but does not hold the pin marks handed to it as its own.
+<<<
+    /\ ram' = PinMarks([Load(Start(bit, Chunks \ env.clean, ram.clears)) EXCEPT !.shut = shut])
+===
+    /\ ram' = [Load(Start(bit, Chunks \ env.clean, ram.clears)) EXCEPT !.shut = shut]
 >>>
 
 ## marked-chunk-by-the-trailing-copy CopiesDamage.cfg CopiesSound

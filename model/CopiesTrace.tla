@@ -36,9 +36,11 @@ C == 1
 (* left: the copies of the block the driver may leave unwritten, as it said *)
 (* so; read: the data just read to settle the chunk; flushed: the device has *)
 (* flushed since the resume of the table; asked: it was told to, though it   *)
-(* may have refused, and the table is shut then (D50).                      *)
+(* may have refused, and the table is shut then (D50); zeroed: the entry of  *)
+(* the chunk was zeroed in this sync, as the mark stays until the last flush *)
+(* succeeds and the next sync zeroes it again (D52).                        *)
 Aside == [put |-> None, read |-> None, sent |-> [x \in Copy |-> None], lands |-> TRUE, trailed |-> FALSE,
-          left |-> {}, flushed |-> FALSE, asked |-> FALSE]
+          left |-> {}, flushed |-> FALSE, asked |-> FALSE, zeroed |-> FALSE]
 
 Value(v) == IF v = 0 THEN Empty ELSE v
 NoneSent == \A x \in Copy : aside.sent[x] = None
@@ -47,6 +49,8 @@ NoJob == ram.job = None
 At(steps) == IF NoJob THEN FALSE ELSE ram.job.step \in steps
 Only(v) == [c \in Chunks |-> v]
 Syncing == ram.pc = "copies"
+ZeroDue == ram.zero # {} /\ ~aside.zeroed
+NoMarks(r) == [r EXCEPT !.since = {}, !.failed = {}, !.zero = {}]
 
 -----------------------------------------------------------------------------
 (* A CRC put into the leading copy in RAM: by a write back, StartWriteBack; *)
@@ -59,16 +63,16 @@ SetLead(v) ==
     /\ hist' = [hist EXCEPT ![C] = Stored(@, v)]
     /\ UNCHANGED <<dev, vol, out, env, n, aside>>
 SetZero(v) ==
-    /\ v = Empty /\ Syncing /\ C \in ram.zero /\ Loaded /\ Held # {} /\ MayWrite("L", {})
-    /\ ram' = [ram EXCEPT !.L[C] = Empty, !.since = @ \cup {C}, !.failed = @ \ {C}, !.zero = {}]
-    /\ aside' = [aside EXCEPT !.trailed = FALSE]
+    /\ v = Empty /\ Syncing /\ C \in ram.zero /\ ~aside.zeroed /\ Loaded /\ Held # {} /\ MayWrite("L", {})
+    /\ ram' = [ram EXCEPT !.L[C] = Empty, !.since = @ \cup {C}, !.failed = @ \ {C}]
+    /\ aside' = [aside EXCEPT !.trailed = FALSE, !.zeroed = TRUE]
     /\ UNCHANGED <<dev, vol, out, env, n, hist>>
 
 (* Into the trailing copy: by a settle, or by the sync. *)
 SetTrail(v) ==
     /\ Loaded /\ v = ram.L[C] /\ aside.put = None
     /\ \/ Idle /\ SettleDue(C) /\ aside.flushed /\ aside.read = v
-       \/ Syncing /\ C \in Trailing /\ ram.zero = {}
+       \/ Syncing /\ C \in Trailing /\ ~ZeroDue
     /\ aside' = [aside EXCEPT !.put = v, !.read = None]
     /\ UNCHANGED vars
 
@@ -92,7 +96,7 @@ Write(x, fua) ==
     /\ IF x = "L"
        THEN /\ Sends("L", ram.L, fua)
             /\ IF fua THEN Idle /\ Held # {} /\ MayWrite("L", Under) /\ (NoJob \/ At({"lead"}))
-               ELSE Syncing /\ ram.zero = {} /\ MayWrite("L", {})
+               ELSE Syncing /\ ~ZeroDue /\ MayWrite("L", {})
        ELSE /\ Sends("T", Trail, fua)
             /\ IF fua THEN Idle /\ MayWrite("T", IF aside.put = None THEN {} ELSE {C})
                ELSE Syncing /\ MayWrite("T", {}) /\ (C \in Trailing /\ ~aside.trailed => aside.put # None)
@@ -113,9 +117,9 @@ Done(x, ok) ==
 (* not read and a chunk matches only it.                                    *)
 Refused(x) ==
     /\ Loaded /\ x \in ram.filled
-    /\ ram' = IF x = "L" /\ Syncing THEN [ram EXCEPT !.zero = {}] ELSE ram
-    /\ aside' = [aside EXCEPT !.left = @ \cup {x}, !.put = IF x = "T" THEN None ELSE @]
-    /\ UNCHANGED <<dev, vol, out, env, n, hist>>
+    /\ aside' = [aside EXCEPT !.left = @ \cup {x}, !.put = IF x = "T" THEN None ELSE @,
+                              !.zeroed = @ \/ (x = "L" /\ Syncing)]
+    /\ UNCHANGED <<dev, vol, out, ram, env, n, hist>>
 
 -----------------------------------------------------------------------------
 (* The data of the chunk sent, only once its CRC is durable, and the end of *)
@@ -171,11 +175,12 @@ MarkZero ==
 
 -----------------------------------------------------------------------------
 (* The area read, Load: what each copy that read holds is what the device   *)
-(* has, or is learnt now. Not before the flush of the resume.               *)
+(* has, or is learnt now. Not before the flush of the resume. An area read  *)
+(* again keeps the pin marks a suspend kept or a table handed over (D52).   *)
 Found(x, v) == View(x, C) \in {v, Untold}
 Learn(x, v) == [dev EXCEPT ![x][C] = IF vol[x][C] = None THEN v ELSE @]
 LoadAs(readable, set, lead, trail) ==
-    /\ ram.pc # "down" /\ NoJob /\ ram.since = {} /\ ram.zero = {} /\ aside.asked
+    /\ ram.pc # "down" /\ NoJob /\ (Loaded => ram.since = {} /\ ram.zero = {}) /\ aside.asked
     /\ readable = {} \/ set = (C \in ram.bit)
     /\ set /\ "L" \in readable => Found("L", lead)
     /\ set /\ "T" \in readable => Found("T", trail)
@@ -186,7 +191,8 @@ LoadAs(readable, set, lead, trail) ==
        ram' = [ram EXCEPT !.L = IF "L" \in readable THEN now("L") ELSE IF "T" \in readable THEN now("T") ELSE Only(Untold),
                           !.T = IF "T" \in readable THEN now("T") ELSE IF "L" \in readable THEN now("L") ELSE Only(Untold),
                           !.bad = Copy \ readable,
-                          !.filled = IF Cardinality(readable) = 1 THEN Copy \ readable ELSE {}, !.failed = {}]
+                          !.filled = IF Cardinality(readable) = 1 THEN Copy \ readable ELSE {},
+                          !.failed = IF Loaded THEN {} ELSE @]
     /\ aside' = [Aside EXCEPT !.flushed = aside.flushed, !.asked = TRUE]
     /\ UNCHANGED <<vol, env, n, hist>>
 
@@ -212,7 +218,8 @@ Flush(ok) ==
                                       /\ env' = [env EXCEPT !.bits[C] = @ \cup {C \in ram.bit}]
          [] ram.pc = "bits" /\ ok  -> ram' = [ram EXCEPT !.pc = "copies", !.clears = FALSE] /\ Durable
          [] ram.pc = "idle" /\ ok  -> UNCHANGED <<ram, env>>
-         [] ram.pc = "last"        -> ram' = [ram EXCEPT !.pc = "idle"] /\ UNCHANGED env
+         [] ram.pc = "last"        -> /\ ram' = IF ok THEN NoMarks([ram EXCEPT !.pc = "idle"]) ELSE [ram EXCEPT !.pc = "idle"]
+                                      /\ UNCHANGED env
          [] OTHER                  -> ~ok /\ ram.pc # "copies" /\ ram' = [ram EXCEPT !.pc = "idle"] /\ UNCHANGED env
     /\ aside' = [aside EXCEPT !.flushed = @ \/ (ok /\ ram.pc \in {"flush", "idle"}), !.asked = TRUE]
     /\ UNCHANGED <<out, hist>>
@@ -220,27 +227,27 @@ Flush(ok) ==
 (* The steps of the sync no event tells: its start; the bitmap with nothing *)
 (* of this chunk to write, or a write of it that failed; and the copies     *)
 (* over, once the CRCs of the sync are in both, or the driver said it       *)
-(* leaves the block; the last flush, with nothing to make durable.          *)
+(* leaves the block; the last flush, with nothing to make durable, after   *)
+(* which the pin marks go, as after one that succeeds (D52).               *)
 Silent ==
     /\ NoneSent /\ aside.put = None
     /\ \/ /\ Idle /\ NoJob /\ ram' = [ram EXCEPT !.pc = "flush"] /\ UNCHANGED <<env, aside>>
        \/ /\ ram.pc = "bits" /\ env.bits[C] = {C \in ram.bit}
           /\ ram' = [ram EXCEPT !.pc = "copies", !.clears = FALSE] /\ UNCHANGED <<env, aside>>
        \/ /\ ram.pc = "bits" /\ ram' = [ram EXCEPT !.pc = "idle"] /\ UNCHANGED <<env, aside>>
-       \/ /\ Syncing /\ (ram.zero = {} \/ (Loaded /\ Held = {}))
+       \/ /\ Syncing /\ (~ZeroDue \/ (Loaded /\ Held = {}))
           /\ Trailing = {} \/ aside.trailed \/ "T" \in aside.left
-          /\ ram' = [ram EXCEPT !.pc = "last", !.since = {}, !.failed = {}, !.zero = {}]
-          /\ aside' = [aside EXCEPT !.trailed = FALSE, !.left = {}]
+          /\ ram' = [ram EXCEPT !.pc = "last"]
+          /\ aside' = [aside EXCEPT !.trailed = FALSE, !.left = {}, !.zeroed = FALSE]
           /\ UNCHANGED env
-       \/ /\ ram.pc = "last" /\ vol = NoVol /\ ram' = [ram EXCEPT !.pc = "idle"] /\ UNCHANGED <<env, aside>>
+       \/ /\ ram.pc = "last" /\ vol = NoVol /\ ram' = NoMarks([ram EXCEPT !.pc = "idle"]) /\ UNCHANGED <<env, aside>>
     /\ UNCHANGED <<dev, vol, out, n, hist, l>>
 
 -----------------------------------------------------------------------------
-(* The change of the table. A suspend drops the area, after a sync, or with *)
-(* what it has still to write if that failed. The next table starts after a *)
-(* crash, or takes over the bitmap of the old one, Reload.                  *)
-Forgets(r) == [r EXCEPT !.L = NoBlock, !.T = NoBlock, !.bad = {}, !.filled = {}, !.since = {}, !.failed = {},
-                        !.zero = {}]
+(* The change of the table. A suspend drops the area, after a sync, or     *)
+(* keeping its pin marks if that failed (D52). The next table starts after  *)
+(* a crash, or takes over the bitmap or the marks of the old one, Reload.   *)
+Forgets(r) == [r EXCEPT !.L = NoBlock, !.T = NoBlock, !.bad = {}, !.filled = {}]
 Suspend(ok) ==
     /\ Idle /\ NoJob /\ (ok => ram.since = {} /\ ram.zero = {})
     /\ ram' = Forgets(ram)
@@ -262,7 +269,8 @@ Resumes ==
     /\ UNCHANGED <<dev, vol, out, n, hist, aside>>
 TakesOver ==
     /\ Idle /\ NoJob
-    /\ ram' = Start(ram.bit, {}, env.bits[C] # {C \in ram.bit})
+    /\ ram' = [Start(ram.bit, {}, env.bits[C] # {C \in ram.bit}) EXCEPT !.since = ram.since, !.failed = ram.failed,
+                                                                       !.zero = ram.zero]
     /\ aside' = Aside
     /\ UNCHANGED <<dev, vol, out, env, n, hist>>
 

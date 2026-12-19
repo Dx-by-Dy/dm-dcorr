@@ -2215,7 +2215,13 @@ handed over are zeroed under a bit still set; a resume without its flush is show
 settles none of its chunks written back since the last flush; and the barrier of a clear is broken together with that of
 an entry to zero, which covers every discard of a chunk written. So the model of the change of the table no longer shows
 the flush of D50 needed where the same table is resumed; it does for a reload, a new table and a restart of the host, and
-D50 stays. In the driver: to follow.
+D50 stays. The model of the copies of the metadata and its trace follow D52 too, before the driver: `CopiesLastFlush.cfg`,
+two refused flushes that may drop a write of data or of the trailing copy, and a reload, breaks on the model before; four
+mutations break it there, the marks taken off before the last flush, forgotten at a refused one, not handed over, and not held
+by the next table. The barrier of an entry to zero has no positive control in that model: its sync puts the chunks whose
+entries it zeroes among those written back since the last flush, which take the barrier anyway, unless the leading block may
+not be written. A table that takes the marks of the one before tells it to the trace (`MarksTaken`), and the projection on the
+copies goes on from the old table then, as after `TakeOver`. In the driver: to follow.
 
 ## D53. A table read only writes nothing to the lower device
 

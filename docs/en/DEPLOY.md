@@ -411,21 +411,22 @@ same states:
 | `SliceLostTrail.cfg` | a write of the trailing copy lost, a deferred write cut by a crash, a table read only: no data older than an acknowledged flush (D53) | 47,263 | 1 s |
 
 The model of the copies of the metadata, `model/Copies.tla`, two chunks in one metadata block, takes a minute and a half at most on
-each (2026-12-18); TLC gives the same states:
+each (2026-12-19, with D52); TLC gives the same states:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `CopiesTwo.cfg` | both chunks written before, three writes or discards, a restart of the host and a crash | 16,189,616 | 53 s |
-| `CopiesNew.cfg` | one of them never written, three writes or discards, a restart of the host and two crashes | 17,525,383 | 89 s |
-| `CopiesFails.cfg` | two requests refused, of the write backs and the flushes before the copies, a crash | 2,140,610 | 9 s |
-| `CopiesRestart.cfg` | the same with a restart of the host too | 6,691,688 | 27 s |
-| `CopiesOpening.cfg` | two writes or discards, a restart of the host, a crash, two flushes of a resume refused, which may drop some of one write | 2,734,674 | 9 s |
-| `CopiesRefused.cfg` | any one request refused, a refused flush dropping a write of the block or not, two crashes; of no wrong data only | 3,090,766 | 18 s |
-| `CopiesUnread.cfg` | a copy of the block that stops reading, twice, a crash | 4,177,492 | 10 s |
-| `CopiesDamage.cfg` | damage to the data or an entry, any one request refused, a crash; of no wrong data only | 12,175,034 | 48 s |
-| `CopiesLost.cfg` | a write lost, two crashes, no discard and no flush from above; of no wrong data only | 77,834 | 1 s |
-| `CopiesLostDiscard.cfg` | a write lost beside discards, no crash and no flush from above; of no wrong data only | 185,466 | 1 s |
-| `CopiesOldEntries.cfg` | a crash before the entries of a chunk discarded are zeroed, its next data lost: the data discarded does not read again (D51) | 58,900 | under 1 s |
+| `CopiesTwo.cfg` | both chunks written before, three writes or discards, a restart of the host and a crash | 16,431,160 | 59 s |
+| `CopiesNew.cfg` | one of them never written, three writes or discards, a restart of the host and two crashes | 17,747,605 | 99 s |
+| `CopiesFails.cfg` | two requests refused, of the write backs and the flushes before the copies, a crash | 2,076,842 | 10 s |
+| `CopiesRestart.cfg` | the same with a restart of the host too | 6,868,268 | 30 s |
+| `CopiesOpening.cfg` | two writes or discards, a restart of the host, a crash, two flushes of a resume refused, which may drop some of one write | 2,756,374 | 9 s |
+| `CopiesRefused.cfg` | any one request refused, a refused flush dropping a write of the block or not, two crashes; of no wrong data only | 2,906,354 | 18 s |
+| `CopiesLastFlush.cfg` | two flushes refused, the last of a sync among them, each dropping a write of data or of the trailing copy, a reload, no crash: the pin marks stay until a last flush succeeds (D52); of no wrong data only | 526,316 | 1 s |
+| `CopiesUnread.cfg` | a copy of the block that stops reading, twice, a crash | 3,585,584 | 8 s |
+| `CopiesDamage.cfg` | damage to the data or an entry, any one request refused, a crash; of no wrong data only | 12,298,644 | 58 s |
+| `CopiesLost.cfg` | a write lost, two crashes, no discard and no flush from above; of no wrong data only | 76,106 | 1 s |
+| `CopiesLostDiscard.cfg` | a write lost beside discards, no crash and no flush from above; of no wrong data only | 186,734 | 1 s |
+| `CopiesOldEntries.cfg` | a crash before the entries of a chunk discarded are zeroed, its next data lost: the data discarded does not read again (D51) | 59,468 | under 1 s |
 
 The model of the bitmaps, `model/Bitmaps.tla`, one block of either bitmap with the bits of two chunks or two stripes, takes
 seconds on each (2026-12-17); TLC gives the same states:
@@ -509,9 +510,9 @@ leaves out the parity and the bitmaps themselves, a write back of a part of a ch
 zeros there. The model of the bitmaps has the torn blocks and the refused writes of both bitmaps; it leaves out a table
 read only, which the slice has, and a bitmap taken over by the next table (D27), which the model of the change of the table has. The model of the sync has one stripe with both its
 members, one of them deferred at most (D = m = 1, without the guard of a group after an error), and leaves out the tombstone
-and the copies of the bitmaps; a last flush of a sync that fails is in the slice, and in the model of the sync since D52.
+and the copies of the bitmaps; a last flush of a sync that fails is in the slice, and in the models of the sync and of the copies since D52.
 
-Each of the 135 mutations of `model/MUTATIONS` gives the violation it expects, in under four minutes for all of them with
+Each of the 139 mutations of `model/MUTATIONS` gives the violation it expects, in under four minutes for all of them with
 tlx.
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets
@@ -541,8 +542,8 @@ the copies refuse a table that reads a block before it has told the lower device
 ([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)): the flushes a table sends at its resume
 come before its event `Resume`, and the projection puts them after it.
 
-The 94 traces of `model/traces`, written by hand, are the positive control of all three: the 45 `ok-*` pass and each of
-the 49 `bad-*` fails at the line its first line names, in seconds with tlx.
+The 97 traces of `model/traces`, written by hand, are the positive control of all three: the 46 `ok-*` pass and each of
+the 51 `bad-*` fails at the line its first line names, in seconds with tlx.
 
 The tests write the traces of the driver with `--trace-dir`, see [TESTS.md](TESTS.md#running), and `deploy/farm.py
 trace` checks those of the tests of parity, of the rebuild, of the bitmaps and of the copies of the metadata, see [The

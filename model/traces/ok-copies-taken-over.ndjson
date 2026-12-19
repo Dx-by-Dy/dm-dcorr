@@ -1,4 +1,4 @@
-{"e": "Note", "text": "The sync of a suspend fails, and the next table takes the bitmap over: the chunk is settled before its next write."}
+{"e": "Note", "text": "The sync of a suspend fails, and the next table takes the bitmap and the pin marks over (D52): the chunk is fresh, and its next write back waits for a sync, which writes its trailing copy."}
 {"e": "Flush", "dev": "a", "ok": true}
 {"e": "Resume", "dev": "a", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
 {"e": "EntryLoad", "dev": "a", "slot": 3, "block": 0, "copy": 1, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
@@ -14,16 +14,18 @@
 {"e": "Suspend", "dev": "a", "ok": false}
 {"e": "Flush", "dev": "b", "ok": true}
 {"e": "TakeOver", "dev": "b"}
+{"e": "MarksTaken", "dev": "b"}
 {"e": "Flush", "dev": "b", "ok": true}
 {"e": "Resume", "dev": "b", "k": 2, "m": 1, "d": 0, "group_slots": 192, "group_stripes": 64, "block_stripes": 64}
 {"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 1, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
 {"e": "EntryLoad", "dev": "b", "slot": 3, "block": 0, "copy": 2, "crcs": ["101", "101", "101", "101", "101", "101", "101", "101"]}
 {"e": "CopyLoad", "dev": "b", "block": 0, "lead": 1, "trail": 1}
 {"e": "Flush", "dev": "b", "ok": true}
-{"e": "ChunkRead", "dev": "b", "slot": 3, "block": 0, "mask": 255, "ok": true, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
+{"e": "Flush", "dev": "b", "ok": true}
 {"e": "EntrySet", "dev": "b", "slot": 3, "block": 0, "copy": 2, "mask": 255, "crcs": ["102", "102", "102", "102", "102", "102", "102", "102"]}
-{"e": "CopyWrite", "dev": "b", "block": 0, "copy": 2, "fua": true}
+{"e": "CopyWrite", "dev": "b", "block": 0, "copy": 2, "fua": false}
 {"e": "CopyDone", "dev": "b", "block": 0, "copy": 2, "ok": true}
+{"e": "Flush", "dev": "b", "ok": true}
 {"e": "EntrySet", "dev": "b", "slot": 3, "block": 0, "copy": 1, "mask": 255, "crcs": ["103", "103", "103", "103", "103", "103", "103", "103"]}
 {"e": "CopyWrite", "dev": "b", "block": 0, "copy": 1, "fua": true}
 {"e": "CopyDone", "dev": "b", "block": 0, "copy": 1, "ok": true}

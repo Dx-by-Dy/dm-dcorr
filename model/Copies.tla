@@ -72,7 +72,7 @@ Other(x) == IF x = "L" THEN "T" ELSE "L"
 (* from the other, and marked so, as RAM may lack a CRC the device holds.   *)
 (* since: the chunks written back since the last flush, failed: of them     *)
 (* those whose write back failed, zero: those whose entries a sync has to   *)
-(* zero. They pin the area.                                                 *)
+(* zero: the pin marks, which pin the area. A load leaves them to Opened.   *)
 Load(r) ==
     [r EXCEPT !.L = IF "L" \notin out THEN Block("L") ELSE IF "T" \notin out THEN Block("T") ELSE NoBlock,
               !.T = IF "T" \notin out THEN Block("T") ELSE IF "L" \notin out THEN Block("L") ELSE NoBlock,
@@ -160,9 +160,12 @@ Accepts(v, c) ==
     /\ Held # {} /\ v \notin {Empty, Bad}
     /\ v \in IF Fresh(c) THEN {Entry("L", c)} ELSE {Entry("L", c), Entry("T", c)}
 Passes(c) == Accepts(View("data", c), c)
-(* What a table that has just read the block gives a read of c. *)
+(* What a table that has just read the block gives a read of c: of a chunk *)
+(* fresh by the pin marks it holds, what the leading copy accepts.          *)
 Reading(r, c) ==
-    IF Copy \ r.bad # {} /\ View("data", c) \in {r.L[c], r.T[c]} \ {Empty, Bad} THEN View("data", c) ELSE None
+    IF /\ Copy \ r.bad # {}
+       /\ View("data", c) \in (IF c \in r.since \ r.failed THEN {r.L[c]} ELSE {r.L[c], r.T[c]}) \ {Empty, Bad}
+    THEN View("data", c) ELSE None
 
 (* The value a rebuild takes, cache_rebuild_take: from the parity, as a   *)
 (* read takes it, see Accepts; in a stripe marked by the leading one, and   *)
@@ -279,10 +282,11 @@ Settle(c) ==
 
 (* A write back of some chunks, a street, the one write back of the block   *)
 (* at a time (cache_place_job), once cache_prepare_street let it: none of   *)
-(* them written since the last flush, none with its bit clear while a clear *)
-(* is not durable, all settled; and once cache_lead_writable did, whose     *)
-(* check leaves out the first of them. The log has their stripes first.     *)
-Ready(c) == c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+(* them written since the last flush or with entries to zero (D52), none   *)
+(* with its bit clear while a clear is not durable, all settled; and once   *)
+(* cache_lead_writable did, whose check leaves out the first of them. The   *)
+(* log has their stripes first.                                             *)
+Ready(c) == c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
 First(S) == CHOOSE c \in S : \A d \in S : c <= d
 StartWriteBack(S) ==
     /\ Works /\ ram.job = None /\ Held # {}
@@ -378,7 +382,8 @@ SyncBits ==
 
 (* metadata_zero_leads: the entries of the chunks discarded, zeroed in the  *)
 (* leading copy, as if written back; left in both copies if the block       *)
-(* failed in both, or may not be written to the leading one.                *)
+(* failed in both, or may not be written to the leading one. The marks stay *)
+(* until the last flush (D52), and the next sync zeroes them again.         *)
 SyncZero ==
     /\ ram.pc = "lead"
     /\ ram.zero # {} => ~("L" \in ram.filled /\ "L" \notin out)
@@ -387,21 +392,20 @@ SyncZero ==
             \E end \in Ends("L") :
               /\ BlockWritten("L", entries, FALSE, end)
               /\ ram' = Marks([ram EXCEPT !.pc = "trail", !.L = entries, !.since = @ \cup ram.zero,
-                                          !.failed = @ \ ram.zero, !.zero = {}], "L", end)
+                                          !.failed = @ \ ram.zero], "L", end)
               /\ n' = Count(n, end)
-       ELSE ram' = [ram EXCEPT !.pc = "trail", !.zero = {}] /\ UNCHANGED <<dev, vol, out, n>>
+       ELSE ram' = [ram EXCEPT !.pc = "trail"] /\ UNCHANGED <<dev, vol, out, n>>
     /\ UNCHANGED <<env, hist>>
 
 (* metadata_write_area_trail: the CRCs of the chunks written back since the *)
-(* last flush go into the trailing copy, but those whose write back failed; *)
-(* the pin goes. The log clears the bits of the stripes that wait for       *)
-(* nothing beside it.                                                       *)
+(* last flush go into the trailing copy, but those whose write back failed. *)
+(* The log clears the bits of the stripes that wait for nothing beside it.  *)
 Trailing == {c \in ram.since : Fresh(c)}
 SyncTrail ==
     /\ ram.pc = "trail"
     /\ Trailing # {} => ~("T" \in ram.filled /\ "T" \notin out)
     /\ env' = [env EXCEPT !.clean = @ \cup {c \in Chunks : c \notin ram.marked /\ ram.cache[c] = None}]
-    /\ LET rest(r) == [r EXCEPT !.pc = "last", !.since = {}, !.failed = {}] IN
+    /\ LET rest(r) == [r EXCEPT !.pc = "last"] IN
        IF Trailing # {} /\ MayWrite("T", {})
        THEN LET entries == [c \in Chunks |-> IF c \in Trailing THEN ram.L[c] ELSE ram.T[c]] IN
             \E end \in Ends("T") :
@@ -411,10 +415,11 @@ SyncTrail ==
        ELSE ram' = rest(ram) /\ UNCHANGED <<dev, vol, out, n>>
     /\ UNCHANGED hist
 
+(* The pin marks go once the last flush succeeds (D52, point 3).          *)
 SyncLast ==
     /\ ram.pc = "last"
-    /\ (FlushOk /\ hist' = Ended(hist)) \/ FlushFails("last", Ended(hist))
-    /\ ram' = [ram EXCEPT !.pc = "idle"]
+    /\ \/ FlushOk /\ hist' = Ended(hist) /\ ram' = [ram EXCEPT !.pc = "idle", !.since = {}, !.failed = {}, !.zero = {}]
+       \/ FlushFails("last", Ended(hist)) /\ ram' = [ram EXCEPT !.pc = "idle"]
     /\ UNCHANGED <<out, env>>
 
 -----------------------------------------------------------------------------
@@ -473,8 +478,10 @@ HostRestart ==
 (* A table at its resume flushes the device before it reads anything (D50). *)
 (* Refused, the flush is sent again; after some refusals, any number here,  *)
 (* the table is shut until the next resume: it reads, and writes nothing.   *)
+(* It holds the pin marks handed to it as its own (D52).                    *)
+PinMarks(r) == [r EXCEPT !.since = ram.since, !.failed = ram.failed, !.zero = ram.zero]
 Opened(bit, shut) ==
-    /\ ram' = [Load(Start(bit, Chunks \ env.clean, ram.clears)) EXCEPT !.shut = shut]
+    /\ ram' = PinMarks([Load(Start(bit, Chunks \ env.clean, ram.clears)) EXCEPT !.shut = shut])
     /\ hist' = IF ram.pc # "off" THEN hist
                ELSE [c \in Chunks |-> RamLost(hist[c], IF c \notin bit THEN Zero ELSE Reading(ram', c))]
     /\ UNCHANGED out
@@ -494,11 +501,11 @@ ResumeShut ==
     /\ \E bit \in Bitmaps : Opened(bit, TRUE) /\ (IF ram.pc = "down" THEN Settled(bit) ELSE UNCHANGED env)
     /\ UNCHANGED <<dev, vol, n>>
 
-(* A suspend whose sync failed, and the next table: the pins go with the    *)
-(* area (metadata_unpin_all), the bitmap is taken over and its clears count *)
-(* as not durable (D27). One shut is opened as a new table by the next      *)
-(* resume, but for a bitmap it took over.                                   *)
-Follows(bit, clears) == [Start(bit, {}, clears) EXCEPT !.pc = "next"]
+(* A suspend whose sync failed, and the next table: the area goes, its pin  *)
+(* marks are handed over, the bitmap is taken over and its clears count as  *)
+(* not durable (D27, D52). One shut is opened as a new table by the next    *)
+(* resume, but for a bitmap and the marks it took over.                     *)
+Follows(bit, clears) == PinMarks([Start(bit, {}, clears) EXCEPT !.pc = "next"])
 Reload ==
     /\ Works /\ ram.job = None /\ Drained
     /\ FlushFails("flush", [c \in Chunks |-> Completed(hist[c], FALSE)])
@@ -506,7 +513,7 @@ Reload ==
     /\ UNCHANGED <<out, env>>
 Reopen ==
     /\ Up /\ ram.shut
-    /\ ram' = IF ram.clears THEN Follows(ram.bit, TRUE) ELSE [Start({}, {}, FALSE) EXCEPT !.pc = "off"]
+    /\ ram' = IF ram.clears THEN Follows(ram.bit, TRUE) ELSE PinMarks([Start({}, {}, FALSE) EXCEPT !.pc = "off"])
     /\ UNCHANGED <<dev, vol, out, env, n, hist>>
 
 -----------------------------------------------------------------------------

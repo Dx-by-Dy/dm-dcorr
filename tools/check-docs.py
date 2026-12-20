@@ -13,6 +13,8 @@
 - every requirement of docs/en/REQUIREMENTS.md has the state of its row in the table, and one done links to a
   mechanism or a decision, and to a test.
 
+Of the files of plan/ only the links and the mermaid blocks are checked: they keep the names of the day they were written.
+
 With --tree it prints instead the tree the documentation hangs on, from each requirement to its mechanisms, their
 diagrams and rules, and from a rule to its invariants, mutations, tests and functions, then what hangs on nothing.
 
@@ -28,6 +30,7 @@ import sys
 import tempfile
 import unicodedata
 
+HISTORY = "plan/"
 MERMAID_CLI = "@mermaid-js/mermaid-cli@11.4.2"
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 REFERENCE = re.compile(r"^\s*\[[^\]]+\]:\s*(\S+)", re.M)
@@ -424,15 +427,17 @@ def main():
         tla = []
         prose, mermaid = split_fences(text, tla)
         errors += check_links(root, path, prose)
+        blocks += [(path, start, text) for start, text in mermaid]
+        if path.startswith(HISTORY):
+            continue
         errors += check_unique_headings(path, prose)
         errors += check_tla(path, tla, model)
         prose_text = "\n".join(dict(prose).get(i + 1, "") for i in range(len(text.splitlines())))
         errors += check_mutations(root, path, prose_text)
         errors += check_functions(root, path, prose_text)
-        blocks += [(path, start, text) for start, text in mermaid]
     errors += check_requirements(root)
 
-    errors += check_test_names(root, files)
+    errors += check_test_names(root, [path for path in files if not path.startswith(HISTORY)])
     pair_errors, note = check_pairs(files)
     errors += pair_errors
     if note:

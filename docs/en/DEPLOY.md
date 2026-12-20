@@ -289,7 +289,8 @@ pairs of languages, the excerpts of TLA+ (blocks marked `tla`) line for line aga
 against `model/MUTATIONS` with their invariants, the functions named as `src/FILE`: `function` against their file,
 and that each requirement of [REQUIREMENTS.md](REQUIREMENTS.md) has the state of its row in the table, and, if done,
 a mechanism or a decision and a test. It needs Python 3 and, for the diagrams, Node.js with `npx`. That the documents
-say the same as the code and as each other is checked by hand.
+say the same as the code and as each other is checked by hand. Of [plan/](../../plan/README.md) it checks only the links and the diagrams, as
+the files there keep the names of the day they were written.
 
 ## Checking the model
 

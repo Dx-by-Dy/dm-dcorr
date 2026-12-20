@@ -143,6 +143,7 @@ in [its documentation](docs/ru/archive/full_docs.pdf), in Russian. The details o
 | [DEPLOY.md](docs/en/DEPLOY.md) | The development VM, where the driver is built, loaded and tested |
 | [TODO.md](docs/en/TODO.md) | What is not done yet, and the stages |
 | [TODO_OPTIMIZATION.md](docs/en/TODO_OPTIMIZATION.md) | What was left simple, to be measured and improved |
+| [plan/](plan/README.md) | The plan of the work step by step: what was agreed, what came of it, the traps |
 
 ## Development
 

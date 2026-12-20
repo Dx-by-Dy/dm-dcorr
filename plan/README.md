@@ -1,0 +1,73 @@
+# The plan of the work
+
+What we agreed to do, in which order, and what came of it. It is kept to look back at: what was planned and what it took,
+the options turned down, the runs, the traps. What is true of the driver today is in [docs/en](../docs/en/ARCHITECTURE.md): the
+decisions in [DECISIONS.md](../docs/en/DECISIONS.md), the errors in [FINDINGS.md](../docs/en/FINDINGS.md), the open problems and the
+stages in [TODO.md](../docs/en/TODO.md). The plan links there and does not say it again.
+
+## Now
+
+- **Under way:** [the enumeration of faults](steps/K10i-fault-enumeration.md), a part of K10i, branch `fault-enumeration`.
+- **Next:** the order of the sync, on paper, with the findings of the enumeration ([K10i](steps/K10i-review-fixes.md)); the user's
+  choice; the outside review of it.
+- **Behind:** the Russian documents, since `276c2d8`: they catch up after K10i.
+
+## The steps
+
+In the order they were done or are to be. The dates are those of the commits, of 2026.
+
+| Step | What | State | Commits |
+| --- | --- | --- | --- |
+| [K0](steps/K00-format.md) | The format on paper | Done | 12-01 |
+| [K1](steps/K01-deadlock-tools.md) | Tools against deadlocks | Done | 12-01 |
+| [K2](steps/K02-metadata-blocks.md) | Metadata in blocks of 4 KiB | Done | 12-01 |
+| [K3](steps/K03-layout.md) | The layout | Done | 12-01 |
+| [K4](steps/K04-slot-key.md) | The cache keyed by the physical slot | Done | 12-01 |
+| [K5](steps/K05-parity-model.md) | The model of parity | Done | 12-03 |
+| [K6](steps/K06-parity.md) | Parity | Done | 12-03 |
+| [T1](steps/T1-farm.md) | Faster tests: the farm | Done | 12-05 |
+| [K7](steps/K07-dirty-log.md) | The log of dirty stripes | Done | 12-05 |
+| [T2](steps/T2-mutate.md) | Mutations of the driver on the farm | Done | 12-05 |
+| [K8](steps/K08-deferred-parity.md) | Deferred parity and the traces | Done | 12-05 to 12-07 |
+| [T3](steps/T3-tlx.md) | tlx instead of TLC | Done | 12-08 |
+| [K9](steps/K09-rebuild.md) | The rebuild at a read | Done | 12-08 to 12-09 |
+| [T4](steps/T4-reuse.md) | The farm reused, the trace check faster | Done | 12-09 |
+| [K10a, K10b](steps/K10a-discard.md) | Discard and write zeroes | Done | 12-10 |
+| [K10c, K10d](steps/K10c-discarded-member.md) | The rebuild with a discarded member | Done | 12-10 to 12-11 |
+| [K10e](steps/K10e-write-cost.md) | What a write costs | Done | 12-12 |
+| [K10f](steps/K10f-interleave.md) | Chunks interleaved by stripes | Done | 12-13 |
+| [K10g](steps/K10g-cost-tests.md) | Cost tests | Done | 12-13 |
+| [T5](steps/T5-documentation.md) | The documentation | Done but for the slides | 12-13 to 12-15 |
+| [K10h](steps/K10h-models.md) | The models of the protocols | Done | 12-16 to 12-17 |
+| [K10i, A and B](steps/K10i-review-fixes.md) | The fixes of the reviews: the plan, the flush at a resume, a fresh chunk | Under way | 12-17 to 12-18 |
+| [K10i, C to E](steps/K10i-pin-marks.md) | Pin marks, a table read only, a failed pass | Done | 12-19 |
+| [K10i, the enumeration](steps/K10i-fault-enumeration.md) | The enumeration of faults | Under way |  |
+| [K11](steps/K11-scrub.md) | The scrub | To come |  |
+| [T6](steps/T6-test-gaps.md) | The gaps of the tests | To come |  |
+| [K12](steps/K12-refactoring.md) | The refactoring | To come |  |
+| [T7](steps/T7-site.md) | The site of the documentation | To come |  |
+| [B1](steps/B1-baseline.md) | The first baseline | To come |  |
+
+Beside the steps: [what was settled for the correction stage, and the order](steps/00-correction-stage.md), [the outside
+reviews](steps/outside-reviews.md), [what is postponed](POSTPONED.md), [the traps, and how to check things](TRAPS.md).
+
+## How it is kept
+
+- A file for each step, `steps/<number>-<name>.md`, in the same commit as the work of the step. The form of a new one is below.
+- **A file of a step done is not rewritten.** What turns out wrong later is added at its end, with the day.
+- The files up to K10i were cut on 2026-12-20 out of one file, word for word, so they have no common form, name things as they
+  were named on the day, and may contradict a later file. `[local]` marks what is left out.
+- Nothing of the machines, of people or of anything outside this repository: that goes into `LOCAL.md`, which git does not track.
+- `tools/check-docs.py` checks the links here, not the names of tests and functions: those are of the day.
+
+```
+# K99. Its name
+
+State, branch, commits.
+
+## Agreed          what, why, the bounds, the options turned down; the questions and the user's answers, with the day
+## Expected        the time, the runs, what it should find; written before the work
+## What came of it as it went: results, decisions made on the way, holes found; links to D.., findings
+## Runs            each with its name and what it showed
+## Looking back    expected against real; what to do otherwise; the traps, copied to TRAPS.md
+```

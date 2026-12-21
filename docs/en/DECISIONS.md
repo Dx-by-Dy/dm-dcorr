@@ -1259,7 +1259,9 @@ first baseline comes right after correction, its benchmarks run again at the bas
 below is counted inside correction, before the scrub: a write in a row is reckoned to move 5 to 6 times its data at 30
 + 2 in groups of 1 GiB, and if the stripe cache (D35) is needed, the steps after it are to be written over its path.
 The members of a stripe written apart in time, a step of correction until then, went to the optimization, as neither
-the format nor the protocol depends on it.
+the format nor the protocol depends on it. On 2026-12-20 the user had every open finding closed at once, also those that change the
+format or the order of the sync, and the first baseline moved before the scrub: with the protocol finished, the speed of the driver is
+what nobody knows, and better known before the refactoring than after it.
 
 **Why.** A requirement that changes what is hot or what is on the device comes before the optimization of it, so
 that none of it is wasted; one that does not can come at any time. The optimization goes by the numbers of the
@@ -1625,6 +1627,10 @@ the proportions of the metadata, the unit of the log and how long its bits stay 
 parity, the size of a group by default, the interleave unit (D45), the place of the log. The baseline of stage 3 then
 measures the format of the release, and the optimization changes no format unless that baseline asks for it, by a
 decision of its own. Inside correction only D45, and the stripe cache decided after it.
+
+**On 2026-12-20** the user took what a right protocol needs out of these choices and into correction: the CRC (finding 34), the short last
+group (finding 40), and versions in the metadata if they are chosen over a new order of the sync. What is chosen for speed stays here,
+after the first baseline, which now comes before the scrub (D41).
 
 **A criterion for these choices**, found on 2026-12-14 at a question of the user while the layout was drawn: a region
 of whole interleave units. Today R = 991 at 1 GiB with c = 32, 7 units of 128 and a last one of 95, so `io_opt`,

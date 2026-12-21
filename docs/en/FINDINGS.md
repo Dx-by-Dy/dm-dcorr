@@ -30,7 +30,7 @@ word. An error fixed on the way and written nowhere is not here, so the counts a
 
 ## What found them
 
-73 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
+75 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
 findings made since both did.
 
 | Way | There since | Findings | In the model | Out of it | Numbers |
@@ -52,15 +52,16 @@ findings made since both did.
 | The model of the change of the table, `model/Table.tla` | 2026-12-16 | 1 | 1 | 0 | 70 |
 | The trace of a test, checked against the model of the bitmaps, `model/BitmapsTrace.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | The trace of a test, checked against the model of the copies of the metadata, `model/CopiesTrace.tla` | 2026-12-17 | 1 | 1 | 0 | 73 |
+| The enumeration of faults on the emulated drive, [`enumerate_faults.py`](TESTS.md#the-enumeration-of-faults) | 2026-12-20 | 2 | 1 | 1 | 74, 75 |
 | Reading the driver or the protocol by itself | Before the model | 1 | 0 | 1 | 27 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
-44 are within the bounds of the models, 26 out of them; the other 3 are of the trace itself.
+45 are within the bounds of the models, 27 out of them; the other 3 are of the trace itself.
 
 | Where the error was | Findings | Numbers |
 | --- | --- | --- |
 | The driver alone | 32 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49, 51, 52, 54, 56, 61, 62, 65 to 67, 70, 71 |
-| The protocol | 13 | 1 to 4, 11, 19, 34 to 37, 53, 60, 68 |
+| The protocol | 15 | 1 to 4, 11, 19, 34 to 37, 53, 60, 68, 74, 75 |
 | The model, the driver right | 13 | 13, 18, 22, 24, 26, 31, 41, 42, 50, 63, 64, 69, 73 |
 | The tests, a gap | 7 | 10, 28, 32, 57 to 59, 72 |
 | The events of the trace | 3 | 15 to 17 |
@@ -116,7 +117,7 @@ The dates are of 2026.
 | 31 | 12-11 | Model | The model put the tombstone or zeros once for a whole sync; a crash between the writes of the metadata may leave some of each | Reading against the model | In | Not known | `2fac6e3`, D44 |
 | 32 | 12-11 | Tests | A rebuild that checks a discarded member with a tombstone by its CRC, and so refuses it, passed on the ordinary pools | A mutation | In | The smallest pools caught it (run); a second discarded member in the test, both | `e9d0e92` |
 | 33 | 12-13 | Driver | The worker took a column far ahead of the others: at 4 + 2 a write in a row cost 3.1 times its data, not the 1.55 of the paper. Cost only | Counting the cost | Out: cost | The model, the tests and the traces passed (run) | `f24f185`, [D47](DECISIONS.md#d47-what-a-mechanism-costs-is-tested-the-benchmark-only-measures) |
-| 34 | 12-12 | Protocol | The CRC is linear: a wrong value of a rebuild passes for certain where it differs from the right one by a pattern whose CRC is zero | An outside review | Out: its CRC is ideal | The arithmetic checked by us (run) | Open: D44; another CRC is weighed in stage 2 |
+| 34 | 12-12 | Protocol | The CRC is linear: a wrong value of a rebuild passes for certain where it differs from the right one by a pattern whose CRC is zero | An outside review | Out: its CRC is ideal | The arithmetic checked by us (run) | Open: D44; another CRC is weighed with the protocol and the format, before the first baseline |
 | 35 | 12-12 | Protocol | A tombstone left from a resync before: the rebuild of another member takes data the parity no longer encodes, and fails | An outside review | In | The model passed (run): the limit is written in D44, its invariant asks for no more | Open: [Correction](TODO.md#correction) |
 | 36 | 12-13 | Protocol | The flushes from above are completed before the trailing copies: a lost write and a crash there give data older than a flush, without an error, or have the resync write it over the new | An outside review | Out: no write is lost, one set of CRCs | Replayed in the model checker, with the model changed for it (run); not on the driver | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 | 37 | 12-13 | Protocol | Of a block of a bitmap with one valid copy, that one is taken though it may be the older: data flushed reads as zeros, data discarded as it was, or a stripe is not marked | An outside review | Out: one copy of each bitmap | Found in the slice model of the review (run); not on the driver | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
@@ -156,6 +157,8 @@ The dates are of 2026.
 | 71 | 12-19 | Driver | D52, point 3, as first written into the driver: the sync kept every area pinned until its last flush, also those it pins one by one to replace the tombstones of the stripes recomputed by zeros ([D44](DECISIONS.md#d44-the-rebuild-with-a-discarded-member), point 4), which it had written and unpinned at once, as a band may have more data columns than the cache has areas. Each column took an area more: the sync would have waited for a free one for ever | Reading the driver beside the model, while D52 was written into it | Out: no model has the areas of the metadata cache, nor the tombstones beside the pin marks | Not known | Before the commit of its step: such an area pinned by the tombstones alone is written and unpinned at once, as before (`metadata_write_tombs`), said in D52 |
 | 72 | 12-19 | Tests | No test showed that a sync keeps the marks of the entries it zeroed when its last flush is refused, so that the next sync zeroes them again ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds), point 3): a sync that forgets them passed every test, and its leading copy, dropped with that flush, would keep the CRC of the data discarded | A mutation of the driver that no test caught | In: the models keep those marks, with no positive control of their own (D52) | Not known | Before the commit of its step: `test_the_entries_zeroed_before_a_refused_last_flush_are_zeroed_again` |
 | 73 | 12-19 | Model | The model of the copies, as brought to [D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) in its step, kept an area with pin marks pinned also in a table shut, so that it was never dropped and read again; the driver lets such a table hold them in a record of the cache alone, as it never syncs, and reads the area again, rightly | The trace of a test, checked against the model of the copies of the metadata | In | The tests passed, rightly (run); the trace of the bitmap taken over by a reload with the resume refused too, on the smallest pools, was refused at the second load of the area | Before the commit of its step: `LoadAgain` of `model/Copies.tla` and `LoadAs` of `model/CopiesTrace.tla` keep the marks of a table shut |
+| 74 | 12-20 | Protocol | A refused flush drops the whole cache of the drive: the data of a write back and both its parities. The next flush is acknowledged, and the chunk reads as an error from then on, also after a reload, until it is written again: its leading copy refuses the old data below, as it should ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)), and nothing is left to rebuild from. What a flush acknowledged is lost by one fault, with no crash. Never wrong data by itself. The cause of 53, whose data was taken to be rebuilt unless a crash came first | The enumeration of faults | Out: a refused flush drops one write there | No test drops the parity with its data (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 75 | 12-20 | Protocol | A reload while a write is not flushed yet, and the sync of its suspend fails for one refused write or flush: the next table takes over the bitmap and the pin marks, not the chunks that failed to write, as a suspend cannot fail ([D6](DECISIONS.md#d6-a-failed-write-back-stays-in-ram)). The old data, or zeros, reads without an error, the suspend and the next flush say nothing, only the kernel log does. One fault loses what a flush then acknowledges, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands), which came after D6 | The enumeration of faults | In: the model of the change of the table takes these chunks as lost, as D6 has it, so no invariant breaks | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 
 ## Before the model
 

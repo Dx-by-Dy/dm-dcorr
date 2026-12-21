@@ -10,3 +10,7 @@ Moved here word for word from the plan kept in one file until 2026-12-20; what i
   metadata lost in one or both copies, blocks of the bitmap invalid in both; K11d lost writes, seen only by the parity.
   To discuss before K11a: what checks a value rebuilt whose CRCs are lost (at m = 1 there is no parity to spare). Item 3 of the TODO item "A rebuild fails in places where the information it can trust is enough" (2026-12-11) belongs here.
 - A step of its own after K11 and before T6: M2d whole and every configuration by TLC (the model of the superblock and the resume moved into K10h on 2026-12-13, D48).
+
+Added on 2026-12-20: in "Parity Lost and Parity Regained" (FAST 2008, so far known to us by its abstract) the scrub is the main way a damaged block gets into the
+parity and the good copy is lost. To be held against the scrub before its model: it never recomputes a parity from a member whose CRC it
+does not trust, finding 36 being of the same kind.

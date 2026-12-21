@@ -197,7 +197,18 @@ in a run, **From reading** means it was only found in the code.
   has to put the trailing copies before the flushes from above, and a resync to settle what it reads. Marking for a resync
   the stripes written back since the last good flush closes the second but not the first, and drops the parity entries
   that alone may have the data: a loss without a crash (run). So the data and the parity have to be read back, the
-  fresh ones by their leading copy, or kept in RAM until a flush succeeds.
+  fresh ones by their leading copy, or kept in RAM until a flush succeeds. Found on the driver by the [enumeration of
+  faults](TESTS.md#the-enumeration-of-faults) on 2026-12-20: a drive that drops the data and both its parities at one refused
+  flush leaves nothing to rebuild from, so a chunk the next flush acknowledges reads as an error until it is written
+  again, with no crash; either way of the two closes it. And the old data that passes after a crash, above, is found there too: a second
+  fault that keeps the trailing copy old, its write refused or lost or the last flush of the sync refused, leaves that window open for long.
+- **A reload loses the chunks its suspend failed to write.** By decision
+  ([D6](DECISIONS.md#d6-a-failed-write-back-stays-in-ram)), to be weighed again: found on the driver by the [enumeration
+  of faults](TESTS.md#the-enumeration-of-faults) on 2026-12-20. One write or flush refused at the suspend of a reload is enough: the next table takes
+  over the bitmap and the pin marks of the old one (D27, D52), not the chunks that failed, so they read as before the write, and
+  its flushes succeed. Only the kernel log tells. That is against point 1 of
+  [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). The same table resumed keeps them in RAM and writes them. Fix, to decide: hand
+  the failed chunks over as well, or have the next table fail its flushes or its resume.
 - **A copy of a block of a bitmap the drive refuses for good stops the flushes.** By decision on 2026-12-16: the copy
   to be written first is the one not known to be good, so when the drive never takes it, every sync that changes the
   block fails, and the flushes from above with it. Writing the other copy instead would risk the only good one.
@@ -591,17 +602,17 @@ until the release (D30).
    below, counted, and on it the logical chunks interleaved by stripes (D45), the cost tests (D47), the stripe
    cache left until more counts, see [Parity](TODO_OPTIMIZATION.md#parity); the models of the mechanisms under the contract
    monitor (D48), see [Models of the protocols](#models-of-the-protocols); on them the ack window and the copies
-   taken alone, see [Integrity and durability](#integrity-and-durability); the scrub, with its model; every
+   taken alone, with every other open finding, also where the format changes, see [Integrity and durability](#integrity-and-durability);
+   the benchmarks written and a first baseline, to know where the driver stands: no thresholds yet; the scrub, with its model; every
    configuration of the models checked whole; KCSAN, the coverage of the code, crashes with the writes reordered, xfstests and blktests, see [Testing](#testing); the refactoring of the
    structure of the code, as parity has settled: the worker, the long functions (`cache_write_back_parity`,
    `cache_write_back_rmw`, `cache_worker`, `dcorr_ctr`), `src/cache.c`; the new requirements go into these places;
    with its full run, xfstests and blktests again; at its end, the site of the documentation, see
    [Documentation](#documentation), published once the stage is merged.
-2. **The requirements that change the format, a protocol or a hot path, and the choices of the format.** First the
-   benchmarks written and a first baseline, to know where the driver stands: no thresholds yet. Then growth; the
+2. **The requirements that change the format, a protocol or a hot path, and the choices of the format made for speed.** Growth; the
    functions turned off where the stack has them; the kinds of drives told apart, with a place for their policies; a
    choice on the metadata of the sector of NVMe and SAS drives for the CRCs, if only no; the repair of a superblock.
-   With them the choices of the format, guided by that baseline and by the bytes counted below (D46): the CRC, the
+   With them the choices of the format, guided by the first baseline and by the bytes counted below (D46): the
    proportions of the metadata, the unit of the log and how long its bits stay set, the copies of the metadata of
    parity, the size of a group by default, the interleave unit (D45), the place of the log, and c and m by default,
    30 + 2 against 60 + 4 at the same redundancy and 28 + 4 at twice it, as an outside review of 2026-12-13 proposed,

@@ -11,3 +11,6 @@ Moved here word for word from the plan kept in one file until 2026-12-20; what i
   1 GiB and 32 MiB; speed, latency p50 and p99, CPU, and the requests and bytes below for each byte above, which the VM
   measures rightly even where its speed does not. In the VM as always, on a non-debug kernel, the test disk on a real HDD
   and on the NVMe of the host. No thresholds: the budget of the cost stays for stage 3. The bytes below are known from K10e already.
+
+Added on 2026-12-20: the user moves B1 before K11, so it no longer waits for the merge. Right after the protocol and the format are
+finished ([K10i](K10i-sync-and-format.md)) and the faults in the recovery and under load; the tuning of the format comes after its numbers.

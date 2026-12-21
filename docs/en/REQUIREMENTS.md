@@ -214,8 +214,8 @@ A write the drive refuses is kept and tried again while the device runs, and the
 no later than when that write should have become durable.
 
 - **State:** Partly.
-- **Limits:** a power loss before it is written loses it, as any write not yet durable; when the same place is written
-  again while a flush waits, that flush succeeds and tells nothing of the failure, see [Integrity and
+- **Limits:** a power loss before it is written loses it, as any write not yet durable; so does a reload whose suspend
+  fails to write it, and the flushes of the next table succeed, see [Integrity and
   durability](TODO.md#integrity-and-durability).
 - **Mechanisms:** [Errors](ARCHITECTURE.md#errors), [Cache](ARCHITECTURE.md#cache).
 - **Decisions:** [D6](DECISIONS.md#d6-a-failed-write-back-stays-in-ram).
@@ -473,11 +473,12 @@ Failures that come together, those the driver passes over without a word in bold
 | A flush refused at a suspend, then a removal | The kernel log says how many blocks of the bitmap are lost | The chunks first written since the last good flush read as zeros | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_removal_after_a_failed_suspend_says_the_bits_are_lost` |
 | A write lost with both copies of its metadata | **Nothing** | **The old data reads as good** | [`test_lost_writes.py`](../../tests/test_lost_writes.py): `test_data_lost_with_both_copies_of_its_metadata_passes_as_old` |
 | A write lost, and another place of its stripe discarded before the next sync | `crc_mismatches`, `rebuilt` | Rebuilt from the parity | [`test_fresh.py`](../../tests/test_fresh.py): `test_a_lost_write_beside_a_discard_of_another_member`, `test_a_lost_deferred_write_beside_a_discard_of_another_member` |
-| A write refused, a write to the same chunk while a flush waits, then a crash | `write_errors`; **the flush is acknowledged** | **What the flush covered is lost** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
-| A flush refused, with the data of the drive's cache lost in part | `flush_errors`; nothing more if the next flush succeeds | Data is rebuilt, or lost if a crash comes before its parity is written; **a parity so lost leaves its stripe without protection** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
-| A flush refused at a suspend with the data of the drive's cache lost, then the same table resumed or another in its place | `flush_errors` at the suspend; **nothing** after it | **The old data reads as good, also once a flush is acknowledged** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| A write refused, a write to the same chunk while a flush waits, then a crash | `write_errors`; the flush fails | In RAM, tried again at each flush | [`test_flush_errors.py`](../../tests/test_flush_errors.py): `test_a_flush_fails_when_a_write_back_failed_and_was_written_over` |
+| A write or a flush refused at the suspend of a reload | `write_errors` or `flush_errors` of the old table, the kernel log; **nothing** of the new one, whose flushes succeed | **What was written since the last flush is lost: the old data reads as good** | Found by the [enumeration of faults](TESTS.md#the-enumeration-of-faults), see [TODO.md](TODO.md#integrity-and-durability) |
+| A flush refused, with the data of the drive's cache lost, in part or whole | `flush_errors`; nothing more if the next flush succeeds | Data is rebuilt; its reads fail if its parity was lost with it, or if a crash comes before its parity is written; **after a crash in the ack window, or later if the trailing copy of its metadata is not written either, the old data may read as good; a parity so lost leaves its stripe without protection** | [`test_fresh.py`](../../tests/test_fresh.py): `test_a_parity_dropped_does_not_rebuild_the_old_data`; the rest found by the [enumeration of faults](TESTS.md#the-enumeration-of-faults), see [TODO.md](TODO.md#integrity-and-durability) |
+| A flush refused at a suspend with the data of the drive's cache lost, then the same table resumed or another in its place | `flush_errors` at the suspend | Rebuilt from the parity; its reads fail if that was lost with it | [`test_pin_marks.py`](../../tests/test_pin_marks.py): `test_a_suspend_whose_sync_dropped_the_data_keeps_the_marks` |
 | A write lost, and a crash in the ack window | **Nothing** | **Data older than the last flush may read as good** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
-| The last flush of a sync refused, then a crash in the next write back of a chunk | `flush_errors`; then the reads of that chunk fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
+| The last flush of a sync refused, then a crash in the next write back of a chunk | `flush_errors` | Each sector old or new, what was flushed kept | [`test_pin_marks.py`](../../tests/test_pin_marks.py): `test_a_write_back_after_a_refused_last_flush_takes_a_barrier` |
 | A write of a metadata block refused, or a copy of it unread, then a crash in the next write back of a chunk of it | `trail_errors` or `metadata_read_errors`; then the reads of that chunk fail | Lost, also what a flush acknowledged | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A crash, then a write of a metadata block refused | `trail_errors` or `write_errors`; the reads of a chunk in flight at the crash fail if its data matches only that copy | Kept below: it reads again once the driver reads the block again | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | Both copies of a metadata block refused | `write_errors`, `trail_errors`; the reads and the write backs of its 64 chunks fail | Kept below, as before; **but for a chunk in flight at a crash before, whose CRC may be replaced by a wrong one** | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
@@ -503,7 +504,7 @@ Within what the driver protects from, the states in which data is lost, or reads
   durability](TODO.md#integrity-and-durability).
 - **A crash together with a lost metadata block of the other copy** fails the chunks that were in flight.
 - **A crash in a write back of a chunk with one copy of its metadata on the device**, after a refused write of the other,
-  a refused last flush of a sync, or while the other does not read: the chunk is left with no CRC of its data. See
+  or while the other does not read: the chunk is left with no CRC of its data. See
   [Integrity and durability](TODO.md#integrity-and-durability).
 - **Damage in a stripe written at a crash, before its resync**: its parity may be behind its data, so a member lost
   then is rebuilt only if a value both copies of its CRC accept comes out, which a parity behind does not give; the
@@ -512,14 +513,12 @@ Within what the driver protects from, the states in which data is lost, or reads
 - **A lost write**, after a crash between its write back and the sync after it, or lost together with both copies of
   its metadata, passes as the old data; after two crashes, one just after a discard and one after the next write back,
   as the data discarded. See [FR3](#fr3-a-lost-write-is-caught).
-- **A write the drive refused, written over while a flush waits**: the flush is acknowledged, and a crash loses what it
-  covered. See [Integrity and durability](TODO.md#integrity-and-durability).
-- **A suspend whose flush failed and whose data the drive lost with it**: a chunk written just before it may read as its old
-  data under the next table or the same one resumed, with no crash. See [Integrity and
+- **A write not flushed yet that the suspend of a reload fails to write**, for one write or flush the drive refuses then:
+  the next table reads what was there before, and its flushes succeed; the kernel log says so. See [Integrity and
   durability](TODO.md#integrity-and-durability).
 - **A drive that refuses every flush at a resume** takes no write until the next one, though it may have recovered: the
   table reads on, see [Flushes](ARCHITECTURE.md#flushes).
-- **A flush the drive refuses with a part of its cache lost**, as the next one may succeed. See [Integrity and
+- **A flush the drive refuses with its cache lost, in part or whole**, as the next one may succeed. See [Integrity and
   durability](TODO.md#integrity-and-durability).
 - **A crash between the two copies of a block of the bitmap of written chunks, the newer then unreadable**: the older
   is taken, so a chunk written and flushed may read as zeros, and one discarded as its old data. So it goes when the

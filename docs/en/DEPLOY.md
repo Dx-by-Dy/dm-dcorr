@@ -136,6 +136,7 @@ deploy/farm.py run                      # every test on both pools
 deploy/farm.py run -m "not slow"        # the fast ones on both pools
 deploy/farm.py run -p smallest test_parity.py
 deploy/farm.py run --failed             # again what did not pass in the last run
+deploy/farm.py run -p ordinary --timeout 2700 enumerate_faults.py  # every fault of short scenarios, about 15 hours, see TESTS.md
 deploy/farm.py mutate DIR -t test_log.py  # test_log.py on a mutant of the tree for each patch in DIR
 deploy/farm.py trace                    # the tests of ten files, each trace checked against the models (D40)
 deploy/farm.py run --keep test_log.py   # leave the VMs running at the end, for the next run
@@ -167,7 +168,7 @@ deploy/farm.py stop                     # shut every VM of the farm down
   `--farm-report` of `tests/conftest.py` clears the kernel log at the start of a session, marks the start of each test
   in it and writes the report of each phase of each test, so that every test keeps its own outcome, time, output and
   kernel log. After a hang the tests of the session that never started go back to the queue.
-- A hang, a test over 15 minutes or a VM no longer reached resets that VM, and so does a failure after which lockdep
+- A hang, a test over 15 minutes (`--timeout` of `run` and `mutate`, in seconds, for those that need more) or a VM no longer reached resets that VM, and so does a failure after which lockdep
   is off; the run goes on. A session that `tests/conftest.py` refuses, as with lockdep off after a report earlier in
   the boot, goes back to the queue after a reset; a VM that refuses twice in a row leaves the run.
 - The logs are in `runs/DATE-TIME/` of the farm, the last run in `runs/latest`: `results.jsonl` with a line per test

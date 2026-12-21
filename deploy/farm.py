@@ -998,6 +998,7 @@ def stop(hosts):
 
 
 def main():
+    global TEST_TIMEOUT
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     setup_parser = commands.add_parser("setup", help="copy the image of the development VM to every host")
@@ -1010,6 +1011,8 @@ def main():
     run_parser.add_argument("--keep", action="store_true", help="leave the VMs running at the end")
     run_parser.add_argument("--reuse", action="store_true",
                             help="take the VMs left running with lockdep on as they are, without booting them again")
+    run_parser.add_argument("--timeout", type=int, default=TEST_TIMEOUT, help="the seconds a test may take before its VM "
+                            f"counts as lost (default {TEST_TIMEOUT})")
     run_parser.add_argument("tests", nargs="*", help="pytest node ids or files, as in tests/")
     mutate_parser = commands.add_parser("mutate", help="run the tests on mutants of the tree, a patch applied to each")
     mutate_parser.add_argument("-p", "--pools", default=",".join(POOLS),
@@ -1018,6 +1021,8 @@ def main():
     mutate_parser.add_argument("--keep", action="store_true", help="leave the VMs running at the end")
     mutate_parser.add_argument("--reuse", action="store_true",
                                help="take the VMs left running with lockdep on as they are, without booting them again")
+    mutate_parser.add_argument("--timeout", type=int, default=TEST_TIMEOUT, help="the seconds a test may take before its VM "
+                               f"counts as lost (default {TEST_TIMEOUT})")
     mutate_parser.add_argument("patches", nargs="+",
                                help="patches for patch -p1 at the top of the tree, or directories of *.patch")
     mutate_parser.add_argument("-t", "--tests", nargs="+", action="extend", default=[],
@@ -1037,6 +1042,7 @@ def main():
                               "alone")
     commands.add_parser("stop", help="shut every VM of the farm down")
     arguments = parser.parse_args()
+    TEST_TIMEOUT = getattr(arguments, "timeout", TEST_TIMEOUT)
 
     hosts = read_hosts()
     if arguments.command == "setup":

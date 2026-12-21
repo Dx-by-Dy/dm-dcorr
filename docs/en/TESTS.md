@@ -1,6 +1,6 @@
 # Driver tests
 
-659 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
+673 tests in pytest. They run as root in the development VM and refuse to run anywhere else,
 as they overwrite `/dev/vdb`. The VM is described in [DEPLOY.md](DEPLOY.md), why the tests work this way in
 [D1](DECISIONS.md#d1-tests-run-in-a-vm-crashes-are-replayed-from-a-log).
 
@@ -9,8 +9,8 @@ Keep this file up to date when adding or removing tests.
 ## Running
 
 ```bash
-deploy/vm.sh test                                     # all 659 tests
-deploy/vm.sh test -m "not slow"                       # the fast ones: 618 tests, 1 of them skipped
+deploy/vm.sh test                                     # all 673 tests
+deploy/vm.sh test -m "not slow"                       # the fast ones: 631 tests, 1 of them skipped
 deploy/vm.sh test -s -m "not slow"                    # the same on the smallest pools, 69 of them skipped
 deploy/vm.sh test -k corruption                       # by name
 deploy/vm.sh test test_fio.py::test_single_job -v     # one test
@@ -593,6 +593,27 @@ What a test on the emulated drive takes for granted; all but the last use it alo
 | `test_the_state_after_any_request` | 1 | The state built from the requests is the one the drive had, after each of four writes, one with FUA, and a flush |
 | `test_the_drive_outlives_the_host` | 1 | Under the driver: a chunk only in the cache is gone after a loss of power, the one flushed is not; after a restart of the host the next table reads what was written |
 
+### `test_enumeration.py`: the enumeration of faults is what it says (14 tests)
+
+The [enumeration of faults](#the-enumeration-of-faults) itself takes the farm for hours and is not among the tests; these check its engine,
+`tests/enumeration.py`, and its checker, `tools/check-enumeration.py`. All but the last need no driver.
+
+| Test | Cases | Checks |
+| ---- | ----- | ------ |
+| `test_a_loss_of_power_decided_at_the_first_read_gives_every_state` | 1 | A reader whose reads depend on what it finds sees the same after a loss of power with each block decided at its first read as with every version of every block tried, one block torn among them |
+| `test_a_flush_that_drops_decided_at_the_first_read_gives_every_state` | 1 | So after a refused flush that drops any blocks of the cache |
+| `test_a_block_kept_at_a_refused_flush_may_be_torn_by_a_loss_of_power` | 1 | So with a refused flush and then a loss of power: a block kept and not read since is still in the cache, and is lost, lands or is torn, one block torn at a time |
+| `test_a_write_over_an_open_block_closes_it` | 1 | A block written over before anything read it leaves nothing to choose |
+| `test_the_history_allows_what_the_contract_does` | 1 | The promises for a sector after a write, a flush, a refused one, a loss of power and a restart of the host, as in `model/Contract.tla` |
+| `test_faults_that_exclude_each_other_count_only_with_the_run_of_the_one` | 1 | Records written by hand, of two reads, the second sent only where the first succeeds: whole; not whole with a pair left out, or whose requests are not those of the one fault |
+| `test_of_many_blocks_a_flush_dropped_the_choices_near_alike_are_tried` | 1 | With no drive: of 16 blocks a flush dropped or kept, the engine gives the 1394 choices where up to three are unlike all the others, each once, and the checker finds them whole, and not whole with one left out |
+| `test_a_drifted_run_of_many_blocks_counts_with_blocks_not_read` | 1 | With a bench of no drive: of 16 blocks a flush dropped, where every data block is kept the parities are not read, and a read in the background moves to another epoch, as in the write of a whole stripe: that run counts as drifted, not diverged, and the checker finds the enumeration whole |
+| `test_of_many_blocks_of_two_flushes_the_requests_between_follow_the_first` | 1 | With a bench of no drive: two flushes drop 6 blocks each, and what was kept of the first changes the requests before the second: no run diverges, and the checker finds the enumeration of pairs whole |
+| `test_a_run_that_did_not_read_a_block_it_decided_goes_on_with_those_it_read` | 1 | With a bench of no drive: of 12 blocks a flush dropped, where the first is kept the driver reads another block instead of the last: the cases of that block are tried, and the checker finds the enumeration whole, and not whole without them |
+| `test_the_shards_of_the_first_fault_are_the_same_in_every_worker` | 1 | With a bench of no drive: two workers, each a shard of the single faults, one of which saw a read in the background the other did not: together they try every fault, as a fault goes to a shard by its name and not by its place in the list |
+| `test_the_losses_of_a_run_count_whatever_the_order_its_blocks_were_read` | 1 | Records written by hand: a worker that read two blocks in the other order names a run by one of them, another names it by both and tries its losses: whole; not whole where the two runs differ in a block |
+| `test_a_short_enumeration_is_whole_and_a_cut_one_is_not` | 2 | On the driver, in two parts: every single fault of a read, and, `slow`, every loss of power of a write. The checker finds each whole, and not whole with one branch taken out of its log |
+
 ### `test_resume.py`: the flush of a resume and the table shut (9 tests)
 
 On the [emulated drive](#how-a-test-runs), what a table does at its resume before it reads anything (D50). Three states of a chunk are told
@@ -799,6 +820,141 @@ blocks of entries, the second padded, and the second chunk gets the failures. On
 | `test_a_metadata_block_failed_in_one_copy_is_read_from_the_other` | 2 | The leading or the trailing block fails: every chunk reads, with a warning; a write there leaves both copies equal, and after the metadata is read again no warning is left |
 | `test_a_metadata_block_failed_in_both_copies_fails_its_chunks` | 1 | `region_order`: exactly its 64 chunks fail; healed, all 128 read back |
 | `test_ext4_keeps_a_file_across_a_new_table` | 1 | `mkfs.ext4 -b 4096` on top, 16 MiB written and synced, the device created again: `fsck -n` is clean and the file has the same SHA-256 |
+
+## The enumeration of faults
+
+`tests/enumerate_faults.py` gives a short scenario every fault of an alphabet at every request the driver sends below, one
+fault and two, and the loss of power at every moment after it, on the emulated drive. The reads are checked against what the
+layer above was promised, the history of `model/Contract.tla`, sector by sector. Its name keeps it out of the tests; it is run by hand:
+
+```bash
+deploy/farm.py run -p ordinary --timeout 2700 enumerate_faults.py      # hours on the farm
+tools/check-enumeration.py ~/vms/corrdm-farm/runs/latest      # whether it is whole, and what read wrong
+```
+
+A test there fails when its part is not whole, not when a read is wrong: the open findings give wrong reads, and the tool
+lists them by the faults that gave them.
+
+**What it found, on the driver of `e0ad959`.** Whole on 2026-12-21, over twelve runs of the farm, the parts out of time run again alone:
+1025 enumerations, 464,650 runs and 711,672 losses of power, about 134 hours of the VMs with what was run again. 591 kinds of wrong reads
+(by request, fault and what was read), each of an open finding or a limit: with one fault and no loss the only silent ones are of
+[75](FINDINGS.md), and the only errors where none may be of 74; with a loss after it those of 36, 46, 60, 75, the flush that lies and the known
+limits; of two faults without a flush that drops, silent only where the data was lost with its metadata or both copies of a bitmap were;
+with one, by 60. Its controls: the driver before `e0ad959` gives 66 and 45 again, which today's does not; 70 needs a sequence the pairs
+do not have. Of six mutations of the driver, run on 69 parts (the losses after a fault of `WA`, `WA F`, `DA F`, `WA S`, `WB F` and nine
+parts of single faults), five give wrong reads or errors today's driver does not: data failing its CRC given up, no flush after the bitmap
+of written chunks, a flush from above acknowledged though the one below failed, a rebuild not checked by its CRC, a refused write back
+forgotten. The sixth, the trailing CRC taken for a fresh chunk ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)),
+is not caught, and cannot be within the bounds: the enumeration reaches it, in `WA F RA`, `WA S RA` and `WA L RA` with a flush that
+drops, where the mutant reads the data before at the read and today's driver an error or the new data rebuilt, but the contract allows
+the value before a write the drive lost until a flush from above is acknowledged, and D51 is stricter than it. Where the mutant breaks
+the contract, a read after the flush from above is acknowledged and before the trailing copies are written, needs an operation from
+above while the tail of a sync runs, out of the bounds. `test_lost_data_of_a_rewrite_is_rebuilt_at_once`, which asks for the new data
+there, catches it (2026-12-21).
+
+**Why it is whole.** At each request the drive chooses: do it, or one of the faults. That is a choice point, and a run of the scenario a path of
+choices. A scenario sends finitely many requests, each with finitely many outcomes, so the tree of choices is finite; where the same
+choices give the same requests, going through it depth first with at most two faults visits every path. The second fault is
+looked for in the run that had the first, as the driver sends other requests after it. That the same choices give the same requests is not
+taken for granted: a request is named by its place and the number of its occurrence, as the order of arrival between two
+flushes changes from run to run, and a run whose requests before its last choice are not those of the run it comes from is done
+again, up to four times, then written down as diverged, which fails its part. Two differences are no gap, and are counted apart:
+
+- **One fault keeps the other from happening**, as a read that fails keeps the driver from sending the next one. Then there is no such pair:
+  the run must have the requests, with their data, and the reads of the run of the fault that happened alone, which is among the runs too.
+- **A single fault happened at its request, with the requests before it in other epochs**, as a read in the background falls before
+  a flush or after it. Only the write of a whole stripe does so. A pair is never taken so. Such a run may also leave blocks of its choice
+  unread, as both parities where every data chunk was kept: it is then the run without them.
+
+Two places are cut on purpose. A refused flush may have dropped any of the blocks of the cache, so the choices double with each block
+read later. Up to ten blocks open in one run every choice is tried. Two flushes of the write of a whole stripe drop 16 each, the first 16 of its 30 data chunks and
+the other 14 with both parities, which would be 65,536 runs each; and in `WA WC F` both flushes refused and dropping leave 11 blocks, 2048 runs. Of those
+the enumeration tries all dropped but for up to three, and all kept but for up to three, 1394 of 16 blocks and 464 of 11: three is one more than a
+stripe may lose, so the choices reach both what the driver must give back and what it must refuse to. Where the blocks are of two flushes, a choice
+compares the requests of its run with those of the run it comes from only until the first block it decides otherwise, as what was kept at the first
+flush changes what the driver sends before the second.
+
+A run that does not read a block it decided, as the run with every data chunk kept reads no parity, is the run without that block, and is gone on with
+like any other. Workers may read the blocks of one epoch in another order and so name the same run otherwise: the losses of power after a run are
+given to a part, and found by the checker, by the case each block read took, whatever the name; and the first faults are given to a shard by
+their own name, not by their place among the requests, which a read some runs send in the background shifts.
+
+Each run writes down its choice points, and the checker, which shares no code with the engine, looks for each outcome of each
+of them among the runs, and for each enumeration of the table below. Given several runs of the farm of the same driver, it takes
+them as one, so a part out of time is run again alone.
+
+| Request | Outcomes besides what it asks for |
+| --- | --- |
+| A read | Fails once; fails until its sectors are written again; gives damaged data, which stays |
+| A write | Refused and not landed; refused and landed; refused with its first half landed; acknowledged and lost |
+| A flush | Refused, the cache kept; refused, with any blocks of the cache dropped; before a loss of power also acknowledged with nothing made durable |
+| The power goes | Before any request: of each block of the cache any version written since the last flush, or none, is on the medium, and at most one block is torn in the middle, also one kept at a refused flush; also in the middle of a write with FUA |
+| The host goes | Before any request: the drive keeps its cache |
+
+Two shortcuts, checked in `test_enumeration.py`: which version the drive kept of a block is chosen at its first read after
+the loss, as a block nobody reads makes no difference; and a state of the drive with the same promises is tried once, as the next table
+knows nothing else. With the driver they are checked by a reference with no shortcuts, `test_without_shortcuts_*` there: every block
+decided at the drop or the loss, read or not, no state of a loss tried once for all, no bound on many blocks, the reads of the next table
+never taken from a run before. Its enumerations are the single faults of `WA F`, `WA WB F`, `DA F` and `WA F WA`, the losses after a fault
+of `WA` and `WA F`, and the pairs of `WA F`; the checker finds each whole as any other, and looks for what it read in the ordinary one:
+for each set of faults the reads of the runs and what was judged wrong, and of a scenario the reads after each loss. A read of the
+reference the ordinary one lacks is missing. The other way is no gap, and is only shown: a block the drive kept at a refused flush and
+nobody read before the loss that ends a run may still land in the ordinary enumeration, as at any loss of power, while in the reference
+it went with the cache. A restart of the host with nothing cached and nothing open is tried as the loss of power, the same reads judged
+alike, so the reads after a loss are compared whatever went; and by the faults of the run and the epoch of the loss, not its moment, as
+the requests between two flushes come in another order in each worker; and the reads alone, as how they are judged follows from them and the
+promises, which name the state with the drive, while whether the history knows of a flush from above acknowledged just before a loss races
+with the next request below (`ACK_SECONDS`). Its control: the ordinary enumeration offering no tear at the first read of a block lacks reads
+of the reference; joining the states of a loss by the drive alone, not their promises, is not caught, as only reads are compared. The reference found one gap so, on its first
+run: a block the drive kept at a refused flush was not torn by a later loss of power, as nobody had read it; now it is
+(`test_a_block_kept_at_a_refused_flush_may_be_torn_by_a_loss_of_power`), and what comes of the flushes that drop was done again, the losses
+after them alone (`test_again_a_loss_after_a_dropping_flush`).
+
+| What is enumerated | Scenarios |
+| --- | --- |
+| One fault | Every sequence of one to three operations, 819, out of nine: a write of chunk A, B or C, a discard of A, a flush, a read of A, a suspend and resume, a reload, a restart of the host; a write of a whole stripe; with deferred parity the sequences of one and two |
+| One fault, then a loss of power or of the host at every moment after it | The sequences of one and two operations, 90, and nine chosen |
+| Two faults | The nine chosen, and one with deferred parity |
+
+A and B are two members of one stripe, C the neighbour of A in its region: of the next stripe, in the same block of metadata, of the bitmaps and of the
+log, and of one street with A when both are dirty. A has data at the start, B and C were never written. Each run ends with a flush, a read of
+every chunk, a loss of power that takes the whole cache, and the reads of the next table.
+
+### What the enumeration does not cover
+
+What is whole is whole within these bounds only. Where nothing else covers a place, it is dark: an error there is found by nobody today.
+
+| Not covered | Why | What else covers it |
+| --- | --- | --- |
+| Another order of the requests between two flushes than the one the driver sent, and requests in flight together | The drive answers one request at a time; the orders seen are checked to change nothing | The models, every order within their bounds; the stress tests, at random |
+| An operation from above while the part of a sync after the flush is acknowledged still runs, or two operations at once | Each operation waits until the driver is quiet, so that runs repeat | The models; the tests of load, with no faults. With a fault: dark. A restart of the host there is covered, as a loss at every moment |
+| Sequences of four operations and more | Nine times the runs for each operation more | The nine chosen ones, up to five operations; the models |
+| Two faults in the other sequences; two faults and then a loss of power | Days of the farm | The models of the sync and of the change of the table, within their bounds; else dark |
+| A refused flush of the write of a whole stripe that dropped from 4 to 12 of 16 blocks; the two refused flushes of `WA WC F` that dropped from 4 to 7 of 11 | 2 × 64,142 of 2 × 65,536 choices, and 1584 of 2048, hours of the whole farm; the choices up to three blocks from all dropped or all kept are tried | Dark. Likely no different, as the driver judges each block by its own CRC and counts the members gone (reasoned, not run) |
+| Three faults and more | Not looked for by [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands) | Nothing: a limit |
+| A fault while a table is created for the first time, or while the table after a loss of power reads | The choice points start after the first table and end with the loss | Faults at the creation after a restart and after a reload are covered; the recovery with a second fault is dark |
+| Another tear than at the middle of a request or a block, two blocks torn at once, and a part of a request failing or damaged | Up to 2·10⁷ states at one moment | The model of the bitmaps has torn blocks; for data and CRCs dark |
+| A version of a block older than the last landing without a loss of power, as when a drive drops only a later write at a refused flush | The drive keeps or drops the last version | Dark |
+| Faults outside the table: reads that give the data of another place, writes that land elsewhere, a fault that comes back after a write | Not in the threat model, or its other parts | `test_corruption.py` for data of another place; else dark |
+| Stripes of two groups, the short last group, other c, m and interleave units | Their areas and blocks have nothing in common but the sync | The tests of the layout, with no faults |
+| Deferred parity with a loss of power or with more than two operations | Hours | The model of parity; `test_defer.py` |
+| The smallest pools, areas dropped and read again, a full cache | The scenarios touch four areas | `test_stress.py`, at random |
+| A table read only | It writes nothing | `test_read_only.py` |
+| Writes of a part of a chunk, and FUA writes | Not among the operations | `test_data.py`, `test_durability.py`, with no faults; with a fault dark |
+| What is wrong but never read: a copy left stale, a bit of the log left set or cleared, a counter | Only the reads from above and their errors are judged | The models, which see the whole state; the trace of the protocol |
+
+### What the enumeration takes on trust
+
+Whole within the bounds above means whole only as far as these hold. Each is checked in part, or not at all.
+
+| Taken on trust | What checks it | What does not |
+| --- | --- | --- |
+| The alphabet: a drive fails in these ways and no others, its cache holds blocks of 4 KiB with a version each, and a refused flush or a loss of power keeps or drops whole blocks | Nothing against a real drive; it is written from what drives are known to do | A drive that fails otherwise, as the rows above on tears and old versions |
+| The history: what a sector may read after writes, flushes, refused ones, losses of power and restarts of the host is what `model/Contract.tla` allows | `test_the_history_allows_what_the_contract_does`, cases written by hand after the model | Nothing translates the model into the history, or checks one against the other mechanically; and the contract is the judge, so where the driver promises more than it, as D51 before a flush from above is acknowledged, a driver keeping only the contract passes (the sixth mutation, caught by `test_lost_writes.py`) |
+| The names of the requests: a place (data, parity, an area of the metadata, of the bitmaps or of the log) and the number of its occurrence, taken from the layout of the harness | The runs do the same requests where they come from the same choices, or are written down as diverged; the faults of every request named are looked for | A wrong layout names two places alike, or one by another's name: their faults are then tried once |
+| The shortcuts: a block decided at its first read, a state after a loss of power with the same promises tried once | `test_enumeration.py` takes both against every case one by one, with no driver; the enumeration with no shortcuts takes them against it with the driver, on small scenarios: an enumeration offering no tear at the first read lacks 111 of its reads, and one not tearing a block kept at a refused flush 2 | Larger scenarios; and the promises of a state: the reference compares what was read, not how it was judged, so states joined by the drive alone, not by their promises, passed it (a control not caught) |
+| The checker as a second witness | It shares no code with the engine, and finds what each control cuts out | It was written by the same hand along the same design: one error was shared by both (a run that did not read a block it decided, which neither went on with), found by reading, not by a run. The controls on the driver and the enumeration with no shortcuts stand for that |
+| The driver is the one of the other tests, on the ordinary pools, one operation at a time | The tests of the smallest pools and of load, with no faults | The smallest pools and load, with faults: dark, as above |
 
 ## What is not tested yet
 

@@ -337,7 +337,8 @@ def default_interleave(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def watchdog(request):
     """Declares a hang when a test overruns, even with its main thread stuck in the kernel."""
-    limit = SLOW_TEST_SECONDS if request.node.get_closest_marker("slow") else TEST_SECONDS
+    slow = request.node.get_closest_marker("slow")
+    limit = slow.kwargs.get("seconds", SLOW_TEST_SECONDS) if slow else TEST_SECONDS
     timer = threading.Timer(limit, declare_hang, [f"the test is still running after {limit}s"])
     timer.daemon = True
     timer.start()

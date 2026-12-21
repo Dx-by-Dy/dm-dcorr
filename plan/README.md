@@ -7,9 +7,9 @@ stages in [TODO.md](../docs/en/TODO.md). The plan links there and does not say i
 
 ## Now
 
-- **Under way:** [the enumeration of faults](steps/K10i-fault-enumeration.md), a part of K10i, branch `fault-enumeration`.
-- **Next:** the order of the sync, on paper, with the findings of the enumeration ([K10i](steps/K10i-review-fixes.md)); the user's
-  choice; the outside review of it.
+- **Done, to be reviewed:** [the enumeration of faults](steps/K10i-fault-enumeration.md), a part of K10i, branch `fault-enumeration`.
+- **Next:** [the protocol and the format finished](steps/K10i-sync-and-format.md), every open finding with them; then towards the first baseline.
+- **After it:** [faults in the recovery and under load](steps/K10i-enumeration-more.md), then the [first baseline](steps/B1-baseline.md), before K11.
 - **Behind:** the Russian documents, since `276c2d8`: they catch up after K10i.
 
 ## The steps
@@ -41,12 +41,14 @@ In the order they were done or are to be. The dates are those of the commits, of
 | [K10h](steps/K10h-models.md) | The models of the protocols | Done | 12-16 to 12-17 |
 | [K10i, A and B](steps/K10i-review-fixes.md) | The fixes of the reviews: the plan, the flush at a resume, a fresh chunk | Under way | 12-17 to 12-18 |
 | [K10i, C to E](steps/K10i-pin-marks.md) | Pin marks, a table read only, a failed pass | Done | 12-19 |
-| [K10i, the enumeration](steps/K10i-fault-enumeration.md) | The enumeration of faults | Under way |  |
+| [K10i, the enumeration](steps/K10i-fault-enumeration.md) | The enumeration of faults | Done, in `fault-enumeration` | 12-21 |
+| [K10i, the sync and the format](steps/K10i-sync-and-format.md) | The protocol and the format finished, every open finding | To come |  |
+| [K10i, more faults](steps/K10i-enumeration-more.md) | Faults in the recovery, and under load | To come |  |
+| [B1](steps/B1-baseline.md) | The first baseline | To come |  |
 | [K11](steps/K11-scrub.md) | The scrub | To come |  |
 | [T6](steps/T6-test-gaps.md) | The gaps of the tests | To come |  |
 | [K12](steps/K12-refactoring.md) | The refactoring | To come |  |
 | [T7](steps/T7-site.md) | The site of the documentation | To come |  |
-| [B1](steps/B1-baseline.md) | The first baseline | To come |  |
 
 Beside the steps: [what was settled for the correction stage, and the order](steps/00-correction-stage.md), [the outside
 reviews](steps/outside-reviews.md), [what is postponed](POSTPONED.md), [the traps, and how to check things](TRAPS.md).

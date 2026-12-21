@@ -1038,6 +1038,19 @@ Broken by [`data-before-lead`](../../model/MUTATIONS) (Available), [`no-barrier`
 [`shut-table-writes`](../../model/MUTATIONS) (Available).
 
 ```tla
+OneFault == n.losses + n.unread + n.failures <= 1 /\ n.damage = 0
+AckedAvailable ==
+    Idle /\ ram.pent = None /\ n.acked /\ OneFault /\ Below /\ ram.kept = None => DataPasses \/ Rebuilds
+```
+
+AckedAvailable, since 2026-12-22: once a flush from above has acknowledged data of X (`n.acked`, a ghost), with one fault
+and any crashes X passes or is rebuilt, point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands); damage
+is left to the rebuild, as with the parity deferred it is beyond the protection (D39). Four known faults break it, each one
+lost write and a crash, a read failing but never wrong data: `KnownAckedLostTrail.cfg` (83), `KnownAckedLostData.cfg` (91),
+`KnownAckedLostLead.cfg` (92), `KnownAckedLostLeadNew.cfg` (93); ten configurations of the slice that lose a write leave it out
+until they are decided ([TODO](TODO.md#integrity-and-durability)).
+
+```tla
 CopiesSound ==
     Below => /\ DataPasses => View("data") \in Allowed(hist)
              /\ ram.pent = None /\ Taken => Solved \in Allowed(hist)
@@ -1352,7 +1365,7 @@ keeps NoSilent with one lost write, a copy torn or unread, or a refused flush, a
 [`trail-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`first-write-back-keeps-the-trail`](../../model/MUTATIONS) (NoSilent),
 [`second-copy-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`first-copy-not-read-back`](../../model/MUTATIONS) (NoSilent),
 [`second-copy-not-read-back`](../../model/MUTATIONS) (WrittenSound), [`resume-without-the-fix`](../../model/MUTATIONS) (NoSilent),
-[`fix-not-read-back`](../../model/MUTATIONS) (CopiesSound), [`opens-with-no-copy`](../../model/MUTATIONS) (NoSilent) and [`second-copy-dropped-taken`](../../model/MUTATIONS)
+[`fix-not-read-back`](../../model/MUTATIONS) (CopiesSound), [`opens-with-no-copy`](../../model/MUTATIONS) (AckedAvailable, a read failing first, as the table serves bits it did not read) and [`second-copy-dropped-taken`](../../model/MUTATIONS)
 (NoSilent); in the model of the copies by [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound). The read back is taken to reach the
 medium, which it does not where the drive answers from its cache: a limit of D54.
 

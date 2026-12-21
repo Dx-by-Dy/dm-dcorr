@@ -2032,6 +2032,9 @@ numbers in [FINDINGS.md](FINDINGS.md):
   copies lost, data no copy accepts, as damage leaves it, which is to be rebuilt. No rule of a resume tells them apart,
   only a version of the copies, which the format does not have: weighed again with versions in the format, beside the read
   back after a flush, which does not reach the medium (TODO).
+- 91 to 93, found on 2026-12-22 by a check of availability, and 83: one lost write, of the data, of a copy of the CRC, and a
+  crash make data a flush acknowledged unreadable, never wrong, against point 1. To decide after a research on what can be
+  checked of a drive whose acknowledgements are not trusted (TODO).
 - 89, of the same kind: both writes of one change of a block of the log lost leave the log as before the change, so after a
   crash a stripe written to is not marked; its protection lost, not wrong data, by
   [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block). A limit too.

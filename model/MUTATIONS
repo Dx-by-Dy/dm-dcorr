@@ -1480,7 +1480,7 @@ The copy a resume writes over the other is not read back after its flush (D54, p
                  THEN [ram EXCEPT !.pc = "idle", !.w = Bit(@.gen, @.bit, 1, FALSE)]
 >>>
 
-## opens-with-no-copy SliceNoWritten.cfg NoSilent
+## opens-with-no-copy SliceNoWritten.cfg AckedAvailable
 A resume with no copy of the block of the bitmap of written chunks read opens, every bit taken as set (D54, point 4).
 <<<
            /\ bad # {1, 2}

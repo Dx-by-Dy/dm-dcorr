@@ -123,7 +123,8 @@ in a run, **From reading** means it was only found in the code.
   back with one copy of its CRC (46), two crashes after a discard (49), the second copy dropped (51), and a resume whose
   writes are refused (79, 82); the rules of a resume weighed before it, the bits rebuilt from the entries, were refuted by
   an outside review (80, 81). What a refused flush drops (53, 74) closed in the models by [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them). The log (52) closed in the models by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), the item below. Left: a lost
-  trailing copy and a rewrite cut short (83), the next item of K10i; a block of the bitmap invalid for good in both copies, which the models leave
+  trailing copy and a rewrite cut short (83), with 91 to 93 found by the check of availability, after the research on lost
+  writes; a block of the bitmap invalid for good in both copies, which the models leave
   out and D18 makes read only, bringing back 39 and 77 (open in D54); the read back, which does not reach the medium (the
   item below); 76 is a limit. With it a part of D51 and one of D52 guard nothing in the models (see D54); whether the
   driver keeps them is decided with it. Then the driver and its tracepoints, the traces of the bitmaps written again in that order,
@@ -176,7 +177,30 @@ in a run, **From reading** means it was only found in the code.
   unseen, the flush from above is acknowledged; a rewrite then puts its leading copy and is cut short by a crash before its
   data: neither the data nor the parity matches a copy of the CRC, and the read fails, also in the order of today (83). A
   fresh chunk guards a refused write, not one the drive says it made. Fix, from that review: the trailing copy read back
-  after its flush before a write back may go over the leading one, one read of a metadata block.
+  after its flush before a write back may go over the leading one, one read of a metadata block. Found again on 2026-12-22 by
+  the check of availability of the slice, with D54 to D56 (`model/cfg/slice/KnownAckedLostTrail.cfg`). A read back right
+  after a flush is answered from the cache of the drive (D54), so the fix is weighed in the research on lost writes, the item
+  below.
+- **One lost write and a crash make data a flush acknowledged unreadable.** Found on 2026-12-22 by the check of availability
+  of the slice (`AckedAvailable`), with D54 to D56, also with no parity deferred; not run in the VM. Never wrong data, but
+  against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands): the data lost, the parity covering it,
+  then a rewrite marks the stripe and is cut after its leading copy (91, `model/cfg/slice/KnownAckedLostData.cfg`), also with a
+  discard whose resync makes the parity of zeros before the clear of the bit is durable; the leading copy lost and a crash
+  before the sync (92, `KnownAckedLostLead.cfg`), also at the first write back after a discard (93,
+  `KnownAckedLostLeadNew.cfg`); and 83 above. Each leaves the data and the parity agreeing and the copies of the CRC apart, so no
+  rule of a read can tell which is right. Ways weighed: for 91, a write back that finds the old data failing its CRC rebuilds
+  and writes it in place first; for 92 and 93, the leading copy read back after its write with FUA, before the data; versions
+  in the format, which would tell a stale copy by its number. To decide after the research on lost writes, the item below.
+- **What can be checked of a drive whose acknowledgements are not trusted.** Research, begun on 2026-12-22 at the user's
+  word, from sources only (no bench of power faults: one drive or two tell nothing). A read right after a flush is answered
+  from the cache of the drive ([RESEARCH.md](RESEARCH.md#a-read-back-after-a-flush-measured-2026-12-21)), so it sees only a write
+  lost before the cache, or dropped by a refused flush, which
+  [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them) now writes
+  again. To read: where lost writes happen and what finds them (Bairavasundaram and others, FAST 2008; Krioukov and others,
+  FAST 2008), SSDs under power faults (Zheng and others, FAST 2013), how ZFS and WAFL detect a lost write; for each mechanism, a
+  read back, kept entries, versions, a scrub, which of 76, 83 and 91 to 93 it closes with an honest drive and a lying one. Then
+  the read back of [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back)
+  weighed again, whether versions go into the format now, and what becomes a limit.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector

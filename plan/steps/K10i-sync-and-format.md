@@ -569,3 +569,50 @@ bitmaps; `tools/check-docs.py`, the three problems of `docs/ru`. TLC not run; th
 D56 (notes in D49, D54), FINDINGS 90 and 53, 74 closed in the models, TODO (the item closed, two new: the let go that tells the
 layer above nothing, to think over; a suspend refused then a reload or a removal, a limit), TODO_OPTIMIZATION (the flushes the
 kept entries cost), ARCHITECTURE (a new term: kept entry), PROTOCOL, DEPLOY.
+
+**83 checked against D54 to D56, 2026-12-22** (D56 committed as `d93ff9b` before). Not closed. In a copy of the slice in
+`/tmp`, an invariant added for the check, not kept: with no damage, no copy unread and one write lost, a chunk below, idle,
+with no parity entry, that a flush from above acknowledged (the seed gone from what the contract allows), passes or is
+rebuilt. `Losses = {"T"}`, two writes, one or two crashes, the chunk written before: broken. v1 written back, a flush from
+above acknowledged by the sync whose trailing copy the drive lost, v2 written back and cut by a crash after its leading copy:
+data v1, leading copy v2, trailing copy v0, so no copy accepts the data, nor what the parity gives, and v1 reads as an error.
+One lost write and a crash: against point 1 of D49. Without the condition of an ack the same image comes first. D54 reads back
+the copies of the bitmap only; D56 writes again only after a refused flush; the RAM holds the trailing copy as written, so no
+settle comes.
+
+**A new check of the slice, 2026-12-22**, by the user's word (keep it, what it finds is good): `AckedAvailable`, once a flush
+from above has acknowledged data of X (`n.acked`, a ghost in the counters), X passes or is rebuilt with one fault and any
+crashes, point 1 of D49. Tried in a copy in `/tmp` on every configuration of the slice first. Two forms dropped on the way:
+with damage counted, damage while the parity is deferred (D = m = 1, no protection by D39) and a crash broke it, rightly, so
+damage is left to the checks of the rebuild (`OneFault`: one loss, unread copy or refusal, no damage); without the kept
+entries, a read between a refused flush and the rewrite broke it, though the read takes the kept entry (D56). Then 10
+configurations break it, also with no parity deferred (`DeferMax = 0`, run), each by one lost write and crashes, an error, never
+wrong data:
+- G1, 83: the trailing copy lost, then a rewrite cut after its leading copy (`SliceLostTrail`, `SliceLostTwoCrashesOld`, and with
+  a restart of the host for the crash, `SliceRestartLost`).
+- G2: the data lost, which the parity covers; a rewrite reads the old data, its CRC fails, the stripe is marked and the stripe
+  operation writes the new leading copy, then a crash: in a stripe marked the leading copy must accept what is rebuilt (D42,
+  point 4), and it is new (`SliceLostData`, `SliceDiscardLost`, `SliceUnreadLost`). A form of it with a discard: the data lost, the
+  discard's resync makes the parity of zeros before the clear of the bit is durable, a crash.
+- G3: the leading copy lost, the data and the parity written, a crash: both copies of the CRC old, the data new (`SliceLostLead`).
+- G4: the same at a first write back after a discard, the leading copy left empty (`SliceLostTwoCrashesNew`,
+  `SliceTornLostLeadNew`, `SliceTornLostLeadOld`).
+Not in the tree yet; the user to be asked how to go on.
+
+**The check of availability into the tree, 2026-12-22.** The user: commit what the new invariant found, findings 91 to 93
+(G2 to G4; G1 is 83), the read back of D54 no finding but a decision to weigh again, and a research from sources only (no
+bench: one drive or two, no conclusions). On the read back the user doubted it gives anything: right, a drive that lies about a
+flush answers the read from its cache too; it sees a write lost before the cache, or dropped by a refused flush, which D56 now
+writes again. `AckedAvailable` and `OneFault` in `model/ChunkSlice.tla`, `n.acked` in the counters (no `UNCHANGED` to touch, the
+contract and the other models as they were); in every configuration of the slice but the ten that break it; four known faults,
+one for each group, each reached by its shortest trace: `KnownAckedLostTrail` (83), `KnownAckedLostData` (91),
+`KnownAckedLostLead` (92), `KnownAckedLostLeadNew` (93, the zeros of a discard acknowledged). `tools/tlc.py slice`: 42 pass, the
+ten known faults found. Written: FINDINGS (a row for the new way, 91 to 93, 83 found again), TODO (an item of 91 to 93, the
+research), D49 (a line), PROTOCOL, DEPLOY.
+
+**The research on lost writes and lying drives, begun 2026-12-22.** The question: what can be checked of a drive whose
+acknowledgements are not trusted, and what that leaves of 76, 83, 91 to 93 and the read back of D54. From sources, see the item
+in TODO.
+The runs before the commit: `--mutations` whole, 154: 153 caught, `opens-with-no-copy` caught by `AckedAvailable` before
+`NoSilent` on `SliceNoWritten.cfg`, a shallower break, three times of three: its expected invariant changed to it.
+`tools/check-docs.py`: the three problems of `docs/ru`. Traces not run: no model they check changed but the slice's counters.

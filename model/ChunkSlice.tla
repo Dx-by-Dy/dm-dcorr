@@ -95,7 +95,8 @@ Init ==
                                  [] OTHER -> g]
     /\ vol = NoVol
     /\ ram = Start(crc, crc, Bit(0, w.bit, 1, FALSE), Bit(0, FALSE, 1, FALSE), FALSE, FALSE)
-    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, losses |-> 0, unread |-> 0, damage |-> 0, failures |-> 0]
+    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, losses |-> 0, unread |-> 0, damage |-> 0, failures |-> 0,
+            acked |-> FALSE]
     /\ hist = NewHistory(Seed)
 
 -----------------------------------------------------------------------------
@@ -440,7 +441,8 @@ SyncAck ==
     /\ ram.pc = "ack"
     /\ hist' = IF ram.serving THEN Completed(hist, TRUE) ELSE hist
     /\ ram' = [ram EXCEPT !.pc = "rest", !.serving = FALSE, !.clears = FALSE]
-    /\ UNCHANGED <<dev, vol, n>>
+    /\ n' = [n EXCEPT !.acked = @ \/ (ram.serving /\ hist.flush # None /\ hist.flush.covers # None)]
+    /\ UNCHANGED <<dev, vol>>
 
 SyncRest ==
     /\ ram.pc = "rest"
@@ -621,6 +623,15 @@ ReadOnlyKept == ~ram.wrote
 (* did not read: a copy of its CRC accepts what the device holds.            *)
 Sound == n.losses = 0 /\ n.unread = 0 /\ n.damage = 0
 Available == Sound /\ Below => DataPasses
+
+(* Once a flush from above has acknowledged data of X, X fails no read with *)
+(* one fault and any crashes, point 1 of D49: it passes or is rebuilt, or a *)
+(* kept entry gives it (D56). Damage is left to the rebuild, as with the    *)
+(* parity deferred it is beyond the protection (D39). n.acked, a ghost:     *)
+(* such an ack came. Since 2026-12-22.                                      *)
+OneFault == n.losses + n.unread + n.failures <= 1 /\ n.damage = 0
+AckedAvailable ==
+    Idle /\ ram.pent = None /\ n.acked /\ OneFault /\ Below /\ ram.kept = None => DataPasses \/ Rebuilds
 
 (* The guarantees of the mechanisms to each other (D48), tried here at once  *)
 (* before each gets a model of its own.                                      *)

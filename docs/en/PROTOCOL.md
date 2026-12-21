@@ -1211,7 +1211,9 @@ FlushKept == \A c \in Chunks : Durable(c) \in hist[c].can
 ```
 
 FlushKept: what is durable is never older than what an acknowledged flush from above covered. Broken by
-[`sync-failed-acknowledged`](../../model/MUTATIONS) (FlushKept) and [`sync-given-up-acknowledged`](../../model/MUTATIONS) (FlushKept).
+[`sync-failed-acknowledged`](../../model/MUTATIONS) (FlushKept) and [`sync-given-up-acknowledged`](../../model/MUTATIONS) (FlushKept); the
+kept entries of [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them), with a refused flush that drops the data, by [`sync-kept-data-not-written-again`](../../model/MUTATIONS) (FlushKept) and
+[`sync-kept-taken-by-a-write`](../../model/MUTATIONS) (FlushKept).
 
 ```tla
 TrailAfterData == \A c \in Chunks : dev.W[c] /\ dev.L[c] = dev.T[c] => dev.data[c] = dev.T[c]
@@ -1231,7 +1233,9 @@ ClearAfterParity == ~dev.G => \A c \in Chunks : dev.par[c] = Durable(c)
 
 ClearAfterParity: a stripe whose bit is clear in the log has the parity of its data, so not one with a member deferred.
 Broken by [`sync-log-before-the-parity`](../../model/MUTATIONS) (ClearAfterParity), [`sync-log-of-a-marked-stripe`](../../model/MUTATIONS) (ClearAfterParity)
-and [`sync-log-of-a-deferred-stripe`](../../model/MUTATIONS) (ClearAfterParity).
+and [`sync-log-of-a-deferred-stripe`](../../model/MUTATIONS) (ClearAfterParity); with a refused flush that drops the parity,
+by [`sync-kept-not-written-again`](../../model/MUTATIONS) (ClearAfterParity), [`sync-kept-parity-not-written-again`](../../model/MUTATIONS) (ClearAfterParity) and
+[`sync-let-go-unmarked`](../../model/MUTATIONS) (ClearAfterParity) ([D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them)).
 
 ```tla
 Given == Idle /\ ram.pent = None /\ ~n.exposed => \A c \in Chunks : Below(c) => Passes(c) \/ Rebuilds(c)
@@ -1244,7 +1248,8 @@ AckedGiven ==
 Given: with no write lost, a member read from the device passes its CRC or is rebuilt. AckedGiven: with one lost too, for a
 member whose last value a flush acknowledged. Neither asks it of a member hit by a fault while another was deferred, beyond
 the protection of m - D, none here (`n.exposed`). Broken by [`sync-discard-drops-the-parity-entry`](../../model/MUTATIONS) (AckedGiven) and
-[`sync-mark-drops-the-parity-of-new-data`](../../model/MUTATIONS) (AckedGiven); `KnownDroppedData.cfg`, the driver as it is, breaks the second.
+[`sync-mark-drops-the-parity-of-new-data`](../../model/MUTATIONS) (AckedGiven); `KnownLetGo.cfg`, the kept entries let go after
+refused flushes, breaks the second, a limit of [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them).
 
 ```tla
 StatusKept == ~ram.misled
@@ -1346,7 +1351,7 @@ copy chosen over the other and reads it back before the table serves, and does n
 keeps NoSilent with one lost write, a copy torn or unread, or a refused flush, and any two crashes. Broken by
 [`trail-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`first-write-back-keeps-the-trail`](../../model/MUTATIONS) (NoSilent),
 [`second-copy-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`first-copy-not-read-back`](../../model/MUTATIONS) (NoSilent),
-[`second-copy-not-read-back`](../../model/MUTATIONS) (WrittenSound), [`resume-without-the-fix`](../../model/MUTATIONS) (CopiesSound),
+[`second-copy-not-read-back`](../../model/MUTATIONS) (WrittenSound), [`resume-without-the-fix`](../../model/MUTATIONS) (NoSilent),
 [`fix-not-read-back`](../../model/MUTATIONS) (CopiesSound), [`opens-with-no-copy`](../../model/MUTATIONS) (NoSilent) and [`second-copy-dropped-taken`](../../model/MUTATIONS)
 (NoSilent); in the model of the copies by [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound). The read back is taken to reach the
 medium, which it does not where the drive answers from its cache: a limit of D54.

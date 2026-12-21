@@ -62,6 +62,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D53](#d53-a-table-read-only-writes-nothing-to-the-lower-device) | 2026-12-18 | A table read only writes nothing to the lower device: it marks the stripes of the log in RAM, settles nothing and gives what it rebuilds to the read alone | Checked by the model checker; in the code |
 | [D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) | 2026-12-21 | The order of the sync: the trailing copies and both copies of the bitmap of written chunks before the ack, each copy read back after its flush; a resume takes the bit from the copies alone and writes the copy chosen over the other before it serves | Checked by the model checker; not in the code |
 | [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block) | 2026-12-21 | The log: a write back waits for both copies of its bit, a second copy refused writes the block again; a block of the log with a copy invalid is taken with every bit set and a generation above any, from the clock | Checked by the model checker; not in the code |
+| [D56](#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them) | 2026-12-21 | Kept entries: the data and the parity written back stay in RAM until a flush covers them, are written again by the next sync after a refused flush, and are let go after three refused in a row | Checked by the model checker; not in the code |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1995,7 +1996,8 @@ numbers in [FINDINGS.md](FINDINGS.md):
 - 51, found after this decision, is one refused flush with a crash, and reads wrong data, point 1: to be fixed. 52 is one
   copy unread with two crashes: it loses no data by itself, but the protection of a stripe, unseen; it goes with the fix of
   37, as both are the choice of a copy. Both closed in the models, 37 by [D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) and, for the
-  log, with 52 by [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), on 2026-12-21. 53 is weighed in K10i, with the order of the sync.
+  log, with 52 by [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), on 2026-12-21. 53 is weighed in K10i, with the order of the sync; closed in the models by
+  [D56](#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them) on 2026-12-21, with 74.
 - 54, a refused write with a crash, and 55, a lost write beside a discard, are one fault each and lose what a flush
   acknowledged, point 1: to be fixed. Both fixes are cheap; that of 55, [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), closes the ack window where there is no
   crash, and is in the code since 2026-12-18; that of 54, the pass that remembers a failure, is in the model of the sync and
@@ -2363,7 +2365,8 @@ bit clear that a block with no valid copy would read as written, where a copy re
 - Two lost writes of one write back (76): a limit, see [D49](#d49-how-many-faults-at-once-the-driver-stands).
 - The log (52), what a refused flush drops from the cache of the drive (53, 74), a lost trailing copy and a rewrite cut short
   (83): the next items of K10i. The log closed in the models the same day by
-  [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block).
+  [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), what a refused
+  flush drops by [D56](#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them).
 - **Open: a block of the bitmap whose copies stay invalid.** The models know a copy torn by a crash and one unread for a
   while; with neither read the resume opens again, taking it as one that will read. A block invalid for good in both copies
   has its range read only by D18 today, which reads its chunks as written and so brings 39 and 77 back; what point 4
@@ -2456,3 +2459,61 @@ were written again to break the wait for both copies as well (`write-before-the-
 `older-copy-chosen`). A part of point 1, the wait
 of a block made dirty by a resume or a refused first copy, is caught by no configuration, as the copy written first is the one
 that lacks the bits; kept, as the plain form of the rule. Not in the driver yet: it goes with D54.
+
+## D56. Kept entries: the data and the parity written back stay in RAM until a flush covers them
+
+**Why a choice was needed.** A drive that refuses a flush may drop what its cache holds, and the next flush then succeeds
+without it, as the manuals of drives say of an unrecoverable error (53). The driver frees an entry of data or of parity once it
+is written back (`cache_finish_entry`), so it takes what was dropped for durable after the next good flush: a chunk whose data
+and parity were dropped at one refused flush reads as an error for good, though a flush acknowledged it, with no crash (74);
+data dropped amid a pass is acknowledged with its parity still in RAM, and a crash loses it; a parity dropped leaves its
+stripe clean in the log, its protection lost unseen. The trailing copies and the zeroed entries are kept by the pin marks
+([D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)), the copies of the bitmap by
+[D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back),
+the log by [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), and the
+leading copies are written with FUA: the data and the parity were left.
+
+**Options.** Marking for a resync the stripes written back since the last good flush (tried on 2026-12-17): it drops the
+parity entries that alone may hold the data, a loss with no crash. Reading the data and the parity back after the flush: a read
+back does not reach the medium (D54), and what was dropped has nothing left to rebuild from. Keeping them in RAM until a flush
+covers them.
+
+**Chosen**, on 2026-12-21, the user's choice:
+
+1. An entry of data or of parity written back since the last good flush stays in the cache, clean, a kept entry, until a flush
+   that succeeds covers it. A write from above over a kept entry goes into an entry of its own, as a flush from above may
+   cover what the kept one holds; a read takes a kept entry as any other; a discard drops it.
+2. After a refused flush the next sync first writes every kept entry again, the same data and the same parity, no parity
+   computed anew (a write back would read the old data the drive may hold and make a wrong delta), and only then flushes.
+3. Kept entries filling the cache make the worker sync by itself, as a crowded flush does. Refused three times in a row, as
+   the flushes of a resume ([D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything)), the kept entries are let go,
+   with a counter and a warning in the kernel log naming the chunks, and their stripes are marked for a resync, so that the
+   bit of a stripe whose parity was dropped stays until its parity is made anew. The flushes from above that covered them
+   failed already; no later one is failed on purpose (TODO, to think over).
+
+**What it closes**, in the models: 53 and 74, with one refused flush or two, each dropping any of the cache of the drive,
+and a crash (`SyncDroppedData.cfg`, `SyncDroppedParity.cfg`, known faults until then, `SyncDroppedAll.cfg`,
+`SyncDroppedTwice.cfg`), and in the model of the change of the table with it.
+
+**What it does not close.**
+
+- Kept entries let go: data a later flush from above acknowledges may be lost, a read of it failing, never wrong
+  (`KnownLetGo.cfg`, `SyncLetGo.cfg`). A limit of three refused flushes in a row.
+- A suspend whose sync is refused, then a reload or a removal: the kept entries go with the table, as the entries that failed
+  do, which the kernel log tells. A limit.
+- A write lost by the drive with no refused flush: the drive says nothing, so nothing is written again (76, D54).
+
+**What it costs.** The cache of 64 MiB holds the kept entries beside the dirty ones: under a stream of writes they fill half
+of it faster than a flush from above comes, so the worker flushes by itself, about once for each 32 MiB written back, of the
+order of the crowded flushes of today (about once for each 64 MiB): up to twice as many flushes, not measured, to be measured
+at the baseline. A write over a kept entry takes a second entry until the next flush. In return the cache holds data nearly
+clean, which a read can take.
+
+**Checked.** In `model/Sync.tla`, which `model/Table.tla` extends, and in `model/ChunkSlice.tla`, since 2026-12-21; a refused
+flush drops any of the writes of the kinds a configuration names, no longer one. Five mutations of `model/MUTATIONS` break its
+parts in the model of the sync: the kept entries not written again, their data or their parity alone not, a write over a kept
+entry that takes it, and kept entries let go with the stripe left unmarked. The model checker found the first form of point 1,
+a write over a kept entry that took it, losing what a flush from above then acknowledged (90). In the slice the rewrite changes
+nothing that its configurations check, as with a flush that drops it checks no wrong data only, which D51 and D54 keep; the model
+of the copies keeps no data, and the rewrite gives back the device it would have had with nothing dropped (reasoned). Not in the
+driver yet: it goes with D54 and D55.

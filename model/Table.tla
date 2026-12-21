@@ -119,7 +119,7 @@ Above ==
 Worker ==
     \/ \E c \in Chunks : Settle(c) \/ WriteBack(c)
     \/ SetLog \/ ParityWrite \/ Resync \/ CatchUp
-    \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
+    \/ SyncStart \/ SyncRedo \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
 
 TNext ==
     \/ table = "live" /\ (Above \/ TakeFlush \/ Resume \/ ResumeRefused \/ Reopen) /\ Same

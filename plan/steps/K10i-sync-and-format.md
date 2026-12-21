@@ -521,3 +521,51 @@ before D55 not; `tools/check-docs.py`, the three problems of `docs/ru` of before
 did not change. Written: D55 (and notes in D49, D54), FINDINGS 87 to 89 with their counts, TODO, ARCHITECTURE (the glossary
 and the log), PROTOCOL, REQUIREMENTS (a row of 89), DEPLOY (the tables of the slice and the bitmaps, the known faults, 149
 mutations). Committed at the user's word.
+
+**What a refused flush drops (53, 74) begun, 2026-12-21.** Open after D52 (trailing copies, zeroed entries), D54 (copies of
+the bitmap), D55 (the log), and with leading copies written with FUA: the data and the parity written back, freed by
+`cache_finish_entry` at once. The plan, agreed with the user: an entry of data or of parity written back since the last good
+flush stays in the cache, clean, until a flush covers it (a new term, kept entry); after a refused flush the next sync first
+writes every kept entry again, the same bytes, no parity computed anew (a write back would read old data the drive may hold
+and make a wrong delta), and only then flushes; kept entries filling the cache make the worker sync by itself, as a crowded
+flush; refused three times in a row (as `CACHE_OPEN_FLUSHES`), they are let go, with a counter and a warning in the kernel log
+naming the chunks. The models first: a refused flush drops any subset of the cache of the drive, not one write (74, the data
+with its parity, is out of their bounds today); the sync (`KnownDropped*` to pass), the change of the table with it, then the
+slice and the copies if needed; a control and a mutation for each part; D56 and the documents; the driver later, with D54, D55.
+The user's answers: three refusals; no flush from above failed on purpose when kept entries are let go, though it says some data
+is not durable: into TODO, to think over; the cost accepted (about a flush more for each 32 MiB written back under a stream, as
+crowded flushes, to be measured at the baseline), with a gain: the cache holds nearly clean data a read can use; a suspend whose
+sync is refused, then a reload or a removal, loses the kept entries with the table: a limit for now.
+
+**What a refused flush drops in the models, 2026-12-22.** `model/Sync.tla` (and `model/Table.tla` with it): `kept`, `pkept`
+and `redo` in RAM; a write back keeps its data, a parity write its parity; a refused flush in a sync sets `redo` if anything is
+kept; the next sync starts with `SyncRedo`, the kept data and parity written again, then its first flush; a good flush of a
+sync lets them go; `LetGo`, a new constant, FALSE in every configuration but two, lets them go instead and marks the stripe.
+A refused flush drops any subset of the cache of the kinds named (it dropped one write: 74 was out of the bounds). In the slice
+the same (`kept`, `pkept`, `redo`, `SyncRedo`, a drop of any subset), with no let go.
+What the model checker added, each by a run:
+- The first form took a kept entry at a write from above over it, as one entry a chunk; `KnownDroppedData` still broke
+  `AckedGiven`: the data written back dropped, nothing kept to write again, the next flush from above acknowledged it, a crash
+  (90). So a write over a kept entry goes into an entry of its own until a flush covers the kept one.
+- Let go: with the stripe not marked, a parity dropped leaves the bit to be cleared over a parity behind its data
+  (`ClearAfterParity`, run as a control), so let go marks the stripe. `SyncLetGo` first broke `ClearAfterParity` with the
+  stripe marked too: a deferred member taken from the parity of new data by the catch-up, its data on the device old, as a
+  write lost; that invariant does not hold with a write lost, so `SyncLetGo` checks no wrong data only, as `SyncLost` does,
+  and `SyncLetGoParity` (only the parity dropped) checks `ClearAfterParity`.
+- In the slice no configuration finds the rewrite removed (each of the six with a drop run): with a drop it checks no wrong
+  data only, which D51 and D54 keep. Kept for the driver it models. The model of the copies is left without kept entries: the
+  rewrite gives back the device it would have had with nothing dropped, as the chunk is not written in between (the barrier;
+  a discard drops the kept entry) (reasoned, not run).
+Configurations: `KnownDroppedData`, `KnownDroppedParity` made ordinary by `git mv` as `SyncDroppedData`, `SyncDroppedParity`,
+with `NoSilent`, `FlushKept`, `ClearAfterParity`, `AckedGiven`, `StatusKept`; new `SyncDroppedAll` (any of the cache, 74, a
+crash), `SyncDroppedTwice` (two refusals), `SyncLetGo`, `SyncLetGoParity`, and `KnownLetGo` (`AckedGiven`, the limit of let
+go). Five mutations of the sync, each caught three times of three. `tools/tlc.py sync table`: all 28 pass, `KnownLetGo`
+finds its fault; `slice`: 42 pass, its six known faults found.
+The runs: `--mutations` whole, 154: 152 caught, 2 caught by another invariant at one depth, of the parallel search:
+`clear-before-bits` (`M1.cfg`, of `model/Parity.tla`, untouched, `CrcCovers` once in six, left so) and `resume-without-the-fix`
+(`WrittenSound` for `CopiesSound`, twice in five since D55 and D56 changed the order of the search), moved to
+`SliceStaleEntries.cfg`, which checks `NoSilent` alone (caught three times of three); `--traces`, 86 of 97, the same 11 of the
+bitmaps; `tools/check-docs.py`, the three problems of `docs/ru`. TLC not run; the farm not, the driver did not change. Written:
+D56 (notes in D49, D54), FINDINGS 90 and 53, 74 closed in the models, TODO (the item closed, two new: the let go that tells the
+layer above nothing, to think over; a suspend refused then a reload or a removal, a limit), TODO_OPTIMIZATION (the flushes the
+kept entries cost), ARCHITECTURE (a new term: kept entry), PROTOCOL, DEPLOY.

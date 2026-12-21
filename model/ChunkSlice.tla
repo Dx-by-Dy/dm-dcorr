@@ -72,14 +72,17 @@ NoVol == [x \in Places |-> None]
 (* parity entry, a change of X or its whole value.                           *)
 (* psince: the parity written back since the last flush. new: the parity of  *)
 (* new data. job: the write back under way. second: the copy of the log in   *)
-(* flight with FUA. wrote: the table is read only, and wrote. shut: the       *)
+(* flight with FUA. kept, pkept: the data and the parity written back since *)
+(* the last good flush, the kept entries, or None; redo: a flush was refused *)
+(* since, so the next sync writes them again first (D56).                    *)
+(* wrote: the table is read only, and wrote. shut: the                       *)
 (* flushes of the resume were refused, so nothing is written until the next  *)
 (* one; while the table is not up, that one of them was.                     *)
 Start(l, t, w, g, ro, blocked) ==
     [pc |-> "idle", l |-> l, t |-> t, w |-> w, g |-> g, marked |-> g.bit, stuck |-> FALSE,
      cache |-> None, disc |-> FALSE, since |-> FALSE, zero |-> FALSE, clears |-> FALSE, pent |-> None, psince |-> FALSE,
      new |-> None, job |-> None, serving |-> FALSE, sent |-> {}, ro |-> ro, blocked |-> blocked,
-     second |-> {}, wrote |-> FALSE, shut |-> FALSE]
+     second |-> {}, wrote |-> FALSE, shut |-> FALSE, kept |-> None, pkept |-> None, redo |-> FALSE]
 Bit(gen, bit, first, dirty) == [gen |-> gen, bit |-> bit, first |-> first, dirty |-> dirty]
 
 Init ==
@@ -129,15 +132,15 @@ Newer == CASE dev["W1"] = Bad -> dev["W2"] [] dev["W2"] = Bad -> dev["W1"]
 Before == IF Newer.bit THEN dev["data"] ELSE Zero
 
 (* A flush that fails leaves the cache of the device as it was, or without  *)
-(* one write, and the next flush then succeeds without it. h: the history   *)
-(* to go on from.                                                           *)
+(* any of the writes of the places in Dropping, as a drive may drop its     *)
+(* whole cache (74), and the next flush then succeeds without them. h: the  *)
+(* history to go on from.                                                   *)
 FlushFails(which, h) ==
     /\ which \in Failing /\ n.failures < MaxFailures /\ n' = [n EXCEPT !.failures = @ + 1]
     /\ UNCHANGED dev
-    /\ \/ vol' = vol /\ hist' = h
-       \/ \E x \in Dropping :
-            /\ vol[x] # None /\ vol' = [vol EXCEPT ![x] = None]
-            /\ hist' = IF x = "data" THEN WriteLost(h, Before) ELSE h
+    /\ \E D \in SUBSET {x \in Dropping : vol[x] # None} :
+         /\ vol' = [x \in Places |-> IF x \in D THEN None ELSE vol[x]]
+         /\ hist' = IF "data" \in D THEN WriteLost(h, Before) ELSE h
 
 Idle == ram.pc = "idle"
 Writable == ~ram.ro /\ ~ram.blocked /\ ~ram.shut
@@ -186,7 +189,8 @@ ReadAbove ==
     /\ Up /\ ~Fixing /\ (ReadsInSync \/ Idle)
     /\ \/ ram.cache # None /\ hist' = Returned(hist, ram.cache)
        \/ ram.cache = None /\ ~ram.w.bit /\ hist' = Returned(hist, Zero)
-       \/ ram.cache = None /\ ram.w.bit /\ DataPasses /\ hist' = Returned(hist, View("data"))
+       \/ ram.cache = None /\ ram.w.bit /\ ram.kept # None /\ hist' = Returned(hist, ram.kept)
+       \/ ram.cache = None /\ ram.w.bit /\ ram.kept = None /\ DataPasses /\ hist' = Returned(hist, View("data"))
     /\ UNCHANGED <<dev, vol, ram, n>>
 
 (* A read that fails its CRC is rebuilt by the worker, and the value written *)
@@ -289,7 +293,7 @@ DataWrite ==
     /\ \E lost \in Lost([data |-> ram.job.val]) :
          /\ Send([data |-> ram.job.val], {}, lost)
          /\ hist' = IF lost = {} THEN hist ELSE WriteLost(hist, IF ram.w.bit THEN View("data") ELSE Zero)
-    /\ ram' = [ram EXCEPT !.pc = "idle", !.job = None, !.cache = None, !.since = TRUE, !.stuck = FALSE,
+    /\ ram' = [ram EXCEPT !.pc = "idle", !.job = None, !.cache = None, !.since = TRUE, !.stuck = FALSE, !.kept = ram.job.val,
                           !.w = IF @.bit THEN @ ELSE [@ EXCEPT !.bit = TRUE, !.dirty = TRUE],
                           !.pent = IF ram.job.kind = "rmw" THEN AddDelta(@, ram.job.old, ram.job.val) ELSE @]
 
@@ -299,8 +303,9 @@ DataWrite ==
 ParityWrite ==
     /\ ram.pent # None /\ ram.g.bit /\ Writable /\ ~ram.psince
     /\ Idle \/ (ram.pc \in {"lead", "data"} /\ ram.job.kind = "op")
-    /\ vol' = [vol EXCEPT !["par"] = IF ram.pent.whole \/ View("par") = ram.pent.old THEN ram.pent.val ELSE Garbage]
-    /\ ram' = [ram EXCEPT !.pent = None, !.psince = TRUE]
+    /\ LET p == IF ram.pent.whole \/ View("par") = ram.pent.old THEN ram.pent.val ELSE Garbage IN
+       /\ vol' = [vol EXCEPT !["par"] = p]
+       /\ ram' = [ram EXCEPT !.pent = None, !.psince = TRUE, !.pkept = p]
     /\ UNCHANGED <<dev, n, hist>>
 
 (* The resync: X read and verified, or zeros with its bit clear, or rebuilt  *)
@@ -329,8 +334,8 @@ Discard ==
     /\ Idle /\ Writable /\ ram.disc /\ (ram.w.bit => Known)
     /\ ram' = IF ram.w.bit
               THEN [Marked(ram) EXCEPT !.disc = FALSE, !.cache = None, !.stuck = FALSE, !.zero = TRUE, !.clears = TRUE,
-                                       !.w = [@ EXCEPT !.bit = FALSE, !.dirty = TRUE]]
-              ELSE [ram EXCEPT !.disc = FALSE, !.cache = None]
+                                       !.w = [@ EXCEPT !.bit = FALSE, !.dirty = TRUE], !.kept = None]
+              ELSE [ram EXCEPT !.disc = FALSE, !.cache = None, !.kept = None]
     /\ hist' = Stored(hist, Zero)
     /\ UNCHANGED <<dev, vol, n>>
 
@@ -350,17 +355,28 @@ Failed(h) == IF ram.serving THEN Completed(h, FALSE) ELSE h
 
 SyncStart ==
     /\ Idle /\ Writable /\ ram.second = {}
-    /\ SyncDue \/ hist.flush # None
-    /\ ram' = [ram EXCEPT !.pc = "flush1", !.serving = hist.flush # None /\ Drained]
+    /\ SyncDue \/ hist.flush # None \/ ram.redo
+    /\ ram' = [ram EXCEPT !.pc = IF ram.redo THEN "redo" ELSE "flush1", !.serving = hist.flush # None /\ Drained]
     /\ UNCHANGED <<dev, vol, n, hist>>
+
+(* After a flush refused, the kept entries written again, the same data and *)
+(* parity, before the first flush (D56). A good flush lets them go.         *)
+Refused(r) == [r EXCEPT !.redo = ram.kept # None \/ ram.pkept # None]
+Released(r) == [r EXCEPT !.kept = None, !.pkept = None]
+SyncRedo ==
+    /\ ram.pc = "redo"
+    /\ vol' = [vol EXCEPT !["data"] = IF ram.kept # None THEN ram.kept ELSE @,
+                          !["par"] = IF ram.pkept # None THEN ram.pkept ELSE @]
+    /\ ram' = [ram EXCEPT !.pc = "flush1", !.redo = FALSE]
+    /\ UNCHANGED <<dev, n, hist>>
 
 SyncFlush1 ==
     /\ ram.pc = "flush1"
     /\ \/ /\ Flushed
-          /\ ram' = [ram EXCEPT !.pc = "bits", !.psince = FALSE]
+          /\ ram' = [Released(ram) EXCEPT !.pc = "bits", !.psince = FALSE]
           /\ UNCHANGED hist
        \/ /\ FlushFails("sync", Failed(hist))
-          /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
+          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE]
 
 (* The trailing copy of the CRC goes with the first copy of the bitmap of   *)
 (* written chunks, before the ack (D54).                                    *)
@@ -381,10 +397,11 @@ SyncBits ==
 SyncFlush2 ==
     /\ ram.pc = "flush2"
     /\ \/ /\ Flushed
-          /\ ram' = [ram EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE, !.since = ram.zero /\ @]
+          /\ ram' = [Released(ram) EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE,
+                                           !.since = ram.zero /\ @]
           /\ hist' = IF ram.zero THEN hist ELSE SyncEnded(hist)
        \/ /\ FlushFails("sync", Failed(hist))
-          /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
+          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE]
 
 (* Each copy of the block read back after its flush and compared with what  *)
 (* was written; a write the drive lost is sent again (D54). Here the read   *)
@@ -414,10 +431,10 @@ Verify2 ==
 SyncFlushB ==
     /\ ram.pc = "flushb"
     /\ \/ /\ Flushed
-          /\ ram' = [ram EXCEPT !.pc = "verify2"]
+          /\ ram' = [Released(ram) EXCEPT !.pc = "verify2"]
           /\ UNCHANGED hist
        \/ /\ FlushFails("sync", Failed(hist))
-          /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.w.dirty = TRUE]
+          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE, !.w.dirty = TRUE]
 
 SyncAck ==
     /\ ram.pc = "ack"
@@ -454,13 +471,13 @@ SyncFlush3 ==
                /\ dev' = Landed(Places)
                /\ vol' = [x \in Places |-> IF x \in DOMAIN ws \ lost THEN ws[x] ELSE None]
                /\ n' = [n EXCEPT !.losses = @ + Cardinality(lost)]
-               /\ ram' = [ram EXCEPT !.pc = "idle", !.sent = {}, !.psince = FALSE, !.since = FALSE, !.zero = FALSE,
+               /\ ram' = [Released(ram) EXCEPT !.pc = "idle", !.sent = {}, !.psince = FALSE, !.since = FALSE, !.zero = FALSE,
                                      !.second = DOMAIN ws \ lost,
                                      !.g = IF "G" \in ram.sent THEN [@ EXCEPT !.first = 1] ELSE @]
           /\ hist' = SyncEnded(hist)
        \/ /\ FlushFails("sync", SyncEnded(hist))
-          /\ ram' = [ram EXCEPT !.pc = "idle", !.sent = {},
-                                !.g = IF "G" \in ram.sent THEN [@ EXCEPT !.dirty = TRUE] ELSE @]
+          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.sent = {},
+                                         !.g = IF "G" \in ram.sent THEN [@ EXCEPT !.dirty = TRUE] ELSE @]
 
 -----------------------------------------------------------------------------
 (* Faults. *)
@@ -582,7 +599,7 @@ Reopen == Up /\ ram.shut /\ ram' = Off("off") /\ UNCHANGED <<dev, vol, n, hist>>
 Next ==
     \/ \E v \in Values : WriteAbove(v)
     \/ DiscardAbove \/ FlushAbove \/ ReadAbove \/ RebuildAbove
-    \/ SetLog \/ LogSecond \/ Settle \/ LeadWrite \/ DataWrite
+    \/ SyncRedo \/ SetLog \/ LogSecond \/ Settle \/ LeadWrite \/ DataWrite
     \/ ParityWrite \/ Resync \/ CatchUp \/ Discard
     \/ \E kind \in {"op", "defer", "rmw"} : StartWriteBack(kind)
     \/ SyncStart \/ SyncFlush1 \/ SyncBits2 \/ SyncFlushB \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3

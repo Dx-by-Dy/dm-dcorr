@@ -970,6 +970,46 @@ A block of the log with a copy not read keeps the generation of the copy read, w
     ELSE Bit(IF out = {1} THEN c2.gen ELSE IF out = {2} THEN c1.gen ELSE 0, TRUE,
 >>>
 
+## sync-kept-not-written-again SyncDroppedParity.cfg ClearAfterParity
+A flush refused does not have the kept entries written again by the next sync (D56).
+<<<
+Refused(r) == [r EXCEPT !.redo = Kept]
+===
+Refused(r) == [r EXCEPT !.redo = FALSE]
+>>>
+
+## sync-kept-data-not-written-again SyncDroppedData.cfg FlushKept
+The next sync after a flush refused writes the kept parity again, not the kept data (D56).
+<<<
+    /\ \/ /\ vol' = [vol EXCEPT !.data = [c \in Chunks |-> IF ram.kept[c] # None THEN ram.kept[c] ELSE @[c]],
+===
+    /\ \/ /\ vol' = [vol EXCEPT !.data = @,
+>>>
+
+## sync-kept-parity-not-written-again SyncDroppedParity.cfg ClearAfterParity
+The next sync after a flush refused writes the kept data again, not the kept parity (D56).
+<<<
+                                !.par = IF ram.pkept THEN ram.parity ELSE @]
+===
+                                !.par = @]
+>>>
+
+## sync-kept-taken-by-a-write SyncDroppedData.cfg FlushKept
+A write from above over a kept entry takes it, and what it kept is gone before a flush covered it (D56).
+<<<
+    /\ ram' = [ram EXCEPT !.cache[c] = v, !.failed = @ \ {c}]
+===
+    /\ ram' = [ram EXCEPT !.cache[c] = v, !.failed = @ \ {c}, !.kept[c] = None]
+>>>
+
+## sync-let-go-unmarked SyncLetGoParity.cfg ClearAfterParity
+Kept entries let go after refused flushes leave the stripe unmarked, so the next sync clears its bit (D56).
+<<<
+       \/ LetGo /\ ram' = [Marks(Released(ram)) EXCEPT !.pc = "flush1", !.redo = FALSE, !.stuck = FALSE] /\ UNCHANGED vol
+===
+       \/ LetGo /\ ram' = [Released(ram) EXCEPT !.pc = "flush1", !.redo = FALSE] /\ UNCHANGED vol
+>>>
+
 ## sync-without-the-first-flush SyncOrder.cfg TrailAfterData
 A sync does not flush the data written back before it completes the flushes from above.
 <<<
@@ -1421,7 +1461,7 @@ The second copy of the bitmap of written chunks is not read back after its flush
     /\ ram' = IF TRUE
 >>>
 
-## resume-without-the-fix SliceTornUnreadOld.cfg CopiesSound
+## resume-without-the-fix SliceStaleEntries.cfg NoSilent
 A resume whose copies of the bitmap were not both read, or differ, serves without writing the copy chosen over the other
 (D54, point 4).
 <<<

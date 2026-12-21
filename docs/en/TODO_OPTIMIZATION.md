@@ -20,6 +20,13 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 
 ## Cache
 
+- **Kept entries make the worker flush by itself.** By decision
+  ([D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them)), in the
+  models only: the data and the parity written back stay in the cache until a flush covers them, so under a stream of
+  writes half the cache fills with them faster than a flush from above comes, and the worker flushes, about once for each
+  32 MiB written back, up to twice the crowded flushes of today; a write over a kept entry takes a second entry. Not
+  measured. Fix if the baseline asks for it: a larger cache, or kept entries counted apart from the dirty ones. Their gain to
+  measure too: reads served from data nearly clean.
 - **A write to a chunk under write back waits.** By decision (D7), for simplicity: a hot chunk stalls its writers
   for the length of a lower write. Fix: a second copy of the chunk, as `dm-writecache` does. A cheaper partial
   fix: a mask of the sectors under write back, so that only writes to those sectors wait.

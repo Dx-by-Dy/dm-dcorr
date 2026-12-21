@@ -122,8 +122,8 @@ in a run, **From reading** means it was only found in the code.
   from above completes, one more than today. In the models it closes the ack window (36, 60), one valid copy (37), a write
   back with one copy of its CRC (46), two crashes after a discard (49), the second copy dropped (51), and a resume whose
   writes are refused (79, 82); the rules of a resume weighed before it, the bits rebuilt from the entries, were refuted by
-  an outside review (80, 81). The log (52) closed in the models by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), the item below. Left: what a
-  refused flush drops (53, 74), a lost trailing copy and a rewrite cut short (83), the next items of K10i; a block of the bitmap invalid for good in both copies, which the models leave
+  an outside review (80, 81). What a refused flush drops (53, 74) closed in the models by [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them). The log (52) closed in the models by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), the item below. Left: a lost
+  trailing copy and a rewrite cut short (83), the next item of K10i; a block of the bitmap invalid for good in both copies, which the models leave
   out and D18 makes read only, bringing back 39 and 77 (open in D54); the read back, which does not reach the medium (the
   item below); 76 is a limit. With it a part of D51 and one of D52 guard nothing in the models (see D54); whether the
   driver keeps them is decided with it. Then the driver and its tracepoints, the traces of the bitmaps written again in that order,
@@ -135,6 +135,12 @@ in a run, **From reading** means it was only found in the code.
   hold, from the clock. In the models it closes 52, 37 for the log, and two faults of a dying drive found while it was
   checked (87, 88). To go into the driver with D54 (`stripe_log_set`, `bitmap_blocks_choose`), with its tracepoints, and
   the traces of the log written again.
+- **The kept entries of D56 are in the models only.** By the choice of the user on 2026-12-21, see
+  [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them): the data
+  and the parity written back stay in the cache until a flush covers them, the next sync after a refused flush writes them
+  again first, and three refused in a row let them go. In the models it closes 53 and 74. To go into the driver with D54
+  and D55 (`cache_finish_entry`, the parity pool, `cache_sync`), with a test that drops the data and its parity at one
+  refused flush on the emulated drive, as the enumeration of faults found 74.
 - **Two lost writes of one write back pass in silence.** By decision on 2026-12-21, an exception to point 2 of
   [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands); found in the slice the same day, not run. The drive
   loses two of the three writes of a write back, its data, its leading copy and its trailing copy, the flush from above is
@@ -261,6 +267,15 @@ in a run, **From reading** means it was only found in the code.
   flush leaves nothing to rebuild from, so a chunk the next flush acknowledges reads as an error until it is written
   again, with no crash; either way of the two closes it. And the old data that passes after a crash, above, is found there too: a second
   fault that keeps the trailing copy old, its write refused or lost or the last flush of the sync refused, leaves that window open for long.
+  Closed in the models by [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them): the data and the parity written back kept in RAM until a flush covers them,
+  written again by the next sync after a refused flush (`model/cfg/sync/SyncDroppedAll.cfg`); not in the driver yet.
+- **Kept entries let go say nothing to the layer above.** By the user's choice on 2026-12-21 in [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them), to think
+  over. After three refused flushes in a row the kept entries are let go with a counter and a warning in the kernel log;
+  the flushes from above that covered them failed, but a later one succeeds, though data it covers may not be durable
+  (`model/cfg/sync/KnownLetGo.cfg`): a read of it fails, never wrong. Failing the next flush from above once would tell a
+  file system that data was lost, as its semantics ask; whether that is worth it, and for how long, is to decide.
+- **A suspend whose sync is refused loses the kept entries at a reload or a removal.** A limit of [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them): they go
+  with the table, as the entries that failed do (the item below), which the kernel log tells.
 - **A reload loses the chunks its suspend failed to write.** By decision
   ([D6](DECISIONS.md#d6-a-failed-write-back-stays-in-ram)), to be weighed again: found on the driver by the [enumeration
   of faults](TESTS.md#the-enumeration-of-faults) on 2026-12-20. One write or flush refused at the suspend of a reload is enough: the next table takes

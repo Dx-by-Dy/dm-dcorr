@@ -135,3 +135,50 @@ would go into the seed too. What it gives and what it asks:
   wrap could make it silent. To find in the model, with versions modulo 4 exactly.
 - What it could carry: B without the room in the blocks (the leading copy tells the sync of its write back); C without the room in the
   entry of a parity slot (the parity's CRC seeded with the versions of its members, so a parity of other versions does not match).
+
+### The model of B, 2026-12-21 (the user: "start with the model of B with the version in the CRC")
+
+On copies of `model/ChunkSlice.tla` in `~/.cache/dcorr-tla/syncB/` (`base`, `a1`, `b1` to `b6`), every configuration of the slice and
+ten new ones (`X*`, `Y*`, made by `/tmp/mkcfg.py` and `/tmp/mkcfg2.py`, copied into each variant): two crashes with a lost write
+(`XLostTwo*`), a discard (`XDiscardLost`, 49), a refused flush that drops anything with one or two crashes (`XDroppedCrash`,
+`YDroppedTwoCrashes`), a restart (`YRestartLost`), a copy of a bitmap unread (`YUnreadLost`), two lost writes (`YTwoLost*`). All by
+tlx, each in seconds.
+
+The variants: **B1** the trailing copies and the zeroed entries beside the first copies of the bitmaps, before the ack: the zeroing
+unordered with the clear of the bit breaks `Available` with no fault (a crash keeps the entries zeroed and the bit set), so **B2**: the
+trailing copies before the ack, the zeroing after it as today. B2 fails the case of the second review (a trailing copy left by a sync a
+crash cut, its bit never durable, a read gives zeros; the chunk written again, its data lost, the bit and the new trailing copy
+unordered, a second crash: the old trailing copy accepts the old data), so **B3**: B2, and a first write back (its bit clear) zeroes the
+trailing copy with FUA beside the leading one. **B4**: B3 and the second copy of the bitmap of written chunks before the ack, a flush
+more. **B5**: B3 and a rule: a block of the bitmap of written chunks with one copy unread at a resume fails the reads of its range and
+refuses its writes, rather than trusting the copy left. **B6**: B4 and that rule. **A**: the order of the second review alone
+(flush, trailing copies, flush, first copies of the bitmaps, flush, the second, the zeroing, the first copies of the log, flush, ack),
+without its other conditions.
+
+| Configuration (finding) | today | A (4 flushes) | B3 (2) | B4 (3) | B5 (2, rule) | B6 (3, rule) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `KnownLostData`, `KnownLostLead` (36) | fails | passes | passes | passes | passes | passes |
+| `XDiscardLost` (49, two crashes) | fails | passes | passes | passes | passes | passes |
+| `XDroppedCrash`, `YDroppedTwoCrashes` (60, 74 with crashes) | fail | pass | pass | pass | pass | pass |
+| `XLostTwoNew`, `XLostTwoOld` (the case of the second review) | fail | pass | pass | pass | pass | pass |
+| `YRestartLost` | fails | passes | passes | passes | passes | passes |
+| `KnownLostWritten` (37, a copy of the bitmap lost) | fails | passes | fails | passes | fails | passes |
+| `KnownOneWritten`, `YUnreadLost` (37, a copy unread) | fail | pass | fail | pass | pass | pass |
+| `KnownOldWritten` (37, two crashes, no flush from above) | fails | fails | fails | fails | passes | passes |
+| `KnownNoWritten` (both copies unread, D18) | fails | fails | fails | fails | fails | fails |
+| `KnownLostLog`, `KnownOneLog` (the log, 52 and its kind) | fail | fail | fail | fail | fail | fail |
+| `YTwoLostOld`, `YTwoLostNew` (the data and its leading copy both lost) | fail | fail | fail | fail | fail | fail |
+| The 12 ordinary configurations | pass | pass | pass | pass | pass | pass |
+
+Each part is its own control: B2 against today (36), B3 against B2 (the case of the review), B4 against B3 and B5 against B3 (37).
+
+**The versions are not needed for any of it, and the version in the CRC cannot reach what is left.** Two limits, found on the way:
+the version of a copy put into its CRC is read only through data that matches the copy, so of copies that differ the version of the one
+the data does not match stays unknown, which is what the two lost writes would need; and modulo 4 it holds only where the distance is
+bounded, which neither a trailing copy left by a cut sync (the case of the review) nor a block of the bitmap has. What closes the case
+of the review is the zeroing of the trailing copy at a first write back, a FUA write of a block of metadata at the first write back of a
+chunk, not on the path of a rewrite.
+
+Left for any order: the log (the two rules of the review: one valid copy taken as all set, a write to a stripe waiting for both copies
+of its bit); both copies of the bitmap unread (D18); the data lost with its leading copy (two lost writes of one cause, D49 point 2):
+in no variant, today's included.

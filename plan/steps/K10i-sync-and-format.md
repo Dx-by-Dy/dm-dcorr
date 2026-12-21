@@ -182,3 +182,33 @@ chunk, not on the path of a rewrite.
 Left for any order: the log (the two rules of the review: one valid copy taken as all set, a write to a stripe waiting for both copies
 of its bit); both copies of the bitmap unread (D18); the data lost with its leading copy (two lost writes of one cause, D49 point 2):
 in no variant, today's included.
+
+**Chosen by the user, 2026-12-21: B6**, to close the most: the trailing copies before the ack, the trailing copy zeroed at a first write
+back, the second copy of the bitmap of written chunks before the ack (three flushes before the ack instead of two), and the reads of a
+range refused where one copy of its block of that bitmap is unread at a resume. B5 (two flushes, the rule alone, `KnownLostWritten`
+open) to be weighed again in the optimization, should the flushes have to be fewer. Next: B6 into the full models.
+
+### B6 into the full models, 2026-12-21 (in progress, on `~/.cache/dcorr-tla/syncB/full`, not yet in `model/`)
+
+- `ChunkSlice.tla`: the variant b6, with the ten new configurations.
+- `Copies.tla`: the trailing copies before the ack in the batch of the bitmap, its flush may fail; the zeroing after the ack, in both
+  copies; a first write back zeroes the trailing entries of its chunks with FUA first (`TrailZero`); a chunk stays fresh until its
+  trailing copy is written, so one refused keeps the barrier: that closes `KnownOneCopy` (46), checked by clearing every trailing chunk,
+  which brings it back. New `CopiesLostAck` (36) and `CopiesLostNew` (the case of the review): both fail on today's model, pass on B6.
+- `Bitmaps.tla` (written): first copy, flush, second copy, flush, ack, the zeroing; a refused flush after the second copy has the block
+  written again from that copy (51: `KnownDroppedWritten` passes); one valid copy at a resume: the range fails reads and writes
+  (`doubt`; `KnownTornWritten` passes with it, fails without). `WrittenSound` skips a block in doubt. New `BitmapsWrittenUnread` fails on
+  every version: a copy torn by the crash and the other unread, no valid copy, D18 reads the range as written and old entries pass (39);
+  extending the doubt to no valid copy makes every bitmaps configuration pass (`fullnone`): a change of D18, asked of the user.
+- `Sync.tla`: the trailing copies in the batch of the bits, before the ack; a first write back zeroes the trailing entry. All pass; 53
+  (`KnownDropped*`) stays, for the part apart from the candidates.
+- `Parity.tla`, `Table.tla`: unchanged; Table's configurations pass over the new Sync.
+- Run of slice, copies, bitmaps, sync, table (85 configurations): passing now, to become ordinary configurations, the known faults
+  `KnownLostData`, `KnownLostLead`, `KnownLostWritten`, `KnownOldWritten`, `KnownOneWritten` (slice), `KnownOneCopy` (copies),
+  `KnownDroppedWritten`, `KnownTornWritten` (bitmaps); failing `YTwoLostOld`, `YTwoLostNew` (the data and its leading copy both lost,
+  today's model too: two lost writes of one cause silent, against D49 point 2: a finding to write down) and `BitmapsWrittenUnread`.
+- `--traces`: 86 of 97 as expected; the 11 of the bitmaps (`ok-bitmap*`, four `bad-bitmap*`) follow today's order, the second copy
+  after the ack: to be written again in the new order, with `BitmapsTrace.tla`.
+- Left: the answer on D18; into `model/`; the traces of the bitmaps; `model/MUTATIONS` (each part of B6 a mutation, all of them run);
+  the docs (D54, PROTOCOL, the glossary: the sync and the ack window, FINDINGS: 36, 37, 46, 49, 51, 60 and the new one, TODO,
+  DIAGRAMS); the commit; then the outside review.

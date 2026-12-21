@@ -87,7 +87,7 @@ Sends(x, entries, fua) ==
          /\ BlockWritten(x, entries, fua, end)
          /\ aside' = [aside EXCEPT !.sent[x] = [fua |-> fua, entries |-> entries, ok |-> end = "ok"],
                                    !.put = IF x = "T" THEN None ELSE @]
-         /\ n' = Count(n, end)
+         /\ n' = Count(BlockCached(x, entries, end), end)
     /\ UNCHANGED <<ram, env, hist>>
 
 Trail == IF aside.put = None THEN ram.T ELSE Only(aside.put)
@@ -311,7 +311,7 @@ TraceInit ==
     /\ \E pc \in {"idle", "copies"} :
          ram = [Start(IF TraceBit THEN {C} ELSE {}, {}, FALSE) EXCEPT !.pc = pc, !.L = Only(lead), !.T = Only(trail)]
     /\ \E bits \in {{TraceBit}, BOOLEAN} : env = [bits |-> Only(bits), clean |-> {C}, par |-> Only(Zero), held |-> {}]
-    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, losses |-> 0, failures |-> 0, unread |-> 0, damage |-> 0]
+    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, losses |-> 0, failures |-> 0, unread |-> 0, damage |-> 0, cached |-> NoVol]
     /\ l = 1 /\ aside = [Aside EXCEPT !.flushed = TraceFlushed, !.asked = TRUE] /\ TLCSet(1, 0)
 
 (* Register 1 holds the most events taken in any behaviour, see Trace.tla. *)

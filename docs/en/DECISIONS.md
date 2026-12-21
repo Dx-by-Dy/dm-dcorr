@@ -2365,6 +2365,19 @@ bit clear that a block with no valid copy would read as written, where a copy re
   cache ([RESEARCH.md](RESEARCH.md#a-read-back-after-a-flush-measured-2026-12-21)). So point 1 sees a write lost before the
   cache of the drive or dropped from it by a refused flush, not one lost between the cache and the medium. A limit, by the
   user's choice of 2026-12-21, until versions in the format are weighed (TODO).
+- **Weighed again on 2026-12-22, at the user's word: the read backs close nothing they were taken to close.** A drive that lies
+  about a flush answers the read from its cache too ([RESEARCH.md](RESEARCH.md#what-can-be-checked-of-a-drive-whose-acknowledgements-are-not-trusted-2026-12-22)),
+  and what a refused flush drops D56 writes again. The device of the models now keeps a write it lost in its cache for reads,
+  the read back too, until it lets it go or a crash comes, never on the medium. So one copy of a block of the bitmap of written
+  chunks lost and the other torn by a crash or by the next change of the block is open again: zeros or the old data for data a
+  flush acknowledged (37, 80, 81, the cases of the review of 2026-12-21; `KnownLostWritten.cfg`, `KnownTornLostBitmap*.cfg`,
+  `KnownTornWritten.cfg`), and a copy unread at a resume with its fix lost leaves a copy of a larger generation
+  (`KnownWrittenUnreadLost.cfg`). Two copies cannot stand it: a loss is silent, so the next change does not know which copy is
+  the good one, and a crash may tear that one. With every read back made to pass, nothing more breaks in the slice; in the
+  model of the bitmaps it stands for writing a second copy again after its write was refused, an error the driver sees without
+  a read. The rest of the order holds: the trailing copies and both copies before the ack, a first write back zeroing the
+  trailing copy. What replaces the read backs is to be one way for the bitmap and the entries alike (83, 91 to 94, 76), asked
+  of the outside reviewer; the read backs are not in the driver, and whether any goes in is decided with that way.
 - Two lost writes of one write back (76): a limit, see [D49](#d49-how-many-faults-at-once-the-driver-stands).
 - The log (52), what a refused flush drops from the cache of the drive (53, 74), a lost trailing copy and a rewrite cut short
   (83): the next items of K10i. The log closed in the models the same day by

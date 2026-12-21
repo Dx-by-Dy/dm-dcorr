@@ -30,7 +30,7 @@ word. An error fixed on the way and written nowhere is not here, so the counts a
 
 ## What found them
 
-93 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
+95 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
 findings made since both did.
 
 | Way | There since | Findings | In the model | Out of it | Numbers |
@@ -43,9 +43,9 @@ findings made since both did.
 | The model of the copies of the metadata, `model/Copies.tla` | 2026-12-16 | 4 | 4 | 0 | 46 to 49 |
 | A mutation of the driver that no test caught | Before the model | 8 | 7 | 1 | 10, 28, 32, 57 to 59, 69, 72 |
 | Drawing the diagrams and the chain from requirement to test | 2026-12-13 | 2 | 1 | 1 | 42, 44 |
-| The slice model of one chunk, `model/ChunkSlice.tla` | 2026-12-16 | 8 | 5 | 3 | 45, 60, 61, 68, 76, 79, 85, 86 |
+| The slice model of one chunk, `model/ChunkSlice.tla` | 2026-12-16 | 9 | 6 | 3 | 45, 60, 61, 68, 76, 79, 85, 86, 94 |
 | The check of availability of the slice, `AckedAvailable`: data a flush acknowledged readable with one fault and crashes | 2026-12-22 | 3 | 3 | 0 | 91 to 93 |
-| A mutation of a model that the model checker did not find | 2026-12-03 | 1 | 1 | 0 | 50 |
+| A mutation of a model that the model checker did not find, or that did not apply | 2026-12-03 | 2 | 2 | 0 | 50, 95 |
 | The same tests on the smallest pools, where the ordinary ones pass | Before the model | 1 | 0 | 1 | 5 |
 | The model checker on `model/Parity.tla` under the contract monitor, `model/ParityContract.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | The model of the sync, `model/Sync.tla` | 2026-12-16 | 2 | 1 | 1 | 54, 90 |
@@ -57,14 +57,14 @@ findings made since both did.
 | Reading the driver or the protocol by itself | Before the model | 2 | 1 | 1 | 27, 78 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
-59 are within the bounds of the models, 31 out of them; the other 3 are of the trace itself.
+61 are within the bounds of the models, 31 out of them; the other 3 are of the trace itself.
 
 | Where the error was | Findings | Numbers |
 | --- | --- | --- |
 | The driver alone | 33 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49, 51, 52, 54, 56, 61, 62, 65 to 67, 70, 71, 87 |
-| The protocol | 29 | 1 to 4, 11, 19, 34 to 37, 53, 60, 68, 74 to 83, 88 to 93 |
+| The protocol | 30 | 1 to 4, 11, 19, 34 to 37, 53, 60, 68, 74 to 83, 88 to 94 |
 | The model, the driver right | 16 | 13, 18, 22, 24, 26, 31, 41, 42, 50, 63, 64, 69, 73, 84 to 86 |
-| The tests, a gap | 7 | 10, 28, 32, 57 to 59, 72 |
+| The tests, a gap | 8 | 10, 28, 32, 57 to 59, 72, 95 |
 | The events of the trace | 3 | 15 to 17 |
 | The protocol and the driver alike | 3 | 25, 30, 55 |
 | The format | 2 | 40, 43 |
@@ -178,6 +178,8 @@ The dates are of 2026.
 | 91 | 12-22 | Protocol | The data of a write back lost, the parity covering it, acknowledged; a rewrite reads the old data, its CRC fails, the stripe is marked and the stripe operation writes the new leading copy, then a crash: in a stripe marked the leading copy must accept what is rebuilt (D42, point 4), and it is new, so data a flush acknowledged reads as an error. Also with a discard: its resync makes the parity of zeros before the clear of the bit is durable. One lost write and a crash, against point 1 of D49; never wrong data | The check of availability of the slice, `AckedAvailable`, new that day | In: the slice lost the data, but checked availability with no fault only | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownAckedLostData.cfg` |
 | 92 | 12-22 | Protocol | The leading copy of a write back lost, the data and the parity written, then a crash before the sync: both copies of the CRC old, the data new, so data a flush acknowledged reads as an error. One lost write and a crash, against point 1 of D49; never wrong data | The check of availability of the slice, as 91 | In: as 91 | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownAckedLostLead.cfg` |
 | 93 | 12-22 | Protocol | 92 at the first write back after a discard acknowledged: the leading copy left empty, the zeros acknowledged read as an error after the crashes | The check of availability of the slice, as 91 | In: as 91 | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownAckedLostLeadNew.cfg` |
+| 94 | 12-22 | Protocol | A write of data the drive lost and kept in its cache, then a restart of the host with the drive powered: the resume finds the new data, the cache lets it go, and the old data passes the trailing copy, as a table that lost what it held in RAM no longer takes the chunk for fresh, before the settle comes: a read gives the old data after the new, with no loss of power and no error. One lost write and no crash, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). The device of the models had dropped a lost write at once, so no read could see a value change below it | The slice model of one chunk, once its device kept a lost write in its cache for reads, as a drive that answers a read from its cache does, when the read back of D54 was weighed again | In: the device of that day kept it | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownRestartLost.cfg` |
+| 95 | 12-22 | Tests | Four mutations of the models, of the flushes of the sync and of the trailing copy before the ack (`bits-before-data`, `sync-without-the-first-flush`, `sync-without-the-second-flush`, `trail-after-the-ack`), had texts to replace that D56 changed, `Released(ram)`: `tools/tlc.py --mutations` said a text to replace occurs 0 times and checked nothing, and the records of the runs since D56 counted them among the caught | The run of the mutations of the models, read line by line | In | Not known | The step that found it: the texts brought up to date, all four caught |
 
 ## Before the model
 

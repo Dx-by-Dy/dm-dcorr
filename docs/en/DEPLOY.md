@@ -394,143 +394,138 @@ configuration names its module in a line of its own, `\* Module: ParityContract`
 
 On the four configurations of the review the monitor came from, it gave the states of the review to the state.
 
-The slice of one chunk, `model/ChunkSlice.tla`, takes seconds on each of its configurations (2026-12-21, with D54 to D56);
-TLC gave the same states on the model of 2026-12-19, and is not run on that of D54 yet. Since 2026-12-22 each checks `AckedAvailable`
-but the ten that lose a write, which break it as the four `KnownAcked*.cfg` below do (83, 91 to 93):
+The slice of one chunk, `model/ChunkSlice.tla`, takes half a minute at most on each of its configurations (2026-12-22, with D54
+to D56 and a write the device lost kept in its cache for reads); TLC gave the same states on the model of 2026-12-19, and is not
+run on that of D54 yet. Since 2026-12-22 each checks `AckedAvailable` but the nine that lose a write, which break it as the four
+`KnownAcked*.cfg` below do (83, 91 to 93):
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
 | `SliceNew.cfg` | a chunk never written, three writes or discards, two crashes | 1,696,484 | 3 s |
-| `SliceOld.cfg` | the same, the chunk written before | 2,553,588 | 3 s |
-| `SliceFaults.cfg` | two writes, two crashes, damage and a failed flush of the lower device, which may drop a write of the metadata | 4,133,289 | 5 s |
+| `SliceOld.cfg` | the same, the chunk written before | 2,553,588 | 4 s |
+| `SliceFaults.cfg` | two writes, two crashes, damage and a failed flush of the lower device, which may drop a write of the metadata | 4,133,289 | 6 s |
 | `SliceTables.cfg` | two writes, two crashes, under tables read only too, which write nothing (D53) | 285,314 | 1 s |
-| `SliceRestart.cfg` | three writes or discards, a restart of the host and a crash | 3,885,378 | 5 s |
-| `SliceOpening.cfg` | the same, two flushes of a resume refused, each of which may drop any write: the table may be shut (D50) | 10,723,407 | 14 s |
-| `SliceWindow.cfg` | a write of data lost, no crash: no read in the ack window takes the old data (D51) | 1,737 | 1 s |
+| `SliceRestart.cfg` | three writes or discards, a restart of the host and a crash | 3,885,378 | 6 s |
+| `SliceOpening.cfg` | the same, two flushes of a resume refused, each of which may drop any write: the table may be shut (D50) | 10,723,407 | 18 s |
+| `SliceWindow.cfg` | a write of data lost, no crash: no read in the ack window takes the old data (D51) | 2,117 | 1 s |
 | `SliceDroppedOld.cfg` | a flush refused and a write of data dropped with it: the same after the next flush from above (D51) | 89,781 | 1 s |
 | `SliceDroppedRebuild.cfg` | a flush refused and the parity dropped with it, then the data damaged: the old data not rebuilt (D51) | 280,510 | 1 s |
 | `SliceLastFlush.cfg` | the last flush of a sync refused, a write back cut by a crash: the chunk stays written since the last flush, and its write back waits for a sync (D52) | 423,449 | 1 s |
 | `SliceReadOnly.cfg` | a crash, a table read only, then damage: the old data not rebuilt, as it marks the stripe by the log (D53) | 4,636 | 1 s |
-| `SliceLostTrail.cfg` | a write of the trailing copy lost, a deferred write cut by a crash, a table read only: no data older than an acknowledged flush (D53) | 48,261 | 1 s |
-| `SliceLostData.cfg` | a write of data lost, a crash after the ack: the old data does not read as good (36, D54) | 194,538 | 1 s |
-| `SliceLostLead.cfg` | a write of the leading copy lost, the parity deferred, a crash after the ack: the old data not rebuilt (36, D54) | 241,025 | 1 s |
+| `SliceLostTrail.cfg` | a write of the trailing copy lost, a deferred write cut by a crash, a table read only: no data older than an acknowledged flush (D53) | 62,878 | 1 s |
+| `SliceLostData.cfg` | a write of data lost, a crash after the ack: the old data does not read as good (36, D54) | 220,040 | 1 s |
+| `SliceLostLead.cfg` | a write of the leading copy lost, the parity deferred, a crash after the ack: the old data not rebuilt (36, D54) | 303,040 | 1 s |
 | `SliceOneWritten.cfg` | the newer copy of the bitmap of written chunks unread after a crash: no zeros for data a flush acknowledged (37, D54) | 138,311 | 1 s |
-| `SliceLostWritten.cfg` | a write of a copy of that bitmap lost, then a crash: the same (37, D54) | 175,855 | 1 s |
 | `SliceOldWritten.cfg` | the same after two crashes, with no flush from above: not the new data, then zeros (D54) | 86,167 | 1 s |
 | `SliceNoWritten.cfg` | both copies of that bitmap unread at one resume, read at the next: the table opens only once one reads (D54) | 22,543 | 1 s |
-| `SliceTornLostLogNew.cfg` | a chunk never written, a copy of the bitmap torn by a crash or the next change of its block, the write of a copy of the log lost (an outside review, 80 to 82) | 297,496 | 1 s |
-| `SliceTornLostLogOld.cfg` | the same, the chunk written before | 571,137 | 1 s |
-| `SliceTornLostLeadNew.cfg` | a chunk never written, a copy of the bitmap torn, the write of a leading copy lost (80) | 127,358 | under 1 s |
-| `SliceTornLostLeadOld.cfg` | the same, the chunk written before | 256,140 | under 1 s |
-| `SliceTornLostBitmapNew.cfg` | a chunk never written, a copy of the bitmap torn, the write of a copy of the bitmap lost (81) | 166,714 | 1 s |
-| `SliceTornLostBitmapOld.cfg` | the same, the chunk written before | 324,888 | 1 s |
-| `SliceTornLostBitmapThreeNew.cfg` | the same with three writes or discards, a chunk never written | 1,026,547 | 1 s |
-| `SliceTornLostBitmapThreeOld.cfg` | the same, the chunk written before | 2,028,515 | 2 s |
+| `SliceTornLostLogNew.cfg` | a chunk never written, a copy of the bitmap torn by a crash or the next change of its block, the write of a copy of the log lost (an outside review, 80 to 82) | 368,797 | 1 s |
+| `SliceTornLostLogOld.cfg` | the same, the chunk written before | 696,497 | 1 s |
+| `SliceTornLostLeadNew.cfg` | a chunk never written, a copy of the bitmap torn, the write of a leading copy lost (80) | 152,996 | 1 s |
+| `SliceTornLostLeadOld.cfg` | the same, the chunk written before | 300,911 | 1 s |
 | `SliceTornRefusedNew.cfg` | a chunk never written, a copy of the bitmap torn, a flush refused at a sync or at a resume, with what it drops (82) | 301,501 | 1 s |
 | `SliceTornRefusedOld.cfg` | the same, the chunk written before | 582,569 | 1 s |
-| `SliceTornUnreadNew.cfg` | a chunk never written, a copy of the bitmap torn, a copy unread at a resume | 126,693 | under 1 s |
-| `SliceTornUnreadOld.cfg` | the same, the chunk written before | 242,645 | under 1 s |
-| `SliceLostTwoCrashesNew.cfg` | a chunk never written, one write of data or of a copy lost, two crashes (the case of an outside review of 2026-12-13) | 754,140 | 2 s |
-| `SliceLostTwoCrashesOld.cfg` | the same, the chunk written before | 985,692 | 2 s |
-| `SliceLostTwoCrashesNewNoFlush.cfg` | the first of them with no flush from above | 165,638 | 1 s |
-| `SliceDiscardLost.cfg` | a discard, writes, one write of data lost, two crashes (49) | 5,296,961 | 6 s |
-| `SliceDroppedCrash.cfg` | a refused flush that drops the data or the parity, then a crash (60) | 511,073 | 1 s |
+| `SliceTornUnreadNew.cfg` | a chunk never written, a copy of the bitmap torn, a copy unread at a resume | 126,693 | 1 s |
+| `SliceTornUnreadOld.cfg` | the same, the chunk written before | 242,645 | 1 s |
+| `SliceLostTwoCrashesNew.cfg` | a chunk never written, one write of data or of a copy lost, two crashes (the case of an outside review of 2026-12-13) | 985,484 | 2 s |
+| `SliceLostTwoCrashesOld.cfg` | the same, the chunk written before | 1,265,114 | 2 s |
+| `SliceLostTwoCrashesNewNoFlush.cfg` | the first of them with no flush from above | 208,744 | 1 s |
+| `SliceDiscardLost.cfg` | a discard, writes, one write of data lost, two crashes (49) | 6,045,503 | 8 s |
+| `SliceDroppedCrash.cfg` | a refused flush that drops the data or the parity, then a crash (60) | 511,073 | 2 s |
 | `SliceDroppedTwoCrashes.cfg` | a refused flush that drops any write, two crashes | 1,375,551 | 2 s |
-| `SliceRestartLost.cfg` | a write lost, a restart of the host and a crash | 1,517,867 | 3 s |
-| `SliceUnreadLost.cfg` | a write of data lost, a crash, a copy of a bitmap unread | 938,921 | 2 s |
+| `SliceUnreadLost.cfg` | a write of data lost, a crash, a copy of a bitmap unread | 1,034,821 | 2 s |
 | `SliceStaleEntries.cfg` | a first write back cut by a crash, zeros read, then one copy of the bitmap torn and the other unread (77) | 1,376,026 | 2 s |
-| `SliceLostLog.cfg` | a write of the first copy of the log lost, a crash before the second, then damage: the old data not rebuilt (D55) | 44,440 | 1 s |
+| `SliceLostLog.cfg` | a write of the first copy of the log lost, a crash before the second, then damage: the old data not rebuilt (D55) | 52,313 | 1 s |
 | `SliceOneLog.cfg` | the newer copy of the log unread after a crash, then damage: the same (D55) | 52,832 | 1 s |
-| `SliceLostUnreadLog.cfg` | a write of either copy of the log lost and either unread at a resume, two crashes, then damage: the same (87, D55) | 18,200,847 | 18 s |
+| `SliceLostUnreadLog.cfg` | a write of either copy of the log lost and either unread at a resume, two crashes, then damage: the same (87, D55) | 23,191,431 | 26 s |
 
 The model of the copies of the metadata, `model/Copies.tla`, two chunks in one metadata block, takes two minutes at most on
-each (2026-12-21, with D54); TLC gave the same states on the model of 2026-12-19, and is not run on that of D54 yet:
+each (2026-12-22, with D54 and a lost write kept in the cache); TLC gave the same states on the model of 2026-12-19, and is not
+run on that of D54 yet:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `CopiesTwo.cfg` | both chunks written before, three writes or discards, a restart of the host and a crash | 18,019,818 | 58 s |
-| `CopiesNew.cfg` | one of them never written, three writes or discards, a restart of the host and two crashes | 22,497,462 | 114 s |
-| `CopiesFails.cfg` | two requests refused, of the write backs and the flushes before the copies, a crash | 2,271,729 | 9 s |
-| `CopiesRestart.cfg` | the same with a restart of the host too | 7,826,156 | 31 s |
+| `CopiesTwo.cfg` | both chunks written before, three writes or discards, a restart of the host and a crash | 18,019,818 | 61 s |
+| `CopiesNew.cfg` | one of them never written, three writes or discards, a restart of the host and two crashes | 22,497,462 | 118 s |
+| `CopiesFails.cfg` | two requests refused, of the write backs and the flushes before the copies, a crash | 2,271,729 | 10 s |
+| `CopiesRestart.cfg` | the same with a restart of the host too | 7,826,156 | 34 s |
 | `CopiesOpening.cfg` | two writes or discards, a restart of the host, a crash, two flushes of a resume refused, which may drop some of one write | 3,011,210 | 10 s |
 | `CopiesRefused.cfg` | any one request refused, a refused flush dropping a write of the block or not, two crashes; of no wrong data only | 2,950,249 | 17 s |
 | `CopiesLastFlush.cfg` | two flushes refused, the last of a sync among them, each dropping a write of data or of the trailing copy, a reload, no crash: the pin marks stay until a last flush succeeds (D52); of no wrong data only | 427,283 | 1 s |
-| `CopiesUnread.cfg` | a copy of the block that stops reading, twice, a crash | 3,948,890 | 8 s |
-| `CopiesDamage.cfg` | damage to the data or an entry, any one request refused, a crash; of no wrong data only | 12,609,235 | 47 s |
-| `CopiesLost.cfg` | a write lost, two crashes, no discard and no flush from above; of no wrong data only | 88,461 | 1 s |
-| `CopiesLostDiscard.cfg` | a write lost beside discards, no crash and no flush from above; of no wrong data only | 181,126 | 1 s |
-| `CopiesOldEntries.cfg` | a crash before the entries of a chunk discarded are zeroed, its next data lost: the data discarded does not read again (D51) | 63,356 | under 1 s |
-| `CopiesOneCopy.cfg` | a write of the trailing copy refused, the next write back cut by a crash: a copy of the CRC still accepts the data (46, D54) | 150,801 | under 1 s |
-| `CopiesLostAck.cfg` | a write of data or of a copy lost, flushes from above, two crashes (36, D54) | 1,515,545 | 8 s |
-| `CopiesLostNew.cfg` | a chunk never written, the same (the case of an outside review of 2026-12-13, D54) | 1,127,663 | 5 s |
+| `CopiesUnread.cfg` | a copy of the block that stops reading, twice, a crash | 3,948,890 | 9 s |
+| `CopiesDamage.cfg` | damage to the data or an entry, any one request refused, a crash; of no wrong data only | 12,609,235 | 50 s |
+| `CopiesLost.cfg` | a write lost, two crashes, no discard and no flush from above; of no wrong data only | 148,701 | 1 s |
+| `CopiesLostDiscard.cfg` | a write lost beside discards, no crash and no flush from above; of no wrong data only | 360,300 | 1 s |
+| `CopiesOldEntries.cfg` | a crash before the entries of a chunk discarded are zeroed, its next data lost: the data discarded does not read again (D51) | 70,568 | under 1 s |
+| `CopiesOneCopy.cfg` | a write of the trailing copy refused, the next write back cut by a crash: a copy of the CRC still accepts the data (46, D54) | 150,801 | 1 s |
+| `CopiesLostAck.cfg` | a write of data or of a copy lost, flushes from above, two crashes (36, D54) | 2,771,441 | 15 s |
+| `CopiesLostNew.cfg` | a chunk never written, the same (the case of an outside review of 2026-12-13, D54) | 1,833,603 | 9 s |
 
 The model of the bitmaps, `model/Bitmaps.tla`, one block of either bitmap with the bits of two chunks or two stripes, takes
-seconds on each (2026-12-21, with D54 and D55); TLC gave the same states on the model of 2026-12-17, and is not run on that of
-D54 yet:
+seconds on each (2026-12-22, with D54, D55 and a lost write kept in the cache); TLC gave the same states on the model of
+2026-12-17, and is not run on that of D54 yet:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
 | `BitmapsWritten.cfg` | the bitmap of written chunks: four writes or discards, two crashes | 240,009 | under 1 s |
 | `BitmapsWrittenFails.cfg` | three writes or discards, two crashes, any two requests refused, a refused flush dropping nothing | 838,371 | 1 s |
-| `BitmapsRestart.cfg` | the same with a restart of the host in place of one crash | 1,363,713 | 1 s |
-| `BitmapsWrittenOpening.cfg` | three writes or discards, a restart of the host, a crash, two flushes of a resume refused, which may drop copies of the block | 313,991 | under 1 s |
+| `BitmapsRestart.cfg` | the same with a restart of the host in place of one crash | 1,363,713 | 2 s |
+| `BitmapsWrittenOpening.cfg` | three writes or discards, a restart of the host, a crash, two flushes of a resume refused, which may drop copies of the block | 313,991 | 1 s |
 | `BitmapsLog.cfg` | the log: four writes, two crashes | 80,643 | under 1 s |
 | `BitmapsLogFails.cfg` | three writes, two crashes, any two requests refused, a refused flush dropping copies of the block or not | 965,108 | 1 s |
 | `BitmapsLogRestart.cfg` | three writes, a restart of the host and two crashes | 132,855 | under 1 s |
 | `BitmapsLogOpening.cfg` | three writes, a restart of the host, a crash, two flushes of a resume refused, which may drop copies of the block | 169,254 | under 1 s |
 | `BitmapsDroppedWritten.cfg` | the last flush of a sync refused and the second copy of the bitmap of written chunks dropped with it, then a crash tears the first (51, D54) | 21,730 | under 1 s |
-| `BitmapsTornWritten.cfg` | the write of the trailing copy of that bitmap lost, then a crash tears the leading one (D54) | 10,087 | under 1 s |
 | `BitmapsWrittenUnread.cfg` | the bitmap of written chunks: three writes or discards, two crashes, a copy unread at a resume (37, 77) | 115,898 | under 1 s |
-| `BitmapsWrittenUnreadFails.cfg` | the same and one request refused (79) | 513,425 | under 1 s |
-| `BitmapsWrittenUnreadLost.cfg` | the same and one write lost | 344,832 | under 1 s |
+| `BitmapsWrittenUnreadFails.cfg` | the same and one request refused (79) | 513,425 | 1 s |
 | `BitmapsWrittenUnreadThree.cfg` | the same with four writes or discards and three crashes | 644,440 | 1 s |
-| `BitmapsLogTorn.cfg` | the log: the write of the trailing copy lost, then a crash tears the leading one at the next change of the block (D55) | 37,302 | under 1 s |
+| `BitmapsLogTorn.cfg` | the log: the write of the trailing copy lost, then a crash tears the leading one at the next change of the block (D55) | 48,621 | under 1 s |
 | `BitmapsLogUnread.cfg` | the log: a crash tears a copy, the other unread at the resume (52, D55) | 52,241 | under 1 s |
 | `BitmapsLogUnreadTwice.cfg` | the log: three writes, two crashes, a copy unread at two resumes (D55) | 275,823 | under 1 s |
-| `BitmapsLogUnreadLost.cfg` | the log: three writes, two crashes, a copy unread and a write lost (87, D55) | 593,083 | 1 s |
-| `BitmapsLogLostRefused.cfg` | the log: three writes, two crashes, a write lost and one request refused (88, D55) | 1,130,849 | 1 s |
+| `BitmapsLogUnreadLost.cfg` | the log: three writes, two crashes, a copy unread and a write lost (87, D55) | 788,208 | 1 s |
+| `BitmapsLogLostRefused.cfg` | the log: three writes, two crashes, a write lost and one request refused (88, D55) | 1,636,649 | 2 s |
 
 The model of the sync, `model/Sync.tla`, a stripe of 2 + 1 through the passes of the worker and its syncs, one member deferred
-at most, takes about a minute at most on each (2026-12-21, with D54 and D56, every configuration with `Defers = TRUE`); TLC gave the
+at most, takes two minutes at most on each (2026-12-22, with D54, D56 and a lost write kept in the cache, every configuration with
+`Defers = TRUE`); TLC gave the
 same states on the model of 2026-12-19, and is not run on that of D54 yet:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `SyncOrder.cfg` | both members written before, three writes or discards, a restart of the host and a crash | 31,068,010 | 67 s |
-| `SyncNew.cfg` | one of them never written, three writes or discards, two crashes | 2,639,208 | 5 s |
-| `SyncFails.cfg` | two writes or discards, a crash, any two refused of the writes of data and the flushes but the last of a sync | 7,044,850 | 12 s |
-| `SyncRestart.cfg` | the same with a restart of the host too | 19,692,942 | 37 s |
-| `SyncOpening.cfg` | two writes or discards, a restart of the host, a crash, two flushes of a resume refused, each of which may drop a write | 4,543,958 | 10 s |
-| `SyncDamage.cfg` | damage to the data of a member, two writes or discards, a crash; of no wrong data only | 2,249,500 | 3 s |
+| `SyncOrder.cfg` | both members written before, three writes or discards, a restart of the host and a crash | 31,068,010 | 112 s |
+| `SyncNew.cfg` | one of them never written, three writes or discards, two crashes | 2,639,208 | 8 s |
+| `SyncFails.cfg` | two writes or discards, a crash, any two refused of the writes of data and the flushes but the last of a sync | 7,044,850 | 24 s |
+| `SyncRestart.cfg` | the same with a restart of the host too | 19,692,942 | 71 s |
+| `SyncOpening.cfg` | two writes or discards, a restart of the host, a crash, two flushes of a resume refused, each of which may drop a write | 4,543,958 | 18 s |
+| `SyncDamage.cfg` | damage to the data of a member, two writes or discards, a crash; of no wrong data only | 2,249,500 | 7 s |
 | `SyncSame.cfg` | every write of the value there before, two of them refused: the status a flush completes with | 83,498 | under 1 s |
-| `SyncRewrites.cfg` | the same, with a write over an entry that failed too, no flush from above | 710,504 | 1 s |
-| `SyncLost.cfg` | three writes, one write of data or parity lost, no discard and no crash; of the data acknowledged only | 3,568,420 | 6 s |
-| `SyncLostMember.cfg` | a write of a member lost, deferred or not, a discard of another before the sync: the new data rebuilt (D51) | 267,781 | under 1 s |
-| `SyncSameChange.cfg` | a write of a member lost, another damaged, both changed by the same difference: the old data not rebuilt (D51) | 90,572 | under 1 s |
-| `SyncDropped.cfg` | a flush refused and the parity dropped with it, then a member damaged: the old data not rebuilt (D51) | 1,384,056 | 2 s |
-| `SyncLastFlush.cfg` | two writes or discards, a crash, any two refused of the flushes of a sync, the last among them (D52) | 4,424,362 | 7 s |
+| `SyncRewrites.cfg` | the same, with a write over an entry that failed too, no flush from above | 710,504 | 3 s |
+| `SyncLost.cfg` | three writes, one write of data or parity lost, no discard and no crash; of the data acknowledged only | 5,128,644 | 7 s |
+| `SyncLostMember.cfg` | a write of a member lost, deferred or not, a discard of another before the sync: the new data rebuilt (D51) | 352,449 | 1 s |
+| `SyncSameChange.cfg` | a write of a member lost, another damaged, both changed by the same difference: the old data not rebuilt (D51) | 123,328 | under 1 s |
+| `SyncDropped.cfg` | a flush refused and the parity dropped with it, then a member damaged: the old data not rebuilt (D51) | 1,384,056 | 5 s |
+| `SyncLastFlush.cfg` | two writes or discards, a crash, any two refused of the flushes of a sync, the last among them (D52) | 4,424,362 | 15 s |
 | `SyncOverFailed.cfg` | a write back refused, and a write from above over its entry before the pass ends: the flush completes with an error (54) | 254,276 | 1 s |
-| `SyncDroppedData.cfg` | a flush amid a pass refused and the data dropped with it, then a crash: the kept entry written again before the flush from above is acknowledged (53, D56) | 1,051,495 | 2 s |
+| `SyncDroppedData.cfg` | a flush amid a pass refused and the data dropped with it, then a crash: the kept entry written again before the flush from above is acknowledged (53, D56) | 1,051,495 | 4 s |
 | `SyncDroppedParity.cfg` | a flush refused and the parity dropped with it: the kept parity written again before the bit of the stripe is cleared (53, D56) | 220,618 | 1 s |
-| `SyncDroppedAll.cfg` | a flush refused that drops any of the cache, the data with its parity among it, then a crash (74, D56) | 1,175,327 | 2 s |
-| `SyncDroppedTwice.cfg` | the same with two flushes refused (D56) | 3,478,571 | 5 s |
-| `SyncLetGo.cfg` | the same, the kept entries let go as after the third refusal in a row; of no wrong data only (D56) | 7,917,783 | 8 s |
-| `SyncLetGoParity.cfg` | two flushes refused, each dropping the parity, the kept entries let go: the stripe stays in the log until its resync (D56) | 2,450,775 | 3 s |
+| `SyncDroppedAll.cfg` | a flush refused that drops any of the cache, the data with its parity among it, then a crash (74, D56) | 1,175,327 | 5 s |
+| `SyncDroppedTwice.cfg` | the same with two flushes refused (D56) | 3,478,571 | 12 s |
+| `SyncLetGo.cfg` | the same, the kept entries let go as after the third refusal in a row; of no wrong data only (D56) | 7,917,783 | 26 s |
+| `SyncLetGoParity.cfg` | two flushes refused, each dropping the parity, the kept entries let go: the stripe stays in the log until its resync (D56) | 2,450,775 | 10 s |
 
 The model of the change of the table, `model/Table.tla`, the steps of `model/Sync.tla` with a suspend and what follows it,
-takes less than a minute on each (2026-12-21, with D54 and D56, one member deferred at most); TLC gave the same states on the model
+takes less than a minute on each (2026-12-22, with D54, D56 and a lost write kept in the cache, one member deferred at most); TLC gave the same states on the model
 of 2026-12-19, and is not run on that of D54 yet:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `TableClean.cfg` | two suspends, each with a resume, a reload or a removal after it; two writes or discards, a crash | 1,269,227 | 5 s |
-| `TableFails.cfg` | a suspend, then a reload or a removal; two writes or discards, a crash, any two refused of the writes of data and the flushes | 14,996,685 | 57 s |
-| `TableResumes.cfg` | a suspend, then the same table resumed; two writes or discards, a crash, any two refused of the writes of data and the flushes | 13,809,827 | 52 s |
-| `TableRestart.cfg` | a suspend with any of the three after it; two writes or discards, a restart of the host and a crash | 2,858,512 | 12 s |
+| `TableClean.cfg` | two suspends, each with a resume, a reload or a removal after it; two writes or discards, a crash | 1,269,227 | 6 s |
+| `TableFails.cfg` | a suspend, then a reload or a removal; two writes or discards, a crash, any two refused of the writes of data and the flushes | 14,996,685 | 68 s |
+| `TableResumes.cfg` | a suspend, then the same table resumed; two writes or discards, a crash, any two refused of the writes of data and the flushes | 13,809,827 | 62 s |
+| `TableRestart.cfg` | a suspend with any of the three after it; two writes or discards, a restart of the host and a crash | 2,858,512 | 13 s |
 | `TableOpening.cfg` | two suspends with any of the three after each; a write or discard, a restart of the host, a crash, two flushes of a resume refused, each of which may drop a write | 346,402 | 2 s |
-| `TableForgotten.cfg` | the sync of a suspend refused and a write dropped with it, then a resume, a reload or a removal; two writes or discards, no crash: the pin marks handed over (D52) | 1,435,939 | 5 s |
+| `TableForgotten.cfg` | the sync of a suspend refused and a write dropped with it, then a resume, a reload or a removal; two writes or discards, no crash: the pin marks handed over (D52) | 1,435,939 | 6 s |
 | `TableDropped.cfg` | the same with damage after it, a resume or a reload; a write or discard | 26,974 | under 1 s |
-| `TableLastFlush.cfg` | two flushes refused, as by a dying drive, each of which may drop a write, then a resume or a reload; two writes or discards, no crash (D52) | 5,525,839 | 19 s |
+| `TableLastFlush.cfg` | two flushes refused, as by a dying drive, each of which may drop a write, then a resume or a reload; two writes or discards, no crash (D52) | 5,525,839 | 21 s |
 
 A configuration with a line `\* Known fault: NoSilent` reproduces a fault the driver has today: it passes while the
 checker finds that invariant broken, and fails once it does not, when the fault is fixed and the line has to go. Each
@@ -545,16 +540,27 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownTwoLostNew.cfg`, `KnownTwoLostOld.cfg` | two writes of one write back lost, of its data and its copies, then a crash: zeros or the old data for data a flush acknowledged (76, a limit by D49) | NoSilent |
 | `KnownSameImageLostDataTrail.cfg`, `KnownSameImageLostDataLead.cfg` | the same, to an image of the device where a read must fail, in `model/SliceImage.tla` | NotMustFail |
 | `KnownSameImageCutBeforeData.cfg`, `KnownSameImageCutBeforeSync.cfg` | the same image with no fault, a write back cut by a crash, where the data must be read: no rule of a resume serves both | NotMustRead |
+| `KnownLostWritten.cfg` | a write of a copy of the bitmap of written chunks lost in the cache of the device, so that its read back passes, then a crash: zeros for data a flush acknowledged (37 again) | NoSilent |
+| `KnownTornLostBitmapNew.cfg`, `KnownTornLostBitmapThreeNew.cfg` | a chunk never written, a copy of the bitmap torn, the write of a copy of the bitmap lost so, with two or three writes or discards (81 again) | WrittenSound |
+| `KnownTornLostBitmapOld.cfg`, `KnownTornLostBitmapThreeOld.cfg` | the same, the chunk written before: a copy of the CRC accepts what the contract does not allow | CopiesSound |
+| `KnownRestartLost.cfg` | a write of data lost in the cache, a restart of the host, the cache lets it go: the old data passes the trailing copy after the new was read (94) | NoSilent |
+| `KnownTornWritten.cfg` | in the model of the bitmaps, the write of the trailing copy of that bitmap lost so, then a crash tears the leading one | NoSilent |
+| `KnownWrittenUnreadLost.cfg` | in the model of the bitmaps, a copy unread at a resume and its fix lost so: a copy of a larger generation left on the device | Newest |
 | `KnownUnreadLead.cfg` | a crash, the leading copy then unread, a write back of the chunk only it accepts cut by a crash: no copy of the CRC accepts the data | Kept |
 | `KnownRefusedCopy.cfg` | a crash, then a write of a copy of the block refused: the chunk only that copy accepts fails its reads | Served |
 | `KnownSwapped.cfg` | both copies of a block refused: a settle writes the wrong CRC into the trailing one | NoSilent |
 | `KnownLetGo.cfg` | two flushes refused, each dropping any of the cache, the kept entries let go as after the third in a row: data a later flush from above acknowledges is lost, a read of it failing (D56, a limit) | AckedGiven |
 
-The last row is of the model of the sync, the three before it of that of the copies, the others of the slice. `KnownSameImage*.cfg` break an invariant that says an image is not reached: the path
+The last row is of the model of the sync, the three before it of that of the copies, the two before them of that of the
+bitmaps, the others of the slice. The eight of a lost write kept in the cache passed until 2026-12-22, while the device of the
+models dropped a lost write at once: seven as the read back of D54 reached the medium there, which a drive that answers from its
+cache does not let it, and `KnownRestartLost.cfg` as no read could see a value change below it. `KnownSameImage*.cfg` break an invariant that says an image is not reached: the path
 to it is the result. The nine known faults of the order of the sync of 2026-12-20 pass since
 [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back),
 renamed as ordinary configurations: `SliceLostData.cfg`, `SliceLostLead.cfg`, `SliceOneWritten.cfg`, `SliceLostWritten.cfg`,
-`SliceOldWritten.cfg`, `SliceNoWritten.cfg`, `CopiesOneCopy.cfg`, `BitmapsDroppedWritten.cfg`, `BitmapsTornWritten.cfg`. The
+`SliceOldWritten.cfg`, `SliceNoWritten.cfg`, `CopiesOneCopy.cfg`, `BitmapsDroppedWritten.cfg`, `BitmapsTornWritten.cfg`; two of
+them broke again on 2026-12-22, with the read back made blind, and are known faults again, `KnownLostWritten.cfg` and
+`KnownTornWritten.cfg`. The
 four known faults of the log pass since [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), renamed so too: `SliceLostLog.cfg`, `SliceOneLog.cfg`,
 `BitmapsLogTorn.cfg`, `BitmapsLogUnread.cfg`. The two of what a refused flush drops pass since [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them): `SyncDroppedData.cfg`,
 `SyncDroppedParity.cfg`.
@@ -567,8 +573,8 @@ read only, which the slice has, and a bitmap taken over by the next table (D27),
 members, one of them deferred at most (D = m = 1, without the guard of a group after an error), and leaves out the tombstone
 and the copies of the bitmaps; a last flush of a sync that fails is in the slice, and in the models of the sync and of the copies since D52.
 
-Each of the 154 mutations of `model/MUTATIONS` gives the violation it expects, in under four minutes of checking for
-all of them with tlx (216 s on 2026-12-22).
+Each of the 151 mutations of `model/MUTATIONS` gives the violation it expects, in about four minutes of checking for
+all of them with tlx (230 s on 2026-12-22).
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets
 a mutation in `model/MUTATIONS` that breaks it, and the checker must find it.

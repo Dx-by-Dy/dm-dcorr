@@ -21,6 +21,11 @@
 (* the choice of the crash. A flush that fails may drop one of them. A     *)
 (* restart of the host with the device powered keeps the cache of the      *)
 (* device, and of the writes under way any may not have been sent.         *)
+(* A write the device loses is said done and stays in its cache for reads, *)
+(* a read back after a flush too, but never reaches the medium: the cache  *)
+(* may let it go at any time, a crash does, a restart of the host does not *)
+(* (n.cached). A drive that answers a read just flushed from its cache     *)
+(* does so (RESEARCH.md, a read back after a flush, 2026-12-21).           *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -48,7 +53,8 @@ VARIABLES
             \* and the trailing copy as the value it accepts, and the copies of the block of each bitmap
     vol,    \* what the volatile cache of the device holds for each place, or None
     ram,    \* what the driver holds, see Start
-    n,      \* how often each fault came
+    n,      \* how often each fault came; cached: of each place, a write the device lost that its cache still
+            \* gives a read, or None
     hist    \* the history of the contract
 
 vars == <<dev, vol, ram, n, hist>>
@@ -57,7 +63,9 @@ Block(gen, bit) == [gen |-> gen, bit |-> bit]
 W(i) == IF i = 1 THEN "W1" ELSE "W2"
 G(i) == IF i = 1 THEN "G1" ELSE "G2"
 Other(i) == 3 - i
-View(x) == IF vol[x] # None THEN vol[x] ELSE dev[x]
+(* What a read of a place gives: a write the device lost while its cache   *)
+(* holds it, else what the cache holds, else the medium.                    *)
+View(x) == IF n.cached[x] # None THEN n.cached[x] ELSE IF vol[x] # None THEN vol[x] ELSE dev[x]
 NoVol == [x \in Places |-> None]
 
 (* RAM after a resume that found this on the device. pc: what the worker is *)
@@ -96,19 +104,20 @@ Init ==
     /\ vol = NoVol
     /\ ram = Start(crc, crc, Bit(0, w.bit, 1, FALSE), Bit(0, FALSE, 1, FALSE), FALSE, FALSE)
     /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, losses |-> 0, unread |-> 0, damage |-> 0, failures |-> 0,
-            acked |-> FALSE]
+            acked |-> FALSE, cached |-> NoVol]
     /\ hist = NewHistory(Seed)
 
 -----------------------------------------------------------------------------
 (* Writes of the device. ws gives what is written where; fua the places     *)
 (* written with FUA, durable at once. The device may lose one of them, and   *)
-(* says it is done.                                                         *)
+(* says it is done; its cache gives it to a read till it lets it go.        *)
 Lost(ws) == {{}} \cup (IF n.losses < MaxLosses THEN {{x} : x \in DOMAIN ws \cap Losses} ELSE {})
+Cached(ws, lost) == [x \in Places |-> IF x \in lost THEN ws[x] ELSE IF x \in DOMAIN ws THEN None ELSE n.cached[x]]
 Send(ws, fua, lost) ==
     LET kept == DOMAIN ws \ lost IN
     /\ dev' = [x \in Places |-> IF x \in kept \cap fua THEN ws[x] ELSE dev[x]]
     /\ vol' = [x \in Places |-> IF x \notin kept THEN vol[x] ELSE IF x \in fua THEN None ELSE ws[x]]
-    /\ n' = [n EXCEPT !.losses = @ + Cardinality(lost)]
+    /\ n' = [n EXCEPT !.losses = @ + Cardinality(lost), !.cached = Cached(ws, lost)]
 (* A flush of the lower device, and the end of writes with FUA in flight. *)
 Landed(S) == [x \in Places |-> IF x \in S /\ vol[x] # None THEN vol[x] ELSE dev[x]]
 Flushed ==
@@ -119,12 +128,16 @@ Flushed ==
 Up == ram.pc \notin {"down", "off"}
 
 (* The device writes some of its cache to the medium unasked. The copy of   *)
-(* the log in flight with FUA ends by LogSecond.                            *)
+(* the log in flight with FUA ends by LogSecond. Or it lets a write it lost *)
+(* go from its cache, and a read gives what is below again.                 *)
 Destage ==
     /\ Up
-    /\ \E x \in Places \ ram.second :
-         vol[x] # None /\ dev' = [dev EXCEPT ![x] = vol[x]] /\ vol' = [vol EXCEPT ![x] = None]
-    /\ UNCHANGED <<ram, n, hist>>
+    /\ \/ /\ \E x \in Places \ ram.second :
+               vol[x] # None /\ dev' = [dev EXCEPT ![x] = vol[x]] /\ vol' = [vol EXCEPT ![x] = None]
+          /\ UNCHANGED n
+       \/ /\ \E x \in Places : n.cached[x] # None /\ n' = [n EXCEPT !.cached[x] = None]
+          /\ UNCHANGED <<dev, vol>>
+    /\ UNCHANGED <<ram, hist>>
 
 (* What a read gave before the write of X still in the cache of the device: *)
 (* zeros, whatever lies below, if its bit was clear, which is durable then. *)
@@ -369,7 +382,9 @@ SyncRedo ==
     /\ vol' = [vol EXCEPT !["data"] = IF ram.kept # None THEN ram.kept ELSE @,
                           !["par"] = IF ram.pkept # None THEN ram.pkept ELSE @]
     /\ ram' = [ram EXCEPT !.pc = "flush1", !.redo = FALSE]
-    /\ UNCHANGED <<dev, n, hist>>
+    /\ n' = [n EXCEPT !.cached = [@ EXCEPT !["data"] = IF ram.kept # None THEN None ELSE @,
+                                         !["par"] = IF ram.pkept # None THEN None ELSE @]]
+    /\ UNCHANGED <<dev, hist>>
 
 SyncFlush1 ==
     /\ ram.pc = "flush1"
@@ -405,12 +420,12 @@ SyncFlush2 ==
           /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE]
 
 (* Each copy of the block read back after its flush and compared with what  *)
-(* was written; a write the drive lost is sent again (D54). Here the read   *)
-(* back reaches the medium, which a drive that answers from its cache does  *)
-(* not let it (a limit of D54).                                             *)
+(* was written; a write the drive lost is sent again (D54). The read back   *)
+(* gets what a read gets, so a write lost in the cache of the device passes *)
+(* it (a limit of D54).                                                     *)
 Verify1 ==
     /\ ram.pc = "verify1"
-    /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
+    /\ ram' = IF View(W(ram.w.first)) = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
               ELSE [ram EXCEPT !.pc = "bits", !.w.dirty = TRUE]
     /\ UNCHANGED <<dev, vol, n, hist>>
 
@@ -424,7 +439,7 @@ SyncBits2 ==
 
 Verify2 ==
     /\ ram.pc = "verify2"
-    /\ ram' = IF dev[W(Other(ram.w.first))] = Block(ram.w.gen, ram.w.bit)
+    /\ ram' = IF View(W(Other(ram.w.first))) = Block(ram.w.gen, ram.w.bit)
               THEN [ram EXCEPT !.pc = "ack", !.w = Bit(@.gen, @.bit, 1, FALSE)]
               ELSE [ram EXCEPT !.pc = "bits2"]
     /\ UNCHANGED <<dev, vol, n, hist>>
@@ -472,7 +487,7 @@ SyncFlush3 ==
           /\ \E lost \in Lost(ws) :
                /\ dev' = Landed(Places)
                /\ vol' = [x \in Places |-> IF x \in DOMAIN ws \ lost THEN ws[x] ELSE None]
-               /\ n' = [n EXCEPT !.losses = @ + Cardinality(lost)]
+               /\ n' = [n EXCEPT !.losses = @ + Cardinality(lost), !.cached = Cached(ws, lost)]
                /\ ram' = [Released(ram) EXCEPT !.pc = "idle", !.sent = {}, !.psince = FALSE, !.since = FALSE, !.zero = FALSE,
                                      !.second = DOMAIN ws \ lost,
                                      !.g = IF "G" \in ram.sent THEN [@ EXCEPT !.first = 1] ELSE @]
@@ -499,7 +514,7 @@ Crash ==
          dev' = [x \in Places |-> IF x \in R \ S THEN Bad ELSE Landed(S)[x]]
     /\ vol' = NoVol
     /\ ram' = Off("down")
-    /\ n' = [n EXCEPT !.crashes = @ + 1]
+    /\ n' = [n EXCEPT !.crashes = @ + 1, !.cached = NoVol]
     /\ hist' = PowerLost(hist)
 
 (* A change of another chunk of the same block, and a crash that tears the   *)
@@ -509,7 +524,7 @@ Neighbor ==
     /\ \E i \in {1, 2} : dev' = [dev EXCEPT ![W(i)] = Bad]
     /\ UNCHANGED vol
     /\ ram' = Off("down")
-    /\ n' = [n EXCEPT !.crashes = @ + 1]
+    /\ n' = [n EXCEPT !.crashes = @ + 1, !.cached = NoVol]
     /\ hist' = PowerLost(hist)
 
 (* The host restarts, the device keeps its power and its cache. Of the      *)
@@ -586,7 +601,7 @@ FixWrite ==
        /\ \/ Flushed /\ ram' = [ram EXCEPT !.pc = "fixv"] /\ UNCHANGED hist
           \/ FlushFails("open", hist) /\ ram' = Off("down")
     \/ /\ ram.pc = "fixv"
-       /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit)
+       /\ ram' = IF View(W(ram.w.first)) = Block(ram.w.gen, ram.w.bit)
                  THEN [ram EXCEPT !.pc = "idle", !.w = Bit(@.gen, @.bit, 1, FALSE)]
                  ELSE [ram EXCEPT !.pc = "fix"]
        /\ UNCHANGED <<dev, vol, n, hist>>

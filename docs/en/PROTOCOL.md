@@ -1349,7 +1349,7 @@ finds them taken off before it, and their mutations were dropped. In the driver:
 \* ...
 Verify1 ==
     /\ ram.pc = "verify1"
-    /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
+    /\ ram' = IF View(W(ram.w.first)) = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
               ELSE [ram EXCEPT !.pc = "bits", !.w.dirty = TRUE]
 \* ...
            /\ bad # {1, 2}
@@ -1361,13 +1361,17 @@ back go with the first copy of the bitmap of written chunks, before the flushes 
 is read back after its flush and written again if it differs, and the second one too comes before the ack; a first write
 back zeroes the trailing copy beside the leading one; a resume takes the bit from the copies of the bitmap alone, writes the
 copy chosen over the other and reads it back before the table serves, and does not open with no copy read. In the slice it
-keeps NoSilent with one lost write, a copy torn or unread, or a refused flush, and any two crashes. Broken by
+keeps NoSilent with a copy torn or unread, or a refused flush, and any two crashes, and with one lost write the drive drops
+from its cache before the read back. Broken by
 [`trail-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`first-write-back-keeps-the-trail`](../../model/MUTATIONS) (NoSilent),
-[`second-copy-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`first-copy-not-read-back`](../../model/MUTATIONS) (NoSilent),
-[`second-copy-not-read-back`](../../model/MUTATIONS) (WrittenSound), [`resume-without-the-fix`](../../model/MUTATIONS) (NoSilent),
-[`fix-not-read-back`](../../model/MUTATIONS) (CopiesSound), [`opens-with-no-copy`](../../model/MUTATIONS) (AckedAvailable, a read failing first, as the table serves bits it did not read) and [`second-copy-dropped-taken`](../../model/MUTATIONS)
-(NoSilent); in the model of the copies by [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound). The read back is taken to reach the
-medium, which it does not where the drive answers from its cache: a limit of D54.
+[`second-copy-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`resume-without-the-fix`](../../model/MUTATIONS) (NoSilent),
+[`opens-with-no-copy`](../../model/MUTATIONS) (AckedAvailable, a read failing first, as the table serves bits it did not read) and [`second-copy-dropped-taken`](../../model/MUTATIONS)
+(NoSilent); in the model of the copies by [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound). The read back does
+not reach the medium where the drive answers from its cache, and since 2026-12-22 the device of the models keeps a write it
+lost in its cache for reads, the read back too, until it lets it go or a crash comes: so the read back passes a lost write and
+guards nothing in the slice, its three mutations dropped, and one copy of the bitmap lost and the other torn gives zeros or the
+old data again (`KnownLostWritten.cfg`, `KnownTornLostBitmap*.cfg`, `KnownTornWritten.cfg`; 37, 80, 81), a limit of D54 until a
+way is chosen for the bitmap and the entries alike (TODO).
 
 ## The change of the table
 

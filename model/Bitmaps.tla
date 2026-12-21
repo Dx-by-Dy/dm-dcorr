@@ -24,7 +24,10 @@
 (* copy, the new one, or a torn one, whose CRC fails. The device writes    *)
 (* what its cache holds to the medium when it likes. A restart of the host *)
 (* with the device powered leaves its cache as it was, but for a write      *)
-(* under way, which may not have come there, or come torn.                  *)
+(* under way, which may not have come there, or come torn. A write the      *)
+(* device loses is said done and stays in its cache for reads, a read back  *)
+(* after a flush too, but never reaches the medium: the cache may let it go *)
+(* at any time, a crash does, a restart of the host does not (n.cached).    *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -54,7 +57,8 @@ VARIABLES
     vol,    \* what the volatile cache of the device holds over them, or None
     low,    \* what the neighbours hold, of each chunk or stripe, see Init
     ram,    \* what the driver holds, see Start
-    n,      \* how often each fault came
+    n,      \* how often each fault came; cached: of each copy, a write the device lost that its cache still
+            \* gives a read, or None
     hist    \* the history of the contract, of each chunk
 
 vars == <<dev, vol, low, ram, n, hist>>
@@ -90,7 +94,7 @@ Init ==
     /\ vol = NoVol
     /\ low = [b \in Bits |-> [d |-> IF Kind = "log" THEN "safe" ELSE IF b \in Seed THEN Data ELSE None, v |-> Zero]]
     /\ ram = Start(1, Seed, 1, FALSE, FALSE)
-    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, failures |-> 0, losses |-> 0, unread |-> 0]
+    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, failures |-> 0, losses |-> 0, unread |-> 0, cached |-> NoVol]
     /\ hist = [b \in Bits |-> NewHistory(IF b \in Seed THEN Data ELSE Zero)]
 
 -----------------------------------------------------------------------------
@@ -107,6 +111,8 @@ Ends(i, which) == {"ok"} \cup (IF i \in Losing /\ n.losses < MaxLosses THEN {"lo
 Count(end) == CASE end = "ok" -> n
                 [] end = "lost" -> [n EXCEPT !.losses = @ + 1]
                 [] end = "fails" -> [n EXCEPT !.failures = @ + 1]
+(* A write of block to copy i ended: lost, its cache gives it to a read. *)
+Wrote(i, block, end) == [Count(end) EXCEPT !.cached[i] = IF end = "lost" THEN block ELSE None]
 Left(old, new, end) == CASE end = "ok" -> {new} [] end = "lost" -> {old} [] end = "fails" -> {old, new, Torn}
 
 (* A write of copy i without FUA. *)
@@ -122,8 +128,13 @@ Durable ==
     /\ low' = [b \in Bits |-> IF Kind = "log" THEN [low[b] EXCEPT !.d = IF @ = "done" THEN "safe" ELSE @]
                               ELSE [d |-> Gives(b), v |-> Zero]]
 FlushOk == Durable /\ UNCHANGED n
+(* What a read of copy i gives: a write the device lost while its cache   *)
+(* holds it, else what the cache holds, else the medium.                  *)
+Held(i) == IF n.cached[i] # None THEN n.cached[i] ELSE IF vol[i] # None THEN vol[i] ELSE dev[i]
 (* The device writes some of its cache to the medium unasked: a copy in it, *)
-(* but one in flight with FUA, or the data and the entries of a chunk.      *)
+(* but one in flight with FUA, or the data and the entries of a chunk. Or   *)
+(* it lets a write it lost go from its cache, and a read gives what is      *)
+(* below again.                                                             *)
 InFlight(i) == (ram.pc = "set" /\ i = ram.first) \/ ram.second = i
 Destage ==
     /\ Up
@@ -132,7 +143,12 @@ Destage ==
           /\ UNCHANGED low
        \/ /\ \E b \in Bits : low[b].v # Zero /\ low' = [low EXCEPT ![b] = [d |-> low[b].v, v |-> Zero]]
           /\ UNCHANGED <<dev, vol>>
-    /\ UNCHANGED <<ram, n, hist>>
+    /\ UNCHANGED n
+    /\ UNCHANGED <<ram, hist>>
+LetGoLost ==
+    /\ Up
+    /\ \E i \in Copy : n.cached[i] # None /\ n' = [n EXCEPT !.cached[i] = None]
+    /\ UNCHANGED <<dev, vol, low, ram, hist>>
 (* A flush that fails leaves the cache of the device as it was, or, if      *)
 (* Drops, without some copies: the next flush then succeeds without them.   *)
 FlushFails(which) ==
@@ -211,7 +227,7 @@ LogSetDone ==
                                    ELSE IF end = "fails" THEN vol[i] ELSE Block(ram.gen, ram.bits)]
          /\ ram' = IF end = "fails" THEN [ram EXCEPT !.pc = "idle", !.dirty = TRUE]
                    ELSE [ram EXCEPT !.pc = "idle", !.dirty = FALSE, !.second = Other(ram.first)]
-         /\ n' = Count(end)
+         /\ n' = Wrote(ram.first, Block(ram.gen, ram.bits), end)
     /\ UNCHANGED <<low, hist>>
 
 (* bitmap_blocks_second_done: a trailing copy refused is written first with *)
@@ -225,7 +241,7 @@ LogSecondDone ==
          /\ Landed(ram.second, end)
          /\ ram' = IF end = "fails" THEN [ram EXCEPT !.second = None, !.first = FirstAfter(ram.second, end), !.dirty = TRUE]
                    ELSE [ram EXCEPT !.second = None, !.first = FirstAfter(ram.second, end), !.half = {}]
-         /\ n' = Count(end)
+         /\ n' = Wrote(ram.second, vol[ram.second], end)
     /\ UNCHANGED <<low, hist>>
 
 (* The data and the parity of a stripe, written once its bit is known; a    *)
@@ -277,7 +293,7 @@ SyncBits ==
               /\ ram' = [ram EXCEPT !.gen = @ + 1, !.pend = end # "fails", !.serving = @ /\ end # "fails",
                                     !.pc = IF end = "fails" THEN "idle" ELSE "flush2"]
               /\ hist' = IF end = "fails" THEN Answer(FALSE) ELSE hist
-              /\ n' = Count(end)
+              /\ n' = Wrote(ram.first, Block(ram.gen + 1, ram.bits), end)
        ELSE ram' = [ram EXCEPT !.pc = "ack"] /\ UNCHANGED <<vol, n, hist>>
     /\ UNCHANGED <<dev, low>>
 
@@ -287,16 +303,16 @@ SyncFlush2 ==
        \/ FlushFails("flush") /\ GivesUp
 
 (* Each copy read back after its flush; one the drive lost is written again *)
-(* (D54). Here the read back reaches the medium, which a drive that answers *)
-(* from its cache does not let it (a limit of D54).                         *)
+(* (D54). The read back gets what a read gets, so a write lost in the cache *)
+(* of the device passes it (a limit of D54).                                *)
 Verify1 ==
     /\ ram.pc = "verify1"
-    /\ ram' = IF dev[ram.first] = Block(ram.gen, ram.bits) THEN [ram EXCEPT !.pc = "second"]
+    /\ ram' = IF Held(ram.first) = Block(ram.gen, ram.bits) THEN [ram EXCEPT !.pc = "second"]
               ELSE [ram EXCEPT !.pc = "bits", !.dirty = TRUE, !.pend = FALSE]
     /\ UNCHANGED <<dev, vol, low, n, hist>>
 Verify2 ==
     /\ ram.pc = "verify2"
-    /\ ram' = IF dev[ram.sec.i] = Block(ram.gen, ram.bits) THEN [ram EXCEPT !.pc = "ack", !.first = 1, !.sec = None]
+    /\ ram' = IF Held(ram.sec.i) = Block(ram.gen, ram.bits) THEN [ram EXCEPT !.pc = "ack", !.first = 1, !.sec = None]
               ELSE [ram EXCEPT !.pc = "second", !.sec = None]
     /\ UNCHANGED <<dev, vol, low, n, hist>>
 
@@ -306,7 +322,7 @@ SyncSecond ==
     /\ \E end \in Ends(Other(ram.first), "second") :
          /\ Written(Other(ram.first), Block(ram.gen, ram.bits), end)
          /\ ram' = [ram EXCEPT !.pc = "flushb", !.pend = FALSE, !.sec = [i |-> Other(ram.first), end |-> end]]
-         /\ n' = Count(end)
+         /\ n' = Wrote(Other(ram.first), Block(ram.gen, ram.bits), end)
     /\ UNCHANGED <<dev, low, hist>>
 
 (* Refused, the flush may have dropped the second copy: the block is to be  *)
@@ -344,7 +360,7 @@ SyncRestLogOf(clear) ==
               /\ ram' = [ram EXCEPT !.pc = IF end = "fails" THEN "idle" ELSE "flush3", !.gen = @ + 1,
                                     !.bits = @ \ clear, !.dirty = TRUE, !.pend = end # "fails",
                                     !.half = IF ram.dirty THEN ram.bits \ clear ELSE @]
-              /\ n' = Count(end)
+              /\ n' = Wrote(ram.first, Block(ram.gen + 1, ram.bits \ clear), end)
        ELSE ram' = [ram EXCEPT !.pc = "idle"] /\ UNCHANGED <<vol, n>>
     /\ UNCHANGED <<dev, low, hist>>
 SyncRestLog == SyncRestLogOf(Clearable)
@@ -376,7 +392,7 @@ Crash ==
        ELSE \E kept \in SUBSET {b \in Bits : low[b].v # Zero} :
               low' = [b \in Bits |-> [d |-> IF b \in kept THEN low[b].v ELSE low[b].d, v |-> Zero]]
     /\ ram' = [Start(0, {}, 1, FALSE, FALSE) EXCEPT !.pc = "down"]
-    /\ n' = [n EXCEPT !.crashes = @ + 1]
+    /\ n' = [n EXCEPT !.crashes = @ + 1, !.cached = NoVol]
     /\ hist' = [b \in Bits |-> PowerLost(hist[b])]
 
 (* Of a stripe whose parity entry was still to come only the resync makes   *)
@@ -408,7 +424,6 @@ HostRestart ==
 (* none the resume opens again. Of the log one valid copy is taken with     *)
 (* every bit set, as none is, and the generation starts above any a copy    *)
 (* not read could hold, which the driver takes from the clock (D55).        *)
-Held(i) == IF vol[i] # None THEN vol[i] ELSE dev[i]
 Above == LET gens == {Held(i).gen : i \in {j \in Copy : Held(j) # Torn}} IN
          IF gens = {} THEN 0 ELSE CHOOSE g \in gens : \A h \in gens : g >= h
 Chosen(valid) ==
@@ -448,7 +463,7 @@ ResumeFix ==
     \/ /\ ram.pc = "open0"
        /\ \E end \in Ends(ram.first, "first") :
             /\ Written(ram.first, Block(ram.gen, ram.bits), end)
-            /\ n' = Count(end)
+            /\ n' = Wrote(ram.first, Block(ram.gen, ram.bits), end)
        /\ ram' = [ram EXCEPT !.pc = "open1"]
        /\ UNCHANGED <<dev, low, hist>>
     \/ /\ ram.pc = "open1"
@@ -456,7 +471,7 @@ ResumeFix ==
           \/ FlushFails("open") /\ ram' = [Start(0, {}, 1, FALSE, FALSE) EXCEPT !.pc = "down"]
        /\ UNCHANGED hist
     \/ /\ ram.pc = "openv"
-       /\ ram' = IF dev[ram.first] = Block(ram.gen, ram.bits) THEN [ram EXCEPT !.pc = "idle", !.dirty = FALSE, !.first = 1]
+       /\ ram' = IF Held(ram.first) = Block(ram.gen, ram.bits) THEN [ram EXCEPT !.pc = "idle", !.dirty = FALSE, !.first = 1]
                  ELSE [ram EXCEPT !.pc = "open0"]
        /\ UNCHANGED <<dev, vol, low, n, hist>>
 Reopen ==
@@ -472,7 +487,7 @@ Next ==
     \/ \E S \in (SUBSET Bits) \ {{}} : LogSet(S)
     \/ FlushAbove \/ LogSetDone \/ LogSecondDone
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncSecond \/ SyncFlushB \/ SyncAck \/ SyncRestWritten \/ SyncRestLog \/ SyncFlush3
-    \/ Destage \/ Crash \/ HostRestart \/ Resume \/ ResumeFix \/ Verify1 \/ Verify2 \/ ResumeRefused \/ ResumeShut \/ Reopen
+    \/ Destage \/ LetGoLost \/ Crash \/ HostRestart \/ Resume \/ ResumeFix \/ Verify1 \/ Verify2 \/ ResumeRefused \/ ResumeShut \/ Reopen
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

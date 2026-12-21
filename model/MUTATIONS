@@ -597,7 +597,7 @@ A chunk whose copies differ after a crash is written back without a settle.
 The bitmap of written chunks is written before the flush that makes its data durable.
 <<<
     /\ \/ /\ Flushed
-          /\ ram' = [ram EXCEPT !.pc = "bits", !.psince = FALSE]
+          /\ ram' = [Released(ram) EXCEPT !.pc = "bits", !.psince = FALSE]
 ===
     /\ \/ /\ UNCHANGED <<dev, vol, n>>
           /\ ram' = [ram EXCEPT !.pc = "bits"]
@@ -1005,15 +1005,15 @@ A write from above over a kept entry takes it, and what it kept is gone before a
 ## sync-let-go-unmarked SyncLetGoParity.cfg ClearAfterParity
 Kept entries let go after refused flushes leave the stripe unmarked, so the next sync clears its bit (D56).
 <<<
-       \/ LetGo /\ ram' = [Marks(Released(ram)) EXCEPT !.pc = "flush1", !.redo = FALSE, !.stuck = FALSE] /\ UNCHANGED vol
+       \/ LetGo /\ ram' = [Marks(Released(ram)) EXCEPT !.pc = "flush1", !.redo = FALSE, !.stuck = FALSE] /\ UNCHANGED <<vol, n>>
 ===
-       \/ LetGo /\ ram' = [Released(ram) EXCEPT !.pc = "flush1", !.redo = FALSE] /\ UNCHANGED vol
+       \/ LetGo /\ ram' = [Released(ram) EXCEPT !.pc = "flush1", !.redo = FALSE] /\ UNCHANGED <<vol, n>>
 >>>
 
 ## sync-without-the-first-flush SyncOrder.cfg TrailAfterData
 A sync does not flush the data written back before it completes the flushes from above.
 <<<
-    /\ \/ FlushOk("flush1") /\ ram' = [ram EXCEPT !.pc = "bits"] /\ UNCHANGED hist
+    /\ \/ FlushOk("flush1") /\ ram' = [Released(ram) EXCEPT !.pc = "bits"] /\ UNCHANGED hist
 ===
     /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "bits"] /\ UNCHANGED hist
 >>>
@@ -1021,7 +1021,7 @@ A sync does not flush the data written back before it completes the flushes from
 ## sync-without-the-second-flush SyncNew.cfg TrailAfterData
 The flushes from above are completed before a flush has made the bitmap of written chunks and the trailing copies durable.
 <<<
-    /\ \/ FlushOk("flush2") /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.since = @ \ Trails]
+    /\ \/ FlushOk("flush2") /\ ram' = [Released(ram) EXCEPT !.pc = "ack", !.dirty = FALSE, !.since = @ \ Trails]
 ===
     /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.since = @ \ Trails]
 >>>
@@ -1399,9 +1399,10 @@ bitmap before them (D54, point 1): a write of data lost and a crash after the ac
                                   !.t = @]
 >>>
 <<<
-          /\ ram' = [ram EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE, !.since = ram.zero /\ @]
+          /\ ram' = [Released(ram) EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE,
+                                           !.since = ram.zero /\ @]
 ===
-          /\ ram' = [ram EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE]
+          /\ ram' = [Released(ram) EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE]
 >>>
 <<<
            places == (IF ram.zero THEN {"L", "T"} ELSE {})
@@ -1439,26 +1440,9 @@ as zeros.
 The second copy of the bitmap of written chunks is written after the flushes from above complete (D54, point 1): its first
 copy lost, then a crash, and zeros for data a flush acknowledged (37).
 <<<
-    /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
+    /\ ram' = IF View(W(ram.w.first)) = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
 ===
-    /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "ack"]
->>>
-
-## first-copy-not-read-back SliceLostWritten.cfg NoSilent
-The first copy of the bitmap of written chunks is not read back after its flush (D54, point 1): its write lost, the second
-then lost too or torn, and zeros for data a flush acknowledged.
-<<<
-    /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
-===
-    /\ ram' = IF TRUE THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
->>>
-
-## second-copy-not-read-back SliceTornLostBitmapNew.cfg WrittenSound
-The second copy of the bitmap of written chunks is not read back after its flush (D54, point 1).
-<<<
-    /\ ram' = IF dev[W(Other(ram.w.first))] = Block(ram.w.gen, ram.w.bit)
-===
-    /\ ram' = IF TRUE
+    /\ ram' = IF View(W(ram.w.first)) = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "ack"]
 >>>
 
 ## resume-without-the-fix SliceStaleEntries.cfg NoSilent
@@ -1468,16 +1452,6 @@ A resume whose copies of the bitmap were not both read, or differ, serves withou
                       EXCEPT !.shut = shut, !.pc = IF c.dirty /\ ~shut /\ ~ro THEN "fix" ELSE "idle"]
 ===
                       EXCEPT !.shut = shut, !.pc = "idle"]
->>>
-
-## fix-not-read-back SliceTornLostBitmapOld.cfg CopiesSound
-The copy a resume writes over the other is not read back after its flush (D54, point 4).
-<<<
-       /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit)
-                 THEN [ram EXCEPT !.pc = "idle", !.w = Bit(@.gen, @.bit, 1, FALSE)]
-===
-       /\ ram' = IF TRUE
-                 THEN [ram EXCEPT !.pc = "idle", !.w = Bit(@.gen, @.bit, 1, FALSE)]
 >>>
 
 ## opens-with-no-copy SliceNoWritten.cfg AckedAvailable

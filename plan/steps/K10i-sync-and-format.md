@@ -624,3 +624,35 @@ in its parent, a lost write found at the next read). Text of the PDFs taken out 
 Conclusion, for the user: nothing can be checked at the time; a lost write is found later, at a read, by something written
 apart, and repaired from redundancy; our data has that (its CRC in the metadata), our metadata has no such parent, which is
 76, 83, 91 to 93; versions as a second witness are the way of the sources, to be tried in the model.
+
+**The read back of D54 weighed again: the device keeps a lost write in its cache, 2026-12-22.** The user: the read back does
+not close what D54 said it closed; first make the models see it, a read back that cannot pass a lost write, then look at the
+places, then seek one answer for the bitmap and the entries alike, perhaps with the reviewer. The read back is not in the
+driver yet (D54 is not). The device of the four models with lost writes (slice, bitmaps, copies, sync) now keeps a lost write in
+its cache for reads, a read back after a flush too, never on the medium; the cache may let it go at any time, a crash does, a
+restart of the host does not: `n.cached`, read through `View` (`Held` in the bitmaps), so no `UNCHANGED` was touched. The loss
+before the cache of before is the case of a cache that lets it go at once, so one kind of loss stands for both. The read backs
+read through `View`, not `dev`. Scratch in `/tmp/d57`.
+What breaks, made known faults (git mv, staged): of the slice `KnownLostWritten` (was `SliceLostWritten`, 37),
+`KnownTornLostBitmapNew`, `Old`, `ThreeNew`, `ThreeOld` (80, 81, the cases of the review of 2026-12-21), `KnownRestartLost` (was
+`SliceRestartLost`, a new finding, 94); of the bitmaps `KnownTornWritten` (was `BitmapsTornWritten`) and `KnownWrittenUnreadLost`
+(was `BitmapsWrittenUnreadLost`, `Newest`: a copy unread and the fix of the resume lost, two faults of two causes). Each found
+three times of three. The copies pass whole; the sync passes once a lost write let go beside a member deferred counts as beyond
+the protection (`exposed`), as a write a refused flush drops already did: `SyncLost` and `SyncLostMember` broke `AckedGiven`
+before, by a fault that came before the deferral and showed after it.
+A control: every read back made to pass (`IF TRUE`), the slice and the bitmaps run whole. The slice: nothing more breaks, the
+read back guards nothing there now. The bitmaps: `BitmapsRestart`, `BitmapsWrittenFails`, `BitmapsWrittenUnreadFails` break, as
+the model lets a refused write of the second copy go on to its flush and leaves it to the read back; the driver sees that
+error itself and can write the copy again without a read. The three mutations of the read back dropped
+(`first-copy-not-read-back`, `second-copy-not-read-back`, `fix-not-read-back`), and one text of another brought to `View`.
+`--mutations` whole, 151: 146 caught and 5 whose text did not apply; four of them (`bits-before-data`,
+`sync-without-the-first-flush`, `sync-without-the-second-flush`, `trail-after-the-ack`) did not apply on the commit before
+either, since D56 put `Released(ram)` in their lines, though the runs of D56 and of the check of availability were written down
+as caught: finding 95. Their texts brought up to date, with `sync-let-go-unmarked`'s: all five caught.
+The runs: the slice and the bitmaps whole (all pass but the known faults, the eight new ones found three times of three), the
+copies whole (pass), the sync and the table whole after the fix of `exposed` (28 pass, `KnownLetGo` found), `--mutations` 151
+caught (146 whole, the five fixed after), `--traces` 86 of 97 as expected, the same 11 of the bitmaps as before. Written: D54 (the
+read backs weighed again), FINDINGS (94, 95), TODO (the item of the bitmap open again, 94, one way against a lost write of the
+metadata in place of the research), PROTOCOL, DEPLOY (the known faults, the states of the new device, 151 mutations). Committed
+at the user's word; next, a question to the outside reviewer on one way for the bitmap and the entries, describing an abstract
+program, not the driver or the project.

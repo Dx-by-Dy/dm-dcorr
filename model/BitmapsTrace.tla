@@ -158,7 +158,7 @@ TraceInit ==
     /\ vol = NoVol
     /\ low = [b \in Bits |-> [d |-> IF Kind = "log" THEN "safe" ELSE IF TraceBit THEN Data ELSE None, v |-> Zero]]
     /\ ram = [Start(TraceGen, bits, 1, FALSE, FALSE) EXCEPT !.marked = {}]
-    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, failures |-> 0, losses |-> 0, unread |-> 0]
+    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, failures |-> 0, losses |-> 0, unread |-> 0, cached |-> NoVol]
     /\ hist = [b \in Bits |-> NewHistory(IF TraceBit THEN Data ELSE Zero)]
     /\ l = 1 /\ sent = None /\ TLCSet(1, 0)
 

@@ -29,6 +29,9 @@
 (* leading copy with FUA and then the data: a crash that keeps the first   *)
 (* alone is a crash between the two. A restart of the host with the device  *)
 (* powered leaves its cache, but for what of the last batch was not sent.   *)
+(* A write the device loses is said done and stays in its cache for reads,  *)
+(* but never reaches the medium: the cache may let it go at any time, a     *)
+(* crash does, a restart of the host does not (n.cached).                   *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -60,15 +63,20 @@ VARIABLES
     vol,    \* what the volatile cache of the device holds over it, or None
     ram,    \* what the driver holds, see Start
     n,      \* how often each fault came; exposed: a member not deferred was not what its leading copy accepts
-            \* while another was deferred, beyond the protection of m - D = 0 (D39), see Given
+            \* while another was deferred, beyond the protection of m - D = 0 (D39), see Given; cached: of the
+            \* data of each member and of the parity, a write the device lost that its cache still gives a read
     hist    \* the history of the contract, of each member
 
 vars == <<dev, vol, ram, n, hist>>
 
 All(x) == [c \in Chunks |-> x]
 NoVol == [data |-> All(None), L |-> All(None), T |-> All(None), W |-> All(None), par |-> None, G |-> None]
-Data(c) == IF vol.data[c] # None THEN vol.data[c] ELSE dev.data[c]
-Par == IF vol.par # None THEN vol.par ELSE dev.par
+(* What a read gives: a write the device lost while its cache holds it,    *)
+(* else what the cache holds, else the medium. ParCache: what a flush or a *)
+(* crash may make durable of the parity.                                   *)
+Data(c) == IF n.cached.data[c] # None THEN n.cached.data[c] ELSE IF vol.data[c] # None THEN vol.data[c] ELSE dev.data[c]
+ParCache == IF vol.par # None THEN vol.par ELSE dev.par
+Par == IF n.cached.par # None THEN n.cached.par ELSE ParCache
 
 (* pc: what the sync is at; "down" after a crash, "off" after a restart of   *)
 (* the host. bit: the members whose bit is set, dirty: their block is to be  *)
@@ -105,7 +113,7 @@ Init ==
     /\ vol = NoVol
     /\ ram = [Start(crc, crc, Written, FALSE) EXCEPT !.own = TRUE]
     /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, failures |-> 0, losses |-> 0, damage |-> 0, lies |-> 0,
-            exposed |-> FALSE]
+            exposed |-> FALSE, cached |-> [data |-> All(None), par |-> None]]
     /\ hist = [c \in Chunks |-> NewHistory(value[c])]
 
 -----------------------------------------------------------------------------
@@ -128,27 +136,35 @@ Over(new, old) == [c \in Chunks |-> IF new[c] # None THEN new[c] ELSE old[c]]
 FlushOk(which) ==
     \/ which \in Lying /\ n.lies < MaxLies /\ vol # NoVol /\ n' = [n EXCEPT !.lies = @ + 1] /\ UNCHANGED <<dev, vol>>
     \/ /\ dev' = [data |-> Over(vol.data, dev.data), L |-> Over(vol.L, dev.L), T |-> Over(vol.T, dev.T),
-                  W |-> Over(vol.W, dev.W), par |-> Par, G |-> IF vol.G # None THEN vol.G ELSE dev.G]
+                  W |-> Over(vol.W, dev.W), par |-> ParCache, G |-> IF vol.G # None THEN vol.G ELSE dev.G]
        /\ vol' = NoVol
        /\ UNCHANGED n
-
-(* The device writes some of its cache to the medium unasked, so that a     *)
-(* write over one not flushed may leave the first, the second or neither.   *)
-Destage ==
-    /\ \/ \E c \in Chunks, x \in {"data", "L", "T"} :
-            vol[x][c] # None /\ dev' = [dev EXCEPT ![x][c] = vol[x][c]] /\ vol' = [vol EXCEPT ![x][c] = None]
-       \/ vol.W # All(None) /\ dev' = [dev EXCEPT !.W = vol.W] /\ vol' = [vol EXCEPT !.W = All(None)]
-       \/ \E x \in {"par", "G"} :
-            vol[x] # None /\ dev' = [dev EXCEPT ![x] = vol[x]] /\ vol' = [vol EXCEPT ![x] = None]
-    /\ UNCHANGED <<ram, n, hist>>
-
-In(x) == {c \in Chunks : vol[x][c] # None}
-(* What a read gave before a write of c the device lost or dropped. *)
-Before(c, value) == IF c \in Written \/ dev.W[c] THEN value ELSE Zero
 
 (* Whether a fault to member c leaves it beyond the protection: another one *)
 (* is deferred.                                                             *)
 Exposes(c) == ram.defer \notin {None, c}
+
+(* The device writes some of its cache to the medium unasked, so that a     *)
+(* write over one not flushed may leave the first, the second or neither.   *)
+(* Or it lets a write it lost go from its cache, and a read gives what is   *)
+(* below again: a fault to that member from here, beyond the protection if  *)
+(* another is deferred.                                                     *)
+Destage ==
+    /\ \/ /\ \/ \E c \in Chunks, x \in {"data", "L", "T"} :
+                  vol[x][c] # None /\ dev' = [dev EXCEPT ![x][c] = vol[x][c]] /\ vol' = [vol EXCEPT ![x][c] = None]
+             \/ vol.W # All(None) /\ dev' = [dev EXCEPT !.W = vol.W] /\ vol' = [vol EXCEPT !.W = All(None)]
+             \/ \E x \in {"par", "G"} :
+                  vol[x] # None /\ dev' = [dev EXCEPT ![x] = vol[x]] /\ vol' = [vol EXCEPT ![x] = None]
+          /\ UNCHANGED n
+       \/ /\ \/ \E c \in Chunks : n.cached.data[c] # None /\ n' = [n EXCEPT !.cached.data[c] = None,
+                                                                  !.exposed = @ \/ Exposes(c)]
+             \/ n.cached.par # None /\ n' = [n EXCEPT !.cached.par = None]
+          /\ UNCHANGED <<dev, vol>>
+    /\ UNCHANGED <<ram, hist>>
+
+In(x) == {c \in Chunks : vol[x][c] # None}
+(* What a read gave before a write of c the device lost or dropped. *)
+Before(c, value) == IF c \in Written \/ dev.W[c] THEN value ELSE Zero
 
 (* A flush that fails may drop any of the writes of the kinds in Dropping  *)
 (* from the cache of the device, as a drive may drop its whole cache (74),  *)
@@ -244,7 +260,8 @@ RebuildAbove(c) ==
     /\ \E v \in Rebuilt(c) :
          /\ hist' = [hist EXCEPT ![c] = Returned(@, v)]
          /\ vol' = IF ram.shut THEN vol ELSE [vol EXCEPT !.data[c] = v]
-    /\ UNCHANGED <<dev, ram, n>>
+         /\ n' = IF ram.shut THEN n ELSE [n EXCEPT !.cached.data[c] = None]
+    /\ UNCHANGED <<dev, ram>>
 
 -----------------------------------------------------------------------------
 (* The worker. A pass for a flush from above takes it with all that is      *)
@@ -338,7 +355,7 @@ WriteBack(c) ==
                                          !.bit = @ \cup {c}, !.dirty = @ \/ c \notin ram.bit, !.pent = pent,
                                          !.marked = stale, !.stuck = FALSE, !.defer = defer, !.nent = nent]
               /\ hist' = IF end = "lost" THEN [hist EXCEPT ![c] = WriteLost(@, old)] ELSE hist
-              /\ n' = [Count(end) EXCEPT !.exposed = @ \/ exposed]
+              /\ n' = [Count(end) EXCEPT !.exposed = @ \/ exposed, !.cached.data[c] = IF end = "lost" THEN v ELSE None]
 
 (* The catch-up of the stripe alone: the others read and verified, the      *)
 (* deferred member from the parity of new data, which is given back; a      *)
@@ -363,7 +380,7 @@ ParityWrite ==
             \E end \in Ends("par") :
               /\ vol' = IF end = "lost" THEN vol ELSE [vol EXCEPT !.par = new]
               /\ ram' = [ram EXCEPT !.pent = None, !.parity = new, !.psince = TRUE, !.pkept = TRUE]
-              /\ n' = Count(end)
+              /\ n' = [Count(end) EXCEPT !.cached.par = IF end = "lost" THEN new ELSE None]
     /\ UNCHANGED <<dev, hist>>
 
 (* The resync of the stripe marked: every member read and verified, or      *)
@@ -373,11 +390,12 @@ Resync ==
     /\ Works /\ ram.marked /\ ~ram.stuck
     /\ LET whole == [c \in Chunks |-> Member(c)] IN
        IF \E c \in Chunks : whole[c] = None
-       THEN ram' = [ram EXCEPT !.stuck = TRUE, !.defer = None, !.nent = None] /\ UNCHANGED vol
+       THEN ram' = [ram EXCEPT !.stuck = TRUE, !.defer = None, !.nent = None] /\ UNCHANGED <<vol, n>>
        ELSE /\ ram' = [ram EXCEPT !.marked = FALSE, !.pent = Entry(TRUE, Chunks, All(None), whole), !.defer = None,
                                   !.nent = None]
             /\ vol' = [vol EXCEPT !.data = [c \in Chunks |-> IF c \in ram.bit /\ ~Passes(c) THEN whole[c] ELSE @[c]]]
-    /\ UNCHANGED <<dev, n, hist>>
+            /\ n' = [n EXCEPT !.cached.data = [c \in Chunks |-> IF c \in ram.bit /\ ~Passes(c) THEN None ELSE @[c]]]
+    /\ UNCHANGED <<dev, hist>>
 
 (* A discard, before a pass takes its flush: after the log, the     *)
 (* entry of the cache dropped, the bit clear, the stripe marked, the        *)
@@ -425,8 +443,10 @@ SyncRedo ==
     /\ \/ /\ vol' = [vol EXCEPT !.data = [c \in Chunks |-> IF ram.kept[c] # None THEN ram.kept[c] ELSE @[c]],
                                 !.par = IF ram.pkept THEN ram.parity ELSE @]
           /\ ram' = [ram EXCEPT !.pc = "flush1", !.redo = FALSE]
-       \/ LetGo /\ ram' = [Marks(Released(ram)) EXCEPT !.pc = "flush1", !.redo = FALSE, !.stuck = FALSE] /\ UNCHANGED vol
-    /\ UNCHANGED <<dev, n, hist>>
+          /\ n' = [n EXCEPT !.cached = [data |-> [c \in Chunks |-> IF ram.kept[c] # None THEN None ELSE @.data[c]],
+                                         par |-> IF ram.pkept THEN None ELSE @.par]]
+       \/ LetGo /\ ram' = [Marks(Released(ram)) EXCEPT !.pc = "flush1", !.redo = FALSE, !.stuck = FALSE] /\ UNCHANGED <<vol, n>>
+    /\ UNCHANGED <<dev, hist>>
 
 (* A sync that fails amid a pass ends its write backs: the entries left are *)
 (* given up, and the flush from above fails for them.                       *)
@@ -503,11 +523,11 @@ Crash ==
     /\ Up /\ n.crashes < MaxCrashes
     /\ \E d \in SUBSET In("data"), l \in SUBSET In("L"), t \in SUBSET In("T"), w, p, g \in BOOLEAN :
          dev' = [data |-> Some(dev.data, vol.data, d), L |-> Some(dev.L, vol.L, l), T |-> Some(dev.T, vol.T, t),
-                 W |-> IF w THEN Over(vol.W, dev.W) ELSE dev.W, par |-> IF p THEN Par ELSE dev.par,
+                 W |-> IF w THEN Over(vol.W, dev.W) ELSE dev.W, par |-> IF p THEN ParCache ELSE dev.par,
                  G |-> IF g /\ vol.G # None THEN vol.G ELSE dev.G]
     /\ vol' = NoVol
     /\ ram' = [Start(All(Empty), All(Empty), {}, FALSE) EXCEPT !.pc = "down"]
-    /\ n' = [n EXCEPT !.crashes = @ + 1]
+    /\ n' = [n EXCEPT !.crashes = @ + 1, !.cached = [data |-> All(None), par |-> None]]
     /\ hist' = [c \in Chunks |-> PowerLost(hist[c])]
 
 (* The host restarts, the device keeps its power and its cache. Of the last *)

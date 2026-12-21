@@ -25,7 +25,10 @@
 (* vol; a flush makes all of them durable, the device any of them when it  *)
 (* likes, and a crash keeps any of them, each entry of a block for itself. *)
 (* A restart of the host with the device powered keeps them all, but those  *)
-(* under way, of which any may not have been sent.                          *)
+(* under way, of which any may not have been sent. A write the device       *)
+(* loses is said done and stays in its cache for reads, but never reaches   *)
+(* the medium: the cache may let it go at any time, a crash does, a restart *)
+(* of the host does not (n.cached).                                         *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -57,12 +60,15 @@ VARIABLES
     out,    \* the copies of the block that do not read now
     ram,    \* what the driver holds, see Start
     env,    \* what the neighbours hold: bits, clean, par, held
-    n,      \* how often each fault came
+    n,      \* how often each fault came; cached: of each entry and the data of each chunk, a write the device
+            \* lost that its cache still gives a read, or None
     hist    \* the history of the contract, of each chunk
 
 vars == <<dev, vol, out, ram, env, n, hist>>
 
-View(x, c) == IF vol[x][c] # None THEN vol[x][c] ELSE dev[x][c]
+(* What a read gives: a write the device lost while its cache holds it,    *)
+(* else what the cache holds, else the medium.                             *)
+View(x, c) == IF n.cached[x][c] # None THEN n.cached[x][c] ELSE IF vol[x][c] # None THEN vol[x][c] ELSE dev[x][c]
 Block(x) == [c \in Chunks |-> View(x, c)]
 NoBlock == [c \in Chunks |-> None]
 NoVol == [x \in {"data", "L", "T"} |-> NoBlock]
@@ -102,7 +108,8 @@ Init ==
     /\ out = {}
     /\ ram = [Start(Written, {}, FALSE) EXCEPT !.L = crc, !.T = crc]
     /\ env = [bits |-> [c \in Chunks |-> {c \in Written}], clean |-> Chunks, par |-> value, held |-> Written]
-    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, losses |-> 0, failures |-> 0, unread |-> 0, damage |-> 0]
+    /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, losses |-> 0, failures |-> 0, unread |-> 0, damage |-> 0,
+            cached |-> NoVol]
     /\ hist = [c \in Chunks |-> NewHistory(value[c])]
 
 -----------------------------------------------------------------------------
@@ -116,6 +123,8 @@ Under == IF ram.job = None THEN {} ELSE ram.job.chunks
 (* "fails", and the device may hold the new or the old then.                *)
 Ends(x) == {"ok"} \cup (IF x \in Losing /\ n.losses < MaxLosses THEN {"lost"} ELSE {})
                   \cup (IF x \in Failing /\ n.failures < MaxFailures THEN {"fails"} ELSE {})
+(* A write of a block of copy x ended: lost, its cache gives it to a read. *)
+BlockCached(x, entries, end) == [n EXCEPT !.cached[x] = IF end = "lost" THEN entries ELSE NoBlock]
 Count(m, end) == CASE end = "ok" -> m
                    [] end = "lost" -> [m EXCEPT !.losses = @ + 1]
                    [] end = "fails" -> [m EXCEPT !.failures = @ + 1]
@@ -125,12 +134,16 @@ FlushOk ==
     /\ vol' = NoVol
     /\ UNCHANGED n
 
-(* The device writes some of its cache to the medium unasked. *)
+(* The device writes some of its cache to the medium unasked, or lets a    *)
+(* write it lost go from its cache, and a read gives what is below again.  *)
 Destage ==
     /\ Up
     /\ \E x \in DOMAIN dev, c \in Chunks :
-         vol[x][c] # None /\ dev' = [dev EXCEPT ![x][c] = vol[x][c]] /\ vol' = [vol EXCEPT ![x][c] = None]
-    /\ UNCHANGED <<out, ram, env, n, hist>>
+         \/ /\ vol[x][c] # None /\ dev' = [dev EXCEPT ![x][c] = vol[x][c]] /\ vol' = [vol EXCEPT ![x][c] = None]
+            /\ UNCHANGED n
+         \/ /\ n.cached[x][c] # None /\ n' = [n EXCEPT !.cached[x][c] = None]
+            /\ UNCHANGED <<dev, vol>>
+    /\ UNCHANGED <<out, ram, env, hist>>
 
 (* A flush that fails leaves the cache of the device as it was, or without  *)
 (* some of one write, and the next flush then succeeds without it. A read   *)
@@ -231,7 +244,7 @@ RebuildAbove(c) ==
          /\ \/ ram.shut /\ UNCHANGED vol
             \/ ~ram.shut /\ end \in {"ok", "fails"} /\ vol' = [vol EXCEPT !["data"][c] = v]
             \/ end \in {"lost", "fails"} /\ UNCHANGED vol
-         /\ n' = Count(n, end)
+         /\ n' = Count(IF ram.shut THEN n ELSE [n EXCEPT !.cached["data"][c] = IF end = "lost" THEN v ELSE None], end)
     /\ UNCHANGED <<dev, out, ram, env>>
 
 -----------------------------------------------------------------------------
@@ -283,7 +296,7 @@ Settle(c) ==
        \E end \in Ends("T") :
          /\ BlockWritten("T", entries, TRUE, end)
          /\ ram' = Marks([ram EXCEPT !.T = entries], "T", end)
-         /\ n' = Count(n, end)
+         /\ n' = Count(BlockCached("T", entries, end), end)
     /\ UNCHANGED <<env, hist>>
 
 (* A write back of some chunks, a street, the one write back of the block   *)
@@ -319,7 +332,7 @@ TrailZero ==
          /\ BlockWritten("T", entries, TRUE, end)
          /\ ram' = IF end = "fails" THEN Fails(Marks(ram, "T", end), ram.job.chunks)
                    ELSE Marks([ram EXCEPT !.T = entries, !.job.step = "lead"], "T", end)
-         /\ n' = Count(n, end)
+         /\ n' = Count(BlockCached("T", entries, end), end)
     /\ UNCHANGED <<env, hist>>
 
 LeadWrite ==
@@ -327,7 +340,7 @@ LeadWrite ==
     /\ \E end \in Ends("L") :
          /\ BlockWritten("L", ram.L, TRUE, end)
          /\ ram' = IF end = "fails" THEN Fails(ram, ram.job.chunks) ELSE [ram EXCEPT !.job.step = "data"]
-         /\ n' = Count(n, end)
+         /\ n' = Count(BlockCached("L", ram.L, end), end)
     /\ UNCHANGED <<env, hist>>
 
 (* What a read gave before the write back: zeros, whatever lies below, for  *)
@@ -350,7 +363,9 @@ DataWrite ==
                    ELSE [env EXCEPT !.par = [c \in Chunks |-> IF c \in S THEN ram.cache[c] ELSE @[c]]]
          /\ hist' = [c \in Chunks |-> IF end = "lost" /\ c \in S \ landed THEN WriteLost(hist[c], Before(c))
                                       ELSE hist[c]]
-         /\ n' = Count(n, end)
+         /\ n' = Count([n EXCEPT !.cached["data"] = [c \in Chunks |-> IF c \notin S THEN @[c]
+                                                                    ELSE IF end = "lost" /\ c \notin landed THEN ram.cache[c]
+                                                                    ELSE None]], end)
     /\ UNCHANGED <<dev, out>>
 
 (* A discard drops the data in the cache; of a chunk written it clears the  *)
@@ -420,7 +435,7 @@ SyncZero ==
               /\ BlockWritten("L", entries, FALSE, end)
               /\ ram' = Marks([ram EXCEPT !.pc = "ztrail", !.L = entries, !.since = @ \cup ram.zero,
                                           !.failed = @ \ ram.zero], "L", end)
-              /\ n' = Count(n, end)
+              /\ n' = Count(BlockCached("L", entries, end), end)
        ELSE ram' = [ram EXCEPT !.pc = "ztrail"] /\ UNCHANGED <<dev, vol, out, n>>
     /\ UNCHANGED <<env, hist>>
 
@@ -437,7 +452,7 @@ TrailWrite(next) ==
             \E end \in Ends("T") :
               /\ BlockWritten("T", entries, FALSE, end)
               /\ ram' = rest(Marks([ram EXCEPT !.T = entries], "T", end))
-              /\ n' = Count(n, end)
+              /\ n' = Count(BlockCached("T", entries, end), end)
        ELSE ram' = rest(ram) /\ UNCHANGED <<dev, vol, out, n>>
     /\ UNCHANGED hist
 SyncTrail == ram.pc = "trail" /\ TrailWrite("bits") /\ UNCHANGED env
@@ -480,7 +495,7 @@ Crash ==
          /\ dev' = [x \in DOMAIN dev |-> [c \in Chunks |-> IF c \in kept[x] THEN sent(x, c) ELSE dev[x][c]]]
     /\ vol' = NoVol
     /\ ram' = [Start({}, {}, FALSE) EXCEPT !.pc = "down"]
-    /\ n' = [n EXCEPT !.crashes = @ + 1]
+    /\ n' = [n EXCEPT !.crashes = @ + 1, !.cached = NoVol]
     /\ hist' = [c \in Chunks |-> PowerLost(hist[c])]
     /\ UNCHANGED <<out, env>>
 

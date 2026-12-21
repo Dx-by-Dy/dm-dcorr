@@ -656,6 +656,61 @@ corrupt data with a checksum in the block.
 6. A misdirected write could join the alphabet of the enumeration of faults (a write that also lands on another block of the
    stripe or the metadata), with the faults in the recovery and under load of K10i, or after them.
 
+## Crashes, flushes and faults: is there a count?
+
+Asked on 2026-12-21, in the step of the order of the sync (K10i): is there a theory that some number of crashes needs at
+least some number of syncs or flushes? Reasoned from the models of the step and from what is known; the sources read only
+in part, as marked.
+
+### Crashes add no flush
+
+No such bound exists in that form, and none should: an order of writes that keeps an invariant of what is durable, whatever a
+crash leaves of the writes in flight, and a recovery that keeps it too, survive any number of crashes, by induction on the
+steps. Recovery has to be safe against a crash in its middle and to decide the same again after one: the lesson of ARIES,
+whose recovery is repeated as often as it is cut. The faults of the step that needed two crashes were all of that kind: a
+resume decided something (a bit rebuilt, entries to zero) and served reads before the decision was durable, so the next
+resume decided otherwise (data, then zeros, or the other way). They closed by writing what a resume changed before it
+serves, not by more flushes.
+
+What the models give is weaker: every behaviour up to two or three crashes (`MaxCrashes`). That any number holds wants the
+invariants of the durable state checked as inductive, see [Models of the
+protocols](TODO.md#models-of-the-protocols).
+
+### The flushes of a sync are the longest chain of its order
+
+Where flush and FUA are the only ways to order writes, as on SATA and NVMe drives, the writes of a sync form a partial
+order, "durable before", and the fewest rounds of flushes it needs is the length of its longest chain: by Mirsky's theorem a
+partial order splits into as many antichains as its longest chain is long, and an antichain is one batch between two
+flushes. Soft updates (Ganger and Patt) and Featherstitch track such orders instead of sending barriers.
+
+The order chosen in the step (B6) has the chain: the data durable; then the trailing copies of the entries, the first copy of
+each block of the bitmap of written chunks and the leading copies of the entries discarded, zeroed; then the second copy of
+the block; then the ack. Three links, three flushes before the ack; B5 drops the last link and has two.
+
+### A chain is cut by detection, not by order
+
+A link can go where the reader can tell the combination that the order was to prevent, and has a safe way out of it:
+- the transactional checksum of a journal: the commit block carries a checksum of its transaction, so it needs no flush
+  before it (IRON file systems [to check: from memory, not read here]; in ext4, `journal_async_commit`);
+- the cyclic commit of Transactional Flash: a mark in each page replaces the commit record;
+- our version in the CRC, weighed in the step and not needed.
+
+What follows here, a guess to be checked in the models: since a block of the bitmap of written chunks with no valid copy is
+rebuilt from its entries at a resume, its two copies may go in one batch: a crash that tears both leads to the rebuild. That
+gives two flushes before the ack with guarantees nearer to B6 than to B5. The danger is a lost write: a copy that was not
+written looks like a valid older one.
+
+### Faults are what is counted
+
+For faults, unlike crashes, there are counts, from distributed systems: f processes that stop need 2f + 1 replicas, f
+Byzantine ones 3f + 1; Disk Paxos needs a majority of its disks. In the crash-recovery model,
+[Guerraoui and Levy][guerraoui-levy] and the [thesis of Levy][levy-thesis] bound how many writes to stable storage an atomic
+storage needs per operation, the log complexity [to check: the bounds themselves not read].
+
+On one drive this carries over only as an intuition, not a theorem: to see a write lost in silence, a witness written at
+another time is needed. Two copies with generations see one lost copy, not two lost writes of one cause: the data of a chunk
+and its leading copy both lost, silent in the models of the step, needs a third witness, which the driver does not keep.
+
 ## Redundancy on a single drive
 
 Read on 2026-11-17, to place the driver among what exists: what other systems give on one drive, and at what
@@ -803,3 +858,5 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 [zfs-sum]: https://openzfs.github.io/openzfs-docs/Basic%20Concepts/Data%20Storage/Checksums.html
 [refs]: https://learn.microsoft.com/en-us/windows-server/storage/refs/integrity-streams
 [par2]: https://github.com/Parchive/par2cmdline
+[guerraoui-levy]: https://infoscience.epfl.ch/record/83824/files/paper.pdf?version=1
+[levy-thesis]: https://infoscience.epfl.ch/items/e7415266-cef6-445f-aa09-78889951ac73?ln=en

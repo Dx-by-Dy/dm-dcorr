@@ -91,7 +91,7 @@ in a run, **From reading** means it was only found in the code.
   chunk and does not read: a write that covers the chunk goes over it, as the check of the block leaves that chunk out
   (`metadata_may_write`). Each needs a fault of a metadata block and a crash in the next write back. Fix: a settle
   that writes the trailing block again first, and a write back that waits, or fails, while it cannot have the CRC of
-  the data below on the device in a copy it does not write.
+  the data below on the device in a copy it does not write. In the models of K10i closed by the order chosen there, see the item on it in this section.
 - **A refused write of a metadata block takes its copy in RAM out of use.** Found on 2026-12-16 in the model of the
   copies (`model/cfg/copies/KnownRefusedCopy.cfg`), confirmed by reading; not run in the VM. `bad` means both that a block did
   not read, when RAM lacks it, and that it failed to write, when RAM holds the right entries. Reads take the other
@@ -113,7 +113,35 @@ in a run, **From reading** means it was only found in the code.
   leading copy rejects the data discarded while the chunk is fresh ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), `model/cfg/copies/CopiesOldEntries.cfg`, run);
   but a second crash before the sync after that write back leaves the trailing copy, which accepts it, and the read
   gives it without an error, as the item on the ack window below. Fix: with that of the entries a discard leaves, below,
-  or with that of the ack window.
+  or with that of the ack window. In the models of K10i closed by the order chosen there, see the item on it in this section.
+- **The order of the sync and the rules of a resume chosen in K10i are in a copy of the models only.** By the choice of the
+  user on 2026-12-21 (B6), checked in a copy of the models with a control for each part: after the first flush, the
+  trailing copies, the first copies of the changed blocks of the bitmap of written chunks and the leading copies of the
+  entries discarded, zeroed, in one batch; a flush; the second copies of those blocks; a flush; the flushes from above
+  completed; the trailing copies of the entries discarded, zeroed, with the first copies of the log; a flush; the second
+  copies of the log with FUA. A first write back zeroes its trailing copy with FUA beside the leading one. At a resume, a
+  block of the bitmap of written chunks with both copies read gives its bits, and in the stripes of the log a bit is
+  cleared for a discard under way, a leading copy emptied is restored from the trailing one and the entries under a bit
+  clear are zeroed; a block with fewer has its bits rebuilt from the entries of its range, read only where both copies
+  failed; what the resume changed is written before the table serves, the copy not read first. Three flushes before a flush
+  from above completes, one more than today. In the models it closes the ack window (36, 60), one valid copy (37), a write
+  back with one copy of its CRC (46), two crashes after a discard (49), the second copy dropped (51) and the entries a
+  discard or a first write back leaves (39, 77); it leaves 52, 53, 74, 76 and 79. Next: an outside review, then the models
+  into `model/`, D54 and the driver, and the bound of its crashes justified, see [Models of the
+  protocols](#models-of-the-protocols). The reasoning on the flushes: [Crashes, flushes and
+  faults](RESEARCH.md#crashes-flushes-and-faults-is-there-a-count).
+- **A write back whose data and leading copy are both lost passes in silence.** Found on 2026-12-21 in the slice, in a copy
+  of the models of K10i; not run. Two lost writes of one cause, then a crash: the trailing copy accepts the old data, or a
+  chunk first written reads as zeros, against point 2 of
+  [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands), with every order of the sync weighed, today's too.
+  Fix not known: a witness written at another time, which two copies with generations are not (see [Crashes, flushes and
+  faults](RESEARCH.md#crashes-flushes-and-faults-is-there-a-count)).
+- **A resume whose writes are refused serves by bits the drive does not hold.** Found on 2026-12-21 in the slice and the
+  model of the bitmaps, in a copy of the models of K10i, with the rules of the resume chosen there; not run. Shut, it
+  reads by what it decided; a second fault of another cause then lets a later resume decide otherwise: a refused flush and
+  damage, or a refused write and a copy unread, give the old data or zeros without an error. Two faults of two causes,
+  beyond point 1 of D49; each alone passes. Fix, if cheap: a table shut by a refused resume reads by the bits on the
+  device, or fails the reads that its decisions would change.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector
@@ -141,7 +169,7 @@ in a run, **From reading** means it was only found in the code.
   failing its reads rather than trusting it, which changes D18. Its price: four flushes of the lower device before
   a flush from above completes, where today there are two. To weigh against it: versions in the format, a
   generation in the metadata blocks and the blocks of the bitmaps that tells the newer copy without ordering the
-  writes, a choice of the format of stage 2 (D46).
+  writes, a choice of the format of stage 2 (D46). In the models of K10i closed by the order chosen there, see the item on it in this section.
 - **A block of a bitmap with one valid copy is taken as it is, though it may be the older one.** From reading, by
   the same review: after a crash between the writes of the two copies of a block, the newer unreadable at the next
   resume, `bitmap_blocks_choose` takes the older alone. For the bitmap of written chunks a chunk written back and
@@ -159,7 +187,7 @@ in a run, **From reading** means it was only found in the code.
   a case with every copy readable (`model/cfg/bitmaps/KnownTornWritten.cfg`, `model/cfg/bitmaps/KnownTornLog.cfg`): the write of the trailing copy
   lost, unseen, and a crash that tears the leading one at the next change of the block. For the log it passed with a fix of
   two parts (run on a copy of the model): one valid copy taken as all set, and a write to a stripe that waits for both
-  copies of its bit; the first part alone did not.
+  copies of its bit; the first part alone did not. In the models of K10i closed by the order chosen there, see the item on it in this section.
 - **The second copy of the bitmap of written chunks is taken as written though the flush after it failed.** From
   reading on 2026-12-16, reproduced in the model of the bitmaps (`model/cfg/bitmaps/KnownDroppedWritten.cfg`); not run in the VM.
   When the last flush of a sync fails, `cache_sync` has the blocks of the log written again (`stripe_log_abort`), not
@@ -167,7 +195,7 @@ in a run, **From reading** means it was only found in the code.
   of the block goes over the first, the only good one: a crash that tears it leaves the old copy alone, and a chunk
   whose data a flush acknowledged reads as zeros, without an error. Fix: the block dirty again, with the copy of
   unknown fate written first; with that the model passes, with any two requests refused; with the block dirty alone,
-  or the trailing copy always first, it does not (run).
+  or the trailing copy always first, it does not (run). In the models of K10i closed by the order chosen there, see the item on it in this section.
 - **A block of the log invalid in both copies starts its generation again.** A doubt of the slice, reproduced on
   2026-12-16 in the model of the bitmaps (`model/cfg/bitmaps/KnownRestart.cfg`), confirmed by reading; not run in the VM.
   `bitmap_blocks_choose` takes all its bits as set and generation 0. If a copy only did not read for a while, it comes
@@ -221,7 +249,7 @@ in a run, **From reading** means it was only found in the code.
   the zeros of the discard, or of the write zeroes, acknowledged. Fix: zero the entries of every chunk discarded
   whose first write back was tried, or a limit written down with that of D18. Not earlier than today: the second
   review shows that entries cleared before the bit of the discard is durable fail a chunk after a single crash, as
-  its old bit is still set and neither copy accepts its data any more.
+  its old bit is still set and neither copy accepts its data any more. In the models of K10i closed by the order chosen there, see the item on it in this section.
 - **No write zeroes over a lower device without it.** By decision (D23): device mapper offers write zeroes only
   where every device below has it, so over such a device `blkdev_issue_zeroout` writes zero pages through the
   cache. Correct, only slower. Fix, if it matters: device mapper has no flag for a target that zeroes by itself.
@@ -475,6 +503,16 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
   and the second review's outline of one for the contract, the largest set of safe states closed under the steps;
   TLAPS only if ever. After the optimization stage, which may change the protocols (the user's choice of
   2026-12-06).
+- **That the order of the sync and the rules of the resume chosen in K10i hold at any number of crashes is not shown.**
+  The models of the step of the protocol and the format, the order B6 and the bits of the bitmap of written chunks rebuilt
+  from the entries at a resume (in a copy of the models, not in `model/` yet), are checked up to two or three crashes
+  (`MaxCrashes`). Each fault of that step that needed two crashes came from a resume that served before what it decided
+  was durable, and closed by writing it first; an argument by induction extends that to any number of crashes (see
+  [Crashes, flushes and faults](RESEARCH.md#crashes-flushes-and-faults-is-there-a-count)), but it is an argument, not a
+  check. Fix: before the driver takes those rules, justify the bound: the invariants of the durable state
+  (`StaleLogged` and the bits a resume takes from what is durable) checked as inductive, with Apalache, or the slice
+  checked with more crashes as far as it fits, and the argument written into the decision. Known by reasoning,
+  2026-12-21 (the user's request).
 
 ## Optimization
 
@@ -602,7 +640,8 @@ until the release (D30).
    below, counted, and on it the logical chunks interleaved by stripes (D45), the cost tests (D47), the stripe
    cache left until more counts, see [Parity](TODO_OPTIMIZATION.md#parity); the models of the mechanisms under the contract
    monitor (D48), see [Models of the protocols](#models-of-the-protocols); on them the ack window and the copies
-   taken alone, with every other open finding, also where the format changes, see [Integrity and durability](#integrity-and-durability);
+   taken alone, with every other open finding, also where the format changes, see [Integrity and durability](#integrity-and-durability),
+   and the bound of the crashes of the order chosen justified before the driver takes it, see [Models of the protocols](#models-of-the-protocols);
    the benchmarks written and a first baseline, to know where the driver stands: no thresholds yet; the scrub, with its model; every
    configuration of the models checked whole; KCSAN, the coverage of the code, crashes with the writes reordered, xfstests and blktests, see [Testing](#testing); the refactoring of the
    structure of the code, as parity has settled: the worker, the long functions (`cache_write_back_parity`,

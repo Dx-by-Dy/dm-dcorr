@@ -30,7 +30,7 @@ word. An error fixed on the way and written nowhere is not here, so the counts a
 
 ## What found them
 
-75 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
+79 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
 findings made since both did.
 
 | Way | There since | Findings | In the model | Out of it | Numbers |
@@ -43,25 +43,25 @@ findings made since both did.
 | The model of the copies of the metadata, `model/Copies.tla` | 2026-12-16 | 4 | 4 | 0 | 46 to 49 |
 | A mutation of the driver that no test caught | Before the model | 8 | 7 | 1 | 10, 28, 32, 57 to 59, 69, 72 |
 | Drawing the diagrams and the chain from requirement to test | 2026-12-13 | 2 | 1 | 1 | 42, 44 |
-| The slice model of one chunk, `model/ChunkSlice.tla` | 2026-12-16 | 4 | 2 | 2 | 45, 60, 61, 68 |
+| The slice model of one chunk, `model/ChunkSlice.tla` | 2026-12-16 | 6 | 3 | 3 | 45, 60, 61, 68, 76, 79 |
 | A mutation of a model that the model checker did not find | 2026-12-03 | 1 | 1 | 0 | 50 |
 | The same tests on the smallest pools, where the ordinary ones pass | Before the model | 1 | 0 | 1 | 5 |
 | The model checker on `model/Parity.tla` under the contract monitor, `model/ParityContract.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | The model of the sync, `model/Sync.tla` | 2026-12-16 | 1 | 0 | 1 | 54 |
-| The model of the bitmaps, `model/Bitmaps.tla` | 2026-12-16 | 1 | 0 | 1 | 65 |
+| The model of the bitmaps, `model/Bitmaps.tla` | 2026-12-16 | 2 | 1 | 1 | 65, 77 |
 | The model of the change of the table, `model/Table.tla` | 2026-12-16 | 1 | 1 | 0 | 70 |
 | The trace of a test, checked against the model of the bitmaps, `model/BitmapsTrace.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | The trace of a test, checked against the model of the copies of the metadata, `model/CopiesTrace.tla` | 2026-12-17 | 1 | 1 | 0 | 73 |
 | The enumeration of faults on the emulated drive, [`enumerate_faults.py`](TESTS.md#the-enumeration-of-faults) | 2026-12-20 | 2 | 1 | 1 | 74, 75 |
-| Reading the driver or the protocol by itself | Before the model | 1 | 0 | 1 | 27 |
+| Reading the driver or the protocol by itself | Before the model | 2 | 1 | 1 | 27, 78 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
-45 are within the bounds of the models, 27 out of them; the other 3 are of the trace itself.
+48 are within the bounds of the models, 28 out of them; the other 3 are of the trace itself.
 
 | Where the error was | Findings | Numbers |
 | --- | --- | --- |
 | The driver alone | 32 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49, 51, 52, 54, 56, 61, 62, 65 to 67, 70, 71 |
-| The protocol | 15 | 1 to 4, 11, 19, 34 to 37, 53, 60, 68, 74, 75 |
+| The protocol | 19 | 1 to 4, 11, 19, 34 to 37, 53, 60, 68, 74 to 79 |
 | The model, the driver right | 13 | 13, 18, 22, 24, 26, 31, 41, 42, 50, 63, 64, 69, 73 |
 | The tests, a gap | 7 | 10, 28, 32, 57 to 59, 72 |
 | The events of the trace | 3 | 15 to 17 |
@@ -159,6 +159,10 @@ The dates are of 2026.
 | 73 | 12-19 | Model | The model of the copies, as brought to [D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) in its step, kept an area with pin marks pinned also in a table shut, so that it was never dropped and read again; the driver lets such a table hold them in a record of the cache alone, as it never syncs, and reads the area again, rightly | The trace of a test, checked against the model of the copies of the metadata | In | The tests passed, rightly (run); the trace of the bitmap taken over by a reload with the resume refused too, on the smallest pools, was refused at the second load of the area | Before the commit of its step: `LoadAgain` of `model/Copies.tla` and `LoadAs` of `model/CopiesTrace.tla` keep the marks of a table shut |
 | 74 | 12-20 | Protocol | A refused flush drops the whole cache of the drive: the data of a write back and both its parities. The next flush is acknowledged, and the chunk reads as an error from then on, also after a reload, until it is written again: its leading copy refuses the old data below, as it should ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)), and nothing is left to rebuild from. What a flush acknowledged is lost by one fault, with no crash. Never wrong data by itself. The cause of 53, whose data was taken to be rebuilt unless a crash came first | The enumeration of faults | Out: a refused flush drops one write there | No test drops the parity with its data (reasoned) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 | 75 | 12-20 | Protocol | A reload while a write is not flushed yet, and the sync of its suspend fails for one refused write or flush: the next table takes over the bitmap and the pin marks, not the chunks that failed to write, as a suspend cannot fail ([D6](DECISIONS.md#d6-a-failed-write-back-stays-in-ram)). The old data, or zeros, reads without an error, the suspend and the next flush say nothing, only the kernel log does. One fault loses what a flush then acknowledges, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands), which came after D6 | The enumeration of faults | In: the model of the change of the table takes these chunks as lost, as D6 has it, so no invariant breaks | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 76 | 12-21 | Protocol | The drive loses both the data of a write back and its leading copy, two lost writes of one cause, then a crash: the trailing copy accepts the old data, or a chunk first written reads as zeros, without an error, against point 2 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). So with every order of the sync weighed in K10i, today's too | The slice model of one chunk, given two lost writes in the step of the order of the sync | Out: one lost write in every configuration until then | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
+| 77 | 12-21 | Protocol | A first write back cut short by a crash leaves its leading copy, with the CRC of the data on the device, under a bit that never became durable: the chunk reads as zeros. A later crash tears one copy of its block of the bitmap of written chunks while the other does not read: with no valid copy the range is read as written (D18), and the data comes back after the zeros, without an error. 39 without a discard | The model of the bitmaps, a configuration of a copy unread and two crashes added in the step of the order of the sync | In: it had copies torn and unread, but no configuration asked for both with two crashes | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability); closed in a copy of the models of K10i |
+| 78 | 12-21 | Protocol | The rule chosen with the order of the sync of K10i, that a range of the bitmap of written chunks fails its reads where its block has one valid copy, fired also after a plain crash that tears the copy being written: a range unreadable with no fault of the drive. In a copy of the models of the step only | Reading the protocol: the slice and the model of the bitmaps disagreed, as the slice tears no copy of a bitmap | In: no invariant asked that a range stays readable without a fault | The model of the bitmaps, given that invariant (run) | Before the commit of its step: the bits rebuilt from the entries at a resume instead |
+| 79 | 12-21 | Protocol | With the rules of the resume of K10i, a resume whose writes of what it decided are refused serves, shut, by bits the drive does not hold; a second fault of another cause lets a later resume decide otherwise: a refused flush of a resume and damage, or a refused write of it and a copy unread, give the old data or zeros without an error. Two faults of two causes, beyond point 1 of D49; the first passed with the order of the step before those rules | The slice model of one chunk, in a copy of the models of the step | In | Each fault alone passes (run) | Open: [Integrity and durability](TODO.md#integrity-and-durability) |
 
 ## Before the model
 

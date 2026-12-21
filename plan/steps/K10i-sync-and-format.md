@@ -285,3 +285,12 @@ Controls, each part taken out, against all the configurations of its model:
   the ack: `StaleLogged` in twelve each; the zeroing of a first write back refused: `StaleLogged` in `TableFails`, `TableResumes`.
 - Left, as the user wants (2026-12-21): this stays as it is until the outside review, which may bring other ideas; then
   into `model/`, the traces, the mutations, the docs (D54, findings), the commit of the models.
+
+### Crashes and flushes, 2026-12-21
+
+The user asked whether a theory bounds the syncs by the number of crashes. Written into RESEARCH (section "Crashes, flushes and
+faults: is there a count?"): crashes add no flush where the invariants are of the durable state and a resume writes what it
+decided before it serves; the flushes of a sync are the longest chain of its order (Mirsky); a chain is cut by detection (the
+guess: the two copies of a block of the bitmap in one batch, now that a block with none valid is rebuilt, to be checked);
+faults are what is counted. Into TODO, at the user's request: the bound of the crashes of the order chosen is to be justified
+before the driver takes it (inductive invariants with Apalache, or more crashes on the slice).

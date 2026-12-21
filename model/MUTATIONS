@@ -570,11 +570,11 @@ The flushes from above are acknowledged though the flush of the lower device or 
 ## data-before-lead SliceOld.cfg Available
 The data of a write back is sent before the leading copy of its CRC is durable.
 <<<
-    /\ \E lost \in Lost([L |-> ram.job.val]) : Send([L |-> ram.job.val], {"L"}, lost)
-    /\ ram' = [ram EXCEPT !.l
+       \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
+    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data"]
 ===
-    /\ \E lost \in Lost([L |-> ram.job.val]) : Send([L |-> ram.job.val], {}, lost)
-    /\ ram' = [ram EXCEPT !.l
+       \E lost \in Lost(ws) : Send(ws, DOMAIN ws \ {"L"}, lost)
+    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data"]
 >>>
 
 ## no-barrier SliceOld.cfg Available
@@ -606,20 +606,27 @@ The bitmap of written chunks is written before the flush that makes its data dur
 ## trail-before-data SliceOld.cfg Available
 The trailing copy gets the new CRC with the leading one, before the data is durable.
 <<<
-    /\ \E lost \in Lost([L |-> ram.job.val]) : Send([L |-> ram.job.val], {"L"}, lost)
-    /\ ram' = [ram EXCEPT !.l = ram.job.val,
+    /\ LET ws == IF ram.w.bit \/ ram.t = Empty THEN [L |-> ram.job.val] ELSE [L |-> ram.job.val, T |-> Empty] IN
+       \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
+    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data"]
 ===
-    /\ \E lost \in Lost([L |-> ram.job.val]) : Send([x \in {"L", "T"} |-> ram.job.val], {"L", "T"}, lost)
-    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = ram.job.val,
+    /\ LET ws == [x \in {"L", "T"} |-> ram.job.val] IN
+       \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
+    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = ram.job.val, !.pc = "data"]
 >>>
 
 ## zeroed-before-the-clear SliceOld.cfg Available
 A discard has the entries of its chunk zeroed with the first copy of the bitmap, before the clear is durable (trace IV of the review).
 <<<
-                ws == [x \in {first} |-> Block(ram.w.gen + 1, ram.w.bit)] IN
+    /\ LET places == (IF ~ram.zero /\ ram.since THEN {"T"} ELSE {})
 ===
-                ws == [x \in {first} \cup (IF ram.zero THEN {"L", "T"} ELSE {}) |->
-                         IF x = first THEN Block(ram.w.gen + 1, ram.w.bit) ELSE Empty] IN
+    /\ LET places == (IF ~ram.zero /\ ram.since THEN {"T"} ELSE {}) \cup (IF ram.zero THEN {"L", "T"} ELSE {})
+>>>
+<<<
+           ws == [x \in places |-> CASE x = "T" -> ram.l
+===
+           ws == [x \in places |-> CASE x \in {"L", "T"} /\ ram.zero -> Empty
+                                     [] x = "T" -> ram.l
 >>>
 
 ## older-copy-chosen SliceNew.cfg LogSound
@@ -672,7 +679,7 @@ A settle puts the whole leading block into the trailing copy, not the entry of i
     /\ LET entries == ram.L IN
 >>>
 
-## sync-takes-the-block CopiesTwo.cfg Kept
+## sync-takes-the-block CopiesUnread.cfg Kept
 A sync puts the whole leading block into the trailing copy, not the entries written back since the last flush.
 <<<
        THEN LET entries == [c \in Chunks |-> IF c \in Trailing THEN ram.L[c] ELSE ram.T[c]] IN
@@ -695,13 +702,13 @@ A sync whose first flush failed forgets the chunks written back since the last f
           /\ UNCHANGED env
     /\ UNCHANGED out
 
-SyncBits ==
+(* The flush after the trailing copies
 ===
           /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.since = {}, !.failed = {}]
           /\ UNCHANGED env
     /\ UNCHANGED out
 
-SyncBits ==
+(* The flush after the trailing copies
 >>>
 
 ## pinned-area-dropped CopiesTwo.cfg Kept
@@ -740,22 +747,6 @@ IF end = "fails" THEN Fails(ram, ram.job.chunks) ELSE [ram EXCEPT !.job.step = "
 [ram EXCEPT !.job.step = "data"]
 >>>
 
-## copies-pin-marks-before-the-last-flush CopiesLastFlush.cfg CopiesSound
-A sync takes the pin marks off as it writes the trailing copy, before its last flush (45, 70).
-<<<
-    /\ LET rest(r) == [r EXCEPT !.pc = "last"] IN
-===
-    /\ LET rest(r) == [r EXCEPT !.pc = "last", !.since = {}, !.failed = {}, !.zero = {}] IN
->>>
-
-## copies-pin-marks-lost-at-a-refused-last-flush CopiesLastFlush.cfg CopiesSound
-A sync whose last flush is refused forgets the pin marks.
-<<<
-       \/ FlushFails("last", Ended(hist)) /\ ram' = [ram EXCEPT !.pc = "idle"]
-===
-       \/ FlushFails("last", Ended(hist)) /\ ram' = [ram EXCEPT !.pc = "idle", !.since = {}, !.failed = {}, !.zero = {}]
->>>
-
 ## copies-pin-marks-not-handed-over CopiesLastFlush.cfg CopiesSound
 A suspend whose sync failed drops the pin marks with the area, as metadata_unpin_all did (66).
 <<<
@@ -789,25 +780,25 @@ The first copy of the bitmap of written chunks is written before the flush that 
 >>>
 
 ## second-copy-before-the-flush BitmapsWritten.cfg CopyLeft
-The second copy of the bitmap of written chunks is written before a flush has made the first durable.
+The second copy of the bitmap of written chunks is written before a flush has made the first durable, and is not read back.
 <<<
-    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = IF ram.pend THEN "verify1" ELSE "ack", !.dirty = FALSE] /\ UNCHANGED hist
 ===
-    /\ \/ UNCHANGED <<dev, vol, low, n>> /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+    /\ \/ UNCHANGED <<dev, vol, low, n>> /\ ram' = [ram EXCEPT !.pc = IF ram.pend THEN "second" ELSE "ack", !.dirty = FALSE] /\ UNCHANGED hist
 >>>
 
 ## ack-after-a-refused-flush BitmapsWrittenFails.cfg WrittenSound
 The flushes from above are acknowledged though the flush after the bitmap of written chunks was refused.
 <<<
-!.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+!.dirty = FALSE] /\ UNCHANGED hist
        \/ FlushFails("flush") /\ GivesUp
 ===
-!.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+!.dirty = FALSE] /\ UNCHANGED hist
        \/ FlushFails("flush") /\ hist' = Answer(TRUE) /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.pend = FALSE]
 >>>
 
-## refused-trail-not-first BitmapsWrittenFails.cfg Backed
-After a trailing copy was refused the next change of the block goes over the leading one, the only good copy.
+## refused-trail-not-first BitmapsLogFails.cfg LogSound
+After a trailing copy of a block of the log was refused the next change of the block goes over the leading one, the only good copy.
 <<<
 FirstAfter(i, end) == IF end = "fails" /\ i = 2 THEN 2 ELSE 1
 ===
@@ -913,7 +904,7 @@ IF trail.gen > lead.gen THEN Start(trail.gen
 IF trail.gen < lead.gen THEN Start(trail.gen
 >>>
 
-## sync-without-the-first-flush SyncOrder.cfg FlushKept
+## sync-without-the-first-flush SyncOrder.cfg TrailAfterData
 A sync does not flush the data written back before it completes the flushes from above.
 <<<
     /\ \/ FlushOk("flush1") /\ ram' = [ram EXCEPT !.pc = "bits"] /\ UNCHANGED hist
@@ -922,17 +913,17 @@ A sync does not flush the data written back before it completes the flushes from
 >>>
 
 ## sync-without-the-second-flush SyncNew.cfg TrailAfterData
-The flushes from above are completed before a flush has made the bitmap of written chunks durable.
+The flushes from above are completed before a flush has made the bitmap of written chunks and the trailing copies durable.
 <<<
-    /\ \/ FlushOk("flush2") /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+    /\ \/ FlushOk("flush2") /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.since = @ \ Trails]
 ===
-    /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+    /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.since = @ \ Trails]
 >>>
 
 ## sync-trails-with-the-leads SyncOrder.cfg TrailAfterData
 A write back writes the trailing copy of its CRC with the leading one, before its data is durable.
 <<<
-              /\ dev' = [dev EXCEPT !.L[c] = v]
+              /\ dev' = [dev EXCEPT !.L[c] = v, !.T[c] = IF c \in ram.bit THEN @ ELSE Empty]
 ===
               /\ dev' = [dev EXCEPT !.L[c] = v, !.T[c] = v]
 >>>
@@ -957,11 +948,13 @@ it back.
 ## sync-entries-with-the-bits SyncOrder.cfg TrailAfterData
 The entries of the chunks discarded are zeroed beside the clear of their bits, not after it is durable.
 <<<
-       THEN /\ vol' = [vol EXCEPT !.W = [c \in Chunks |-> c \in ram.bit]]
+       THEN /\ vol' = [vol EXCEPT !.W = IF ram.dirty THEN [c \in Chunks |-> c \in ram.bit] ELSE @,
+                                  !.T = [c \in Chunks |-> IF c \in Trails THEN ram.L[c] ELSE @[c]]]
 ===
-       THEN /\ vol' = [vol EXCEPT !.W = [c \in Chunks |-> c \in ram.bit],
+       THEN /\ vol' = [vol EXCEPT !.W = IF ram.dirty THEN [c \in Chunks |-> c \in ram.bit] ELSE @,
                                   !.L = [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE @[c]],
-                                  !.T = [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE @[c]]]
+                                  !.T = [c \in Chunks |-> IF c \in ram.zero THEN Empty
+                                                          ELSE IF c \in Trails THEN ram.L[c] ELSE @[c]]]
 >>>
 
 ## sync-log-before-the-parity SyncOrder.cfg ClearAfterParity
@@ -985,12 +978,12 @@ A sync whose first flush was refused forgets which members were written back sin
 <<<
        \/ FlushFails("flush", Answer(FALSE)) /\ GivesUp
 
-SyncBits
+(* The bits of the members first written
 ===
        \/ FlushFails("flush", Answer(FALSE)) /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.taken = @ /\ ~ram.serving,
                                !.broken = TRUE, !.failed = @ \cup ram.due, !.due = {}, !.since = {}]
 
-SyncBits
+(* The bits of the members first written
 >>>
 
 ## sync-failed-acknowledged SyncFails.cfg FlushKept
@@ -1012,9 +1005,9 @@ The entries a pass gives up after a refused flush do not count as failed.
 ## sync-failed-data-trailed SyncFails.cfg TrailAfterData
 A sync gives the trailing copy the CRC of a member whose write back failed.
 <<<
-    /\ LET trails == {c \in ram.since : Fresh(c)} \ ram.zero
+Trails == {c \in ram.since : Fresh(c)} \ ram.zero
 ===
-    /\ LET trails == ram.since \ ram.zero
+Trails == ram.since \ ram.zero
 >>>
 
 ## table-bitmap-not-taken-over TableFails.cfg NoSilent
@@ -1111,17 +1104,6 @@ the kernel log tells is a fault without it.
     /\ hist' = Forgets(IF ram.dirty THEN Chunks ELSE Dirty, Reads("L"), Reads("T"), ReadBits)
 >>>
 
-## sync-pin-marks-before-the-last-flush TableLastFlush.cfg NoSilent
-The last batch of a sync takes the pin marks off before its flush succeeds: refused, and the trailing copy dropped with it,
-a member whose data a flush before dropped passes by that copy after a resume (finding 70).
-<<<
-                             !.since = IF sent THEN @ ELSE {}, !.unsure = IF sent THEN @ ELSE {},
-                             !.zero = IF sent THEN @ ELSE {}, !.psince = sent /\ @, !.relog = clear, !.log = @ /\ ~Clearable]
-===
-                             !.since = {}, !.unsure = {},
-                             !.zero = {}, !.psince = FALSE, !.relog = clear, !.log = @ /\ ~Clearable]
->>>
-
 ## sync-zeroed-without-a-barrier SyncLastFlush.cfg TrailAfterData
 A chunk whose entries wait to be zeroed is written back before a sync, as the last flush that would make them durable was
 refused: the next sync zeroes the entries of the new data.
@@ -1129,14 +1111,6 @@ refused: the next sync zeroes the entries of the new data.
     /\ c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
 ===
     /\ c \notin ram.since /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
->>>
-
-## slice-pin-marks-before-the-last-flush SliceLastFlush.cfg Available
-The same in the slice: a write back after the last flush refused takes no barrier (finding 45).
-<<<
-            !.since = places # {} /\ @, !.zero = places # {} /\ @,
-===
-            !.since = FALSE, !.zero = FALSE,
 >>>
 
 ## slice-zeroed-without-a-barrier SliceLastFlush.cfg Available
@@ -1156,8 +1130,8 @@ count of failed entries: the flush from above is acknowledged with that data onl
     /\ LET ok == ram.failed = {} IN
 >>>
 
-## sync-fresh-passes-by-either-copy SyncLostMember.cfg NoSilent
-A fresh chunk passes by its trailing copy too, in a read and as a member of a stripe operation (finding 55).
+## sync-fresh-passes-by-either-copy SyncLostMember.cfg AckedGiven
+A fresh chunk passes by its trailing copy too, as a member of a stripe operation (finding 55).
 <<<
 Passes(c) == Data(c) \in Accepts(c)
 ===
@@ -1179,29 +1153,12 @@ ParityGood == (ram.parity = None \/ Par = ram.parity \/ ram.psince) /\ \A d \in 
     IF ram.marked THEN v = ram.L[c] /\ v # Empty /\ (Fresh(c) \/ v = ram.T[c]) ELSE v \in {ram.L[c], ram.T[c]} \ {Empty}
 >>>
 
-## slice-fresh-read-by-either-copy SliceWindow.cfg NoSilent
-The data of X read from the device passes by the trailing copy too while X is fresh: the old data of a write the device
-lost, in the ack window (finding 60).
-<<<
-DataPasses == Passes(View("data"))
-===
-DataPasses == View("data") \in {ram.l, ram.t} \ {Empty}
->>>
-
 ## slice-fresh-rebuilt-by-either-copy SliceDroppedRebuild.cfg NoSilent
 A rebuild of X takes a value the trailing copy accepts while X is fresh, in a stripe not marked (finding 60).
 <<<
 (Solved = ram.t \/ ram.since) ELSE Passes(Solved)
 ===
 (Solved = ram.t \/ ram.since) ELSE Solved \in {ram.l, ram.t} \ {Empty}
->>>
-
-## copies-fresh-by-either-copy CopiesOldEntries.cfg NoSilent
-A fresh chunk passes by its trailing copy too: the data discarded comes back, as a crash left its entries.
-<<<
-    /\ v \in IF Fresh(c) THEN {Entry("L", c)} ELSE {Entry("L", c), Entry("T", c)}
-===
-    /\ v \in {Entry("L", c), Entry("T", c)}
 >>>
 
 ## sync-discard-drops-the-parity-entry SyncLostMember.cfg AckedGiven
@@ -1331,4 +1288,123 @@ The same of a block of the log.
     /\ \E i \in Copy : dev' = [j \in Copy |-> IF j # i /\ vol[j] # None THEN vol[j] ELSE dev[j]]
     /\ vol' = NoVol /\ ram' = [ram EXCEPT !.shut = FALSE]
     /\ UNCHANGED <<low, n, hist>>
+>>>
+
+## trail-after-the-ack SliceLostData.cfg NoSilent
+The trailing copy of the CRC is written after the flushes from above complete, not in the batch of the first copy of the
+bitmap before them (D54, point 1): a write of data lost and a crash after the ack, and the old data passes (36).
+<<<
+    /\ LET places == (IF ~ram.zero /\ ram.since THEN {"T"} ELSE {})
+===
+    /\ LET places == {}
+>>>
+<<<
+                                  !.t = IF ~ram.zero /\ ram.since THEN ram.l ELSE @]
+===
+                                  !.t = @]
+>>>
+<<<
+          /\ ram' = [ram EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE, !.since = ram.zero /\ @]
+===
+          /\ ram' = [ram EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE]
+>>>
+<<<
+           places == (IF ram.zero THEN {"L", "T"} ELSE {})
+===
+           places == (IF ram.zero THEN {"L", "T"} ELSE IF ram.since THEN {"T"} ELSE {})
+>>>
+<<<
+           ws == [x \in places |-> CASE x \in {"L", "T"} -> Empty
+===
+           ws == [x \in places |-> CASE x \in {"L", "T"} /\ ram.zero -> Empty
+                                     [] x = "T" -> ram.l
+>>>
+<<<
+            !.l = IF ram.zero THEN Empty ELSE @,
+            !.t = IF ram.zero THEN Empty ELSE @,
+===
+            !.l = IF ram.zero THEN Empty ELSE @,
+            !.t = IF ram.zero THEN Empty ELSE IF ram.since THEN ram.l ELSE @,
+>>>
+
+## first-write-back-keeps-the-trail SliceLostTwoCrashesNew.cfg NoSilent
+A first write back leaves the trailing copy as it is (D54, point 2): one left by a sync a crash cut accepts data a read gave
+as zeros.
+<<<
+    /\ LET ws == IF ram.w.bit \/ ram.t = Empty THEN [L |-> ram.job.val] ELSE [L |-> ram.job.val, T |-> Empty] IN
+       \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
+    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data"]
+===
+    /\ LET ws == [L |-> ram.job.val] IN
+       \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
+    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.pc = "data"]
+>>>
+
+## second-copy-after-the-ack SliceOneWritten.cfg NoSilent
+The second copy of the bitmap of written chunks is written after the flushes from above complete (D54, point 1): its first
+copy lost, then a crash, and zeros for data a flush acknowledged (37).
+<<<
+    /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
+===
+    /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "ack"]
+>>>
+
+## first-copy-not-read-back SliceLostWritten.cfg NoSilent
+The first copy of the bitmap of written chunks is not read back after its flush (D54, point 1): its write lost, the second
+then lost too or torn, and zeros for data a flush acknowledged.
+<<<
+    /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
+===
+    /\ ram' = IF TRUE THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
+>>>
+
+## second-copy-not-read-back SliceTornLostBitmapNew.cfg WrittenSound
+The second copy of the bitmap of written chunks is not read back after its flush (D54, point 1).
+<<<
+    /\ ram' = IF dev[W(Other(ram.w.first))] = Block(ram.w.gen, ram.w.bit)
+===
+    /\ ram' = IF TRUE
+>>>
+
+## resume-without-the-fix SliceTornUnreadOld.cfg CopiesSound
+A resume whose copies of the bitmap were not both read, or differ, serves without writing the copy chosen over the other
+(D54, point 4).
+<<<
+                      EXCEPT !.shut = shut, !.pc = IF c.dirty /\ ~shut /\ ~ro THEN "fix" ELSE "idle"]
+===
+                      EXCEPT !.shut = shut, !.pc = "idle"]
+>>>
+
+## fix-not-read-back SliceTornLostBitmapOld.cfg CopiesSound
+The copy a resume writes over the other is not read back after its flush (D54, point 4).
+<<<
+       /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit)
+                 THEN [ram EXCEPT !.pc = "idle", !.w = Bit(@.gen, @.bit, 1, FALSE)]
+===
+       /\ ram' = IF TRUE
+                 THEN [ram EXCEPT !.pc = "idle", !.w = Bit(@.gen, @.bit, 1, FALSE)]
+>>>
+
+## opens-with-no-copy SliceNoWritten.cfg NoSilent
+A resume with no copy of the block of the bitmap of written chunks read opens, every bit taken as set (D54, point 4).
+<<<
+           /\ bad # {1, 2}
+===
+           /\ TRUE
+>>>
+
+## second-copy-dropped-taken BitmapsDroppedWritten.cfg NoSilent
+A refused flush after the second copy of the bitmap of written chunks leaves the block as written (D54, point 3; 51).
+<<<
+          /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.dirty = TRUE, !.first = ram.sec.i, !.sec = None]
+===
+          /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.sec = None]
+>>>
+
+## copies-trail-not-zeroed CopiesLostNew.cfg CopiesSound
+In the model of the copies: a first write back leaves the trailing entries of its chunks as they are (D54, point 2).
+<<<
+    /\ LET entries == [c \in Chunks |-> IF c \in Firsts(ram.job.chunks) THEN Empty ELSE ram.T[c]] IN
+===
+    /\ LET entries == ram.T IN
 >>>

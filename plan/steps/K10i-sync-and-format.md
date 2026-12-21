@@ -370,3 +370,74 @@ The user: stop here, write the limits down, come back to it later. Where things 
 - left besides: findings 76 and 83 (lost writes of the entries and the data), the log (52, the review's proposals for it),
   53 and 74 (keep what a refused flush drops in RAM), 79 and 82 with variant 1 only by two faults; the bound of the crashes
   (TODO, Models of the protocols); then the models into `model/`, the traces, the mutations, D54, the docs, the driver.
+
+### Taken up again: variant 1 into `model/`, the findings it leaves, 2026-12-21
+
+The user: the read back stays as it is for now, its limit to be taken up later; the other open findings next; variant 1 moved
+into `model/` and changed there, not in a copy. The findings left, in this order: the log (52); what a refused flush drops,
+53 and 74; 83; 76 to be talked over first, as it may be a limit. On 53 and 74 the user: kept in RAM; with no room left, a
+flush is tried; refused a few times, what is kept is let go and an error set.
+
+Moved from `~/.cache/dcorr-tla/syncB/v1`: `Bitmaps.tla`, `ChunkSlice.tla`, `Copies.tla`, `Sync.tla` (not its `tools/tlc.py`, a
+longer tail of the output only). Nine configurations the variant closes are ordinary now, their mark of a known fault gone:
+`KnownLostData`, `KnownLostLead`, `KnownLostWritten`, `KnownNoWritten`, `KnownOldWritten`, `KnownOneWritten` (slice),
+`KnownOneCopy` (copies), `KnownDroppedWritten`, `KnownTornWritten` (bitmaps). The configurations of the step renamed, at the
+user's request:
+
+| In the copies | In `model/cfg` |
+| --- | --- |
+| `VLost{G,L,W,W3}{New,Old}` | `SliceTornLost{Log,Lead,Bitmap,BitmapThree}{New,Old}` |
+| `VRefused*`, `VUnread*` | `SliceTornRefused*`, `SliceTornUnread*` |
+| `XLostTwo{New,Old,NewNoFlush}` | `SliceLostTwoCrashes{New,Old,NewNoFlush}` |
+| `XDiscardLost`, `XDroppedCrash`, `YDroppedTwoCrashes` | `SliceDiscardLost`, `SliceDroppedCrash`, `SliceDroppedTwoCrashes` |
+| `YRestartLost`, `YUnreadLost`, `ZStale` | `SliceRestartLost`, `SliceUnreadLost`, `SliceStaleEntries` |
+| `YTwoLost{New,Old}` | `KnownTwoLost{New,Old}`, a known fault (76) |
+| `ZFail`, `ZLost`, `ZWide` (bitmaps) | `BitmapsWrittenUnreadFails`, `BitmapsWrittenUnreadLost`, `BitmapsWrittenUnreadThree` |
+
+Dropped: `ZOrder` (the same file as `ZStale`), `ZDamage` and `ZRefused` (`SliceFaults` with one of its two faults, and its
+bounds are maxima), `ZSecond` (`ZFail` with one request of its four).
+
+**76 shown a limit, 2026-12-21.** The user: shown in the model, and an exception written into D49. The slice gives
+`NoSilent` for any two lost writes of the three of a write back, the data and the leading copy, the data and the trailing
+one, the two copies (run with each pair; the finding had named the first only). `model/SliceImage.tla`, on the slice: an
+image of the device after a crash, and two invariants whose breaking is the result, each a path to it: `NotMustFail`, two
+writes lost, the flush from above acknowledged, nothing on the device the contract allows; `NotMustRead`, the same image
+with no fault, a write back cut by a crash, the data to be read (`Available`). Four configurations, all reached:
+`KnownSameImageLostDataTrail` and `KnownSameImageCutBeforeData` (the leading copy new, a chunk written before),
+`KnownSameImageLostDataLead` and `KnownSameImageCutBeforeSync` (the trailing copy new, a chunk first written, the second
+write back). The two copies lost leave data no copy accepts, as damage does (one fault, to be rebuilt): reasoned, as the
+model tells `Bad` from a value. Controls, not kept: the paths with no fault never reach `MustFail`; the image with the
+leading copy and the data old and the trailing copy new is not reached with no fault from a chunk written before; with the
+copy swapped for a chunk first written it is, as the first pair with the values renamed, so no control. Written into D49
+(point 2 and the list of the faults), TODO (the item is a limit now), FINDINGS (76 closed as a limit), REQUIREMENTS (a row
+of the failures that come together). Left for the commit of the models: the tables of `DEPLOY.md` (the new module and the
+configurations).
+
+**The commit of the models, 2026-12-21.** The user: the documents finished, a commit, then the log. D54 written (the order,
+what it closes, its limits, the open question of a block invalid for good in both copies, which D18 makes read only and so
+brings 39 and 77 back), with notes in D51 and D52, the glossary (the sync, the ack window, a new term: read back), PROTOCOL,
+TODO, DEPLOY, FINDINGS (85 and 86, errors of the slice met while the proposals of the review were checked). The leftovers of
+B6 in the models taken out (the doubt, never set; the trailing copies of the last batch of `Sync.tla`, always none), and
+`Before` of the slice made safe of a copy torn (86 was in both copies, reached in variant 1 only by a mutation).
+
+The mutations, run on the models moved (`--mutations`, 139): 117 caught, 13 no longer applied to the text, 9 missed or caught
+by another invariant, one an error of the checker (86). Gone over each, in a copy of the models in `/tmp`:
+- 15 written again for the text of D54, or moved to a configuration or an invariant that catches them (`sync-takes-the-block`
+  breaks `Kept` and `CopiesSound` at one depth, so either came first: moved to `CopiesUnread`, where `Kept` always does;
+  `refused-trail-not-first` is caught for the log only now, `LogSound` on `BitmapsLogFails`);
+- 6 dropped, as no configuration finds them any more, each run against every configuration of its model and of the change of
+  the table: the rule of D51 in a read (`slice-fresh-read-by-either-copy`, `copies-fresh-by-either-copy`; in the model of
+  the sync it is still caught, as a member of a stripe operation, by `AckedGiven`) and point 3 of D52, the pin marks kept to
+  the last flush (`sync-`, `slice-`, `copies-pin-marks-before-the-last-flush`, `copies-pin-marks-lost-at-a-refused-last-flush`):
+  with the trailing copies durable before the ack they guard nothing in the models. Written into D54, D51, D52; whether the
+  driver keeps them is decided with the driver;
+- 10 new, one for each part of D54. Two tried and not kept: the read back in `Bitmaps.tla` (`Backed` or `WrittenSound`
+  first, as above, in the only configuration that catches it; the slice has two for it) and the trailing entry zeroed in
+  `Sync.tla` (no configuration of the sync has a lost write and two crashes).
+So 143 mutations.
+
+The runs before the commit, 2026-12-21: `tools/tlc.py slice copies bitmaps sync table`, 105 configurations, all passed or
+found their known fault; `--mutations`, 143, all caught (199 s of checking); after the nine known faults closed were renamed
+as ordinary configurations (`git mv`, as at D53) they and the five mutations on them again, passed and caught; `--traces`,
+86 of 97 as expected, the 11 of the bitmaps not, as said; `tools/check-docs.py`, the three problems of `docs/ru` of before
+(it lags until after K10i). TLC not run on the models of D54. Not run on the farm: the driver did not change.

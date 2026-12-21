@@ -1096,11 +1096,12 @@ CopiesSound ==
 ```
 
 CopiesSound, as in the slice: of the versions of a chunk the device can still give, a read takes only one the contract
-allows, though the parity of a stripe marked may give any value here. Broken by [`marked-chunk-by-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound)
-and [`settle-takes-the-block`](../../model/MUTATIONS) (CopiesSound). The zeroing of the entries of a chunk discarded is no longer
-needed here: a fresh chunk passes by its leading copy alone ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)), and with a crash in the ack window the data before
-passes anyway (60), so no mutation shows it; it stays for a range read only after both copies of its block of the bitmap are
-lost.
+allows, though the parity of a stripe marked may give any value here. Broken by [`marked-chunk-by-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound),
+[`settle-takes-the-block`](../../model/MUTATIONS) (CopiesSound) and [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound), see
+[the order of D54](#the-trailing-copies-and-both-copies-of-the-bitmap-before-the-ack). The zeroing of the entries of a
+chunk discarded is not needed here, and no mutation shows it: its leading copy, fresh, accepts only the data of the next write
+back ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)), and a first write back zeroes the trailing
+one ([D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back)); it stays for a range read only after both copies of its block of the bitmap are lost.
 
 ```tla
 OnDevice(c) == {View("L", c), View("T", c)}
@@ -1145,8 +1146,7 @@ allows the data its chunk still gives. Broken by [`ack-after-a-refused-flush`](.
 Backed == Kind = "written" /\ Up /\ ~ram.ro => \A b \in ram.bits \ ram.cache : Gives(b) = Data
 ```
 
-Backed: a bit set has data a read can take. Broken by [`bits-before-the-flush`](../../model/MUTATIONS) (Backed) and
-[`refused-trail-not-first`](../../model/MUTATIONS) (Backed).
+Backed: a bit set has data a read can take. Broken by [`bits-before-the-flush`](../../model/MUTATIONS) (Backed).
 
 ```tla
 LogSound ==
@@ -1158,7 +1158,9 @@ LogSound: a stripe whose parity may not be that of its data has its bit set, and
 Broken by [`write-before-the-log`](../../model/MUTATIONS) (LogSound), [`refused-log-taken`](../../model/MUTATIONS) (LogSound),
 [`log-not-written-again`](../../model/MUTATIONS) (LogSound), [`log-cleared-before-parity`](../../model/MUTATIONS) (LogSound),
 [`log-cleared-before-the-resync`](../../model/MUTATIONS) (LogSound), [`log-cleared-before-the-flush`](../../model/MUTATIONS) (LogSound),
-[`older-log-chosen`](../../model/MUTATIONS) (LogSound) and [`shut-log-opened-as-it-is`](../../model/MUTATIONS) (LogSound).
+[`older-log-chosen`](../../model/MUTATIONS) (LogSound), [`shut-log-opened-as-it-is`](../../model/MUTATIONS) (LogSound) and
+[`refused-trail-not-first`](../../model/MUTATIONS) (LogSound): a copy refused is written first at the next change of the
+block, which the bitmap of written chunks no longer needs since [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back).
 
 ```tla
 NoFault == n.failures = 0 /\ n.losses = 0 /\ n.unread = 0
@@ -1195,8 +1197,7 @@ FlushKept == \A c \in Chunks : Durable(c) \in hist[c].can
 ```
 
 FlushKept: what is durable is never older than what an acknowledged flush from above covered. Broken by
-[`sync-failed-acknowledged`](../../model/MUTATIONS) (FlushKept), [`sync-given-up-acknowledged`](../../model/MUTATIONS) (FlushKept) and
-[`sync-without-the-first-flush`](../../model/MUTATIONS) (FlushKept).
+[`sync-failed-acknowledged`](../../model/MUTATIONS) (FlushKept) and [`sync-given-up-acknowledged`](../../model/MUTATIONS) (FlushKept).
 
 ```tla
 TrailAfterData == \A c \in Chunks : dev.W[c] /\ dev.L[c] = dev.T[c] => dev.data[c] = dev.T[c]
@@ -1204,7 +1205,7 @@ CrcKept == \A c \in Chunks : dev.W[c] => dev.data[c] \in {dev.L[c], dev.T[c]}
 ```
 
 TrailAfterData: the trailing copy of a CRC follows the data it accepts. Broken by
-[`sync-without-the-second-flush`](../../model/MUTATIONS) (TrailAfterData),
+[`sync-without-the-first-flush`](../../model/MUTATIONS) (TrailAfterData), [`sync-without-the-second-flush`](../../model/MUTATIONS) (TrailAfterData),
 [`sync-trails-with-the-leads`](../../model/MUTATIONS) (TrailAfterData), [`sync-entries-with-the-bits`](../../model/MUTATIONS) (TrailAfterData),
 [`sync-pins-lost`](../../model/MUTATIONS) (TrailAfterData), [`resume-without-a-flush-sync`](../../model/MUTATIONS) (TrailAfterData) and [`sync-failed-data-trailed`](../../model/MUTATIONS) (TrailAfterData). CrcKept: under a bit set one of
 the copies accepts the data below. Broken by [`sync-no-barrier`](../../model/MUTATIONS) (CrcKept) and
@@ -1263,11 +1264,11 @@ A fresh chunk, written back since the last sync with a write back that did not f
 read from above, as a member of a stripe operation, as the old data of read-modify-write, and in a rebuild in a stripe not
 marked ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)): the trailing copy may still accept the data before a write the drive lost or a refused flush dropped. Keeps
 NoSilent and AckedGiven. A parity written since the last sync is fresh too, for a rebuild, so `ParityGood` takes it by its
-leading copy alone. Broken by [`sync-fresh-passes-by-either-copy`](../../model/MUTATIONS) (NoSilent) and
-[`sync-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS) (NoSilent), the parity and the value taken together, as either
-alone stands one fault; in the slice by [`slice-fresh-read-by-either-copy`](../../model/MUTATIONS) (NoSilent) and
-[`slice-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS) (NoSilent), in the model of the copies by
-[`copies-fresh-by-either-copy`](../../model/MUTATIONS) (NoSilent). In the driver: `src/read.c`: `lower_read_check`; `src/parity.c`:
+leading copy alone. Broken by [`sync-fresh-passes-by-either-copy`](../../model/MUTATIONS) (AckedGiven), as a member of a
+stripe operation, and [`sync-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS) (NoSilent), the parity and the value taken
+together, as either alone stands one fault; in the slice by [`slice-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS)
+(NoSilent). Since [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) the rule guards nothing in a read from above in the models, as the trailing copy holds the new
+CRC before the ack: no configuration of the slice or of the model of the copies finds it taken out of a read. In the driver: `src/read.c`: `lower_read_check`; `src/parity.c`:
 `cache_member_mismatches`; `src/rebuild.c`: `cache_rebuild_member`, `cache_rebuild_take`. Tests of the driver:
 [`test_fresh.py`](../../tests/test_fresh.py), [`test_lost_writes.py`](../../tests/test_lost_writes.py):
 `test_lost_data_of_a_rewrite_is_rebuilt_at_once`.
@@ -1300,14 +1301,41 @@ Ready(c) ==
 A sync takes the pin marks off only once its last flush succeeds ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)): refused, the trailing copies and the zeroed entries
 of its last batch may not be on the device, so the chunks stay written since the last flush, fresh, and the next sync writes
 the batch again; a chunk whose entries wait to be zeroed takes the barrier too, so that they are not zeroed over a write back
-after the discard. Keeps CrcKept and TrailAfterData after a refused last flush, and NoSilent after two refused flushes and a
-resume of the table. Broken by [`sync-pin-marks-before-the-last-flush`](../../model/MUTATIONS) (NoSilent) and
-[`sync-zeroed-without-a-barrier`](../../model/MUTATIONS) (TrailAfterData); in the slice by [`slice-pin-marks-before-the-last-flush`](../../model/MUTATIONS) (Available)
-and [`slice-zeroed-without-a-barrier`](../../model/MUTATIONS) (Available); in the model of the copies by
-[`copies-pin-marks-before-the-last-flush`](../../model/MUTATIONS) and [`copies-pin-marks-lost-at-a-refused-last-flush`](../../model/MUTATIONS)
-(CopiesSound), where the barrier of an entry to zero has no positive control, see D52. In the driver: `src/metadata_trail.c`:
+after the discard. Broken by [`sync-zeroed-without-a-barrier`](../../model/MUTATIONS) (TrailAfterData), and in the slice by
+[`slice-zeroed-without-a-barrier`](../../model/MUTATIONS) (Available). Since [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) the trailing copies are durable
+before the last batch, which holds only the entries of the chunks discarded and the clear of the log: the marks kept to the
+last flush guard nothing more in the models, no configuration of the slice, the copies, the sync or the change of the table
+finds them taken off before it, and their mutations were dropped. In the driver: `src/metadata_trail.c`:
 `metadata_write_trails`, `metadata_unpin_synced`, `metadata_zero_leads`, `metadata_written_since_flush`; `src/sync.c`:
 `cache_sync`. Tests of the driver: [`test_pin_marks.py`](../../tests/test_pin_marks.py).
+
+### The trailing copies and both copies of the bitmap before the ack
+
+```tla
+    /\ LET places == (IF ~ram.zero /\ ram.since THEN {"T"} ELSE {})
+                     \cup (IF ram.w.dirty THEN {W(ram.w.first)} ELSE {})
+\* ...
+Verify1 ==
+    /\ ram.pc = "verify1"
+    /\ ram' = IF dev[W(ram.w.first)] = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
+              ELSE [ram EXCEPT !.pc = "bits", !.w.dirty = TRUE]
+\* ...
+           /\ bad # {1, 2}
+           /\ shut => ~c.dirty
+```
+
+The order of [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back), in the models since 2026-12-21 and not in the driver: the trailing copies of the chunks written
+back go with the first copy of the bitmap of written chunks, before the flushes from above complete; each copy of the bitmap
+is read back after its flush and written again if it differs, and the second one too comes before the ack; a first write
+back zeroes the trailing copy beside the leading one; a resume takes the bit from the copies of the bitmap alone, writes the
+copy chosen over the other and reads it back before the table serves, and does not open with no copy read. In the slice it
+keeps NoSilent with one lost write, a copy torn or unread, or a refused flush, and any two crashes. Broken by
+[`trail-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`first-write-back-keeps-the-trail`](../../model/MUTATIONS) (NoSilent),
+[`second-copy-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`first-copy-not-read-back`](../../model/MUTATIONS) (NoSilent),
+[`second-copy-not-read-back`](../../model/MUTATIONS) (WrittenSound), [`resume-without-the-fix`](../../model/MUTATIONS) (CopiesSound),
+[`fix-not-read-back`](../../model/MUTATIONS) (CopiesSound), [`opens-with-no-copy`](../../model/MUTATIONS) (NoSilent) and [`second-copy-dropped-taken`](../../model/MUTATIONS)
+(NoSilent); in the model of the copies by [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound). The read back is taken to reach the
+medium, which it does not where the drive answers from its cache: a limit of D54.
 
 ## The change of the table
 

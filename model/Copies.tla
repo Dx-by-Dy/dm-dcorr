@@ -153,6 +153,8 @@ FlushFails(which, h) ==
 (* taken from the other; failed in both, the chunks of the block fail.      *)
 Held == Copy \ ram.bad
 Fresh(c) == c \in ram.since \ ram.failed
+(* The chunks whose CRCs the next write of the trailing copy takes. *)
+Trailing == {c \in ram.since : Fresh(c)}
 Entry(x, c) == IF x \in Held THEN ram[x][c] ELSE ram[Other(x)][c]
 (* A value read or rebuilt passes if a copy accepts it; of a fresh chunk    *)
 (* only the leading one, which holds the CRC of what the device holds, as   *)
@@ -292,11 +294,16 @@ Settle(c) ==
 (* log has their stripes first.                                             *)
 Ready(c) == c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
 First(S) == CHOOSE c \in S : \A d \in S : c <= d
+(* The trailing entries of its first write backs, their bits clear, are     *)
+(* zeroed first with FUA, as one left by a sync a crash cut may accept data  *)
+(* a read gave as zeros (D54).                                               *)
+Firsts(S) == {c \in S \ ram.bit : ram.T[c] # Empty}
 StartWriteBack(S) ==
     /\ Works /\ ram.job = None /\ Held # {}
     /\ \A c \in S : ram.cache[c] # None /\ Ready(c)
     /\ MayWrite("L", {First(S)})
-    /\ ram' = [ram EXCEPT !.job = [chunks |-> S, step |-> "lead"],
+    /\ Firsts(S) # {} => MayWrite("T", {First(S)})
+    /\ ram' = [ram EXCEPT !.job = [chunks |-> S, step |-> IF Firsts(S) # {} THEN "trail" ELSE "lead"],
                           !.L = [c \in Chunks |-> IF c \in S THEN ram.cache[c] ELSE @[c]]]
     /\ env' = [env EXCEPT !.clean = @ \ S]
     /\ UNCHANGED <<dev, vol, out, n, hist>>
@@ -304,6 +311,16 @@ StartWriteBack(S) ==
 (* A write back that failed leaves its chunks in the cache, to be tried     *)
 (* again, its stripes marked, and their data unknown until a settle.        *)
 Fails(r, S) == [r EXCEPT !.job = None, !.since = @ \cup S, !.failed = @ \cup S, !.marked = @ \cup S]
+
+TrailZero ==
+    /\ ram.job # None /\ ram.job.step = "trail"
+    /\ LET entries == [c \in Chunks |-> IF c \in Firsts(ram.job.chunks) THEN Empty ELSE ram.T[c]] IN
+       \E end \in Ends("T") :
+         /\ BlockWritten("T", entries, TRUE, end)
+         /\ ram' = IF end = "fails" THEN Fails(Marks(ram, "T", end), ram.job.chunks)
+                   ELSE Marks([ram EXCEPT !.T = entries, !.job.step = "lead"], "T", end)
+         /\ n' = Count(n, end)
+    /\ UNCHANGED <<env, hist>>
 
 LeadWrite ==
     /\ ram.job # None /\ ram.job.step = "lead"
@@ -349,8 +366,9 @@ Discard(c) ==
     /\ UNCHANGED <<dev, vol, out, n>>
 
 -----------------------------------------------------------------------------
-(* The sync, as the copies see it: a flush; the bitmap, whose own flush may *)
-(* fail; the flushes from above completed; the copies; the last flush.      *)
+(* The sync, as the copies see it (D54): a flush; the trailing copies beside *)
+(* the bitmap, a flush, which may fail; the flushes from above completed;    *)
+(* the entries of the chunks discarded zeroed in both copies; the last flush.*)
 Drained == ram.cache = NoBlock /\ ram.disc = {}
 Dirty == \E c \in Chunks : env.bits[c] # {c \in ram.bit}
 SyncDue == ram.since # {} \/ ram.zero # {} \/ Dirty \/ vol # NoVol \/ ~NoFlush
@@ -365,7 +383,7 @@ SyncStart ==
 SyncFlush ==
     /\ ram.pc = "flush"
     /\ \/ /\ FlushOk
-          /\ ram' = [ram EXCEPT !.pc = "bits"]
+          /\ ram' = [ram EXCEPT !.pc = "trail"]
           /\ env' = [env EXCEPT !.bits = [c \in Chunks |-> {c \in env.held, c \in ram.bit}]]
           /\ UNCHANGED hist
        \/ /\ FlushFails("flush", Answer(FALSE))
@@ -373,13 +391,18 @@ SyncFlush ==
           /\ UNCHANGED env
     /\ UNCHANGED out
 
+(* The flush after the trailing copies and the bitmap. Once it succeeds the *)
+(* chunks whose trailing copy it made durable are no longer fresh, and the   *)
+(* data before a write the device lost no longer passes.                    *)
 SyncBits ==
     /\ ram.pc = "bits"
-    /\ \/ /\ env' = [env EXCEPT !.bits = [c \in Chunks |-> {c \in ram.bit}], !.held = ram.bit]
-          /\ ram' = [ram EXCEPT !.pc = "lead", !.serving = FALSE, !.clears = FALSE]
+    /\ \/ /\ FlushOk
+          /\ env' = [env EXCEPT !.bits = [c \in Chunks |-> {c \in ram.bit}], !.held = ram.bit]
+          /\ ram' = [ram EXCEPT !.pc = "lead", !.serving = FALSE, !.clears = FALSE,
+                                !.since = @ \ {c \in Trailing : "T" \notin ram.bad /\ ram.T[c] = ram.L[c]}]
           /\ hist' = Answer(TRUE)
-          /\ UNCHANGED <<dev, vol, n>>
-       \/ /\ Dirty /\ FlushFails("flush", Answer(FALSE))
+       \/ /\ Dirty \/ vol # NoVol
+          /\ FlushFails("flush", Answer(FALSE))
           /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE]
           /\ env' = [env EXCEPT !.held = ram.bit]
     /\ UNCHANGED out
@@ -395,21 +418,20 @@ SyncZero ==
        THEN LET entries == [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE ram.L[c]] IN
             \E end \in Ends("L") :
               /\ BlockWritten("L", entries, FALSE, end)
-              /\ ram' = Marks([ram EXCEPT !.pc = "trail", !.L = entries, !.since = @ \cup ram.zero,
+              /\ ram' = Marks([ram EXCEPT !.pc = "ztrail", !.L = entries, !.since = @ \cup ram.zero,
                                           !.failed = @ \ ram.zero], "L", end)
               /\ n' = Count(n, end)
-       ELSE ram' = [ram EXCEPT !.pc = "trail"] /\ UNCHANGED <<dev, vol, out, n>>
+       ELSE ram' = [ram EXCEPT !.pc = "ztrail"] /\ UNCHANGED <<dev, vol, out, n>>
     /\ UNCHANGED <<env, hist>>
 
 (* metadata_write_area_trail: the CRCs of the chunks written back since the *)
-(* last flush go into the trailing copy, but those whose write back failed. *)
-(* The log clears the bits of the stripes that wait for nothing beside it.  *)
-Trailing == {c \in ram.since : Fresh(c)}
-SyncTrail ==
-    /\ ram.pc = "trail"
+(* last flush go into the trailing copy, but those whose write back failed, *)
+(* before the ack (D54), and after it those of the chunks discarded, zeroed. *)
+(* The log clears the bits of the stripes that wait for nothing beside the  *)
+(* last.                                                                     *)
+TrailWrite(next) ==
     /\ Trailing # {} => ~("T" \in ram.filled /\ "T" \notin out)
-    /\ env' = [env EXCEPT !.clean = @ \cup {c \in Chunks : c \notin ram.marked /\ ram.cache[c] = None}]
-    /\ LET rest(r) == [r EXCEPT !.pc = "last"] IN
+    /\ LET rest(r) == [r EXCEPT !.pc = next] IN
        IF Trailing # {} /\ MayWrite("T", {})
        THEN LET entries == [c \in Chunks |-> IF c \in Trailing THEN ram.L[c] ELSE ram.T[c]] IN
             \E end \in Ends("T") :
@@ -418,6 +440,10 @@ SyncTrail ==
               /\ n' = Count(n, end)
        ELSE ram' = rest(ram) /\ UNCHANGED <<dev, vol, out, n>>
     /\ UNCHANGED hist
+SyncTrail == ram.pc = "trail" /\ TrailWrite("bits") /\ UNCHANGED env
+SyncZeroTrail ==
+    /\ ram.pc = "ztrail" /\ TrailWrite("last")
+    /\ env' = [env EXCEPT !.clean = @ \cup {c \in Chunks : c \notin ram.marked /\ ram.cache[c] = None}]
 
 (* The pin marks go once the last flush succeeds (D52, point 3).          *)
 SyncLast ==
@@ -462,11 +488,12 @@ Crash ==
 (* writes of a sync may not have been sent, and the writes of a write back  *)
 (* or of a settle under way may have come as far as the cache, also one     *)
 (* with FUA. What a read gives then, Resume tells.                          *)
-Unsent == IF ram.pc \in {"trail", "last"} THEN {p \in {"L", "T"} \X Chunks : vol[p[1]][p[2]] # None} ELSE {}
+Unsent == IF ram.pc \in {"bits", "ztrail", "last"} THEN {p \in {"L", "T"} \X Chunks : vol[p[1]][p[2]] # None} ELSE {}
 UnderWay ==
-    IF ram.job # None THEN {<<IF ram.job.step = "lead" THEN "L" ELSE "data", c>> : c \in ram.job.chunks}
+    IF ram.job # None THEN {<<CASE ram.job.step = "trail" -> "T" [] ram.job.step = "lead" -> "L" [] OTHER -> "data", c>> :
+                            c \in IF ram.job.step = "trail" THEN Firsts(ram.job.chunks) ELSE ram.job.chunks}
     ELSE IF Works THEN {<<"T", c>> : c \in {d \in Chunks : SettleDue(d)}} ELSE {}
-Sending(p) == IF p[1] = "data" THEN ram.cache[p[2]] ELSE ram.L[p[2]]
+Sending(p) == CASE p[1] = "data" -> ram.cache[p[2]] [] p[1] = "T" -> Empty [] OTHER -> ram.L[p[2]]
 HostRestart ==
     /\ Up /\ n.restarts < MaxRestarts
     /\ \E unsent \in SUBSET Unsent, sent \in SUBSET UnderWay :
@@ -528,8 +555,8 @@ Next ==
     \/ \E S \in (SUBSET Chunks) \ {{}} : StartWriteBack(S)
     \/ \E x \in Copy : ReadAgain(x) \/ Reads(x)
     \/ \E x \in Unreading : StopsReading(x)
-    \/ FlushAbove \/ LoadAgain \/ LeadWrite \/ DataWrite
-    \/ SyncStart \/ SyncFlush \/ SyncBits \/ SyncZero \/ SyncTrail \/ SyncLast
+    \/ FlushAbove \/ LoadAgain \/ TrailZero \/ LeadWrite \/ DataWrite
+    \/ SyncStart \/ SyncFlush \/ SyncTrail \/ SyncBits \/ SyncZero \/ SyncZeroTrail \/ SyncLast
     \/ Destage \/ Crash \/ HostRestart \/ Resume \/ ResumeRefused \/ ResumeShut \/ Reload \/ Reopen
     \/ UNCHANGED vars
 

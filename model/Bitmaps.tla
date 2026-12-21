@@ -70,11 +70,12 @@ NoVol == [i \in Copy |-> None]
 (* to be zeroed. marked: the stripes that wait for their resync. serving:    *)
 (* the sync completes the flush from above. shut: the flushes of the resume  *)
 (* were refused, so nothing is written until the next one; while the table   *)
-(* is not up, that one of them was.                                          *)
+(* is not up, that one of them was.                                         *)
+(* sec: its second copy written in this sync, and how the write ended.       *)
 Start(gen, bits, first, dirty, ro) ==
     [pc |-> "idle", gen |-> gen, bits |-> bits, first |-> first, dirty |-> dirty, pend |-> FALSE, second |-> None,
      ro |-> ro, cache |-> {}, zero |-> {}, marked |-> IF Kind = "log" THEN bits ELSE {}, serving |-> FALSE,
-     shut |-> FALSE]
+     shut |-> FALSE, sec |-> None]
 
 (* low, of a chunk: what its data and its entries give a read, durable (d)   *)
 (* and in the cache of the device (v): Data, or None for a read that fails.  *)
@@ -143,7 +144,7 @@ FlushFails(which) ==
 (* fails.                                                                   *)
 Writable == ~ram.ro /\ ~ram.shut
 WriteAbove(b) ==
-    /\ Up /\ Writable /\ n.writes < MaxWrites /\ b \notin ram.cache
+    /\ Up /\ ram.pc \notin {"open0", "open1", "openv"} /\ Writable /\ n.writes < MaxWrites /\ b \notin ram.cache
     /\ ram' = [ram EXCEPT !.cache = @ \cup {b}]
     /\ n' = [n EXCEPT !.writes = @ + 1]
     /\ hist' = IF Kind = "written" THEN [hist EXCEPT ![b] = Stored(@, Data)] ELSE hist
@@ -170,6 +171,7 @@ FlushAbove ==
 ReadAbove(b) ==
     /\ Kind = "written" /\ Up
     /\ \E v \in {Zero, Data} :
+         /\ ram.pc \notin {"open0", "open1", "openv"}
          /\ v = IF b \in ram.cache THEN Data ELSE IF b \notin ram.bits THEN Zero ELSE Gives(b)
          /\ hist' = [hist EXCEPT ![b] = Returned(@, v)]
     /\ UNCHANGED <<dev, vol, low, ram, n>>
@@ -236,10 +238,10 @@ Resync(b) ==
     /\ UNCHANGED <<dev, vol, n, hist>>
 
 -----------------------------------------------------------------------------
-(* The sync, src/sync.c, as the bitmaps see it: a flush; the first copy of   *)
-(* the bitmap of written chunks; a flush; the flushes from above completed;  *)
-(* the entries zeroed, the second copy of that bitmap, the first of the log  *)
-(* cleared; a flush; the second copy of the log with FUA.                    *)
+(* The sync, src/sync.c, as the bitmaps see it (D54): a flush; the first     *)
+(* copy of the bitmap of written chunks; a flush; its second copy; a flush;  *)
+(* the flushes from above completed; the entries zeroed, the first copy of   *)
+(* the log cleared; a flush; the second copy of the log with FUA.            *)
 Drained == ram.cache = {}
 Clearable == {b \in ram.bits \ (ram.cache \cup ram.marked) : low[b].d # "sent"}
 SyncDue == IF Kind = "log" THEN ram.dirty \/ Clearable # {}
@@ -273,8 +275,42 @@ SyncBits ==
 
 SyncFlush2 ==
     /\ ram.pc = "flush2"
-    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = IF ram.pend THEN "verify1" ELSE "ack", !.dirty = FALSE] /\ UNCHANGED hist
        \/ FlushFails("flush") /\ GivesUp
+
+(* Each copy read back after its flush; one the drive lost is written again *)
+(* (D54). Here the read back reaches the medium, which a drive that answers *)
+(* from its cache does not let it (a limit of D54).                         *)
+Verify1 ==
+    /\ ram.pc = "verify1"
+    /\ ram' = IF dev[ram.first] = Block(ram.gen, ram.bits) THEN [ram EXCEPT !.pc = "second"]
+              ELSE [ram EXCEPT !.pc = "bits", !.dirty = TRUE, !.pend = FALSE]
+    /\ UNCHANGED <<dev, vol, low, n, hist>>
+Verify2 ==
+    /\ ram.pc = "verify2"
+    /\ ram' = IF dev[ram.sec.i] = Block(ram.gen, ram.bits) THEN [ram EXCEPT !.pc = "ack", !.first = 1, !.sec = None]
+              ELSE [ram EXCEPT !.pc = "second", !.sec = None]
+    /\ UNCHANGED <<dev, vol, low, n, hist>>
+
+(* bitmap_blocks_write_second, before the ack. *)
+SyncSecond ==
+    /\ ram.pc = "second"
+    /\ \E end \in Ends(Other(ram.first), "second") :
+         /\ Written(Other(ram.first), Block(ram.gen, ram.bits), end)
+         /\ ram' = [ram EXCEPT !.pc = "flushb", !.pend = FALSE, !.sec = [i |-> Other(ram.first), end |-> end]]
+         /\ n' = Count(end)
+    /\ UNCHANGED <<dev, low, hist>>
+
+(* Refused, the flush may have dropped the second copy: the block is to be  *)
+(* written again, that copy first (finding 51).                              *)
+SyncFlushB ==
+    /\ ram.pc = "flushb"
+    /\ \/ /\ FlushOk
+          /\ ram' = [ram EXCEPT !.pc = "verify2"]
+          /\ UNCHANGED hist
+       \/ /\ FlushFails("flush")
+          /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.dirty = TRUE, !.first = ram.sec.i, !.sec = None]
+          /\ hist' = Answer(FALSE)
 
 SyncAck ==
     /\ ram.pc = "ack"
@@ -282,19 +318,12 @@ SyncAck ==
     /\ hist' = Answer(TRUE)
     /\ UNCHANGED <<dev, vol, low, n>>
 
-(* The entries of the chunks discarded, and bitmap_blocks_write_second. *)
+(* The entries of the chunks discarded. *)
 SyncRestWritten ==
     /\ ram.pc = "rest" /\ Kind = "written"
     /\ low' = [b \in Bits |-> IF b \in ram.zero THEN [low[b] EXCEPT !.v = None] ELSE low[b]]
-    /\ IF ram.pend
-       THEN \E end \in Ends(Other(ram.first), "second") :
-              /\ Written(Other(ram.first), Block(ram.gen, ram.bits), end)
-              /\ ram' = [ram EXCEPT !.pc = "flush3", !.zero = {}, !.pend = FALSE,
-                                    !.first = FirstAfter(Other(ram.first), end)]
-              /\ n' = Count(end)
-       ELSE /\ ram' = [ram EXCEPT !.pc = IF ram.zero = {} THEN "idle" ELSE "flush3", !.zero = {}]
-            /\ UNCHANGED <<vol, n>>
-    /\ UNCHANGED <<dev, hist>>
+    /\ ram' = [ram EXCEPT !.pc = IF ram.zero = {} THEN "idle" ELSE "flush3", !.zero = {}]
+    /\ UNCHANGED <<dev, vol, n, hist>>
 
 (* cache_clear_log and stripe_log_write_first: the bits of the stripes that *)
 (* wait for nothing. A first copy refused leaves the block to be written.   *)
@@ -345,7 +374,7 @@ Crash ==
 (* the parity right. What a read gives then, Resume tells.                  *)
 UnderWay == (IF ram.second = None THEN {} ELSE {ram.second}) \cup
             CASE ram.pc = "set" -> {ram.first}
-                              [] ram.pc \in {"flush2", "flush3"} -> {i \in Copy : vol[i] # None}
+                              [] ram.pc \in {"flush2", "flushb", "flush3", "open1"} -> {i \in Copy : vol[i] # None}
                               [] OTHER -> {}
 HostRestart ==
     /\ Up /\ n.restarts < MaxRestarts
@@ -365,7 +394,9 @@ HostRestart ==
 (* one of the larger generation, the leading one if they are equal, the     *)
 (* older to be written first; one alone as it is, the other to be written   *)
 (* first; with none every bit set, and the range read only, or, for the     *)
-(* log, the block to be written from generation 0.                          *)
+(* log, the block to be written from generation 0. Of the bitmap of written *)
+(* chunks the copy chosen is written over the other before the table serves *)
+(* (D54), and with none the resume opens again.                             *)
 Held(i) == IF vol[i] # None THEN vol[i] ELSE dev[i]
 Chosen(valid) ==
     LET lead == Held(1)
@@ -384,13 +415,37 @@ Chosen(valid) ==
 Opened(shut) ==
     \E out \in SUBSET Unreading :
         /\ n.unread + Cardinality(out) <= MaxUnread
-        /\ ram' = [Chosen({i \in Copy \ out : Held(i) # Torn}) EXCEPT !.shut = shut]
+        /\ LET valid == {i \in Copy \ out : Held(i) # Torn}
+               c == Chosen(valid)
+               read == IF Held(2).gen > Held(1).gen THEN Held(2).bits ELSE Held(1).bits IN
+           (* D54, for the bitmap of written chunks: no copy read, the         *)
+           (* resume opens again; a table shut opens only if the copies agree; *)
+           (* else the one chosen is written over the other before it serves.  *)
+           /\ Kind = "written" => valid # {} /\ (shut => ~c.dirty)
+           /\ ram' = [c EXCEPT !.shut = shut, !.pc = IF Kind = "written" /\ c.dirty /\ ~shut THEN "open0" ELSE "idle"]
         /\ n' = [n EXCEPT !.unread = @ + Cardinality(out)]
         /\ hist' = IF ram.pc = "down" THEN hist
                    ELSE [b \in Bits |-> RamLost(hist[b], IF b \in ram'.bits THEN Gives(b) ELSE Zero)]
 Resume == ~Up /\ Opened(FALSE) /\ Durable
 ResumeRefused == ~Up /\ FlushFails("open") /\ ram' = [ram EXCEPT !.shut = TRUE] /\ UNCHANGED hist
 ResumeShut == ~Up /\ ram.shut /\ Opened(TRUE) /\ UNCHANGED <<dev, vol, low>>
+(* The copy chosen written, with its generation, over the other; a flush;  *)
+(* read back. A refused flush opens the table again.                       *)
+ResumeFix ==
+    \/ /\ ram.pc = "open0"
+       /\ \E end \in Ends(ram.first, "first") :
+            /\ Written(ram.first, Block(ram.gen, ram.bits), end)
+            /\ n' = Count(end)
+       /\ ram' = [ram EXCEPT !.pc = "open1"]
+       /\ UNCHANGED <<dev, low, hist>>
+    \/ /\ ram.pc = "open1"
+       /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "openv"]
+          \/ FlushFails("open") /\ ram' = [Start(0, {}, 1, FALSE, FALSE) EXCEPT !.pc = "down"]
+       /\ UNCHANGED hist
+    \/ /\ ram.pc = "openv"
+       /\ ram' = IF dev[ram.first] = Block(ram.gen, ram.bits) THEN [ram EXCEPT !.pc = "idle", !.dirty = FALSE, !.first = 1]
+                 ELSE [ram EXCEPT !.pc = "open0"]
+       /\ UNCHANGED <<dev, vol, low, n, hist>>
 Reopen ==
     /\ Up /\ ram.shut
     /\ ram' = [Start(0, {}, 1, FALSE, FALSE) EXCEPT !.pc = "off"]
@@ -403,8 +458,8 @@ Next ==
                        \/ StripeWrite(b) \/ ParityDone(b) \/ Resync(b)
     \/ \E S \in (SUBSET Bits) \ {{}} : LogSet(S)
     \/ FlushAbove \/ LogSetDone \/ LogSecondDone
-    \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRestWritten \/ SyncRestLog \/ SyncFlush3
-    \/ Destage \/ Crash \/ HostRestart \/ Resume \/ ResumeRefused \/ ResumeShut \/ Reopen
+    \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncSecond \/ SyncFlushB \/ SyncAck \/ SyncRestWritten \/ SyncRestLog \/ SyncFlush3
+    \/ Destage \/ Crash \/ HostRestart \/ Resume \/ ResumeFix \/ Verify1 \/ Verify2 \/ ResumeRefused \/ ResumeShut \/ Reopen
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

@@ -317,14 +317,16 @@ WriteBack(c) ==
        IF checked /\ c \in ram.bit /\ ~Passes(c)
        THEN ram' = Marks(ram) /\ UNCHANGED <<dev, vol, n, hist>>
        ELSE \E end \in Ends("data") :
-              /\ dev' = [dev EXCEPT !.L[c] = v]
+              /\ dev' = [dev EXCEPT !.L[c] = v, !.T[c] = IF c \in ram.bit THEN @ ELSE Empty]
               /\ \/ end # "lost" /\ vol' = [vol EXCEPT !.L[c] = None, !.data[c] = v]
                  \/ end # "ok" /\ vol' = [vol EXCEPT !.L[c] = None]
               /\ ram' = IF end = "fails"
-                        THEN [Marks(ram) EXCEPT !.L[c] = v, !.since = @ \cup {c}, !.unsure = @ \cup {c},
+                        THEN [Marks(ram) EXCEPT !.L[c] = v, !.T[c] = IF c \in ram.bit THEN @ ELSE Empty,
+                                                !.since = @ \cup {c}, !.unsure = @ \cup {c},
                                                 !.due = @ \ {c}, !.failed = @ \cup {c}, !.erred = TRUE, !.defer = defer,
                                                 !.nent = nent]
-                        ELSE [ram EXCEPT !.L[c] = v, !.since = @ \cup {c}, !.due = @ \ {c}, !.cache[c] = None,
+                        ELSE [ram EXCEPT !.L[c] = v, !.T[c] = IF c \in ram.bit THEN @ ELSE Empty,
+                                         !.since = @ \cup {c}, !.due = @ \ {c}, !.cache[c] = None,
                                          !.bit = @ \cup {c}, !.dirty = @ \/ c \notin ram.bit, !.pent = pent,
                                          !.marked = stale, !.stuck = FALSE, !.defer = defer, !.nent = nent]
               /\ hist' = IF end = "lost" THEN [hist EXCEPT ![c] = WriteLost(@, old)] ELSE hist
@@ -412,17 +414,23 @@ SyncFlush1 ==
     /\ \/ FlushOk("flush1") /\ ram' = [ram EXCEPT !.pc = "bits"] /\ UNCHANGED hist
        \/ FlushFails("flush", Answer(FALSE)) /\ GivesUp
 
+(* The bits of the members first written, and the trailing copies of the   *)
+(* members written back, in one batch before the ack (D54). Once its flush  *)
+(* succeeds those members are no longer fresh.                              *)
+Trails == {c \in ram.since : Fresh(c)} \ ram.zero
 SyncBits ==
     /\ ram.pc = "bits"
-    /\ IF ram.dirty
-       THEN /\ vol' = [vol EXCEPT !.W = [c \in Chunks |-> c \in ram.bit]]
-            /\ ram' = [ram EXCEPT !.pc = "flush2"]
+    /\ IF ram.dirty \/ Trails # {}
+       THEN /\ vol' = [vol EXCEPT !.W = IF ram.dirty THEN [c \in Chunks |-> c \in ram.bit] ELSE @,
+                                  !.T = [c \in Chunks |-> IF c \in Trails THEN ram.L[c] ELSE @[c]]]
+            /\ ram' = [ram EXCEPT !.pc = "flush2", !.T = [c \in Chunks |-> IF c \in Trails THEN ram.L[c] ELSE @[c]]]
        ELSE ram' = [ram EXCEPT !.pc = "ack"] /\ UNCHANGED vol
     /\ UNCHANGED <<dev, n, hist>>
 
 SyncFlush2 ==
     /\ ram.pc = "flush2"
-    /\ \/ FlushOk("flush2") /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE] /\ UNCHANGED hist
+    /\ \/ FlushOk("flush2") /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.since = @ \ Trails]
+          /\ UNCHANGED hist
        \/ FlushFails("flush", Answer(FALSE)) /\ GivesUp
 
 SyncAck ==
@@ -433,18 +441,16 @@ SyncAck ==
                              !.misled = ram.serving /\ ok /\ ram.failed # {}]
     /\ UNCHANGED <<dev, vol, n>>
 
-(* The trailing copies of the members written back, the entries of those    *)
-(* discarded, and the clear of the log, in one batch. The pin marks stay    *)
-(* until the flush after it succeeds, as the device may drop the batch      *)
-(* (D52): refused, the next sync writes it again.                           *)
+(* The entries of the members discarded, and the clear of the log, in one   *)
+(* batch. The pin marks stay until the flush after it succeeds, as the      *)
+(* device may drop the batch (D52): refused, the next sync writes it again. *)
 SyncRest ==
     /\ ram.pc = "rest"
-    /\ LET trails == {c \in ram.since : Fresh(c)} \ ram.zero
-           T == [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE IF c \in trails THEN ram.L[c] ELSE ram.T[c]]
+    /\ LET T == [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE ram.T[c]]
            L == [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE ram.L[c]]
            clear == Clearable \/ ram.relog
-           sent == trails # {} \/ ram.zero # {} \/ clear IN
-       /\ vol' = [vol EXCEPT !.T = [c \in Chunks |-> IF c \in trails \cup ram.zero THEN T[c] ELSE @[c]],
+           sent == ram.zero # {} \/ clear IN
+       /\ vol' = [vol EXCEPT !.T = [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE @[c]],
                              !.L = [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE @[c]],
                              !.G = IF clear THEN ram.log /\ ~Clearable ELSE @]
        /\ ram' = [ram EXCEPT !.pc = IF sent THEN "flush3" ELSE "idle", !.L = L, !.T = T,
@@ -563,6 +569,9 @@ FlushKept == \A c \in Chunks : Durable(c) \in hist[c].can
 TrailAfterData == \A c \in Chunks : dev.W[c] /\ dev.L[c] = dev.T[c] => dev.data[c] = dev.T[c]
 CrcKept == \A c \in Chunks : dev.W[c] => dev.data[c] \in {dev.L[c], dev.T[c]}
 ClearAfterParity == ~dev.G => \A c \in Chunks : dev.par[c] = Durable(c)
+(* - entries under a clear bit are zeroed, or the stripe is in the log, by  *)
+(*   which a resume finds them (D54).                                       *)
+StaleLogged == ~dev.G => \A c \in Chunks : ~dev.W[c] => dev.L[c] \notin 1..3 /\ dev.T[c] \notin 1..3
 
 (* A flush from above completes with an error while an entry it covers has  *)
 (* failed, also where the write that failed had the value of the one before, *)

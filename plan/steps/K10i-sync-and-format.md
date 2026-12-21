@@ -109,7 +109,29 @@ The latency, without the driver (k times a write of 4 KiB and fdatasync, a file 
 | Drive | k = 1 | k = 2 | k = 4 |
 | --- | --- | --- | --- |
 | NVMe of the host, XFS on LVM | 1.57 ms median, p99 3.4 | 2.47 ms, p99 5.6 | 4.94 ms, p99 11.2 |
-| HDD of the host | to be measured: the user to give a directory on it | | |
+| HDD of the host, XFS (run by the user as root) | 8.87 ms median, p99 14.2 | 16.70 ms, p99 26.5 | 33.49 ms, p99 49.9 |
 
-So on the NVMe A adds about 2.5 ms to every flush from above, doubling it; B adds none. To check before the choice: the HDD; whether the
+So A adds to every flush from above about 2.5 ms on the NVMe and 17 ms on the HDD, doubling it; B adds none. To check before the choice: whether the
 count of flushes is what a file system waits for (a journal commit of XFS or ext4 is one flush from above, an fsync of a database too).
+
+The user's idea, 2026-12-21: the version, or what stands for it, put into the CRC, the versions from 0 to 3. Weighed in the next entry.
+
+**The version in the CRC, weighed (2026-12-21).** The CRC of a sector is `crc64_be` seeded with the salt and the logical sector; the version
+would go into the seed too. What it gives and what it asks:
+
+- Room: none, as the version is not stored but bound to the data by its CRC: the "version in the block" of FAST'08 without a byte of it.
+  The CRC is linear, so for one data and two seeds the two CRCs differ by a constant of the seeds and the length alone: four versions
+  cost one CRC and four compares. With another function for 34 the version can be put on after it, the same way.
+- The range is what makes it free: the version is found by trying each, so it must be small; a counter that never wraps would have to be
+  stored. Two bits, as one bit tells only that two things differ, not which is newer (the write stamp of FAST'08); three states (behind,
+  equal, ahead) and a fourth spare.
+- Where it comes from: the driver cannot add one to the version of a chunk it has not read, so the number of the sync, modulo 4, of
+  the write back, which it always knows.
+- Where a range of 4 holds: where what is compared is never more than one or two syncs apart. The two copies of an entry are (the barrier
+  lets one write back of a chunk a sync), and the copies differ in normal running only for the chunks of the last sync. Not where an old
+  block is compared with the number of the last sync, as in B as written: that distance has no bound, so there the comparison has to be
+  between the copies of an entry, or between a member and its parity. The case without a bound: a trailing copy whose write the drive
+  lost keeps differing for many syncs, until its block is written again; with a second lost write of the same cause (D49, point 2) the
+  wrap could make it silent. To find in the model, with versions modulo 4 exactly.
+- What it could carry: B without the room in the blocks (the leading copy tells the sync of its write back); C without the room in the
+  entry of a parity slot (the parity's CRC seeded with the versions of its members, so a parity of other versions does not match).

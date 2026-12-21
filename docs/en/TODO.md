@@ -122,13 +122,19 @@ in a run, **From reading** means it was only found in the code.
   from above completes, one more than today. In the models it closes the ack window (36, 60), one valid copy (37), a write
   back with one copy of its CRC (46), two crashes after a discard (49), the second copy dropped (51), and a resume whose
   writes are refused (79, 82); the rules of a resume weighed before it, the bits rebuilt from the entries, were refuted by
-  an outside review (80, 81). Left: the log (52), what a refused flush drops (53, 74), a lost trailing copy and a rewrite
-  cut short (83), the next items of K10i; a block of the bitmap invalid for good in both copies, which the models leave
+  an outside review (80, 81). The log (52) closed in the models by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), the item below. Left: what a
+  refused flush drops (53, 74), a lost trailing copy and a rewrite cut short (83), the next items of K10i; a block of the bitmap invalid for good in both copies, which the models leave
   out and D18 makes read only, bringing back 39 and 77 (open in D54); the read back, which does not reach the medium (the
   item below); 76 is a limit. With it a part of D51 and one of D52 guard nothing in the models (see D54); whether the
   driver keeps them is decided with it. Then the driver and its tracepoints, the traces of the bitmaps written again in that order,
   and the bound of its crashes justified, see [Models of the protocols](#models-of-the-protocols). The reasoning on the
   flushes: [Crashes, flushes and faults](RESEARCH.md#crashes-flushes-and-faults-is-there-a-count).
+- **The rules of the log of D55 are in the models only.** By the choice of the user on 2026-12-21, see [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block): a
+  write back to a stripe waits for both copies of the write of its bit, a second copy refused writes the block again, and a
+  resume takes a block of the log with a copy invalid with every bit set and a generation above any a copy not read could
+  hold, from the clock. In the models it closes 52, 37 for the log, and two faults of a dying drive found while it was
+  checked (87, 88). To go into the driver with D54 (`stripe_log_set`, `bitmap_blocks_choose`), with its tracepoints, and
+  the traces of the log written again.
 - **Two lost writes of one write back pass in silence.** By decision on 2026-12-21, an exception to point 2 of
   [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands); found in the slice the same day, not run. The drive
   loses two of the three writes of a write back, its data, its leading copy and its trailing copy, the flush from above is
@@ -138,7 +144,8 @@ in a run, **From reading** means it was only found in the code.
   be read (`model/SliceImage.tla`, both shown by the model checker); with both copies lost, data no copy accepts, as
   damage leaves it, which is to be rebuilt. So no rule of a resume tells them apart: that needs a version of the copies,
   which the format does not have. To be weighed again with versions in the format, beside the read back after a flush,
-  below, which they would answer too.
+  below, which they would answer too. The same for both writes of one change of a block of the log (89): the device holds
+  what it held before, so a stripe written to is not marked, its protection lost, not wrong data; a limit too, by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block).
 - **A resume whose writes are refused serves by bits the drive does not hold.** Found on 2026-12-21 in the slice and the
   model of the bitmaps, in a copy of the models of K10i, with the rules of the resume chosen there; not run. Shut, it
   reads by what it decided; a second fault of another cause then lets a later resume decide otherwise: a refused flush and
@@ -206,10 +213,11 @@ in a run, **From reading** means it was only found in the code.
   Another way, from a second review of the same day: the flushes from above completed only once both copies of the
   changed blocks are durable, at the price of one flush more before them, as the two copies go in order. It changes
   the same order of `cache_sync` as the fix of the ack window, so both are decided together. The model of the bitmaps adds
-  a case with every copy readable (`model/cfg/bitmaps/BitmapsTornWritten.cfg`, `model/cfg/bitmaps/KnownTornLog.cfg`): the write of the trailing copy
+  a case with every copy readable (`model/cfg/bitmaps/BitmapsTornWritten.cfg`, `model/cfg/bitmaps/BitmapsLogTorn.cfg`): the write of the trailing copy
   lost, unseen, and a crash that tears the leading one at the next change of the block. For the log it passed with a fix of
   two parts (run on a copy of the model): one valid copy taken as all set, and a write to a stripe that waits for both
-  copies of its bit; the first part alone did not. Closed in the models by [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back), not in the driver yet.
+  copies of its bit; the first part alone did not. Closed in the models by [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) for the bitmap of written chunks, by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block) for the log, not in
+  the driver yet.
 - **The second copy of the bitmap of written chunks is taken as written though the flush after it failed.** From
   reading on 2026-12-16, reproduced in the model of the bitmaps (`model/cfg/bitmaps/BitmapsDroppedWritten.cfg`); not run in the VM.
   When the last flush of a sync fails, `cache_sync` has the blocks of the log written again (`stripe_log_abort`), not
@@ -219,13 +227,14 @@ in a run, **From reading** means it was only found in the code.
   unknown fate written first; with that the model passes, with any two requests refused; with the block dirty alone,
   or the trailing copy always first, it does not (run). Closed in the models by [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back), not in the driver yet.
 - **A block of the log invalid in both copies starts its generation again.** A doubt of the slice, reproduced on
-  2026-12-16 in the model of the bitmaps (`model/cfg/bitmaps/KnownRestart.cfg`), confirmed by reading; not run in the VM.
+  2026-12-16 in the model of the bitmaps (`model/cfg/bitmaps/BitmapsLogUnread.cfg`), confirmed by reading; not run in the VM.
   `bitmap_blocks_choose` takes all its bits as set and generation 0. If a copy only did not read for a while, it comes
   back with a larger generation than the new one, and after a crash before the second copy is written the next resume
   takes it: a stripe written to since is not marked, and has lost its protection, unseen. One copy unread is enough
   where a crash tore the other. Fix: a write to a stripe that waits for both copies of its bit, as in the item before,
   or a generation that starts far above any other; with either, and one valid copy taken as all set, the model passes
-  with one or two copies unread (run).
+  with one or two copies unread (run). A copy unread with a write lost needs the generation too, also with one valid copy
+  (87). Closed in the models by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), not in the driver yet.
 - **A failed flush is taken to leave its writes in the cache of the drive.** From reading on 2026-12-16; not run.
   Manuals of drives say otherwise: on an unrecoverable error FLUSH CACHE drops the sector from the cache, and the next
   one goes on without it ([Fujitsu

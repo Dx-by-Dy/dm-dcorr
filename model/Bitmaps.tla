@@ -72,8 +72,11 @@ NoVol == [i \in Copy |-> None]
 (* were refused, so nothing is written until the next one; while the table   *)
 (* is not up, that one of them was.                                         *)
 (* sec: its second copy written in this sync, and how the write ended.       *)
+(* half: of the log, the bits not yet written in both copies, which no write *)
+(* back to their stripes may pass (D55).                                    *)
 Start(gen, bits, first, dirty, ro) ==
     [pc |-> "idle", gen |-> gen, bits |-> bits, first |-> first, dirty |-> dirty, pend |-> FALSE, second |-> None,
+     half |-> IF Kind = "log" /\ dirty THEN bits ELSE {},
      ro |-> ro, cache |-> {}, zero |-> {}, marked |-> IF Kind = "log" THEN bits ELSE {}, serving |-> FALSE,
      shut |-> FALSE, sec |-> None]
 
@@ -189,11 +192,13 @@ WriteBack(b) ==
 -----------------------------------------------------------------------------
 (* The log, stripe_log_set: before a write to stripes whose bits are not    *)
 (* known to be on the device, the first copy with FUA, waited for, then the *)
-(* second with FUA, which the next change of the block waits for.           *)
-Known(b) == b \in ram.bits /\ ~ram.dirty
+(* second with FUA, which the next change of the block and the write backs   *)
+(* to the stripes it sets wait for (D55).                                   *)
+Known(b) == b \in ram.bits /\ ~ram.dirty /\ b \notin ram.half
 LogSetOf(S) ==
     /\ Kind = "log" /\ Idle /\ ram.second = None
-    /\ ram' = [ram EXCEPT !.pc = "set", !.bits = @ \cup S, !.gen = @ + 1]
+    /\ ram' = [ram EXCEPT !.pc = "set", !.bits = @ \cup S, !.gen = @ + 1,
+                          !.half = IF ram.dirty THEN ram.bits \cup S ELSE @ \cup (S \ ram.bits)]
     /\ vol' = [vol EXCEPT ![ram.first] = Block(ram.gen + 1, ram.bits \cup S)]
     /\ UNCHANGED <<dev, low, n, hist>>
 LogSet(S) == S \subseteq ram.cache /\ (\E b \in S : ~Known(b)) /\ LogSetOf(S)
@@ -210,13 +215,16 @@ LogSetDone ==
     /\ UNCHANGED <<low, hist>>
 
 (* bitmap_blocks_second_done: a trailing copy refused is written first with *)
-(* the next change of the block.                                            *)
+(* the next change of the block. A second copy refused leaves the block to  *)
+(* be written again before the stripes it sets are written to, as the first *)
+(* may have been lost (D55).                                                *)
 FirstAfter(i, end) == IF end = "fails" /\ i = 2 THEN 2 ELSE 1
 LogSecondDone ==
     /\ Up /\ ram.second # None
     /\ \E end \in Ends(ram.second, "second") :
          /\ Landed(ram.second, end)
-         /\ ram' = [ram EXCEPT !.second = None, !.first = FirstAfter(ram.second, end)]
+         /\ ram' = IF end = "fails" THEN [ram EXCEPT !.second = None, !.first = FirstAfter(ram.second, end), !.dirty = TRUE]
+                   ELSE [ram EXCEPT !.second = None, !.first = FirstAfter(ram.second, end), !.half = {}]
          /\ n' = Count(end)
     /\ UNCHANGED <<low, hist>>
 
@@ -334,7 +342,8 @@ SyncRestLogOf(clear) ==
        THEN \E end \in Ends(ram.first, "first") :
               /\ Written(ram.first, Block(ram.gen + 1, ram.bits \ clear), end)
               /\ ram' = [ram EXCEPT !.pc = IF end = "fails" THEN "idle" ELSE "flush3", !.gen = @ + 1,
-                                    !.bits = @ \ clear, !.dirty = TRUE, !.pend = end # "fails"]
+                                    !.bits = @ \ clear, !.dirty = TRUE, !.pend = end # "fails",
+                                    !.half = IF ram.dirty THEN ram.bits \ clear ELSE @]
               /\ n' = Count(end)
        ELSE ram' = [ram EXCEPT !.pc = "idle"] /\ UNCHANGED <<vol, n>>
     /\ UNCHANGED <<dev, low, hist>>
@@ -394,19 +403,23 @@ HostRestart ==
 (* one of the larger generation, the leading one if they are equal, the     *)
 (* older to be written first; one alone as it is, the other to be written   *)
 (* first; with none every bit set, and the range read only, or, for the     *)
-(* log, the block to be written from generation 0. Of the bitmap of written *)
-(* chunks the copy chosen is written over the other before the table serves *)
-(* (D54), and with none the resume opens again.                             *)
+(* log, the block to be written. Of the bitmap of written chunks the copy   *)
+(* chosen is written over the other before the table serves (D54), and with *)
+(* none the resume opens again. Of the log one valid copy is taken with     *)
+(* every bit set, as none is, and the generation starts above any a copy    *)
+(* not read could hold, which the driver takes from the clock (D55).        *)
 Held(i) == IF vol[i] # None THEN vol[i] ELSE dev[i]
+Above == LET gens == {Held(i).gen : i \in {j \in Copy : Held(j) # Torn}} IN
+         IF gens = {} THEN 0 ELSE CHOOSE g \in gens : \A h \in gens : g >= h
 Chosen(valid) ==
     LET lead == Held(1)
         trail == Held(2) IN
     CASE valid = {1, 2} -> IF trail.gen > lead.gen THEN Start(trail.gen, trail.bits, 1, TRUE, FALSE)
                            ELSE Start(lead.gen, lead.bits, IF trail.gen < lead.gen THEN 2 ELSE 1, trail.gen < lead.gen,
                                       FALSE)
-      [] valid = {1} -> Start(lead.gen, lead.bits, 2, TRUE, FALSE)
-      [] valid = {2} -> Start(trail.gen, trail.bits, 1, TRUE, FALSE)
-      [] valid = {} -> Start(0, Bits, 1, Kind = "log", Kind = "written")
+      [] valid = {1} -> IF Kind = "log" THEN Start(Above, Bits, 2, TRUE, FALSE) ELSE Start(lead.gen, lead.bits, 2, TRUE, FALSE)
+      [] valid = {2} -> IF Kind = "log" THEN Start(Above, Bits, 1, TRUE, FALSE) ELSE Start(trail.gen, trail.bits, 1, TRUE, FALSE)
+      [] valid = {} -> Start(IF Kind = "log" THEN Above ELSE 0, Bits, 1, Kind = "log", Kind = "written")
 
 (* A table at its resume flushes the device before it reads the block (D50). *)
 (* Refused, the flush is sent again; after some refusals, any number here,  *)

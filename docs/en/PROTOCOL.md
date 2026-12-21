@@ -51,6 +51,12 @@ old data waits for it before the write:
   `test_a_stripe_clear_in_the_log_has_its_parity_at_any_point`,
   `test_the_first_resume_after_a_crash_recomputes_the_dirty_stripes`.
 - **In the driver:** `src/writeback.c`: `cache_write_back_chunks`, which calls `src/stripe_log.c`: `stripe_log_set`.
+- **In the models since [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), not in the driver yet:** the write back waits for both copies of the write of its
+  bit, not the first only, and a second copy refused has the block written again first; a block of the log with a copy
+  invalid is taken with every bit set. Broken in the model of the bitmaps as in [LogSound](#the-bitmaps), and in the slice
+  by [`slice-log-write-before-the-second-copy`](../../model/MUTATIONS) (NoSilent),
+  [`slice-log-one-copy-as-it-is`](../../model/MUTATIONS) (NoSilent) and
+  [`slice-log-one-copy-its-generation`](../../model/MUTATIONS) (NoSilent).
 
 ### The clear after the parity
 
@@ -1055,7 +1061,9 @@ LogSound ==
 ```
 
 LogSound: a stripe with its bit clear in the log has the parity of its data. Broken by
-[`log-cleared-early`](../../model/MUTATIONS) (LogSound) and [`older-copy-chosen`](../../model/MUTATIONS) (LogSound).
+[`log-cleared-early`](../../model/MUTATIONS) (LogSound). [`older-copy-chosen`](../../model/MUTATIONS) (NoSilent), the
+leading copy of a block taken whatever the generations, needs a write of the log lost since [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block): with a write back
+waiting for both copies of its bit, the older copy left by a crash between them holds every bit a write back needs.
 
 ```tla
 ReadOnlyKept == ~ram.wrote
@@ -1158,9 +1166,14 @@ LogSound: a stripe whose parity may not be that of its data has its bit set, and
 Broken by [`write-before-the-log`](../../model/MUTATIONS) (LogSound), [`refused-log-taken`](../../model/MUTATIONS) (LogSound),
 [`log-not-written-again`](../../model/MUTATIONS) (LogSound), [`log-cleared-before-parity`](../../model/MUTATIONS) (LogSound),
 [`log-cleared-before-the-resync`](../../model/MUTATIONS) (LogSound), [`log-cleared-before-the-flush`](../../model/MUTATIONS) (LogSound),
-[`older-log-chosen`](../../model/MUTATIONS) (LogSound), [`shut-log-opened-as-it-is`](../../model/MUTATIONS) (LogSound) and
-[`refused-trail-not-first`](../../model/MUTATIONS) (LogSound): a copy refused is written first at the next change of the
-block, which the bitmap of written chunks no longer needs since [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back).
+[`older-log-chosen`](../../model/MUTATIONS) (LogSound), on a write of the log lost, as in the slice. Two mutations were
+dropped with [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), as no configuration finds them since: a copy refused written first at the next change of the block
+(`refused-trail-not-first`), which the bitmap of written chunks no longer needed since [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back), and a table shut opened as it is
+(`shut-log-opened-as-it-is`), for the log; a block with a copy invalid set whole, they guard nothing there. The rules of
+[D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block) are broken by
+[`log-write-before-the-second-copy`](../../model/MUTATIONS) (LogSound), a write back after the first copy of its bit only,
+[`log-refused-second-taken`](../../model/MUTATIONS) (LogSound), [`log-one-copy-as-it-is`](../../model/MUTATIONS) (LogSound) and
+[`log-one-copy-its-generation`](../../model/MUTATIONS) (LogSound).
 
 ```tla
 NoFault == n.failures = 0 /\ n.losses = 0 /\ n.unread = 0
@@ -1176,7 +1189,8 @@ Newest == Up /\ ~ram.ro /\ ~ram.dirty => \A i \in Copy : dev[i] # Torn => dev[i]
 ```
 
 Newest: once the block in RAM has been written, no copy on the device has a larger generation, which the next resume would
-take for the newer one. No mutation breaks it alone: `KnownRestart.cfg`, the driver as it is, does.
+take for the newer one. Broken by [`log-none-from-zero`](../../model/MUTATIONS) (Newest): a block of the log with no valid copy started from
+generation 0, as the driver does today (52), which `BitmapsLogUnread.cfg` finds.
 
 ## The order of the sync
 

@@ -441,3 +441,83 @@ found their known fault; `--mutations`, 143, all caught (199 s of checking); aft
 as ordinary configurations (`git mv`, as at D53) they and the five mutations on them again, passed and caught; `--traces`,
 86 of 97 as expected, the 11 of the bitmaps not, as said; `tools/check-docs.py`, the three problems of `docs/ru` of before
 (it lags until after K10i). TLC not run on the models of D54. Not run on the farm: the driver did not change.
+
+**The log (52) begun, 2026-12-21.** The plan, agreed with the user: the two rules of the outside review of 2026-12-16,
+which passed then in a copy of the model of the bitmaps, the first alone not, now on top of D54. 1. A write back to a stripe
+waits until both copies of the block of its bit of the log are written, not the first only. 2. A block of the log with one
+valid copy or none is taken at the resume with every bit set, all its stripes marked for their resync, and a block with no
+copy written with a generation above any either could hold. No read back for the log: both copies are written with FUA, and
+by rule 1 one lost write leaves the other copy the newer. The models in turn: the bitmaps (the copies of the log torn and
+unread), then the slice and the sync, a control for each part, the four known faults of the log (`KnownTornLog`,
+`KnownRestart` of the bitmaps, `KnownOneLog`, `KnownLostLog` of the slice) to become ordinary configurations, a mutation for
+each rule; then D55 and the documents; the driver later, with D54.
+
+The costs, accepted by the user:
+- Rule 1: the first write back to a clean stripe waits for a second write with FUA, about one write more of latency (by our
+  flushes, 1.6 ms on the NVMe of the host, 8.9 ms on its HDD), once a stripe between two clears of the log.
+- Rule 2: by default a group of 1 GiB has L = 7 and R = 991, about 7 000 stripes, and its log is one block, so the rule
+  recomputes one group. The estimate asked for, in the assumptions of D49, good to an order at best. With rule 1 a crash
+  in the middle of a write of the log harms nothing unless it leaves a copy torn or unreadable: before the write or between
+  the copies both stay valid and the newer is taken. That needs a loss of power while the copy is written to the medium; at
+  a panic the drive finishes the write it began. A year: the losses of power (1 to 5 of the 10 crashes of D49, at home with
+  no UPS) times the share of the time a copy of the log is in flight (a desktop, a commit of ext4 every 5 s, 1 to 3 groups,
+  4 writes of the log per group a sync: 0.1 to 0.4% of the time it writes on the NVMe, 0.7 to 2% on the HDD; under a load
+  of fsync, tens of percent, as each sync clears the bit and the next write back sets it) times the chance the copy is torn
+  then (on a good NVMe with LBA of 4 KiB nearly none, a write of one block is atomic at a loss of power by the
+  specification; on an HDD or a bad SSD 1 to 10%, our guess). About 10⁻³ a year on a desktop with an HDD, next to none on
+  a good NVMe, up to 10⁻¹ on a bad SSD under fsync. Its cost each time: one group recomputed, the data readable all along,
+  seconds on an NVMe, from tens of seconds to tens of minutes on an HDD (not measured: up to about 200 000 random reads if
+  the members of the stripes are read across the 32 columns in turn); and until the resync ends the whole group, not the
+  few dirty stripes, takes the rule of a stripe marked in a rebuild. Narrowing it, by a generation telling which copy was
+  being written, can come later if ever needed.
+
+**The log in the model of the bitmaps, 2026-12-21.** `model/Bitmaps.tla`: `half` in RAM, the bits not yet written in both
+copies, which `Known` no write back passes (rule 1); a block of the log with one valid copy taken with every bit set
+(rule 2). What the model added to the plan, each by a run:
+- The generation. Rule 1 with a block of no valid copy starting at 0 broke `Newest` (`KnownRestart`), and a copy unread with
+  a write of the other lost broke `LogSound`, silently: the block taken at the next resume was the older, of the same
+  generation. The same with one valid copy, as the copy not read may be the newer one: the resume took the generation of the
+  copy read, the copy unread came back equal. So the generation of a block of the log with a copy invalid starts above any
+  a copy not read could hold: in the model the largest of the copies held, in the driver to be taken from the clock (the
+  real time in nanoseconds, far above any count of writes, and later at a second such resume), its limit a clock set back,
+  which leaves things as they are today. No change of the format.
+- A second copy refused. Tried first without (it seemed needless, as the refused copy is written first at the next change
+  and a torn one is taken by rule 2): a write of the first copy lost and one of the second refused, two faults of a dying
+  drive, left both copies old, the stripe written to and not marked after a crash. So a refused second copy makes the block
+  dirty, and the write backs to its stripes wait for it to be written again.
+- The parts of `half` for a block dirty (a resume with copies of two generations, a first copy refused, the sync after it)
+  are caught by no configuration at these bounds, as the copy written first is the one that lacks the bits; kept, as the
+  plain form of rule 1 the driver would take: a write back waits for both copies of each write of the block made for it.
+- Two lost writes, of both copies of one change of the log, leave the device as if it was not written, as 76: the protection
+  of the stripe lost, not wrong data (D32), a limit (run, a configuration not kept).
+Configurations: `KnownRestart` and `KnownTornLog` made ordinary by `git mv` as `BitmapsLogUnread` and `BitmapsLogTorn`, with
+`LogSound` and `Newest` both; new `BitmapsLogUnreadLost` (a copy unread and a write lost), `BitmapsLogUnreadTwice` (two reads
+failed), `BitmapsLogLostRefused` (a write lost and one refused). Pairs of a dying drive run and not kept: a loss with a refused
+flush that drops, a copy unread with a refusal, a loss and a refusal with a copy unread, all passed; wider bounds (four
+writes, three crashes, a copy unread and a loss) passed. Mutations, all caught: `log-write-before-the-second-copy`
+(`BitmapsLogTorn`, the review's finding that rule 2 alone does not pass), `log-refused-second-taken`
+(`BitmapsLogLostRefused`), `log-one-copy-as-it-is` (`BitmapsLogTorn`), `log-none-from-zero` (`BitmapsLogUnread`, `Newest`),
+`log-one-copy-its-generation` (`BitmapsLogUnreadLost`). All 19 configurations of the bitmaps pass.
+
+**The log in the slice and the documents, 2026-12-21.** `model/ChunkSlice.tla`: `Known` waits for the second copy of the log
+too (rule 1), `LogChosen` takes a block with a copy unread with the bit set and the larger generation of the two (rules 2 and
+3); the slice tears no copy of the log, so only unread ones. `KnownLostLog` and `KnownOneLog` made ordinary by `git mv` as
+`SliceLostLog` and `SliceOneLog`; rule 1 alone closes both, so rule 2 and the generation needed a configuration of their own,
+`SliceLostUnreadLog` (a write of either copy lost and either unread, two crashes, damage; 15 s), on which their mutations are
+caught and which passes. `model/Sync.tla` and `model/Table.tla` keep the log as one value: untouched. Three mutations of the
+slice, all caught. The states of every configuration of the slice changed, as a write back now waits for the second copy.
+
+The mutations of before, run whole (151 then): 143 caught, 8 missed. `resume-without-the-fix` gave `WrittenSound` once
+for `CopiesSound`, two invariants at one depth (caught three times of three after). Of the log: `older-log-chosen` and
+`older-copy-chosen` harm only with a write of the log lost since rule 1 (the older copy left by a crash between the two holds
+every bit a write back needs), moved to `BitmapsLogTorn` and `SliceLostLog`; `write-before-the-log`, `refused-log-taken` and
+`log-not-written-again` broke `dirty` only, which `half` covers as well, written again to break both; `refused-trail-not-first`
+and `shut-log-opened-as-it-is` caught by no configuration of the log (each run against all nine), dropped, written into D55 as
+guarding nothing in the models. So 149 mutations, all caught (208 s).
+
+The runs: `tools/tlc.py slice copies bitmaps sync table`, 109 configurations, all passed or found their known fault; the eight
+new mutations alone and then `--mutations` whole, 149 caught; `--traces`, 86 of 97 as expected, the same 11 of the bitmaps as
+before D55 not; `tools/check-docs.py`, the three problems of `docs/ru` of before. TLC not run. Not run on the farm: the driver
+did not change. Written: D55 (and notes in D49, D54), FINDINGS 87 to 89 with their counts, TODO, ARCHITECTURE (the glossary
+and the log), PROTOCOL, REQUIREMENTS (a row of 89), DEPLOY (the tables of the slice and the bitmaps, the known faults, 149
+mutations). Committed at the user's word.

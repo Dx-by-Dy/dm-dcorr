@@ -7,7 +7,7 @@ stages in [TODO.md](../docs/en/TODO.md). The plan links there and does not say i
 
 ## Now
 
-- **Under way:** [the protocol and the format finished](steps/K10i-sync-and-format.md), every open finding with them, branch `sync-and-format`; then towards the first baseline. The order of the sync, D54, in `model/` since 2026-12-21, not in the driver; the limit of its read back written down, to be taken up with versions in the format; 76 a limit by D49. Next: the log (52), what a refused flush drops (53, 74), 83; then the format (34, 40), the driver, the local findings.
+- **Under way:** [the protocol and the format finished](steps/K10i-sync-and-format.md), every open finding with them, branch `sync-and-format`; then towards the first baseline. The order of the sync, D54, in `model/` since 2026-12-21, not in the driver; the limit of its read back written down, to be taken up with versions in the format; 76 a limit by D49. The log, D55, in `model/` since 2026-12-21, not in the driver; 89 a limit. Next: what a refused flush drops (53, 74), 83; then the format (34, 40), the driver, the local findings.
 - **After it:** [faults in the recovery and under load](steps/K10i-enumeration-more.md), then the [first baseline](steps/B1-baseline.md), before K11.
 - **Behind:** the Russian documents, since `276c2d8`: they catch up after K10i.
 

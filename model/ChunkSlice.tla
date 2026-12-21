@@ -204,9 +204,10 @@ RebuildAbove ==
 
 (* Before the first write to the stripe, or a discard of X written: the bit  *)
 (* goes to one copy of its block with FUA, waited for, then to the other     *)
-(* with FUA, which only the next change of the block and the sync wait for.  *)
-(* A bit set in a block still to be written is not known to be durable.      *)
-Known == ram.g.bit /\ ~ram.g.dirty
+(* with FUA, which the write back, the next change of the block and the sync *)
+(* wait for (D55). A bit set in a block still to be written, or in one copy  *)
+(* only, is not known to be durable.                                         *)
+Known == ram.g.bit /\ ~ram.g.dirty /\ ram.second = {}
 LogDue == Idle /\ Writable /\ ~Known /\ ram.second = {} /\ (ram.cache # None \/ (ram.disc /\ ram.w.bit))
 SetLog ==
     /\ LogDue
@@ -522,6 +523,12 @@ Chosen(c1, c2, out, ro) ==
     ELSE IF one THEN Bit(c1.gen, c1.bit, 2, ~ro)
     ELSE IF two THEN Bit(c2.gen, c2.bit, 1, ~ro)
     ELSE Bit(0, TRUE, 1, ~ro)
+(* Of the log (D55): a copy not read, and the bit is taken as set, the block *)
+(* written again, with a generation above any the copy not read could hold, *)
+(* which the driver takes from the clock.                                    *)
+LogChosen(c1, c2, out, ro) ==
+    IF out = {} THEN Chosen(c1, c2, out, ro)
+    ELSE Bit(IF c2.gen > c1.gen THEN c2.gen ELSE c1.gen, TRUE, IF out = {2} THEN 2 ELSE 1, ~ro)
 
 (* A table at its resume flushes the device before it reads anything, so    *)
 (* what it reads is durable (D50). Refused, the flush is sent again; after   *)
@@ -533,7 +540,7 @@ Opened(shut) ==
         /\ LET bad == {i \in {1, 2} : W(i) \in out \/ View(W(i)) = Bad}
                gout == {i \in {1, 2} : G(i) \in out}
                c == Chosen(View("W1"), View("W2"), bad, ro)
-               g == Chosen(View("G1"), View("G2"), gout, ro)
+               g == LogChosen(View("G1"), View("G2"), gout, ro)
                dl == View("L")
                dt == View("T")
                dd == View("data")

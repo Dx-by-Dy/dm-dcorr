@@ -42,7 +42,7 @@ The terms of the project, in the order they build on each other. The source file
 | Redundancy | The share r of the columns kept for parity, given to `dcorrsetup format`: m is r × c rounded, at least 1, 6.25% by default, so 2 of 32 | Chooses the space given to parity per device | [The layout](DIAGRAMS.md#the-layout) |
 | Band | The c regions of one index in their columns, one in each | Holds whole stripes: the unit of the stripe cache, of the locks of a stripe and of the scrub to come | [The layout](DIAGRAMS.md#the-layout) |
 | Interleave unit | u neighbouring slots of a region in one column, counted from its start, 128 by default, the last of a region shorter: the logical chunks of a band fill unit j of each data column in turn, then unit j + 1 (D45) | A write in a row fills whole stripes, k × u chunks at a time, while the physical layout of D31 stays | [The layout](DIAGRAMS.md#the-layout) |
-| Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap with roles of their own, in the header; the log | The log of the stripes whose parity may not match their data: a bit is set on the device before a write back to its stripe or a discard of a member written, and cleared by the sync once its parity is durable (D32, D37) | [The log of dirty stripes](DIAGRAMS.md#the-log-of-dirty-stripes) |
+| Bitmap of dirty stripes | A bit per stripe of a group, L × R, in blocks of the bitmap with roles of their own, in the header; the log | The log of the stripes whose parity may not match their data: a bit is set on the device before a write back to its stripe or a discard of a member written, and cleared by the sync once its parity is durable (D32, D37). In the models since [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), not in the driver yet: a write back waits for both copies of the write of its bit, and a block with a copy invalid is taken with every bit set | [The log of dirty stripes](DIAGRAMS.md#the-log-of-dirty-stripes) |
 
 **Metadata**
 
@@ -588,6 +588,9 @@ The bitmap of dirty stripes is the log of D32, kept by the order of D37, points 
   every bit taken as set, all its stripes recomputed, and is written again. A table read only marks them too, but
   runs no resync, as it writes nothing ([D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device)): a
   rebuild in one of them takes the rule of a stripe marked.
+- **In the models since [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), not in the driver yet:** a write back waits for both copies of the write of its
+  bit, and a second copy refused has the block written again before it; a block of the log with one valid copy, or none, is
+  taken with every bit set, and its generation starts above any a copy not read could hold, taken from the clock.
 
 A rebuilt chunk will be checked by the CRC of the lost member, so a stripe left stale by the log could only turn a
 rebuildable chunk into a detected error, never return wrong data (D32).

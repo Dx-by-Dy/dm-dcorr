@@ -629,7 +629,7 @@ A discard has the entries of its chunk zeroed with the first copy of the bitmap,
                                      [] x = "T" -> ram.l
 >>>
 
-## older-copy-chosen SliceNew.cfg LogSound
+## older-copy-chosen SliceLostLog.cfg NoSilent
 Of two copies of a block of a bitmap the leading one is taken, whatever their generations.
 <<<
     THEN IF c2.gen > c1.gen THEN Bit(c2.gen, c2.bit, 1, ~ro)
@@ -797,14 +797,6 @@ The flushes from above are acknowledged though the flush after the bitmap of wri
        \/ FlushFails("flush") /\ hist' = Answer(TRUE) /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.pend = FALSE]
 >>>
 
-## refused-trail-not-first BitmapsLogFails.cfg LogSound
-After a trailing copy of a block of the log was refused the next change of the block goes over the leading one, the only good copy.
-<<<
-FirstAfter(i, end) == IF end = "fails" /\ i = 2 THEN 2 ELSE 1
-===
-FirstAfter(i, end) == 1
->>>
-
 ## older-copy-left BitmapsWritten.cfg WrittenSound
 A resume that finds the trailing copy older does not have it written again.
 <<<
@@ -845,7 +837,7 @@ A stripe is written to while the write of its bit is in flight.
 <<<
     /\ Kind = "log" /\ Idle /\ b \in ram.cache /\ Known(b)
 ===
-    /\ Kind = "log" /\ ram.pc \in {"idle", "set"} /\ b \in ram.cache /\ Known(b)
+    /\ Kind = "log" /\ ram.pc \in {"idle", "set"} /\ b \in ram.cache /\ b \in ram.bits
 >>>
 
 ## log-copies-at-once BitmapsLog.cfg CopyLeft
@@ -861,7 +853,7 @@ A stripe is written to though the write of its bit was refused.
 <<<
 THEN [ram EXCEPT !.pc = "idle", !.dirty = TRUE]
 ===
-THEN [ram EXCEPT !.pc = "idle", !.dirty = FALSE]
+THEN [ram EXCEPT !.pc = "idle", !.dirty = FALSE, !.half = {}]
 >>>
 
 ## log-not-written-again BitmapsLogFails.cfg LogSound
@@ -869,7 +861,7 @@ A sync whose last flush was refused does not have the block of the log written a
 <<<
        \/ FlushFails("flush") /\ ram' = [ram EXCEPT !.pc = "idle", !.pend = FALSE]
 ===
-       \/ FlushFails("flush") /\ ram' = [ram EXCEPT !.pc = "idle", !.pend = FALSE, !.dirty = FALSE]
+       \/ FlushFails("flush") /\ ram' = [ram EXCEPT !.pc = "idle", !.pend = FALSE, !.dirty = FALSE, !.half = {}]
 >>>
 
 ## log-cleared-before-parity BitmapsLog.cfg LogSound
@@ -896,12 +888,86 @@ A sync clears the bits of the log though nothing has made the parity durable.
     /\ \/ UNCHANGED <<dev, vol, low, n>> /\ ram' = [ram EXCEPT !.pc = IF Kind = "log" THEN "rest" ELSE "bits"] /\ UNCHANGED hist
 >>>
 
-## older-log-chosen BitmapsLog.cfg LogSound
+## older-log-chosen BitmapsLogTorn.cfg LogSound
 Of two valid copies the one of the smaller generation is taken.
 <<<
 IF trail.gen > lead.gen THEN Start(trail.gen
 ===
 IF trail.gen < lead.gen THEN Start(trail.gen
+>>>
+
+## log-write-before-the-second-copy BitmapsLogTorn.cfg LogSound
+A stripe is written to once the first copy of its bit is written, before the second (D55, point 1).
+<<<
+Known(b) == b \in ram.bits /\ ~ram.dirty /\ b \notin ram.half
+===
+Known(b) == b \in ram.bits /\ ~ram.dirty
+>>>
+
+## log-refused-second-taken BitmapsLogLostRefused.cfg LogSound
+A stripe is written to though the write of the second copy of its bit was refused, and that of the first may have been lost (D55, point 1).
+<<<
+         /\ ram' = IF end = "fails" THEN [ram EXCEPT !.second = None, !.first = FirstAfter(ram.second, end), !.dirty = TRUE]
+===
+         /\ ram' = IF end = "fails" THEN [ram EXCEPT !.second = None, !.first = FirstAfter(ram.second, end), !.half = {}]
+>>>
+
+## log-one-copy-as-it-is BitmapsLogTorn.cfg LogSound
+A block of the log with one valid copy is taken with the bits of that copy, not every bit set (D55, point 2).
+<<<
+      [] valid = {2} -> IF Kind = "log" THEN Start(Above, Bits, 1, TRUE, FALSE)
+===
+      [] valid = {2} -> IF Kind = "log" THEN Start(Above, trail.bits, 1, TRUE, FALSE)
+>>>
+<<<
+      [] valid = {1} -> IF Kind = "log" THEN Start(Above, Bits, 2, TRUE, FALSE)
+===
+      [] valid = {1} -> IF Kind = "log" THEN Start(Above, lead.bits, 2, TRUE, FALSE)
+>>>
+
+## log-none-from-zero BitmapsLogUnread.cfg Newest
+A block of the log with no valid copy starts its generation at 0, below that of a copy not read (52; D55, point 3).
+<<<
+      [] valid = {} -> Start(IF Kind = "log" THEN Above ELSE 0,
+===
+      [] valid = {} -> Start(0,
+>>>
+
+## log-one-copy-its-generation BitmapsLogUnreadLost.cfg LogSound
+A block of the log with one valid copy keeps the generation of that copy, which the other, not read, may exceed (D55, point 3).
+<<<
+      [] valid = {1} -> IF Kind = "log" THEN Start(Above, Bits, 2, TRUE, FALSE)
+===
+      [] valid = {1} -> IF Kind = "log" THEN Start(lead.gen, Bits, 2, TRUE, FALSE)
+>>>
+<<<
+      [] valid = {2} -> IF Kind = "log" THEN Start(Above, Bits, 1, TRUE, FALSE)
+===
+      [] valid = {2} -> IF Kind = "log" THEN Start(trail.gen, Bits, 1, TRUE, FALSE)
+>>>
+
+## slice-log-write-before-the-second-copy SliceLostLog.cfg NoSilent
+X is written back once the first copy of the bit of its stripe is written, before the second (D55, point 1).
+<<<
+Known == ram.g.bit /\ ~ram.g.dirty /\ ram.second = {}
+===
+Known == ram.g.bit /\ ~ram.g.dirty
+>>>
+
+## slice-log-one-copy-as-it-is SliceLostUnreadLog.cfg NoSilent
+A block of the log with a copy not read is taken from the other as it is, not with the bit set (D55, point 2).
+<<<
+    IF out = {} THEN Chosen(c1, c2, out, ro)
+===
+    IF out # {1, 2} THEN Chosen(c1, c2, out, ro)
+>>>
+
+## slice-log-one-copy-its-generation SliceLostUnreadLog.cfg NoSilent
+A block of the log with a copy not read keeps the generation of the copy read, which the other may exceed (D55, point 3).
+<<<
+    ELSE Bit(IF c2.gen > c1.gen THEN c2.gen ELSE c1.gen, TRUE,
+===
+    ELSE Bit(IF out = {1} THEN c2.gen ELSE IF out = {2} THEN c1.gen ELSE 0, TRUE,
 >>>
 
 ## sync-without-the-first-flush SyncOrder.cfg TrailAfterData
@@ -1277,17 +1343,6 @@ Reopen ==
     /\ Up /\ ram.shut
     /\ \E x \in Dropping : dev' = Landed(Places \ {x})
     /\ vol' = NoVol /\ ram' = [ram EXCEPT !.shut = FALSE] /\ UNCHANGED <<n, hist>>
->>>
-
-## shut-log-opened-as-it-is BitmapsLogOpening.cfg LogSound
-The same of a block of the log.
-<<<
-    /\ ram' = [Start(0, {}, 1, FALSE, FALSE) EXCEPT !.pc = "off"]
-    /\ UNCHANGED <<dev, vol, low, n, hist>>
-===
-    /\ \E i \in Copy : dev' = [j \in Copy |-> IF j # i /\ vol[j] # None THEN vol[j] ELSE dev[j]]
-    /\ vol' = NoVol /\ ram' = [ram EXCEPT !.shut = FALSE]
-    /\ UNCHANGED <<low, n, hist>>
 >>>
 
 ## trail-after-the-ack SliceLostData.cfg NoSilent

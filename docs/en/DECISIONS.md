@@ -61,6 +61,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds) | 2026-12-18 | The pin marks stay until the last flush of a sync succeeds: kept by a suspend whose sync failed and handed to the next table as the bitmap is, and kept by a sync whose last flush is refused | Checked by the model checker; in the code, its traces checked |
 | [D53](#d53-a-table-read-only-writes-nothing-to-the-lower-device) | 2026-12-18 | A table read only writes nothing to the lower device: it marks the stripes of the log in RAM, settles nothing and gives what it rebuilds to the read alone | Checked by the model checker; in the code |
 | [D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) | 2026-12-21 | The order of the sync: the trailing copies and both copies of the bitmap of written chunks before the ack, each copy read back after its flush; a resume takes the bit from the copies alone and writes the copy chosen over the other before it serves | Checked by the model checker; not in the code |
+| [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block) | 2026-12-21 | The log: a write back waits for both copies of its bit, a second copy refused writes the block again; a block of the log with a copy invalid is taken with every bit set and a generation above any, from the clock | Checked by the model checker; not in the code |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -1993,7 +1994,8 @@ numbers in [FINDINGS.md](FINDINGS.md):
 - 48 is two refused writes, as of a dying drive, and can read wrong data, point 2: to be fixed.
 - 51, found after this decision, is one refused flush with a crash, and reads wrong data, point 1: to be fixed. 52 is one
   copy unread with two crashes: it loses no data by itself, but the protection of a stripe, unseen; it goes with the fix of
-  37, as both are the choice of a copy. 53 is weighed in K10i, with the order of the sync.
+  37, as both are the choice of a copy. Both closed in the models, 37 by [D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) and, for the
+  log, with 52 by [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), on 2026-12-21. 53 is weighed in K10i, with the order of the sync.
 - 54, a refused write with a crash, and 55, a lost write beside a discard, are one fault each and lose what a flush
   acknowledged, point 1: to be fixed. Both fixes are cheap; that of 55, [D51](#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only), closes the ack window where there is no
   crash, and is in the code since 2026-12-18; that of 54, the pass that remembers a failure, is in the model of the sync and
@@ -2028,6 +2030,9 @@ numbers in [FINDINGS.md](FINDINGS.md):
   copies lost, data no copy accepts, as damage leaves it, which is to be rebuilt. No rule of a resume tells them apart,
   only a version of the copies, which the format does not have: weighed again with versions in the format, beside the read
   back after a flush, which does not reach the medium (TODO).
+- 89, of the same kind: both writes of one change of a block of the log lost leave the log as before the change, so after a
+  crash a stripe written to is not marked; its protection lost, not wrong data, by
+  [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block). A limit too.
 - Limits decided earlier fall short of point 1: a crash and a metadata block lost for good in the other copy fail the
   chunks in flight, and damage in a stripe a crash caught being written is not always rebuilt (D42, point 4). They
   stay limits until K10i weighs them again.
@@ -2357,7 +2362,8 @@ bit clear that a block with no valid copy would read as written, where a copy re
   user's choice of 2026-12-21, until versions in the format are weighed (TODO).
 - Two lost writes of one write back (76): a limit, see [D49](#d49-how-many-faults-at-once-the-driver-stands).
 - The log (52), what a refused flush drops from the cache of the drive (53, 74), a lost trailing copy and a rewrite cut short
-  (83): the next items of K10i.
+  (83): the next items of K10i. The log closed in the models the same day by
+  [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block).
 - **Open: a block of the bitmap whose copies stay invalid.** The models know a copy torn by a crash and one unread for a
   while; with neither read the resume opens again, taking it as one that will read. A block invalid for good in both copies
   has its range read only by D18 today, which reads its chunks as written and so brings 39 and 77 back; what point 4
@@ -2370,7 +2376,7 @@ operation, in the model of the sync), and that the pin marks stay until the last
 ([D52](#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds), point 3), as that flush now covers only the
 entries of the chunks discarded and the clear of the log. Neither the slice, the model of the copies nor that of the sync
 finds their removal in any configuration, and their six mutations were dropped. A copy of a block refused written first at
-the next change is now needed for the log alone. Whether the driver keeps them is decided with the driver.
+the next change is now needed for the log alone, and since [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block) not there either. Whether the driver keeps them is decided with the driver.
 
 **What it costs.** One flush and two reads of a block of the bitmap more for each sync that changes the bitmap of written
 chunks, a write with FUA more for each first write back; at a resume, the writes of the blocks whose copies differ. A flush
@@ -2385,3 +2391,68 @@ read back, a resume that serves without its fix or does not read the fix back, o
 copy dropped and taken as written, and in the model of the copies a trailing entry not zeroed. Not in the driver yet: 11 traces of the
 bitmaps of `model/traces`, written for the order of today, fail against the models, and those of the driver are not run
 against them until it takes the order.
+
+## D55. The log: a write back waits for both copies of its bit, a copy invalid sets every bit of its block
+
+**Why a choice was needed.** A write back to a stripe waits for the first copy of the block of its bit in the log of dirty
+stripes, written with FUA, not for the second (`stripe_log_set`), and a resume takes one valid copy of a block as it is, and a
+block with none from generation 0 (`bitmap_blocks_choose`). So one fault and crashes leave a stripe written to, whose parity
+may not be that of its data, with its bit clear: the newer copy unreadable at a resume, or its write lost, with a crash before
+the second (37, which the slice found for the log); the write of the second copy lost, unseen, and a crash that
+tears the first at the next change of the block; a block with no valid copy whose copy unread comes back with a larger
+generation than the new one (52). The stripe loses its protection, unseen: a rebuild in it checks the member by its CRC, so it
+fails rather than returns wrong data ([D32](#d32-the-write-hole-a-log-of-dirty-stripes)), but for an exact mix of old and new data.
+
+**Options**, from an outside review of 2026-12-16, both checked then in a copy of the model of the bitmaps: a write back that
+waits for both copies of its bit; one valid copy taken with every bit set; a generation that starts far above any other. One
+valid copy taken as all set alone did not pass; with either other part it did. Narrower than every bit set: a generation that
+tells which copy was being written, so that only a block whose newer copy is not known recomputes, a change of the format for
+a case this rare (below).
+
+**Chosen**, on 2026-12-21, the user's choice, on top of [D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back):
+
+1. A write back to a stripe whose bit was set by a write of its block waits until both copies of that write are done, not the
+   first only; a second copy refused leaves the block to be written again before it, as the first may have been lost.
+2. A resume takes a block of the log with one valid copy, or none, with every bit set: all its stripes are recomputed, and the
+   block is written again.
+3. Its generation then starts above any a copy not read could hold, which the driver takes from the clock: the real time in
+   nanoseconds is far above any count of writes of a block, and later at a second such resume. With a clock set back it is no
+   worse than today. No change of the format.
+
+**What it closes**, in the models: 52, and 37 for the log (`SliceLostLog.cfg`, `SliceOneLog.cfg`, `BitmapsLogTorn.cfg`,
+`BitmapsLogUnread.cfg`, known faults until then), and two faults of a dying drive found while it was checked: a copy unread
+with a write of the other lost (87), a write of the first copy lost with the second refused (88).
+
+**What it does not close.** Both writes of one change of a block lost leave the device as if it was not written, as 76: the
+protection of a stripe lost, not wrong data (89), a limit by [D49](#d49-how-many-faults-at-once-the-driver-stands).
+
+**What it makes needless, in the models.** With a write back waiting for both copies and a copy invalid setting the block
+whole, two rules of the log guard nothing: a copy refused written first at the next change of the block, and the reading of
+a table shut dropped at its next resume, which the model of the bitmaps checks for the log by opening it as it is. No
+configuration finds either removed, and their mutations were dropped. Taking the older of two valid copies needs a write of
+the log lost to do harm since. Whether the driver keeps them is decided with the driver.
+
+**What it costs.**
+
+- The first write back to a clean stripe waits for a second write with FUA, about one write more of latency (by our flushes
+  1.6 ms on the NVMe of the host, 8.9 ms on its HDD), once a stripe between two clears of the log; more often under a load of
+  fsync, as each sync clears the bit.
+- A copy torn or unread recomputes the whole block: by default a group of 1 GiB has about 7 000 stripes (L = 7, R = 991), one
+  block of the log. Our estimate in the assumptions of D49, to an order at best: it needs a loss of power while a copy is
+  written to the medium (at a panic the drive finishes what it began; before the write or between the copies both stay
+  valid), so about 10⁻³ a year on a desktop with an HDD, next to none on a good NVMe, whose write of one block of 4 KiB is
+  atomic at a loss of power, up to 10⁻¹ on a bad SSD under a load of fsync. Each time the data stays readable; the resync takes
+  seconds on an NVMe, from tens of seconds to tens of minutes on an HDD (not measured), and until it ends the whole group takes
+  the rule of a stripe marked in a rebuild.
+
+**Checked.** In `model/Bitmaps.tla` and `model/ChunkSlice.tla`, since 2026-12-21; the models of the sync and of the change of
+the table keep the log as one value, with no copies. The bitmaps pass with a copy torn, unread at one resume or two, a write
+lost, refused, or two of these of a dying drive (`BitmapsLogUnreadLost.cfg`, `BitmapsLogUnreadTwice.cfg`,
+`BitmapsLogLostRefused.cfg`), and the slice with a write lost and a copy unread, then damage (`SliceLostUnreadLog.cfg`).
+Eight mutations of `model/MUTATIONS` break its parts in either model: a write back after the first copy only, a second copy
+refused taken as written, one valid copy taken as it is, a generation from 0 or from the copy read. Three mutations of before
+were written again to break the wait for both copies as well (`write-before-the-log`, `refused-log-taken`,
+`log-not-written-again`), and two moved to a configuration with a write of the log lost (`older-log-chosen`,
+`older-copy-chosen`). A part of point 1, the wait
+of a block made dirty by a resume or a refused first copy, is caught by no configuration, as the copy written first is the one
+that lacks the bits; kept, as the plain form of the rule. Not in the driver yet: it goes with D54.

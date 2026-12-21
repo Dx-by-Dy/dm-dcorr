@@ -714,6 +714,29 @@ The review of the order of the sync and of the rules of the resume (findings 80 
   not in use, read back and then taken, give two flushes before the ack. Whether such a read reaches the medium, not the
   cache of the drive (a read with FUA), is the open question of the idea.
 
+### A read back after a flush, measured, 2026-12-21
+
+The proposal of the review rests on a read back that reaches the medium. Linux does not give one: `submit_bio_noacct()` in
+`block/blk-core.c` (mainline) fails a bio that carries `REQ_FUA` or `REQ_PREFLUSH` unless it is a write or a zone append,
+with a warning, so a read with FUA never reaches the driver of the drive, though the drivers of NVMe and SCSI would pass the
+bit for a read too (`nvme_setup_rw()`, `sd_setup_read_write_cmnd()`). [A patch of 2025][fua-read-patch] to allow it, for a
+second read after a checksum error, was not taken; [against it][fua-read-reply]: a FUA read does not bypass the cache, it
+makes the drive write its cache first; [the series of 2022][fua-libata] had forbidden it, as the flush machinery cannot
+enforce it.
+
+Measured on the drives of the host, a file of 1 GiB, 4 KiB with `O_DIRECT`, medians:
+
+| Drive | Write and flush | Read back after the flush | Cold read elsewhere |
+| --- | --- | --- | --- |
+| NVMe SSD (990 PRO, XFS on LVM), 500 rounds | 1.41 ms | 0.046 ms | 0.045 ms |
+| HDD (ST4000VX015, 5900 rpm, XFS), 300 rounds | 9.71 ms | 0.23 ms | 7.22 ms |
+
+On the HDD the read back is thirty times faster than a cold read and than a turn of the disk: it comes from the cache of the
+drive, not the medium. On the NVMe the two cannot be told apart by time. So a read back sees a write lost before the cache of
+the drive, or dropped from it by a refused flush, not one the drive loses between its cache and its medium; and it costs
+little, about 3% of a write and a flush on both. A read that reaches the medium would need a command sent past the block
+layer to a whole NVMe or SCSI drive (not to a partition of LVM or md), or the cache of the drive turned off.
+
 ### Faults are what is counted
 
 For faults, unlike crashes, there are counts, from distributed systems: f processes that stop need 2f + 1 replicas, f
@@ -874,3 +897,6 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 [par2]: https://github.com/Parchive/par2cmdline
 [guerraoui-levy]: https://infoscience.epfl.ch/record/83824/files/paper.pdf?version=1
 [levy-thesis]: https://infoscience.epfl.ch/items/e7415266-cef6-445f-aa09-78889951ac73?ln=en
+[fua-read-patch]: https://patchwork.kernel.org/project/linux-block/patch/20250311201518.3573009-14-kent.overstreet@linux.dev
+[fua-read-reply]: https://patchwork.kernel.org/comment/26289691
+[fua-libata]: https://lore.kernel.org/all/Y7QnXs7ztFdTfChd@x1-carbon/T/

@@ -348,3 +348,12 @@ of ours; the lost copy is caught by `KnownLostWritten` and `VLostW*` once the re
   stays unreadable keeps the table from opening, as it may hide the newer one; variant 1 rewrites such a copy. Both rest on a
   read back that reaches the medium, not the cache of the drive, which is not checked yet; neither touches the lost writes of
   the entries and the data (76, 83), the log (52) or what a refused flush drops (53, 74).
+
+### The read back, checked, 2026-12-21
+
+The user chose variant 1 and asked whether a read with FUA exists and what a read back costs. Linux fails a read bio with
+`REQ_FUA` in `submit_bio_noacct()` (mainline; a patch of 2025 to allow it not taken), though NVMe and `sd` would pass the bit.
+Measured on the host (`/tmp/flushlat/readback.py`, the HDD run by the user as root): a read back after the flush costs 0.046 ms
+on the NVMe (as a cold read) and 0.23 ms on the HDD, where a cold read takes 7.2 ms: the HDD answers it from its cache. So the
+read back of variant 1 sees a write lost before the cache of the drive or dropped from it by a refused flush, not one lost
+between the cache and the medium; written into RESEARCH ("A read back after a flush, measured"). Waits the user's decision.

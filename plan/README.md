@@ -7,7 +7,7 @@ stages in [TODO.md](../docs/en/TODO.md). The plan links there and does not say i
 
 ## Now
 
-- **Under way:** [the protocol and the format finished](steps/K10i-sync-and-format.md), every open finding with them, branch `sync-and-format`; then towards the first baseline.
+- **Under way:** [the protocol and the format finished](steps/K10i-sync-and-format.md), every open finding with them, branch `sync-and-format`; then towards the first baseline. The order of the sync waits since 2026-12-21: variant 1 chosen and checked in copies of the models, but its read back does not reach the medium; the limit is written down, to be taken up again (TODO).
 - **After it:** [faults in the recovery and under load](steps/K10i-enumeration-more.md), then the [first baseline](steps/B1-baseline.md), before K11.
 - **Behind:** the Russian documents, since `276c2d8`: they catch up after K10i.
 

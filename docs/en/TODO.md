@@ -135,9 +135,11 @@ in a run, **From reading** means it was only found in the code.
   bitmap alone, each read back after its flush and compared, the entries of a discard zeroed only after both copies read
   back with the bit clear, a resume that copies the newer copy over the other and reads it back, and opens again when no
   copy reads; or the copies written in turn, only the one not in use, read back and then taken, with two flushes before the
-  ack. Whether a read back after a flush reads the medium, not the cache of the drive, and what it costs, comes after. Then
-  the models into `model/`, D54 and the driver, and the bound of its crashes justified, see [Models of the
-  protocols](#models-of-the-protocols). The reasoning on the flushes: [Crashes, flushes and
+  ack. Both were checked in copies of our models on 2026-12-21, with a control for each part, and both pass the review's
+  cases and every ordinary configuration; the user chose the first. Its read back, though, does not reach the medium, see
+  the item on it below, so the choice waits (the user, 2026-12-21): the models stay in their copies, not in `model/`, until
+  it is taken up again. Then the models into `model/`, D54 and the driver, and the bound of its crashes justified, see
+  [Models of the protocols](#models-of-the-protocols). The reasoning on the flushes: [Crashes, flushes and
   faults](RESEARCH.md#crashes-flushes-and-faults-is-there-a-count).
 - **A write back whose data and leading copy are both lost passes in silence.** Found on 2026-12-21 in the slice, in a copy
   of the models of K10i; not run. Two lost writes of one cause, then a crash: the trailing copy accepts the old data, or a
@@ -152,6 +154,17 @@ in a run, **From reading** means it was only found in the code.
   beyond point 1 of D49; each alone passes. The outside review of 2026-12-21 found it with one fault, a refused flush of the
   writes of the resume and a crash that tears the copy of the bitmap among them (82). Fix, from that review: a resume that
   fails to make its writes durable serves nothing it decided, and opens again, the writes sent again from RAM.
+- **A read back after a flush does not reach the medium.** Measured on 2026-12-21 (see [A read back after a flush,
+  measured](RESEARCH.md#a-read-back-after-a-flush-measured-2026-12-21)): Linux fails a read with `REQ_FUA` in the block
+  layer, and the HDD of the host answers a read of a block just flushed from its cache, in 0.23 ms against 7.2 ms for a cold
+  read. So the read back that the order chosen in K10i takes as the witness of a write (the first proposal of the outside
+  review) sees a write lost before the cache of the drive, or dropped from it by a refused flush, not one the drive loses
+  between its cache and its medium. Its cost is small, about 3% of a write and a flush. The ways, to choose from when the
+  order of the sync is taken up again (the user's choice of 2026-12-21: stop here, the limit written down): the read back as
+  it is, and that limit written into the decision and the requirements; a read with FUA sent past the block layer where the
+  lower device is a whole NVMe or SCSI drive, about a turn of an HDD for each, with the read back as it is elsewhere; or
+  versions that tell a lost write at a read (Parity Lost and Parity Regained), a change of the format, with those of stage 2
+  (D46).
 - **A lost write of the trailing copy leaves data a flush acknowledged unreadable after a rewrite cut short.** From an
   outside review on 2026-12-21, run in its copy of the slice; not run in the VM. The trailing copy written in a sync is lost
   unseen, the flush from above is acknowledged; a rewrite then puts its leading copy and is cut short by a crash before its

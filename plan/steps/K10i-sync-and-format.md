@@ -357,3 +357,16 @@ Measured on the host (`/tmp/flushlat/readback.py`, the HDD run by the user as ro
 on the NVMe (as a cold read) and 0.23 ms on the HDD, where a cold read takes 7.2 ms: the HDD answers it from its cache. So the
 read back of variant 1 sees a write lost before the cache of the drive or dropped from it by a refused flush, not one lost
 between the cache and the medium; written into RESEARCH ("A read back after a flush, measured"). Waits the user's decision.
+
+### Stopped here, 2026-12-21
+
+The user: stop here, write the limits down, come back to it later. Where things stand, to start again from:
+- the order of the sync: variant 1 (the copies of the bitmap of written chunks read back after their flush, the bit from the
+  copies alone, a resume that writes the copy chosen over the other before it serves), chosen; variant 2 (the copies in
+  turn) checked too. Both in copies of the models, `~/.cache/dcorr-tla/syncB/v1` and `v2`, with `fulltear` (the old rules with
+  the tears, the positive control); not in `model/`;
+- the limit: a read back does not reach the medium (no FUA read in Linux; the HDD answers it from its cache), so a write the
+  drive loses between its cache and its medium is not seen; in TODO with the three ways to choose from;
+- left besides: findings 76 and 83 (lost writes of the entries and the data), the log (52, the review's proposals for it),
+  53 and 74 (keep what a refused flush drops in RAM), 79 and 82 with variant 1 only by two faults; the bound of the crashes
+  (TODO, Models of the protocols); then the models into `model/`, the traces, the mutations, D54, the docs, the driver.

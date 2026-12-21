@@ -14,3 +14,7 @@ Moved here word for word from the plan kept in one file until 2026-12-20; what i
 Added on 2026-12-20: in "Parity Lost and Parity Regained" (FAST 2008, so far known to us by its abstract) the scrub is the main way a damaged block gets into the
 parity and the good copy is lost. To be held against the scrub before its model: it never recomputes a parity from a member whose CRC it
 does not trust, finding 36 being of the same kind.
+
+Added on 2026-12-21, the paper read whole (RESEARCH.md, "Parity Lost and Parity Regained, read whole"): their remedy without versions
+is to check a member on the same path for the scrub, the parity and the rebuild as for a read from above, which D51 does for the parity
+and the rebuild; the scrub must too. In their numbers the scrub raises the chance of loss about three times where it does not.

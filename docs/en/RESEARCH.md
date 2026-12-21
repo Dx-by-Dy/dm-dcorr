@@ -551,6 +551,111 @@ and FAST'08, Meza, Zheng FAST'13) are not repeated; its readings of them are to 
 13. **Design for the damaged drive, not the average one.** A drive with an error goes on having them, and a tenth of
     the drives hold most errors: the redundancy is sized for a drive that is failing, while its data is moved off.
 
+## Parity Lost and Parity Regained, read whole
+
+Read on 2026-12-21, whole, for the order of the sync and the versions (K10i): [Krioukov et al., FAST'08][krioukov],
+NetApp and the University of Wisconsin. Above, only what detects what was taken from it.
+
+### What they did
+
+A model checker of their own, not a general one, over **one stripe** of RAID-4 (4 data disks and a parity disk in the
+numbers), its blocks made of entries, each an atomic sector. A scheme is written in its primitives (disk read, disk
+write, parity, the checks of the scheme), and the checker applies every sequence of user reads, user writes (additive
+parity, from the other members, or subtractive, from the old data and the old parity, partial or full stripe) and
+scrubs, with **exactly one error**, and keeps the states it reached, the data disks taken as interchangeable. A read
+from the user ends in a check of validity by the checker: **corrupt data** if it is not the data written (a silent wrong
+read), **data loss** if the scheme detects the error and cannot recover. The output is a state machine from the clean
+state; probabilities of field data are put on its transitions afterwards (section 5).
+
+The errors (3.2, table 2): a **latent sector error** (a read fails; a write always succeeds, the drive remaps); a
+**corruption** (a sector gets a new value); a **lost write** (success reported, no sector of the block written); a
+**torn write** (only the first sector of the block written, success reported); a **misdirected write** (the target loses
+the write, the victim, in another stripe, is overwritten with a block of valid layout). Checksums and parity never collide
+by assumption: the spirit of a protection, not the choice of the hash.
+
+**Not in the model:** a crash or a loss of power, a write cache and its flushes, a refused write or flush, a cache dropped,
+two errors, concurrent requests, a restart, discard, metadata of the scheme itself apart from the blocks of the stripe.
+
+### What they found
+
+Every scheme of the real systems of their table 1 has a hole with one error. Linux software RAID is listed with RAID and
+scrubbing only.
+
+| Scheme (each with RAID and scrubbing) | With one error |
+| --- | --- |
+| Bare RAID | Only a latent sector error is handled; any other error returns corrupt data |
+| Checksum per sector, in the block | Corruption detected; torn, lost and misdirected writes return corrupt data (each sector agrees with its checksum) |
+| Checksum per block, in the block | Torn writes detected too; a lost or misdirected write leaves old data with its old checksum, consistent: corrupt data |
+| Parental checksum (in a block read first, as an inode) | No corrupt data, but **data loss**: it is checked on user reads only, so a scrub or an additive parity computes the parity from the bad data (**parity pollution**), and the later read detects the error with nothing left to rebuild from |
+| Write-verify (each write read back), with block checksums | Lost and torn writes caught as they happen; a misdirected write's victim returns corrupt data; a read for every write |
+| Physical identity (disk and block in the block) | Misdirected writes detected on every read, scrub and parity computation included; a lost write keeps the right identity: corrupt data |
+| Logical identity (inode and offset, checked from the parent) | Like the parental checksum: data loss by pollution |
+| Version mirroring with logical identity | Lost writes handled; a misdirected write of a block with a higher version pollutes the parity (data loss); one of the parity block makes every member look old (**data loss declared**, a false alarm of the policy) |
+| Version mirroring with logical and physical identity and block checksums | No data loss and no corrupt data with one error |
+
+**Parity pollution** (4.1, figure 7) is the general one: any scheme that computes parity from data on the disk that it did not
+verify spreads one bad block into the parity, and a scrub, which recomputes parity, is its main cause; in their numbers scrubbing
+raises the chance of loss with a parental checksum about three times (0.486% against 0.153% a year, 4 + 1 nearline disks).
+Their remedy, if no versions: check the data **on the same path for the scrub, the parity computation and the rebuild** as for the
+user read (4.7).
+
+**Version mirroring** (4.6): each data block holds a version, incremented at every write; the parity block holds the list of
+the versions of the members it encodes. A member read for a parity computation or a scrub is compared with its entry there; on
+a mismatch **the higher version is the newer**, and the other is rebuilt from it. A user read does not pay a read of the parity
+block, as it checks the logical identity instead; only an additive parity computation does. The width of the version matters: the
+1-bit "write stamp" of Dell Powervault tells only that data and parity disagree, not which is right. The versions themselves are
+trusted, apart from a misdirected write of a block that holds them, which the physical identity catches.
+
+Their trade-off of section 5: a parental checksum turns corrupt data into data loss, more often: 0.486% of loss against 0.041% of
+corrupt data with a checksum in the block.
+
+### Their terms and ours
+
+| Theirs | Ours |
+| --- | --- |
+| Parental checksum | The CRC of each sector in the metadata of its region, apart from the data, in a **leading** and a **trailing copy**; checked on a read from above, for a member of a stripe operation and the old data of read-modify-write, and for a rebuild ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)), which is their remedy for pollution |
+| Physical identity | The logical sector and a salt per device in the seed of the CRC (point 6 above); the headers of the blocks of the metadata, the bitmaps and the log (group, index, role) |
+| Logical identity | None: there is no file system |
+| Block checksum in the block | None: a sector of data has no spare bytes |
+| Write-verify | Option 2 of D51, turned down: a read for every write back |
+| Version mirroring | None yet: the third candidate of K10i, a copy of the version of each member beside the parity |
+| Scrub | To come, K11 |
+| Corrupt data / data loss | A wrong read (NoSilent of `model/Contract.tla`) / a read error, never silent |
+| One error | [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands): one fault with crashes, and two of one cause never silent |
+
+### Our findings in it
+
+- **Parity pollution** is 55 (the resync computes the parity from the old data of a lost write, which the trailing copy
+  accepts), the second part of 60 (a parity dropped, then the old data rebuilt) and the fault 63 showed: all of the trailing copy
+  accepting the data before a write back, closed with no crash by D51, which checks the data on every path, as they advise.
+- **Data loss** in their sense is 74 (a refused flush drops the data and both parities: an error, nothing to rebuild from)
+  and 46 and 45 (no copy of the CRC accepts the data): detected, not recovered.
+- Their lost, torn and misdirected writes and corruption are in our threat model ([ARCHITECTURE.md](ARCHITECTURE.md#threat-model));
+  the misdirected write is the one fault of theirs that neither the models nor the enumeration of faults has: a write landing on a
+  victim elsewhere is only in tests written by hand, a region shifted whole with its metadata (`test_corruption.py`) and a copy
+  of the superblock found where another belongs (`test_superblock.py`).
+- **Not in their model, so the paper says nothing of them:** everything with a crash, a refused write or a refused flush: 36,
+  37, 39, 45 to 48, 49 and 60 with a crash, 51 to 53, 74, 75; the order of the sync; the linear CRC of 34, as their checksums never
+  collide by assumption.
+
+### What follows for K10i
+
+1. Their version mirroring is the third candidate, worked out by others with one error and no crash. What it rests on, **the
+   higher version is the newer**, also answers the question of a crash between the data and its parity, in both directions: a
+   member newer than its entry in the parity says the parity is old, an entry newer than the member says the member's write was
+   lost. Whether that holds here has to be shown in our model, not taken from the paper.
+2. Where its version would live: not in the data, which has no spare bytes, but beside the CRC in the metadata entry of the member,
+   with a copy in the entry of the parity slot. Then the version is only as durable as that entry, and the entry of a parity
+   deferred (D39) or still in RAM at a crash comes no sooner than the parity: the question of the step stands.
+3. The width: one bit tells only that the two disagree. A counter that wraps needs a rule for the wrap, as the generations of
+   the bitmaps and the log already have (52 is of a generation that starts again at 0).
+4. Their false alarm of the policy (one bad block of versions makes every member look old) is to be looked for in ours: a block
+   of metadata whose copy of the versions is damaged must not condemn the members, but be rebuilt from them.
+5. The scrub of K11 must check each member by its CRC before it recomputes a parity: by their numbers the scrub is the main
+   cause of pollution.
+6. A misdirected write could join the alphabet of the enumeration of faults (a write that also lands on another block of the
+   stripe or the metadata), with the faults in the recovery and under load of K10i, or after them.
+
 ## Redundancy on a single drive
 
 Read on 2026-11-17, to place the driver among what exists: what other systems give on one drive, and at what

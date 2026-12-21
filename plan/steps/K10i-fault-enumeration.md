@@ -250,3 +250,4 @@ Moved here word for word from the plan kept in one file until 2026-12-20; what i
   Steps: 1 measure (requests a scenario, determinism, seconds a run); 2 the oracle, the enumeration, the checker; 3 single faults, scenarios all
   sequences up to 3 operations; 4 singles with a loss of power; 5 pairs on about 10 chosen scenarios; 6 findings, docs. Faults found are
   collected, not fixed on the way. Our guess, not measured: 30 requests, 75 singles, 2800 pairs a scenario, 2 s a run. docs/ru still behind (D52, D53 too).
+- 2026-12-21: merged into `dev-correction` by the user's word (a fast forward to `aadb00a`); the branch deleted.

@@ -13,6 +13,9 @@ To come, after the choice of the order of the sync. Agreed with the user on 2026
    this kind, and the enumeration cannot see it. Not whole by its nature, as the orders are too many: a load at random, with faults at random,
    the seed kept, the reads checked by the same history of promises. It finds errors, and proves nothing by finding none.
 
+Added on 2026-12-21, from the paper of FAST'08 read whole: the misdirected write, the one error of theirs that neither the models nor the
+enumeration has (a write that lands on another block too, as a lost write for its target), a candidate for the alphabet here or after.
+
 ## Open questions
 
 - The volume of the first: which scenarios, and whether a fault before the loss is combined with one after it.

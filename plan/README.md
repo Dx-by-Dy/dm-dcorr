@@ -7,8 +7,7 @@ stages in [TODO.md](../docs/en/TODO.md). The plan links there and does not say i
 
 ## Now
 
-- **Done, to be reviewed:** [the enumeration of faults](steps/K10i-fault-enumeration.md), a part of K10i, branch `fault-enumeration`.
-- **Next:** [the protocol and the format finished](steps/K10i-sync-and-format.md), every open finding with them; then towards the first baseline.
+- **Under way:** [the protocol and the format finished](steps/K10i-sync-and-format.md), every open finding with them, branch `sync-and-format`; then towards the first baseline.
 - **After it:** [faults in the recovery and under load](steps/K10i-enumeration-more.md), then the [first baseline](steps/B1-baseline.md), before K11.
 - **Behind:** the Russian documents, since `276c2d8`: they catch up after K10i.
 
@@ -41,8 +40,8 @@ In the order they were done or are to be. The dates are those of the commits, of
 | [K10h](steps/K10h-models.md) | The models of the protocols | Done | 12-16 to 12-17 |
 | [K10i, A and B](steps/K10i-review-fixes.md) | The fixes of the reviews: the plan, the flush at a resume, a fresh chunk | Under way | 12-17 to 12-18 |
 | [K10i, C to E](steps/K10i-pin-marks.md) | Pin marks, a table read only, a failed pass | Done | 12-19 |
-| [K10i, the enumeration](steps/K10i-fault-enumeration.md) | The enumeration of faults | Done, in `fault-enumeration` | 12-21 |
-| [K10i, the sync and the format](steps/K10i-sync-and-format.md) | The protocol and the format finished, every open finding | To come |  |
+| [K10i, the enumeration](steps/K10i-fault-enumeration.md) | The enumeration of faults | Done | 12-21 |
+| [K10i, the sync and the format](steps/K10i-sync-and-format.md) | The protocol and the format finished, every open finding | Under way |  |
 | [K10i, more faults](steps/K10i-enumeration-more.md) | Faults in the recovery, and under load | To come |  |
 | [B1](steps/B1-baseline.md) | The first baseline | To come |  |
 | [K11](steps/K11-scrub.md) | The scrub | To come |  |

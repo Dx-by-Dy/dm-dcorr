@@ -315,3 +315,36 @@ the ack; and, apart: the leading, data and trailing writes read back against los
 for before a write to a stripe and a doubtful block of the log taken as all dirty (52), a resume that serves nothing until its
 writes are durable (79, 82), the data and parity sent kept in RAM until a flush succeeds (53, 74).
 The user's choice: check (1) and (2) in our models first, then plan the rest (whether a read back reaches the medium, its cost).
+
+### The two proposals of the review checked in our models, 2026-12-21
+
+In copies `syncB/v1` (variant 1) and `syncB/v2` (variant 2) of the models, both from B6 without the rebuild from the entries
+(the zeroing of a discard after the ack again, the sync and the change of the table as in B6). The slice first given what the
+review found it lacked: a crash may tear a copy of the bitmap in flight, and a change of another chunk of the block (`Neighbor`)
+tears the copy it writes, in a table that may write. New configurations of the review's cases, `VLost{L,W,W3,G}{New,Old}`,
+`VUnread*`, `VRefused*`. On the old rules with the same tears (`syncB/fulltear`) they fail: `VLostL*` and `VRefused*`
+(`CopiesSound`), `VLostG*` (`NoSilent`); `VLostW*` pass there even with three writes, so the review's `ImageSet` has no control
+of ours; the lost copy is caught by `KnownLostWritten` and `VLostW*` once the read back is taken out (below).
+- Variant 1: each copy of the bitmap of written chunks read back after its flush, written again if it differs; three flushes
+  before the ack, two reads of a changed block per sync. The bit from the copies alone, the newer; a resume whose copies are not
+  both read or not equal writes the one chosen, with its generation, over the other, flushes, reads it back, before it serves;
+  no copy read, it opens again; its flush refused, it opens again; a table shut opens only if the copies agree.
+- Variant 2: only the copy not in use is written, read back after its flush, then taken as the one in use; two flushes before
+  the ack, one write and one read of a changed block per sync; the other copy is written by the next change. A resume takes the
+  newer copy read, nothing to fix; a copy unread, it opens again, as it may be the newer; a table shut opens only with both read.
+- Both pass every ordinary configuration of the slice, the bitmaps, the sync and the change of the table, the review's cases
+  above, and `KnownLostWritten`, `KnownOneWritten`, `KnownOldWritten`, `KnownNoWritten`, `KnownTornWritten`,
+  `KnownDroppedWritten`, `KnownLostData`, `KnownLostLead`; `SliceFaults` and `ZFail` (79) pass too. Left: `YTwoLost*` (76),
+  the log (`KnownLostLog`, `KnownOneLog`, `KnownRestart`, `KnownTornLog`, 52), `KnownDropped*` of the sync (53, 74).
+- Controls, each part taken out. Variant 1: the read back of the first copy (`KnownLostWritten`, `VLostW*`; in the bitmaps only
+  `ZLost`), of the second, of the fix, the fix before serving and no open with no copy read are each caught; a table shut with
+  copies that disagree, and a refused flush of the fix that serves, only by two faults (`ZFail`) or not at all in the slice.
+  Variant 2: the read back (`KnownLostWritten`, `VLostW*`, `KnownTornWritten`), no open with a copy unread (`KnownNoWritten`,
+  `KnownOneWritten`, `YUnreadLost`, `VUnread*`) and the switch to the copy written (most configurations) are caught; a table
+  shut with a copy not read, only by two refusals (`BitmapsRestart`).
+- Model errors met on the way, fixed in the copies: `Neighbor` tore a copy in a table read only, which writes nothing; `Before`
+  of the slice took a generation of a torn copy, as in variant 2 a torn copy stays until the next change.
+- What tells them apart: variant 2 has one flush and one write less per sync and nothing to do at a resume, but a copy that
+  stays unreadable keeps the table from opening, as it may hide the newer one; variant 1 rewrites such a copy. Both rest on a
+  read back that reaches the medium, not the cache of the drive, which is not checked yet; neither touches the lost writes of
+  the entries and the data (76, 83), the log (52) or what a refused flush drops (53, 74).

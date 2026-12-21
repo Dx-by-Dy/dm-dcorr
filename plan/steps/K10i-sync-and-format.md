@@ -616,3 +616,11 @@ in TODO.
 The runs before the commit: `--mutations` whole, 154: 153 caught, `opens-with-no-copy` caught by `AckedAvailable` before
 `NoSilent` on `SliceNoWritten.cfg`, a shallower break, three times of three: its expected invariant changed to it.
 `tools/check-docs.py`: the three problems of `docs/ru`. Traces not run: no model they check changed but the slice's counters.
+Read: the field study of Bairavasundaram et al. (a drive that acknowledged flushes it did not make, saved by the identity
+checked at a read and RAID), Krioukov et al. again for write-verify (their model has no cache), the abstracts of Zheng et al.
+(the text did not extract: its fonts have no plain encoding), OpenZFS and btrfs (the checksum or the generation of a child kept
+in its parent, a lost write found at the next read). Text of the PDFs taken out by a small extractor of our own in `/tmp/research`
+(no poppler on the host). Written into RESEARCH.md, "What can be checked of a drive whose acknowledgements are not trusted".
+Conclusion, for the user: nothing can be checked at the time; a lost write is found later, at a read, by something written
+apart, and repaired from redundancy; our data has that (its CRC in the metadata), our metadata has no such parent, which is
+76, 83, 91 to 93; versions as a second witness are the way of the sources, to be tried in the model.

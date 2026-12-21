@@ -737,6 +737,54 @@ the drive, or dropped from it by a refused flush, not one the drive loses betwee
 little, about 3% of a write and a flush on both. A read that reaches the medium would need a command sent past the block
 layer to a whole NVMe or SCSI drive (not to a partition of LVM or md), or the cache of the drive turned off.
 
+### What can be checked of a drive whose acknowledgements are not trusted, 2026-12-22
+
+The question of K10i after the check of availability found 91 to 93: if a successful flush is not trusted, can the driver
+check anything? Read from sources only: one drive or two on a bench of power faults would tell nothing.
+
+**What the sources say.**
+
+- Write-verify, a read of each block after its write, catches lost and torn writes as they happen in the model of
+  [Krioukov et al.][krioukov] (4.4), at "a disk read as well" for every write, but their model has no write cache and no
+  flush (above): the read is taken to reach the medium. On the HDD of the host it does not
+  ([measured](#a-read-back-after-a-flush-measured-2026-12-21)), and Linux refuses a read with FUA.
+- A drive that lies about a flush is real: in the field study of [Bairavasundaram et al.][bairava] (6.1.3) one model
+  "sometimes returned success without committing the data to stable storage", and a power cycle lost it; "thanks to block
+  identity protection (and RAID)" no data was lost: the lost write was found at the next read, by an identity written with the
+  block, and rebuilt from parity. Lost writes are found only "during file system reads" there (2.3), never at write time.
+  Lost or misdirected writes hit about 0.04% of nearline and 0.007% of enterprise disks in their first 17 months (as cited by
+  Krioukov et al., 2.2).
+- SSDs under power faults: 13 of 15 failed in some way, unserializable writes among the failures ([Zheng et al., FAST
+  2013][zheng]); in the journal version only three SSDs of 17 and one enterprise HDD kept the expected semantics ([Zheng et
+  al., TOCS 2016][zheng16]). Both read in their abstracts only: the text of the paper did not extract.
+- ZFS keeps the checksum of a block in the pointer of its parent, not with the block, so a write that never reached the
+  disk, or a misdirected one, mismatches at the next read and is repaired from a mirror or RAID-Z ([OpenZFS][openzfs-checksums]);
+  btrfs keeps in the pointer of the parent the generation that last changed the child, and "parent transid verify failed" is
+  the lost write found ([btrfs][btrfs-trouble]). Both chain to a root rewritten by copy on write.
+
+**What follows.** Nothing a host sends can tell, at the time, what a lying drive will keep: a read is answered from its cache,
+a read with FUA does not exist in Linux and only asks the drive to write its cache first, and a cache turned off is the drive's
+word too. Every system read above finds a lost write **later, at a read, by something written apart from the block**, and repairs
+it from redundancy. Ours does so for the data: the CRC of a sector lives in the metadata of its region, a parental checksum in
+their terms, and a lost write of data is found and rebuilt from parity. What has no parent here is the metadata itself: a lost
+write of a block of entries, of a copy of the bitmap or of the log leaves a valid older block, which nothing tells from the new.
+That is 76, 83 and 91 to 93 (91 a lost write of data, but read when the copies of the CRC have moved on), and what the read
+back of D54 was for.
+
+| Mechanism | With an honest drive | With a drive that lies about its flushes |
+| --- | --- | --- |
+| A read back after a flush (D54) | Sees a write lost before the cache of the drive, or dropped by a refused flush | Sees nothing: answered from the cache |
+| Kept entries written again after a refused flush (D56) | What a refused flush drops | Nothing: such a drive refuses nothing |
+| The CRC of data in the metadata | A lost write of data, found at a read and rebuilt | The same, while the metadata and the parity are durable |
+| A lost write of metadata | Not found: a valid older block | Not found |
+| Versions written apart, compared at a read, the higher the newer (version mirroring) | A stale copy told by its number | The same, at a read, while the second witness lives |
+| A scrub (K11) | Finds later, repairs while the redundancy holds | The same |
+
+So the read back of D54 and the one proposed for 83 can only see a write lost before the cache, a fault no source counts
+apart, since D56 writes again what a refused flush drops; and a second witness written apart, as versions, is the one way of
+the sources that answers a lost write of metadata. Where it would live and whether it closes 76, 83 and 91 to 93 with crashes
+is for the model, as point 1 of [What follows for K10i](#what-follows-for-k10i) above already says.
+
 ### Faults are what is counted
 
 For faults, unlike crashes, there are counts, from distributed systems: f processes that stop need 2f + 1 replicas, f
@@ -900,3 +948,5 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 [fua-read-patch]: https://patchwork.kernel.org/project/linux-block/patch/20250311201518.3573009-14-kent.overstreet@linux.dev
 [fua-read-reply]: https://patchwork.kernel.org/comment/26289691
 [fua-libata]: https://lore.kernel.org/all/Y7QnXs7ztFdTfChd@x1-carbon/T/
+[openzfs-checksums]: https://openzfs.github.io/openzfs-docs/Basic%20Concepts/Checksums.html
+[btrfs-trouble]: https://btrfs.readthedocs.io/en/latest/trouble-index.html

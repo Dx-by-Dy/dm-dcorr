@@ -212,3 +212,76 @@ open) to be weighed again in the optimization, should the flushes have to be few
 - Left: the answer on D18; into `model/`; the traces of the bitmaps; `model/MUTATIONS` (each part of B6 a mutation, all of them run);
   the docs (D54, PROTOCOL, the glossary: the sync and the ack window, FINDINGS: 36, 37, 46, 49, 51, 60 and the new one, TODO,
   DIAGRAMS); the commit; then the outside review.
+
+### Entries under a clear bit, 2026-12-21
+
+The user keeps D18 (data that can be read is read) and has the case of `BitmapsWrittenUnread` closed from the side of the
+entries: a clear bit means empty entries. Its trace has no discard: a first write back cut by a crash (the leading entry durable,
+the bit not), zeros read, then a crash tears one copy of the block and the other is unread, and D18 reads the old data. Modelled
+in the copy `full`, each part with a control that fails without it:
+- zeroing at the next sync is not enough (a crash before it, then D18): the resume zeroes the entries under a clear bit with FUA
+  before the table serves (`ResumeZero` in `Bitmaps.tla` and `Sync.tla`); then reads need not wait.
+- the resume finds them through the log of dirty stripes (a first write back and a discard both set the bit of the stripe first):
+  so the bit of a stripe is cleared only by the sync after the one that zeroed the entries of its chunks (`Clearable` and
+  `ram.zero`); a suspend takes that sync too (`Ended` in `Table.tla`); a first write back refused has its leading entry zeroed
+  by the next sync. New invariant `StaleLogged` (sync, table): entries under a clear bit are empty or the stripe is in the log.
+- a refused write of the second copy of the bitmap of written chunks fails the flush from above and has the block written again
+  from that copy, as a refused flush after it does (51); found by a configuration of a refused write and an unread copy.
+- The discard of a chunk whose bit is clear needs nothing more: its entries are empty already, so 39 closes too.
+- All bitmaps, sync and table configurations pass.
+Found on the way, in the B6 model of the bitmaps (scratch, not in `model/` yet; to FINDINGS at the commit): the doubt comes with
+one valid copy, so also after a plain crash that tears the copy being written (discard, first copy, power lost): the range
+then refuses reads and writes with no fault of the device. The slice has no torn copies of the bitmaps and does not show it. To
+the user: doubt on a copy unread only, or a doubt ended at the resume by the bits rebuilt from the entries of the range.
+
+### The bits rebuilt from the entries, 2026-12-21
+
+The user chose to end the doubt at the resume by the bits rebuilt from the entries of the range. Modelled in `full`, first in
+`Bitmaps.tla` (an oracle), then in `Sync.tla` and in the slice, which has both copies of the bitmap, the log, both entries, the data
+and copies unread, so it judges the rules against the faults:
+- Bits taken from the entries where both copies of a block read are wrong: a discard whose zeroing of the leading entry is lost,
+  then acknowledged, looks like a first write back cut short (`KnownLostLead` silent). So with two copies read the bits come from
+  them; from the entries only for a block without two copies read (one or both unread, or torn), and then: in a stripe of the log,
+  a leading entry not empty and the data it accepts, or a trailing one not empty (a rewrite under way); elsewhere a leading entry
+  not empty. Both copies unread: the range read only, as by D18, but read by those bits (`KnownNoWritten` still fails there).
+- The zeroing of a discard: the leading entry with the first copy of the bitmap, before the ack; the trailing one after it.
+- With two copies read, in a stripe of the log: a bit set is cleared where the leading entry is empty and the data is not what the
+  trailing one accepts (a discard under way, not acknowledged); a bit set with the leading entry empty has it restored from the
+  trailing one; the entries under a bit clear are zeroed.
+- What a resume changed (the block, the zeroed or restored entries) is written before the table serves: the copy unread first,
+  a flush, the other, a flush (`FixWrite` in the slice, every partial end of a crash in it); refused, the table is shut. Without
+  it two resumes decide differently (data read, then zeros).
+- Generations: the copy unread is written first, as its generation may be the larger.
+- Slice: all ordinary configurations pass but `SliceFaults` (a refused flush at a resume and damage together, two faults of two
+  causes: each alone passes); `KnownLostWritten`, `KnownOneWritten`, `KnownLostData`, `KnownLostLead`, `KnownOldWritten` pass;
+  `YTwoLost*` (76), `KnownNoWritten`, `KnownLostLog`, `KnownOneLog` fail as before. `Bitmaps.tla` and `Sync.tla` still have an
+  earlier version (bits taken from the entries also with two copies read, the first write back cut short taken as written) and
+  are to follow the slice; then the controls of each part in the slice.
+
+### The same rules in Bitmaps and Sync, and the controls, 2026-12-21
+
+`Sync.tla` and `Bitmaps.tla` follow the rules of the slice now: with the copies read, a bit set cleared where the leading entry
+is empty and the data is not what the trailing one accepts, the leading entry restored from the trailing one, the entries under a
+bit clear zeroed, all written before the table serves (`ResumeFix`, in `Bitmaps.tla` the copy to be written first, a flush, the
+other); the rebuild only in `Bitmaps.tla` (an oracle on `low`), as `Sync.tla` has one bitmap. The invariants of `Sync.tla` take the
+bits a resume would take from what is durable (`DevBits`), and `StaleLogged` says that outside the log a bit is set where the
+leading entry is not empty. `Table.tla`: a reload takes nothing the old table waits to zero, and joins its pin marks to its own.
+A refused write of the second copy of the bitmap needs no error to the flush from above any more (one copy left is rebuilt from
+the entries): the handling of B6 again. All configurations of the five models pass but `SliceFaults` (slice) and the scratch
+`ZFail` (bitmaps), each two faults of two causes, each alone passing; and the known faults left: `YTwoLost*` (76),
+`KnownNoWritten`, `KnownLostLog`, `KnownOneLog`, `KnownRestart`, `KnownTornLog`, `KnownDropped*` (sync).
+
+Controls, each part taken out, against all the configurations of its model:
+- Slice: the rebuild (copy trusted instead): `KnownOldWritten`, `ZStale`; the clear of a discard under way: `Available` in seven
+  configurations and silent in four; the restore of the leading entry: `XLostTwoOld`, `YRestartLost`, `KnownOldWritten`; the
+  zeroing under a bit clear: `ZStale`, `KnownOldWritten`; the fix written before serving: five; the leading entry zeroed before the
+  ack: `KnownOneWritten`, `YUnreadLost`, `ZStale`; the rewrite under way in the rebuild (`dt # Empty`): `KnownOneWritten`,
+  `YUnreadLost`; the data the leading entry accepts in the rebuild: `KnownOldWritten`, `ZStale`. The order of the copies in the fix:
+  none (the slice tears no copy of a bitmap; a scratch `ZOrder` neither).
+- Bitmaps: the rebuild: `Backed` in eight and `KnownTornWritten`; the clear: `Backed` in eight; the zeroing: `WrittenSound` in
+  seven; the fix before serving: five; the zeroing before the ack: three; the order of the copies in the fix: only `ZLost`
+  (an unread copy and a lost write, two faults).
+- Sync and Table: the clear: `CrcKept` in eleven; the restore, the zeroing, the fix before serving, the leading entry zeroed before
+  the ack: `StaleLogged` in twelve each; the zeroing of a first write back refused: `StaleLogged` in `TableFails`, `TableResumes`.
+- Left, as the user wants (2026-12-21): this stays as it is until the outside review, which may bring other ideas; then
+  into `model/`, the traces, the mutations, the docs (D54, findings), the commit of the models.

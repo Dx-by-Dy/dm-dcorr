@@ -695,10 +695,24 @@ A link can go where the reader can tell the combination that the order was to pr
 - the cyclic commit of Transactional Flash: a mark in each page replaces the commit record;
 - our version in the CRC, weighed in the step and not needed.
 
-What follows here, a guess to be checked in the models: since a block of the bitmap of written chunks with no valid copy is
-rebuilt from its entries at a resume, its two copies may go in one batch: a crash that tears both leads to the rebuild. That
-gives two flushes before the ack with guarantees nearer to B6 than to B5. The danger is a lost write: a copy that was not
-written looks like a valid older one.
+What followed here, a guess: since a block of the bitmap of written chunks with no valid copy was to be rebuilt from its
+entries at a resume, its two copies might go in one batch. The outside review below refuted both the rebuild and the
+guess: a crash then tears both copies.
+
+### What an outside review added, 2026-12-21
+
+The review of the order of the sync and of the rules of the resume (findings 80 to 84) gave, in its copy of our models:
+- **A bound under conditions, not a theorem.** If the data must be durable before a copy of the bitmap may say it is
+  written, the last whole copy must never be lost, and nothing read back proves a write, then the first write of a chunk
+  needs three ordered points of durability: the data, the first copy, the second copy, then the ack. FUA on the second
+  copies can replace the third flush, still three waits in a row.
+- **No rule of a resume can serve alone.** Two behaviours of one lost write each leave the same image of the device where the
+  contract wants the data in one and zeros in the other (finding 81). What tells them apart has to be learnt before the ack:
+  that a write landed, or more kept.
+- **A read back as the witness.** A copy read again after its flush and compared with what was written makes a lost write a
+  failure the program sees, and so lets the chain be cut otherwise: the copies of the bitmap written in turn, only the one
+  not in use, read back and then taken, give two flushes before the ack. Whether such a read reaches the medium, not the
+  cache of the drive (a read with FUA), is the open question of the idea.
 
 ### Faults are what is counted
 

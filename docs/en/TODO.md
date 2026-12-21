@@ -114,7 +114,7 @@ in a run, **From reading** means it was only found in the code.
   but a second crash before the sync after that write back leaves the trailing copy, which accepts it, and the read
   gives it without an error, as the item on the ack window below. Fix: with that of the entries a discard leaves, below,
   or with that of the ack window. In the models of K10i closed by the order chosen there, see the item on it in this section.
-- **The order of the sync and the rules of a resume chosen in K10i are in a copy of the models only.** By the choice of the
+- **The order of the sync chosen in K10i is in a copy of the models only, and the rules of its resume do not hold.** By the choice of the
   user on 2026-12-21 (B6), checked in a copy of the models with a control for each part: after the first flush, the
   trailing copies, the first copies of the changed blocks of the bitmap of written chunks and the leading copies of the
   entries discarded, zeroed, in one batch; a flush; the second copies of those blocks; a flush; the flushes from above
@@ -126,8 +126,17 @@ in a run, **From reading** means it was only found in the code.
   failed; what the resume changed is written before the table serves, the copy not read first. Three flushes before a flush
   from above completes, one more than today. In the models it closes the ack window (36, 60), one valid copy (37), a write
   back with one copy of its CRC (46), two crashes after a discard (49), the second copy dropped (51) and the entries a
-  discard or a first write back leaves (39, 77); it leaves 52, 53, 74, 76 and 79. Next: an outside review, then the models
-  into `model/`, D54 and the driver, and the bound of its crashes justified, see [Models of the
+  discard or a first write back leaves (39, 77); it leaves 52, 53, 74, 76 and 79. The outside review of 2026-12-21 refuted
+  the rules of the resume: one lost write of a leading copy or of a bit of the log and a copy of the bitmap torn by the next
+  change of its block make the rebuild from the entries give zeros for data acknowledged, or data discarded (80), and two
+  behaviours of one lost write each leave the same image where the contract wants the data in one and zeros in the other
+  (81), so no rule of a resume can serve: the sync has to learn that a write landed, or keep more, before the ack. Its
+  proposals, to be checked in our models next (the user's choice of 2026-12-21): the bit taken from the copies of the
+  bitmap alone, each read back after its flush and compared, the entries of a discard zeroed only after both copies read
+  back with the bit clear, a resume that copies the newer copy over the other and reads it back, and opens again when no
+  copy reads; or the copies written in turn, only the one not in use, read back and then taken, with two flushes before the
+  ack. Whether a read back after a flush reads the medium, not the cache of the drive, and what it costs, comes after. Then
+  the models into `model/`, D54 and the driver, and the bound of its crashes justified, see [Models of the
   protocols](#models-of-the-protocols). The reasoning on the flushes: [Crashes, flushes and
   faults](RESEARCH.md#crashes-flushes-and-faults-is-there-a-count).
 - **A write back whose data and leading copy are both lost passes in silence.** Found on 2026-12-21 in the slice, in a copy
@@ -140,8 +149,15 @@ in a run, **From reading** means it was only found in the code.
   model of the bitmaps, in a copy of the models of K10i, with the rules of the resume chosen there; not run. Shut, it
   reads by what it decided; a second fault of another cause then lets a later resume decide otherwise: a refused flush and
   damage, or a refused write and a copy unread, give the old data or zeros without an error. Two faults of two causes,
-  beyond point 1 of D49; each alone passes. Fix, if cheap: a table shut by a refused resume reads by the bits on the
-  device, or fails the reads that its decisions would change.
+  beyond point 1 of D49; each alone passes. The outside review of 2026-12-21 found it with one fault, a refused flush of the
+  writes of the resume and a crash that tears the copy of the bitmap among them (82). Fix, from that review: a resume that
+  fails to make its writes durable serves nothing it decided, and opens again, the writes sent again from RAM.
+- **A lost write of the trailing copy leaves data a flush acknowledged unreadable after a rewrite cut short.** From an
+  outside review on 2026-12-21, run in its copy of the slice; not run in the VM. The trailing copy written in a sync is lost
+  unseen, the flush from above is acknowledged; a rewrite then puts its leading copy and is cut short by a crash before its
+  data: neither the data nor the parity matches a copy of the CRC, and the read fails, also in the order of today (83). A
+  fresh chunk guards a refused write, not one the drive says it made. Fix, from that review: the trailing copy read back
+  after its flush before a write back may go over the leading one, one read of a metadata block.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector

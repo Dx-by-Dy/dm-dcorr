@@ -294,3 +294,24 @@ decided before it serves; the flushes of a sync are the longest chain of its ord
 guess: the two copies of a block of the bitmap in one batch, now that a block with none valid is rebuilt, to be checked);
 faults are what is counted. Into TODO, at the user's request: the bound of the crashes of the order chosen is to be justified
 before the driver takes it (inductive invariants with Apalache, or more crashes on the slice).
+
+### The outside review, 2026-12-21
+
+Asked of an outside model, as an abstract storage program, with the scrubbed models; its answer, its runs and its copies of the
+models are outside the repository (plan/LOCAL.md). Seven of its counterexamples run again here and confirmed, each of one fault
+and crashes. Findings 80 to 84:
+- the rebuild from the entries does not hold: a leading copy lost, or its zeroing, or a bit of the log lost, and a copy of the
+  bitmap torn by the next change of its block (80); two behaviours of one lost write each give the same image of the device with
+  the data wanted in one and zeros in the other, so no rule of a resume can serve (81); a refused flush of the fixes of a resume
+  is enough for 79 (82); a lost trailing copy and a rewrite cut short leave acknowledged data unreadable, today too (83); our
+  model of the change of the table had no step for the fixes of a resume (84);
+- our models missed 80 to 82: the slice tears no copy of a bitmap, the model of the bitmaps has the entries as an oracle;
+- known limits it restated, not findings: data lost with its parity deferred, and damage in that window, cannot be rebuilt
+  (`LostDataRead`, `DamageRead`); a CRC does not give back bytes.
+Its proposals: (1) the bit from the copies of the bitmap alone, each read back after its flush; the zeroing of a discard after
+both read back clear; a resume that copies the newer copy over the other with the same generation, reads it back, and opens
+again when no copy reads; (2) the copies written in turn, only the one not in use, read back and then taken: two flushes before
+the ack; and, apart: the leading, data and trailing writes read back against lost writes (76, 83), both bits of the log waited
+for before a write to a stripe and a doubtful block of the log taken as all dirty (52), a resume that serves nothing until its
+writes are durable (79, 82), the data and parity sent kept in RAM until a flush succeeds (53, 74).
+The user's choice: check (1) and (2) in our models first, then plan the rest (whether a read back reaches the medium, its cost).

@@ -871,3 +871,20 @@ the reading of an invalid copy of the log changed; `--traces` 86 of 97 as expect
 before (run on both); `tools/check-docs.py --no-mermaid` the three problems of `docs/ru`. Written: FINDINGS (99, a row for the
 new way), TODO (the item of 99 in place of that of the misdirected write in no model), the threat model in ARCHITECTURE, a line
 of D49, PROTOCOL, DEPLOY.
+
+**Night, item 5: `KnownWrittenUnreadLost` by two writes with FUA in turn, D58, 2026-12-22.** Taken before item 2, as it was
+quick and item 2 wants long runs. The rule of the outside reviewer (its `Unread.tla`): a cancel writes the mark T with FUA and
+waits, then the mark End with FUA and waits, two blocks that read as empty; a resume that reads T in the other group cancels
+that place again, as T may be a write lost in the cache, a restart of the host having come between the two. In the model of the
+bitmaps first (`/tmp/i5`): `TMark`, `EndMark`, `Valid`, `Cancels`, the steps `openT` and `openE` between the writes of the resume
+and its flush, writes from above waiting for them; then in the slice, the same with `fixT` and `fixE`, as the models do one
+protocol. A hole decided: where the write of a mark is lost, what the cache of the device held for that place before stays and
+may still land, the worse case; where it lands, the cache holds nothing more for that place. `KnownWrittenUnreadLost.cfg`
+passes, renamed `BitmapsWrittenUnreadLost.cfg` (git mv, staged); `BitmapsWrittenUnreadRestart.cfg` new, with a restart of the
+host in place of a crash. Mutations: `cancel-without-the-end` (Newest, on `BitmapsWrittenUnreadLost`) and
+`cancel-mark-not-redone` (Newest, on `BitmapsWrittenUnreadRestart`), each caught; `no-cancel` brought to `Cancels`. The cost:
+two writes of 4 KiB with FUA one after the other for each place of the other group that did not read or shows T, at a resume
+only. Written: D58, the glossary (cancel), PROTOCOL, TODO, DEPLOY.
+The runs before the commit of item 5: the bitmaps and the slice whole, 86 pass or find their known fault (25 min 48 s);
+`--mutations` 153 caught (313 s); `--traces` 86 of 97 as expected, the same 11 of the bitmaps; `tools/check-docs.py
+--no-mermaid` the three problems of `docs/ru`. The copies, the sync and the table not run again: no module of theirs changed.

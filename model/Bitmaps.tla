@@ -78,6 +78,10 @@ VARIABLES
 vars == <<dev, vol, low, ram, n, hist>>
 
 Block(gen, bits) == [gen |-> gen, bits |-> bits]
+(* The two marks of a cancel, empty blocks of two kinds that read as such. *)
+TMark == [gen |-> 0, bits |-> {}, mark |-> "T"]
+EndMark == [gen |-> 0, bits |-> {}, mark |-> "End"]
+Valid(b) == b \notin {Torn, TMark, EndMark}
 NoVol == [i \in Copy |-> None]
 
 (* pc: what the worker is at; "down" after a crash, "off" after a restart of *)
@@ -98,7 +102,7 @@ Start(gen, bits, first, dirty, ro) ==
     [pc |-> "idle", gen |-> gen, bits |-> bits, first |-> first, dirty |-> dirty, pend |-> FALSE, second |-> None,
      half |-> IF Kind = "log" /\ dirty THEN bits ELSE {},
      ro |-> ro, cache |-> {}, zero |-> {}, marked |-> IF Kind = "log" THEN bits ELSE {}, serving |-> FALSE,
-     shut |-> FALSE, sec |-> None, wgood |-> gen, wtop |-> gen, wout |-> {}]
+     shut |-> FALSE, sec |-> None, wgood |-> gen, wtop |-> gen, wout |-> {}, wmarks |-> {}]
 
 (* low, of a chunk: what its data and its entries give a read, durable (d)   *)
 (* and in the cache of the device (v): Data, or None for a read that fails.  *)
@@ -207,7 +211,7 @@ FlushFails(which) ==
 (* fails.                                                                   *)
 Writable == ~ram.ro /\ ~ram.shut
 WriteAbove(b) ==
-    /\ Up /\ ram.pc \notin {"open0", "open1"} /\ Writable /\ n.writes < MaxWrites /\ b \notin ram.cache
+    /\ Up /\ ram.pc \notin {"open0", "openT", "openE", "open1"} /\ Writable /\ n.writes < MaxWrites /\ b \notin ram.cache
     /\ ram' = [ram EXCEPT !.cache = @ \cup {b}]
     /\ n' = [n EXCEPT !.writes = @ + 1]
     /\ hist' = IF Kind = "written" THEN [hist EXCEPT ![b] = Stored(@, Data)] ELSE hist
@@ -234,7 +238,7 @@ FlushAbove ==
 ReadAbove(b) ==
     /\ Kind = "written" /\ Up
     /\ \E v \in {Zero, Data} :
-         /\ ram.pc \notin {"open0", "open1"}
+         /\ ram.pc \notin {"open0", "openT", "openE", "open1"}
          /\ v = IF b \in ram.cache THEN Data ELSE IF b \notin ram.bits THEN Zero ELSE Gives(b)
          /\ hist' = [hist EXCEPT ![b] = Returned(@, v)]
     /\ UNCHANGED <<dev, vol, low, ram, n>>
@@ -445,7 +449,7 @@ HostRestart ==
 (* none the resume opens again. Of the log one valid copy is taken with     *)
 (* every bit set, as none is, and the generation starts above any a copy    *)
 (* not read could hold, which the driver takes from the clock (D55).        *)
-Above == LET gens == {Held(i).gen : i \in {j \in Copy : Held(j) # Torn}} IN
+Above == LET gens == {Held(i).gen : i \in {j \in Copy : Valid(Held(j))}} IN
          IF gens = {} THEN 0 ELSE CHOOSE g \in gens : \A h \in gens : g >= h
 Chosen(valid) ==
     LET lead == Held(1)
@@ -467,17 +471,19 @@ Chosen(valid) ==
 (* as it, as one that did not read may hide a refused publication of a      *)
 (* larger generation, leaving those that match; and a block that            *)
 (* never passes into each place of the other group that did not read, as   *)
-(* it may hide a larger generation (a cancel). With no copy read the resume *)
+(* it may hide a larger generation (a cancel, D58: T then End with FUA, and  *)
+(* again where T is read). With no copy read the resume                     *)
 (* opens again; a table shut opens only with nothing to write.              *)
 Largest(S) == CHOOSE b \in S : \A c \in S : b.gen >= c.gen
 Published(valid, out) ==
     LET c == Largest({Held(i) : i \in valid})
-        fix == out # {} \/ \E i \in Group(c.gen) : Held(i) # c IN
-    [Start(c.gen, c.bits, 1, fix, FALSE) EXCEPT !.wout = out]
+        marks == {i \in Copy \ Group(c.gen) : Held(i) = TMark}
+        fix == out # {} \/ marks # {} \/ \E i \in Group(c.gen) : Held(i) # c IN
+    [Start(c.gen, c.bits, 1, fix, FALSE) EXCEPT !.wout = out, !.wmarks = marks]
 Opened(shut) ==
     \E out \in SUBSET UnreadSet :
         /\ n.unread + Cardinality(out) <= MaxUnread
-        /\ LET valid == {i \in Copy \ out : Held(i) # Torn}
+        /\ LET valid == {i \in Copy \ out : Valid(Held(i))}
                c == IF Kind = "written" THEN Published(valid, out) ELSE Chosen(valid)
                read == IF Held(2).gen > Held(1).gen THEN Held(2).bits ELSE Held(1).bits IN
            (* For the bitmap of written chunks: no copy read, the resume opens *)
@@ -494,16 +500,31 @@ ResumeShut == ~Up /\ ram.shut /\ Opened(TRUE) /\ UNCHANGED <<dev, vol, low>>
 (* and a refused flush opens the table again.                              *)
 Mend(r) ==
     LET b == Block(r.gen, r.bits)
-        same == {i \in Group(r.gen) : i \in r.wout \/ Held(i) # b}
-        cancel == r.wout \ Group(r.gen) IN
-    [i \in same \cup cancel |-> IF i \in same THEN b ELSE Torn]
+        same == {i \in Group(r.gen) : i \in r.wout \/ Held(i) # b} IN
+    [i \in same |-> b]
+(* A cancel, by the rule of the outside review of question 8: each place of *)
+(* the other group that did not read, or shows the mark T, gets T with FUA, *)
+(* then End with FUA, each waited for; a place still showing T at the next  *)
+(* resume gets both again.                                                  *)
+Cancels(r) == (r.wout \cup r.wmarks) \ Group(r.gen)
+Marked(C, mark, e) ==
+    /\ \E left \in [C -> {TMark, EndMark, Torn} \cup {dev[i] : i \in C}] :
+         /\ \A i \in C : left[i] \in Left(dev[i], mark, e[i])
+         /\ dev' = [i \in Copy |-> IF i \in C THEN left[i] ELSE dev[i]]
+    /\ vol' = [i \in Copy |-> IF i \in C /\ e[i] # "lost" THEN None ELSE vol[i]]
+    /\ n' = AllWrote([i \in C |-> mark], e)
 ResumeFix ==
     \/ /\ ram.pc = "open0"
        /\ \E e \in AllEnds(DOMAIN Mend(ram), "first") :
             /\ AllWritten(Mend(ram), e)
             /\ n' = AllWrote(Mend(ram), e)
-            /\ ram' = [ram EXCEPT !.pc = IF Refusal(e) THEN "open0" ELSE "open1"]
+            /\ ram' = [ram EXCEPT !.pc = IF Refusal(e) THEN "open0" ELSE IF Cancels(ram) # {} THEN "openT" ELSE "open1"]
        /\ UNCHANGED <<dev, low, hist>>
+    \/ /\ ram.pc \in {"openT", "openE"}
+       /\ \E e \in AllEnds(Cancels(ram), "first") :
+            /\ Marked(Cancels(ram), IF ram.pc = "openT" THEN TMark ELSE EndMark, e)
+            /\ ram' = [ram EXCEPT !.pc = IF Refusal(e) THEN ram.pc ELSE IF ram.pc = "openT" THEN "openE" ELSE "open1"]
+       /\ UNCHANGED <<low, hist>>
     \/ /\ ram.pc = "open1"
        /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "idle", !.dirty = FALSE, !.wgood = ram.gen]
           \/ FlushFails("open") /\ ram' = [Start(0, {}, 1, FALSE, FALSE) EXCEPT !.pc = "down"]
@@ -553,5 +574,5 @@ CopyLeft == NoFault => \E i \in Copy : dev[i] # Torn
 (* larger generation, which the next resume would take for the newer one.   *)
 (* Not in a table shut, which writes nothing and opens again as a new one:  *)
 (* a refused publication may lie there under the cache of the device.      *)
-Newest == Up /\ ~ram.ro /\ ~ram.shut /\ ~ram.dirty => \A i \in Copy : dev[i] # Torn => dev[i].gen <= ram.gen
+Newest == Up /\ ~ram.ro /\ ~ram.shut /\ ~ram.dirty => \A i \in Copy : Valid(dev[i]) => dev[i].gen <= ram.gen
 =============================================================================

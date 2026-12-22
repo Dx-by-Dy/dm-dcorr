@@ -167,8 +167,9 @@ in a run, **From reading** means it was only found in the code.
   [D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups):
   six places a block in two groups of three, a new generation published into the other group, a resume that writes its block
   over the places of its group that do not read as it and cancels the unread ones of the other; not in the format (a change of
-  the layout, with 34 and 40) nor in the driver. Left: a copy unread at a resume and its cancel lost, two faults of two causes
-  (`model/cfg/bitmaps/KnownWrittenUnreadLost.cfg`), which the reviewer closes by two writes with FUA in turn; to be decided.
+  the layout, with 34 and 40) nor in the driver. A copy unread at a resume and its cancel lost, two faults of two causes, closed
+  in the models by [D58](DECISIONS.md#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end) on 2026-12-22, a cancel
+  in two writes with FUA in turn; not in the driver.
 - **A lost write of the trailing copy leaves data a flush acknowledged unreadable after a rewrite cut short.** From an
   outside review on 2026-12-21, run in its copy of the slice; not run in the VM. The trailing copy written in a sync is lost
   unseen, the flush from above is acknowledged; a rewrite then puts its leading copy and is cut short by a crash before its

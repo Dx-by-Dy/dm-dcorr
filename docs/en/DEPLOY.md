@@ -495,6 +495,8 @@ a minute at most on each (2026-12-22, with D54, D55, D57 with `Copies = 3`, and 
 | `BitmapsLogUnreadTwice.cfg` | the log: three writes, two crashes, a copy unread at two resumes (D55) | 331,296 | under 1 s |
 | `BitmapsLogUnreadLost.cfg` | the log: three writes, two crashes, a copy unread and a write lost (87, D55) | 1,009,256 | 1 s |
 | `BitmapsLogLostRefused.cfg` | the log: three writes, two crashes, a write lost and one request refused (88, D55) | 2,588,657 | 3 s |
+| `BitmapsWrittenUnreadLost.cfg` | the bitmap of written chunks: three writes or discards, two crashes, a copy unread and a write lost: the cancel in two writes with FUA (D58; a known fault until then) | 6,922,063 | 12 s |
+| `BitmapsWrittenUnreadRestart.cfg` | the same with a restart of the host in place of a crash: a mark T read at the next resume written again (D58) | 15,004,164 | 29 s |
 | `BitmapsMisdirected.cfg` | as `BitmapsTornWritten.cfg`, the copy lost landing on another, misdirected, its place not told (2026-12-22) | 169,068 | under 1 s |
 | `BitmapsLogMisdirected.cfg` | as `BitmapsLogUnreadLost.cfg`, the copy lost landing on the other (2026-12-22) | 1,528,059 | 2 s |
 
@@ -564,7 +566,6 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownMisdirectedTrail.cfg` | a write of the log lost lands on the trailing copy after the ack, a rewrite cut: a read of data a flush acknowledged fails (83 by a misdirected write) | AckedAvailable |
 | `KnownMisdirectedLead.cfg` | a write of the bitmap of written chunks lost lands on the leading copy of a first write back after a discard, a crash: the zeros acknowledged fail (93 by a misdirected write) | AckedAvailable |
 | `KnownLieOpen.cfg` | a restart of the host, the flush of the resume lies, the settle writes the trailing copy for data only the cache holds, a crash: a read fails (97) | AckedAvailable |
-| `KnownWrittenUnreadLost.cfg` | in the model of the bitmaps, a copy unread at a resume and the write of its cancel lost in the cache: the larger generation it hides stays on the device (two faults of two causes, D57) | Newest |
 | `KnownUnreadLead.cfg` | a crash, the leading copy then unread, a write back of the chunk only it accepts cut by a crash: no copy of the CRC accepts the data | Kept |
 | `KnownRefusedCopy.cfg` | a crash, then a write of a copy of the block refused: the chunk only that copy accepts fails its reads | Served |
 | `KnownSwapped.cfg` | both copies of a block refused: a settle writes the wrong CRC into the trailing one | NoSilent |
@@ -574,12 +575,13 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownSyncLieData.cfg` | the first flush of a sync lies, a crash keeps the bit and drops the data: a read fails | Given |
 | `KnownSyncLieOpen.cfg` | the flush of a resume after a restart of the host lies, the settle, a crash: a read fails (97) | Given |
 
-The last four rows are of the model of the sync, the four before them of that of the copies, the one before them of that of the
-bitmaps, the others of the slice. `KnownRestartLost.cfg` and `KnownWrittenUnreadLost.cfg` passed until 2026-12-22, while the
+The last four rows are of the model of the sync, the four before them of that of the copies, the others of the slice.
+`KnownRestartLost.cfg` and `KnownWrittenUnreadLost.cfg` passed until 2026-12-22, while the
 device of the models dropped a lost write at once, as no read could see a value change below it or the read back of D54 reached
 the medium there; six more broke that day with them and pass again since
 [D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups),
-renamed back: `SliceLostWritten.cfg`, `SliceTornLostBitmap*.cfg`, `BitmapsTornWritten.cfg`. `KnownSameImage*.cfg` break an invariant that says an image is not reached: the path
+renamed back: `SliceLostWritten.cfg`, `SliceTornLostBitmap*.cfg`, `BitmapsTornWritten.cfg`; the second passes since
+[D58](DECISIONS.md#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end), renamed `BitmapsWrittenUnreadLost.cfg`. `KnownSameImage*.cfg` break an invariant that says an image is not reached: the path
 to it is the result. The nine known faults of the order of the sync of 2026-12-20 pass since
 [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back),
 renamed as ordinary configurations: `SliceLostData.cfg`, `SliceLostLead.cfg`, `SliceOneWritten.cfg`, `SliceLostWritten.cfg`,
@@ -596,7 +598,7 @@ read only, which the slice has, and a bitmap taken over by the next table (D27),
 members, one of them deferred at most (D = m = 1, without the guard of a group after an error), and leaves out the tombstone
 and the copies of the bitmaps; a last flush of a sync that fails is in the slice, and in the models of the sync and of the copies since D52.
 
-Each of the 151 mutations of `model/MUTATIONS` gives the violation it expects, in about five minutes of checking for
+Each of the 153 mutations of `model/MUTATIONS` gives the violation it expects, in about five minutes of checking for
 all of them with tlx (297 s on 2026-12-22, with the lying flush).
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

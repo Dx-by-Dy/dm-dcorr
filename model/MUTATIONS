@@ -1448,11 +1448,9 @@ A resume leaves the places of its group that did not read, though one may hide a
 ## no-cancel BitmapsWrittenUnread.cfg Newest
 A resume does not cancel the places of the other group that did not read.
 <<<
-        cancel == r.wout \ Group(r.gen) IN
-    [i \in same \cup cancel |-> IF i \in same THEN b ELSE Torn]
+Cancels(r) == (r.wout \cup r.wmarks) \ Group(r.gen)
 ===
-        cancel == {} IN
-    [i \in same \cup cancel |-> IF i \in same THEN b ELSE Torn]
+Cancels(r) == {}
 >>>
 
 ## mend-not-flushed SliceTornUnreadNew.cfg WrittenSound
@@ -1469,4 +1467,21 @@ A delta goes onto a parity that fails its CRC, damaged by a write misdirected on
     /\ IF ~ram.pent.whole /\ View("par") = Bad
 ===
     /\ IF FALSE
+>>>
+
+## cancel-without-the-end BitmapsWrittenUnreadLost.cfg Newest
+A cancel writes the mark T with FUA and not End after it, so a write of T lost leaves the larger generation it hides (D58).
+<<<
+            /\ ram' = [ram EXCEPT !.pc = IF Refusal(e) THEN ram.pc ELSE IF ram.pc = "openT" THEN "openE" ELSE "open1"]
+===
+            /\ ram' = [ram EXCEPT !.pc = IF Refusal(e) THEN ram.pc ELSE "open1"]
+>>>
+
+## cancel-mark-not-redone BitmapsWrittenUnreadRestart.cfg Newest
+A resume takes a place of the other group showing the mark T as cancelled, though the write of T may be lost in the cache of the
+device, the restart of the host having come before End (D58).
+<<<
+        marks == {i \in Copy \ Group(c.gen) : Held(i) = TMark}
+===
+        marks == {}
 >>>

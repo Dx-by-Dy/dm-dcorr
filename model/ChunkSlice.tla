@@ -85,6 +85,10 @@ VARIABLES
 vars == <<dev, vol, ram, n, hist>>
 
 Block(gen, bit) == [gen |-> gen, bit |-> bit]
+(* The two marks of a cancel (D58), empty blocks of two kinds. *)
+TMark == [gen |-> 0, bit |-> FALSE, mark |-> "T"]
+EndMark == [gen |-> 0, bit |-> FALSE, mark |-> "End"]
+Valid(b) == b \notin {Bad, TMark, EndMark}
 G(i) == IF i = 1 THEN "G1" ELSE "G2"
 Other(i) == 3 - i
 (* What a read of a place gives: a write the device lost while its cache   *)
@@ -118,7 +122,7 @@ Start(l, t, w, g, ro, blocked) ==
      cache |-> None, disc |-> FALSE, since |-> FALSE, zero |-> FALSE, clears |-> FALSE, pent |-> None, psince |-> FALSE,
      new |-> None, job |-> None, serving |-> FALSE, sent |-> {}, ro |-> ro, blocked |-> blocked,
      second |-> {}, wrote |-> FALSE, shut |-> FALSE, kept |-> None, pkept |-> None, redo |-> FALSE,
-     wgood |-> w.gen, wtop |-> w.gen, wout |-> {}]
+     wgood |-> w.gen, wtop |-> w.gen, wout |-> {}, wmarks |-> {}]
 Bit(gen, bit, first, dirty) == [gen |-> gen, bit |-> bit, first |-> first, dirty |-> dirty]
 
 Init ==
@@ -200,7 +204,7 @@ Destage ==
 (* What a read gave before the write of X still in the cache of the device: *)
 (* zeros, whatever lies below, if its bit was clear, which is durable then. *)
 Newest(S) == CHOOSE b \in S : \A c \in S : b.gen >= c.gen
-Newer == LET S == {dev[x] : x \in WPlaces} \ {Bad} IN IF S = {} THEN Block(0, FALSE) ELSE Newest(S)
+Newer == LET S == {dev[x] : x \in WPlaces} \ {Bad, TMark, EndMark} IN IF S = {} THEN Block(0, FALSE) ELSE Newest(S)
 Before == IF Newer.bit THEN dev["data"] ELSE Zero
 
 (* A flush that fails leaves the cache of the device as it was, or without  *)
@@ -238,7 +242,7 @@ Rebuilds == ram.pent = None /\ ram.w.bit /\ ~DataPasses /\ Taken
 -----------------------------------------------------------------------------
 (* From above. A write goes into the cache, unless X is under write back. *)
 (* A resume writing what it fixed serves nothing yet. *)
-Fixing == ram.pc \in {"fix", "fix2"}
+Fixing == ram.pc \in {"fix", "fixT", "fixE", "fix2"}
 WriteAbove(v) ==
     /\ Up /\ ~Fixing /\ Writable /\ ~Writing /\ n.writes < MaxWrites
     /\ ram' = [ram EXCEPT !.cache = v]
@@ -610,15 +614,17 @@ LogChosen(c1, c2, out, ro) ==
 (* as it, as one that did not read may hide a refused publication of a      *)
 (* larger generation, leaving those that match; and a block that            *)
 (* never passes into each place of the other group that did not read, as   *)
-(* it may hide a larger generation (a cancel). With no copy read the resume *)
+(* it may hide a larger generation (a cancel, D58: T then End with FUA, and  *)
+(* again where T is read). With no copy read the resume                     *)
 (* opens again; a table shut opens only with nothing to write, as it cannot. *)
 Opened(shut, lie) ==
     \E out \in SUBSET Expand(Unread), ro \in ReadOnly :
         /\ n.unread + Cardinality(out) <= MaxUnread
-        /\ LET valid == {x \in WPlaces \ out : View(x) # Bad}
+        /\ LET valid == {x \in WPlaces \ out : Valid(View(x))}
                c == Newest({View(x) : x \in valid})
                unread == out \cap WPlaces # {}
-               fix == unread \/ \E x \in Group(c.gen) : View(x) # c
+               marks == {x \in WPlaces \ Group(c.gen) : View(x) = TMark}
+               fix == unread \/ marks # {} \/ \E x \in Group(c.gen) : View(x) # c
                w == Bit(c.gen, c.bit, 1, fix /\ ~ro)
                gout == {i \in {1, 2} : G(i) \in out \/ View(G(i)) = Bad}
                g == LogChosen(View("G1"), View("G2"), gout, ro)
@@ -630,7 +636,7 @@ Opened(shut, lie) ==
            /\ shut => ~w.dirty
            /\ ram' = [Start(dl, dt, w, g, ro, FALSE)
                       EXCEPT !.shut = shut, !.pc = IF w.dirty /\ ~shut THEN "fix" ELSE "idle",
-                             !.wout = out \cap WPlaces]
+                             !.wout = out \cap WPlaces, !.wmarks = marks]
            /\ hist' = IF ram.pc = "off" THEN RamLost(hist, given) ELSE hist
         /\ n' = [n EXCEPT !.unread = @ + Cardinality(out), !.lies = @ + Lied(lie)]
 Resume ==
@@ -641,13 +647,21 @@ Resume ==
 (* The writes of a resume, and their flush. A refused flush opens it again. *)
 Mend(r) ==
     LET b == Block(r.w.gen, r.w.bit)
-        same == {x \in Group(r.w.gen) : x \in r.wout \/ View(x) # b}
-        cancel == r.wout \ Group(r.w.gen) IN
-    [x \in same \cup cancel |-> IF x \in same THEN b ELSE Bad]
+        same == {x \in Group(r.w.gen) : x \in r.wout \/ View(x) # b} IN
+    [x \in same |-> b]
+(* A cancel (D58): each place of the other group that did not read, or     *)
+(* shows the mark T, gets T with FUA, then End with FUA, each waited for; a *)
+(* place still showing T at the next resume gets both again.                *)
+Cancels(r) == (r.wout \cup r.wmarks) \ Group(r.w.gen)
 FixWrite ==
     \/ /\ ram.pc = "fix"
        /\ \E lost \in Lost(Mend(ram)) : Send(Mend(ram), {}, lost)
-       /\ ram' = [ram EXCEPT !.pc = "fix2"]
+       /\ ram' = [ram EXCEPT !.pc = IF Cancels(ram) # {} THEN "fixT" ELSE "fix2"]
+       /\ UNCHANGED hist
+    \/ /\ ram.pc \in {"fixT", "fixE"}
+       /\ LET ws == [x \in Cancels(ram) |-> IF ram.pc = "fixT" THEN TMark ELSE EndMark] IN
+            \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
+       /\ ram' = [ram EXCEPT !.pc = IF ram.pc = "fixT" THEN "fixE" ELSE "fix2"]
        /\ UNCHANGED hist
     \/ /\ ram.pc = "fix2"
        /\ \/ Flush("fix") /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist

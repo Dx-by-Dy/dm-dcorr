@@ -64,6 +64,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block) | 2026-12-21 | The log: a write back waits for both copies of its bit, a second copy refused writes the block again; a block of the log with a copy invalid is taken with every bit set and a generation above any, from the clock | Checked by the model checker; not in the code |
 | [D56](#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them) | 2026-12-21 | Kept entries: the data and the parity written back stay in RAM until a flush covers them, are written again by the next sync after a refused flush, and are let go after three refused in a row | Checked by the model checker; not in the code |
 | [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups) | 2026-12-22 | The bitmap of written chunks published: a new generation into three places of the other of two groups, the group before left as it is; a resume takes the largest generation read, writes it over the places of its group that do not read as it and cancels the unread places of the other; no read back | Checked by the model checker; not in the code |
+| [D58](#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end) | 2026-12-22 | A cancel of D57 is two writes with FUA in turn, the mark T then End, each waited for; a resume that reads T in the other group writes both again | Checked by the model checker; not in the code |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -2585,7 +2586,7 @@ copies unread at one resume, two faults of one cause, which two places a group d
 **What it does not close.**
 
 - A copy unread at a resume and the write that cancels it lost, two faults of two causes: the larger generation it hides
-  stays (`KnownWrittenUnreadLost.cfg`, `Newest`). The reviewer closes it by two writes with FUA in turn, a cancel then an end,
+  stays (`KnownWrittenUnreadLost.cfg`, `Newest`; closed by [D58](#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end) the same day). The reviewer closes it by two writes with FUA in turn, a cancel then an end,
   the next resume writing both again where it reads the first: cheap, as it comes at a resume with a copy unread only; to be
   decided.
 - Three lost writes of one publication: the old group stays, the bits of the last one unseen.
@@ -2606,3 +2607,36 @@ next publication after a refusal into the other group, a resume that takes any c
 group, one that cancels nothing, one that serves before its flush, and one that serves without its writes. A generation taken
 from a clock after a copy unread guards nothing within the faults of the models and was dropped. Not in the driver, nor in the
 format yet: six places a block are a change of the layout, with 34 and 40.
+
+## D58. A cancel is two writes with FUA in turn, the mark T then End
+
+**Why a choice was needed.** A resume of
+[D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups) cancels every
+place of the other group that did not read, as it may hide a larger generation, a publication refused. That cancel was one write
+in the batch of the resume: lost unseen, as a drive may lose a write and still give it to reads from its cache, the place keeps
+the larger generation on the medium, and a later resume may take it, with bits of before (`KnownWrittenUnreadLost.cfg`,
+`Newest`). Two faults of two causes, a copy unread and a write lost, which D49 asks to stand where it is cheap.
+
+**Chosen**, on 2026-12-22 at night, from the answer of the outside reviewer to question 8, by the plan the user agreed for the
+night, in the models only:
+
+1. A cancel writes the mark T into each place to cancel with FUA and waits for it, then the mark End with FUA and waits for it:
+   two blocks that read as empty, of two kinds. One of the two writes lost leaves the other on the medium, and either destroys
+   the image below.
+2. The places to cancel are those of the other group that did not read, as before, and those that show the mark T: a resume
+   that reads T in the other group writes both again, as T may be a write lost in the cache, a restart of the host having come
+   before End. End left there is a place cancelled.
+3. A refused write of a mark is sent again; then the flush of the resume, as before.
+
+**Cost.** Two writes of 4 KiB with FUA, one after the other, for each place of the other group that did not read or shows T,
+at a resume only: nothing at a sync, nothing where every place reads.
+
+**What it closes**, in the models: a copy unread and its cancel lost (`BitmapsWrittenUnreadLost.cfg`, a known fault until
+then), also with a restart of the host between the two writes (`BitmapsWrittenUnreadRestart.cfg`). The slice has the same rule.
+Mutations: [`cancel-without-the-end`](../../model/MUTATIONS) (Newest), a cancel of T alone; [`cancel-mark-not-redone`](../../model/MUTATIONS)
+(Newest), a resume that takes a place showing T as cancelled; [`no-cancel`](../../model/MUTATIONS) (Newest) brought to it.
+
+**What it does not close.** Both writes of one cancel lost: three faults. A place whose reads and writes both fail for good: a
+resume does not end, as with D57.
+
+**Not in the driver, nor in the format**: the two marks are kinds of blocks of the bitmap, with 34 and 40.

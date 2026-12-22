@@ -1198,11 +1198,12 @@ CopyLeft: crashes alone never leave a block without a valid copy. Broken by
 [`resume-without-a-flush-log`](../../model/MUTATIONS) (CopyLeft) and [`log-copies-at-once`](../../model/MUTATIONS) (CopyLeft).
 
 ```tla
-Newest == Up /\ ~ram.ro /\ ~ram.shut /\ ~ram.dirty => \A i \in Copy : dev[i] # Torn => dev[i].gen <= ram.gen
+Newest == Up /\ ~ram.ro /\ ~ram.shut /\ ~ram.dirty => \A i \in Copy : Valid(dev[i]) => dev[i].gen <= ram.gen
 ```
 
-Newest: once the block in RAM has been written, no copy on the device has a larger generation, which the next resume would
-take for the newer one; not in a table shut, which writes nothing and opens again as a new one (D57). Broken by [`log-none-from-zero`](../../model/MUTATIONS) (Newest): a block of the log with no valid copy started from
+Newest: once the block in RAM has been written, no valid copy on the device, neither torn nor a mark of a cancel (D58), has a
+larger generation, which the next resume would take for the newer one; not in a table shut, which writes nothing and opens
+again as a new one (D57). Broken by [`log-none-from-zero`](../../model/MUTATIONS) (Newest): a block of the log with no valid copy started from
 generation 0, as the driver does today (52), which `BitmapsLogUnread.cfg` finds.
 
 ## The order of the sync
@@ -1356,9 +1357,10 @@ Publish(r) == [x \in Group(NewGen(r)) |-> Block(NewGen(r), r.w.bit)]
 \* ...
 Mend(r) ==
     LET b == Block(r.w.gen, r.w.bit)
-        same == {x \in Group(r.w.gen) : x \in r.wout \/ View(x) # b}
-        cancel == r.wout \ Group(r.w.gen) IN
-    [x \in same \cup cancel |-> IF x \in same THEN b ELSE Bad]
+        same == {x \in Group(r.w.gen) : x \in r.wout \/ View(x) # b} IN
+    [x \in same |-> b]
+\* ...
+Cancels(r) == (r.wout \cup r.wmarks) \ Group(r.w.gen)
 ```
 
 The order of [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back), in the models since 2026-12-21 and not in the driver: the trailing copies of the chunks written
@@ -1377,8 +1379,11 @@ lost write, a copy torn or unread, or a refused flush, and any two crashes, and 
 [`resume-without-the-fix`](../../model/MUTATIONS) (NoSilent), [`mend-not-flushed`](../../model/MUTATIONS) (WrittenSound); in the
 model of the bitmaps by [`refused-into-the-other-group`](../../model/MUTATIONS) (NoSilent),
 [`mend-leaves-unread`](../../model/MUTATIONS) (Newest) and [`no-cancel`](../../model/MUTATIONS) (Newest); in the model of the copies
-by [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound). Left: a copy unread and its cancel lost, two faults of two
-causes (`KnownWrittenUnreadLost.cfg`).
+by [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound). A cancel is two writes with FUA in turn since
+[D58](DECISIONS.md#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end), 2026-12-22: each place of the other group
+that did not read, or shows the mark T, gets T, then End, each waited for (`Cancels`), so a copy unread and one write of its
+cancel lost leave no larger generation (`BitmapsWrittenUnreadLost.cfg`, a known fault until then). Broken by
+[`cancel-without-the-end`](../../model/MUTATIONS) (Newest) and [`cancel-mark-not-redone`](../../model/MUTATIONS) (Newest).
 ## The change of the table
 
 `model/Table.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the change of

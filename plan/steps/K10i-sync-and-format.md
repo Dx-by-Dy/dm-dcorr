@@ -921,3 +921,72 @@ simulates them in a check (2,000,004 behaviours each passed; a mutation still ch
 point 4, which was left out, so back to their text, caught; `bit-not-written` and `first-write-back-keeps-the-trail` caught by
 no configuration of the slice with D59 (tried on six more for the second), dropped and said so in D59 and PROTOCOL: 153 caught.
 The traces not run: no module of theirs changed. `tools/check-docs.py --no-mermaid` the three problems of `docs/ru`.
+
+## NIGHT REPORT, the night of 2026-12-22 to 23
+
+Branch `night-lost-metadata` from `3607f0b`, commits without the user's look at the diff; `sync-and-format` not touched. Only
+`model/`, `docs/en`, `plan/` and `tools/tlc.py`; no driver, no tests, no VM, no farm. The clock of the host, which the user said
+differs from the real one, from 05:16 to about 09:30.
+
+**The commits.**
+
+| Commit | Item | What |
+| --- | --- | --- |
+| `de81526` | 1 | A lying flush as one fault of its batch, in the slice and the sync: 96 to 98 |
+| `74b0a79` | 3 | The misdirected write in the slice, the copies, the bitmaps and the sync: 99; 83 and 93 found again |
+| `136dfa5` | 5 | D58, a cancel in two writes with FUA in turn: `KnownWrittenUnreadLost` closed; item 4 written, no fix |
+| `f1b85b2` | 2 | D59, the generations of the entries in the slice: 76 no longer silent; 100 found in the design and left out |
+
+**The findings: 5 new, 96 to 100.**
+
+- 96 (wrong data, critical): the flush before the ack lying drops the whole publication of the bitmap of written chunks with the
+  trailing copy, as all go under that one flush: zeros for data acknowledged at a first write back, the old data after a
+  discard acknowledged. One lie and a crash. Tried in a copy: the publication split in two batches under two flushes closes
+  it, at one flush more before the ack, only in a sync that publishes a block of that bitmap (a first write or a discard).
+- 97 (a read fails): the flush of a resume after a restart of the host lying, the settle writes the trailing copy for data only
+  the cache holds, then a crash.
+- 98 (a read fails only with a second fault): the first flush of a sync lying over the parity, the clear of the log kept.
+- 99 (wrong data, the format): a block of entries has no header, so a write of one copy that lands on the other, misdirected,
+  is taken there as its own and brings the entries of the neighbours as that copy held them; a rebuild then gives a version the
+  reads did not give. One fault and a crash, both ways. Tried in a copy: a header telling the copy closes it.
+- 100 (wrong data, in the design of the night, never committed): the agreement of the data with the parity as a second witness
+  for a stale copy, as first written for item 2, gave the old data after a discard.
+- Found again by the new ways: 83 (by a lie, and by a misdirected write onto the trailing copy), 93 (by a misdirected write onto
+  the leading copy), 91 to 93 as a class (the first flush lying drops the data under its bit).
+
+How many the misdirected write gave, as the user asked: one new finding, 99, of wrong data, in the model of the copies; in the
+slice none new, two found again; in the bitmaps and the sync none. And what it says for the format: the blocks of entries want
+a header; the blocks of the bitmaps need no place among the six in theirs.
+
+**What closed, in the models.** `KnownWrittenUnreadLost` by D58 (the bitmaps and the slice). 76 is no longer silent by D59
+(the slice only), a read error in its place: what the user tied to versions in the format. With D59, in the slice, the
+zeroing of the trailing copy at a first write back (D54, point 2) guards nothing, a write with FUA the driver might save.
+
+**What stays open, with what would close it and at what cost**, for the user to decide:
+1. 96: the publication split under two flushes (one flush more before the ack in a sync that publishes a block of the bitmap of
+   written chunks), tried in a copy; or the reviewer's separate barriers for the copies of one thing in general.
+2. 99: a header in each block of entries (the copy, the block, and with D59 the generation), the room of one entry of 64.
+3. 97: a resume that settles nothing before a second flush; 98: a flush between the parity and the clear in every sync, or the
+   clear left to the next sync. Not tried.
+4. 94: a question of the contract, whether over a restart of the host the value below a write the drive lost and still holds
+   in its cache stays allowed until a sync; the read that waits for a due settle closes one path of it, at a write with FUA.
+5. 83 with D59: nothing found yet that tells which data is right once the trailing copy is seen stale.
+6. 91 to 93, and the faults of the lying flush other than 96: as before.
+7. D59 itself, committed last so that the branch can be taken without it: its cost is the header of the blocks of entries
+   (63 chunks a block), three writes of 4 KiB more before the ack in a sync that wrote entries (on an HDD, in a rewrite with
+   no change of a bit, up to three more seeks a sync, an estimate, not measured), and in checking the slice 46 minutes whole
+   against 15, two of its configurations simulated as they no longer fit the memory of this host.
+
+**Holes I decided** (each in the file of the step with its item): a write with FUA stays honest when a flush lies; item 3 before
+item 2, then item 5 before item 2; a misdirected write lands below what the cache holds for the place or over it, both; an
+invalid copy of the log read as unread; a damaged parity takes no delta, the stripe marked; in the sync a misdirected write on
+the other member of a stripe counted as two erasures; where the write of a mark of a cancel is lost, what the cache held for
+that place before may still land; for (b) the table carried by the block of the bitmap in the slice, published in the batch of
+the trailing copies; the agreement rule and the eased D42 point 4 left out; SliceImage compares values only.
+
+**Runs.** Each commit: the models it changed whole, the mutations whole, the traces where a module of theirs changed (86 of 97
+as expected each time, the same 11 of the bitmaps as on `3607f0b`), `tools/check-docs.py --no-mermaid` (the three problems of
+`docs/ru` each time; once a fourth, an excerpt of PROTOCOL behind D58, found after the commit of item 5 and amended into it).
+The slice with D59: two configurations simulated, not checked whole (memory). Mutations at the end: 153, all caught. Not run: Parity's whole configurations (as agreed), `tools/tlc.py` with no names, TLC itself.
+
+**For the morning**: read the branch; `sync-and-format` is to be fast-forwarded at the user's word, to any of the commits.

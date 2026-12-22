@@ -228,7 +228,10 @@ in a run, **From reading** means it was only found in the code.
   flush, then the two other places, then the flush before the ack: one lie leaves one batch, and every break of the last
   flush is gone but 83 in a sync that publishes nothing. Its cost: one flush more before the ack, only in a sync that
   publishes a block of the bitmap of written chunks, a first write to a chunk or a discard of one written; nothing in a
-  rewrite. 98 would take a flush between the parity and the clear in every sync, or the clear left to the next sync; 97, a
+  rewrite, but with D59, which publishes in every sync after a write back, nearly every sync. Two flushes in a row after one
+  batch would pass the model of the lie as well, at the same cost, and are not taken, by the user's word of 2026-12-22: a drive
+  that ignored a flush may well ignore the next one, so more flushes raise the reliability on paper, not in practice. The split
+  stands on the same ground, one lie and not two in a row, which is to be weighed with it. 98 would take a flush between the parity and the clear in every sync, or the clear left to the next sync; 97, a
   resume that settles nothing before a second flush. To decide (the user), with the entries below.
 - **A lost write of the metadata, the bitmaps and the entries.** The research of 2026-12-22, from sources only ([What can be
   checked of a drive whose acknowledgements are not

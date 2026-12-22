@@ -990,3 +990,21 @@ as expected each time, the same 11 of the bitmaps as on `3607f0b`), `tools/check
 The slice with D59: two configurations simulated, not checked whole (memory). Mutations at the end: 153, all caught. Not run: Parity's whole configurations (as agreed), `tools/tlc.py` with no names, TLC itself.
 
 **For the morning**: read the branch; `sync-and-format` is to be fast-forwarded at the user's word, to any of the commits.
+
+## After the night, 2026-12-22
+
+**The cost of D59 counted again**, at the user's question, by the layout of `src/dcorr-format.h` replayed for 64 and 63 chunks
+a block (scratch in `/tmp/d59cost`). The night's count was wrong three times: the header of a block of entries costs nothing
+for groups up to 1 GiB, as the last block of an area is padded already, not 1.6% of the metadata; the table holds two
+generations a block of entries, of each copy, so 32 KiB for a group of 1 GiB in 9 blocks of six places each, not 2 KiB a
+block of the bitmap; and it does not fit the header of 1 MiB at groups of 4 GiB. Left out at night: the table in RAM, 32 MiB
+per TiB as much as the bitmap, and the larger read of a header at a resume. Written into D59.
+
+**Two flushes in a row against 96: not taken**, the user's word: a drive that ignored a flush may well ignore the next one, so
+more flushes raise the reliability on paper only. They would pass the model of the lie, as the split does, at its cost; the
+split stands on the same ground, one lie and not two in a row (TODO, "A flush that lies").
+
+**D59 against a write torn by sectors**, at the user's word: a header with the generation lies in one sector of eight, and
+the threat model has writes torn at 512 bytes, so a block whose header sector landed and whose sector of a chunk did not
+looks current with an old entry. Reasoned first: 76 with a crash tearing a later write of the same block is silent again.
+To be checked in the slice with the copies of the entries by sectors, a generation per sector against one per block.

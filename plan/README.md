@@ -14,7 +14,7 @@ a split under two flushes closes it in a copy), the misdirected write in four mo
 data: a block of entries taken at its other copy; a header closes it in a copy), D58, a cancel in two writes with FUA
 (`136dfa5`, `KnownWrittenUnreadLost` closed), and D59, the generations of the entries in the slice (`f1b85b2`, last, to be
 taken or left: 76 no longer silent; 83, 91 to 94 not closed; 100 found in its first design). 94 weighed: a question of the
-contract. For the user: the split of 96, the header of 99, D59, the contract of 94. Then the format (34, 40), the driver, the local findings.
+contract. After the night: the cost of D59 counted again (no room lost up to groups of 1 GiB; the table two generations a block, 32 MiB of RAM per TiB, too large for the header at groups of 4 GiB), two flushes in a row against 96 not taken, D59 against a write torn by sectors under way. For the user: the split of 96, the header of 99, D59, the contract of 94. Then the format (34, 40), the driver, the local findings.
 - **After it:** [faults in the recovery and under load](steps/K10i-enumeration-more.md), then the [first baseline](steps/B1-baseline.md), before K11.
 - **Behind:** the Russian documents, since `276c2d8`: they catch up after K10i.
 

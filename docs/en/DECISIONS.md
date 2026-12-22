@@ -2686,11 +2686,25 @@ and the mutation that drops the zeroing (`first-write-back-keeps-the-trail`) is 
 was dropped; whether the driver keeps that write with FUA is decided with the driver. And the mark of the block of the bitmap
 at a first write back (`bit-not-written`), as the slice carries the table in that block: in the format they are two blocks.
 
-**Cost.** In the format, the header: 63 chunks a block of entries instead of 64, 1.6% more of metadata, 0.05% of the device;
-the table, 4 bytes for each block of entries, 2 KiB for the 508 blocks of entries of a block of the bitmap, in a block of its
-own in each of the six places. In a sync that wrote a block of entries of an area: three writes of 4 KiB more, in the batch
-before the ack, no flush more; on an HDD three short writes in the header of the group, in the same seek as the publication of
-the bitmap where there is one. In checking: the slice holds three to five times the states it did, 46 minutes whole against
-15, and two of its configurations no longer fit the 30 GB of the host and are simulated.
+**Cost**, counted again on 2026-12-22 after the night by the layout of `src/dcorr-format.h` (the night's count had the room
+of the header and the size of the table wrong):
+
+- *The room of the header*, 63 chunks a block of entries instead of 64: nothing for groups up to 1 GiB, as the last block of
+  an area is padded already (R = 991 = 15 × 64 + 31) and R stays; 0.1% of the slots at 4 GiB with 32 columns.
+- *The table*: two generations for each block of entries, of its leading and of its trailing copy (`lg`, `tg` in the slice), 4
+  bytes each: 32 KiB for a group of 1 GiB, 9 blocks of the table of 31 regions each, about 120 MiB of slots, each block in six
+  places by the rule of D57, so 54 blocks of 4 KiB in the header. The header of 1 MiB, 256 blocks, holds 19 today, 51 with
+  D57, 105 with D59 at 1 GiB; at 4 GiB 195 with D57 and 399 with D59, which does not fit (297 with generations of 2 bytes).
+- *RAM*: the whole table, as the bitmap of written chunks is, since a publication writes a block of the table whole and the
+  metadata cache holds 32 areas only: 32 MiB per TiB, as much as the bitmap, so about 116 MiB for a drive of 4 TB.
+- *Writes*: in a sync that wrote a block of entries, three writes of 4 KiB for each block of the table whose areas it wrote,
+  mostly one, in the batch before the ack, no flush more; but that is every sync after a write back, not only one that changes
+  a bit. On an NVMe tens of microseconds in the batch; on an HDD a pass of the head to the header of the group before the ack,
+  one if the three places are in one header and up to three if they are apart (where the six places lie is not decided), of
+  the order of a flush, 8.9 ms on the HDD of the host, an estimate, not measured.
+- *Resume*: the header of each group is read in one request, 420 KiB at 1 GiB against 204 with D57 and 76 today; on an HDD
+  about 1 ms more a group, some 4 to 5 s for 4 TB, an estimate.
+- *Checking*: the slice holds three to five times the states it did, 46 minutes whole against 15, and two of its
+  configurations no longer fit the 30 GB of the host and are simulated.
 
 **Not in the driver, nor in the format yet**: with 34 and 40.

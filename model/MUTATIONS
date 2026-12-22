@@ -616,17 +616,12 @@ The trailing copy gets the new CRC with the leading one, before the data is dura
 >>>
 
 ## zeroed-before-the-clear SliceOld.cfg Available
-A discard has the entries of its chunk zeroed with the first copy of the bitmap, before the clear is durable (trace IV of the review).
+A discard has the entries of its chunk zeroed with the publication of the bitmap, before the clear is durable (trace IV of
+the review).
 <<<
-    /\ LET places == (IF ~ram.zero /\ ram.since THEN {"T"} ELSE {})
+    /\ LET trail == IF ~ram.zero /\ ram.since THEN [x \in {"T"} |-> ram.l] ELSE <<>>
 ===
-    /\ LET places == (IF ~ram.zero /\ ram.since THEN {"T"} ELSE {}) \cup (IF ram.zero THEN {"L", "T"} ELSE {})
->>>
-<<<
-           ws == [x \in places |-> CASE x = "T" -> ram.l
-===
-           ws == [x \in places |-> CASE x \in {"L", "T"} /\ ram.zero -> Empty
-                                     [] x = "T" -> ram.l
+    /\ LET trail == IF ~ram.zero /\ ram.since THEN [x \in {"T"} |-> ram.l] ELSE IF ram.zero THEN [x \in {"L", "T"} |-> Empty] ELSE <<>>
 >>>
 
 ## older-copy-chosen SliceLostLog.cfg NoSilent
@@ -779,57 +774,22 @@ The first copy of the bitmap of written chunks is written before the flush that 
     /\ \/ UNCHANGED <<dev, vol, low, n>> /\ ram' = [ram EXCEPT !.pc = IF Kind = "log" THEN "rest" ELSE "bits"] /\ UNCHANGED hist
 >>>
 
-## second-copy-before-the-flush BitmapsWritten.cfg CopyLeft
-The second copy of the bitmap of written chunks is written before a flush has made the first durable, and is not read back.
-<<<
-    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = IF ram.pend THEN "verify1" ELSE "ack", !.dirty = FALSE] /\ UNCHANGED hist
-===
-    /\ \/ UNCHANGED <<dev, vol, low, n>> /\ ram' = [ram EXCEPT !.pc = IF ram.pend THEN "second" ELSE "ack", !.dirty = FALSE] /\ UNCHANGED hist
->>>
-
 ## ack-after-a-refused-flush BitmapsWrittenFails.cfg WrittenSound
-The flushes from above are acknowledged though the flush after the bitmap of written chunks was refused.
+The flushes from above are acknowledged though the flush after the publication of the bitmap of written chunks was refused.
 <<<
-!.dirty = FALSE] /\ UNCHANGED hist
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen] /\ UNCHANGED hist
        \/ FlushFails("flush") /\ GivesUp
 ===
-!.dirty = FALSE] /\ UNCHANGED hist
+    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen] /\ UNCHANGED hist
        \/ FlushFails("flush") /\ hist' = Answer(TRUE) /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.pend = FALSE]
 >>>
 
-## older-copy-left BitmapsWritten.cfg WrittenSound
-A resume that finds the trailing copy older does not have it written again.
-<<<
-Start(lead.gen, lead.bits, IF trail.gen < lead.gen THEN 2 ELSE 1, trail.gen < lead.gen,
-                                      FALSE)
-===
-Start(lead.gen, lead.bits, 1, FALSE, FALSE)
->>>
-
-## newer-copy-first BitmapsWritten.cfg WrittenSound
-A resume that finds the trailing copy older has the leading one, the only newer, written first.
-<<<
-IF trail.gen < lead.gen THEN 2 ELSE 1, trail.gen < lead.gen
-===
-1, trail.gen < lead.gen
->>>
-
-## torn-copy-not-first BitmapsWritten.cfg CopyLeft
-A resume that finds the trailing copy torn has the leading one, the only good, written first.
-<<<
-Start(lead.gen, lead.bits, 2, TRUE, FALSE)
-===
-Start(lead.gen, lead.bits, 1, TRUE, FALSE)
->>>
-
 ## generation-not-raised BitmapsWritten.cfg WrittenSound
-A sync writes a block with the generation it had.
+A sync publishes a block with the generation it had.
 <<<
-              /\ Written(ram.first, Block(ram.gen + 1, ram.bits), end)
-              /\ ram' = [ram EXCEPT !.gen = @ + 1, !.pend
+                ws == [i \in Group(g) |-> Block(g, ram.bits)] IN
 ===
-              /\ Written(ram.first, Block(ram.gen, ram.bits), end)
-              /\ ram' = [ram EXCEPT !.pend
+                ws == [i \in Group(g) |-> Block(ram.gen, ram.bits)] IN
 >>>
 
 ## write-before-the-log BitmapsLog.cfg LogSound
@@ -1386,12 +1346,12 @@ Reopen ==
 >>>
 
 ## trail-after-the-ack SliceLostData.cfg NoSilent
-The trailing copy of the CRC is written after the flushes from above complete, not in the batch of the first copy of the
+The trailing copy of the CRC is written after the flushes from above complete, not in the batch of the publication of the
 bitmap before them (D54, point 1): a write of data lost and a crash after the ack, and the old data passes (36).
 <<<
-    /\ LET places == (IF ~ram.zero /\ ram.since THEN {"T"} ELSE {})
+    /\ LET trail == IF ~ram.zero /\ ram.since THEN [x \in {"T"} |-> ram.l] ELSE <<>>
 ===
-    /\ LET places == {}
+    /\ LET trail == <<>>
 >>>
 <<<
                                   !.t = IF ~ram.zero /\ ram.since THEN ram.l ELSE @]
@@ -1399,10 +1359,9 @@ bitmap before them (D54, point 1): a write of data lost and a crash after the ac
                                   !.t = @]
 >>>
 <<<
-          /\ ram' = [Released(ram) EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE,
-                                           !.since = ram.zero /\ @]
+          /\ ram' = [Released(ram) EXCEPT !.pc = "ack", !.psince = FALSE, !.since = ram.zero /\ @, !.sent = {},
 ===
-          /\ ram' = [Released(ram) EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE]
+          /\ ram' = [Released(ram) EXCEPT !.pc = "ack", !.psince = FALSE, !.sent = {},
 >>>
 <<<
            places == (IF ram.zero THEN {"L", "T"} ELSE {})
@@ -1436,38 +1395,12 @@ as zeros.
     /\ ram' = [ram EXCEPT !.l = ram.job.val, !.pc = "data"]
 >>>
 
-## second-copy-after-the-ack SliceOneWritten.cfg NoSilent
-The second copy of the bitmap of written chunks is written after the flushes from above complete (D54, point 1): its first
-copy lost, then a crash, and zeros for data a flush acknowledged (37).
-<<<
-    /\ ram' = IF View(W(ram.w.first)) = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
-===
-    /\ ram' = IF View(W(ram.w.first)) = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "ack"]
->>>
-
 ## resume-without-the-fix SliceStaleEntries.cfg NoSilent
-A resume whose copies of the bitmap were not both read, or differ, serves without writing the copy chosen over the other
-(D54, point 4).
+A resume whose block of the bitmap is not whole in its group, or with a copy unread, serves without its writes.
 <<<
-                      EXCEPT !.shut = shut, !.pc = IF c.dirty /\ ~shut /\ ~ro THEN "fix" ELSE "idle"]
+                      EXCEPT !.shut = shut, !.pc = IF w.dirty /\ ~shut THEN "fix" ELSE "idle",
 ===
-                      EXCEPT !.shut = shut, !.pc = "idle"]
->>>
-
-## opens-with-no-copy SliceNoWritten.cfg AckedAvailable
-A resume with no copy of the block of the bitmap of written chunks read opens, every bit taken as set (D54, point 4).
-<<<
-           /\ bad # {1, 2}
-===
-           /\ TRUE
->>>
-
-## second-copy-dropped-taken BitmapsDroppedWritten.cfg NoSilent
-A refused flush after the second copy of the bitmap of written chunks leaves the block as written (D54, point 3; 51).
-<<<
-          /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.dirty = TRUE, !.first = ram.sec.i, !.sec = None]
-===
-          /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.sec = None]
+                      EXCEPT !.shut = shut, !.pc = "idle",
 >>>
 
 ## copies-trail-not-zeroed CopiesLostNew.cfg CopiesSound
@@ -1476,4 +1409,56 @@ In the model of the copies: a first write back leaves the trailing entries of it
     /\ LET entries == [c \in Chunks |-> IF c \in Firsts(ram.job.chunks) THEN Empty ELSE ram.T[c]] IN
 ===
     /\ LET entries == ram.T IN
+>>>
+
+## publish-in-place SliceTornLostBitmapNew.cfg WrittenSound
+A sync publishes the block of the bitmap of written chunks into the group of the one last published whole, over it.
+<<<
+Publish(r) == [x \in Group(NewGen(r)) |-> Block(NewGen(r), r.w.bit)]
+===
+Publish(r) == [x \in Group(r.wgood) |-> Block(NewGen(r), r.w.bit)]
+>>>
+
+## refused-into-the-other-group BitmapsDroppedWritten.cfg NoSilent
+After a refused publication the next goes into the other group, over the one last published whole.
+<<<
+NewGen(r) == LET g == r.wtop + 1 IN IF g % 2 # r.wgood % 2 THEN g ELSE g + 1
+SyncBits ==
+===
+NewGen(r) == r.wtop + 1
+SyncBits ==
+>>>
+
+## resume-takes-any-copy SliceTornLostBitmapOld.cfg Available
+A resume takes any valid copy of the block of the bitmap of written chunks, not that of the largest generation.
+<<<
+               c == Newest({View(x) : x \in valid})
+===
+               c == CHOOSE b \in {View(x) : x \in valid} : TRUE
+>>>
+
+## mend-leaves-unread BitmapsWrittenUnreadFails.cfg Newest
+A resume leaves the places of its group that did not read, though one may hide a refused publication of a larger generation.
+<<<
+        same == {i \in Group(r.gen) : i \in r.wout \/ Held(i) # b}
+===
+        same == {i \in Group(r.gen) \ r.wout : Held(i) # b}
+>>>
+
+## no-cancel BitmapsWrittenUnread.cfg Newest
+A resume does not cancel the places of the other group that did not read.
+<<<
+        cancel == r.wout \ Group(r.gen) IN
+    [i \in same \cup cancel |-> IF i \in same THEN b ELSE Torn]
+===
+        cancel == {} IN
+    [i \in same \cup cancel |-> IF i \in same THEN b ELSE Torn]
+>>>
+
+## mend-not-flushed SliceTornUnreadNew.cfg WrittenSound
+A resume serves once its writes are sent, before a flush makes them durable.
+<<<
+       /\ \/ Flushed /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
+===
+       /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
 >>>

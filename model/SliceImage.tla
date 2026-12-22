@@ -30,11 +30,15 @@ Image ==
      L |-> IF Fresh = "L" THEN New ELSE Old,
      T |-> IF Fresh = "T" THEN New ELSE Old,
      par |-> Par,
-     W1 |-> Block(WGen, TRUE), W2 |-> Block(WGen, TRUE),
      G1 |-> Block(1, TRUE), G2 |-> Block(1, TRUE)]
+(* The copies of the bitmap of written chunks in the group of WGen; the     *)
+(* other group as it may be.                                                *)
+ImageW == [x \in Group(WGen) |-> Block(WGen, TRUE)]
 
 (* After a crash, before the resume: what the device holds is all there is. *)
-There == ~Up /\ vol = NoVol /\ dev = Image
+There == /\ ~Up /\ vol = NoVol
+         /\ \A x \in DOMAIN Image : dev[x] = Image[x]
+         /\ \A x \in DOMAIN ImageW : dev[x] = ImageW[x]
 
 MustFail == There /\ dev["data"] \notin hist.can /\ dev["par"] \notin hist.can
 MustRead == There /\ Sound /\ dev["data"] \in hist.can

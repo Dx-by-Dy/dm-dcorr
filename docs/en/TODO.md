@@ -160,16 +160,15 @@ in a run, **From reading** means it was only found in the code.
   writes of the resume and a crash that tears the copy of the bitmap among them (82). Fix, from that review: a resume that
   fails to make its writes durable serves nothing it decided, and opens again, the writes sent again from RAM. Closed so
   in the models by [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back), not in the driver yet.
-- **One copy of a block of the bitmap of written chunks lost and the other torn gives zeros for acknowledged data.** The
-  read backs of [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back)
-  were taken to see a lost write, but a drive answers a read of a block just flushed from its cache (measured on 2026-12-21,
-  see [A read back after a flush, measured](RESEARCH.md#a-read-back-after-a-flush-measured-2026-12-21)), and one that lies
-  about a flush does so too. Since 2026-12-22 the device of the models keeps a lost write in its cache for reads, the read back
-  too, and the write of one copy lost unseen, the other torn by a crash or by the next change of its block, gives zeros or the
-  old data for data a flush acknowledged, without an error (37, 80, 81 again; `model/cfg/slice/KnownLostWritten.cfg`,
-  `KnownTornLostBitmap*.cfg`, `model/cfg/bitmaps/KnownTornWritten.cfg`); a copy unread at a resume and the fix of the resume lost
-  leave a copy of a larger generation (`KnownWrittenUnreadLost.cfg`), two faults. With two copies a loss cannot be stood: the
-  next change does not know which copy is good. To be closed by the way of the item on one way against a lost write of the metadata, below.
+- **The publication of the bitmap of written chunks of D57 is in the models only.** The read backs of
+  [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back)
+  close nothing where the drive answers a read from its cache, so with two copies one lost and the other torn gave zeros or the
+  old data for data a flush acknowledged (37, 80, 81 again). Closed in the models on 2026-12-22 by
+  [D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups):
+  six places a block in two groups of three, a new generation published into the other group, a resume that writes its block
+  over the places of its group that do not read as it and cancels the unread ones of the other; not in the format (a change of
+  the layout, with 34 and 40) nor in the driver. Left: a copy unread at a resume and its cancel lost, two faults of two causes
+  (`model/cfg/bitmaps/KnownWrittenUnreadLost.cfg`), which the reviewer closes by two writes with FUA in turn; to be decided.
 - **A lost write of the trailing copy leaves data a flush acknowledged unreadable after a rewrite cut short.** From an
   outside review on 2026-12-21, run in its copy of the slice; not run in the VM. The trailing copy written in a sync is lost
   unseen, the flush from above is acknowledged; a rewrite then puts its leading copy and is cut short by a crash before its
@@ -177,7 +176,7 @@ in a run, **From reading** means it was only found in the code.
   fresh chunk guards a refused write, not one the drive says it made. Fix, from that review: the trailing copy read back
   after its flush before a write back may go over the leading one, one read of a metadata block. Found again on 2026-12-22 by
   the check of availability of the slice, with D54 to D56 (`model/cfg/slice/KnownAckedLostTrail.cfg`). A read back right
-  after a flush is answered from the cache of the drive (D54), so the fix is to come from the way of the item on one way against a lost write of the metadata, below.
+  after a flush is answered from the cache of the drive (D54), so the fix is to come from the way of the item on a lost write of the metadata, below.
 - **One lost write and a crash make data a flush acknowledged unreadable.** Found on 2026-12-22 by the check of availability
   of the slice (`AckedAvailable`), with D54 to D56, also with no parity deferred; not run in the VM. Never wrong data, but
   against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands): the data lost, the parity covering it,
@@ -187,24 +186,34 @@ in a run, **From reading** means it was only found in the code.
   `KnownAckedLostLeadNew.cfg`); and 83 above. Each leaves the data and the parity agreeing and the copies of the CRC apart, so no
   rule of a read can tell which is right. Ways weighed: for 91, a write back that finds the old data failing its CRC rebuilds
   and writes it in place first; for 92 and 93, the leading copy read back after its write with FUA, before the data; versions
-  in the format, which would tell a stale copy by its number. To decide with the way of the item on one way against a lost write of the metadata, below.
+  in the format, which would tell a stale copy by its number. To decide with the way of the item on a lost write of the metadata, below.
+- **A misdirected write is in no model.** The threat model counts it with lost writes
+  ([ARCHITECTURE.md](ARCHITECTURE.md#threat-model)), but neither the models nor the enumeration of faults has a write that
+  lands on another place: only tests written by hand, a region shifted whole with its metadata and a superblock found where
+  another belongs. For a block of metadata it is a lost write of its own place and a stale or foreign block at the other,
+  which the place in its header tells where it has one. To add to the models with the rules above (the user, 2026-12-22).
 - **A lost write of data kept in the cache of the drive and a restart of the host give the old data after the new.**
   Found on 2026-12-22 by the slice, once its device kept a lost write in its cache for reads; not run in the VM (94,
   `model/cfg/slice/KnownRestartLost.cfg`). The resume finds the new data in the cache, the cache lets it go, and the old data
   passes the trailing copy before the settle, as a table that lost its RAM no longer takes the chunk for fresh: one lost write
   and no crash, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). To be closed by the way
   of the next item, or by a resume that takes a chunk whose copies differ for fresh until it is settled.
-- **One way against a lost write of the metadata, for the bitmap and the entries alike.** The research of 2026-12-22, from
-  sources only ([What can be checked of a drive whose acknowledgements are not
+- **A lost write of the metadata, the bitmaps and the entries.** The research of 2026-12-22, from sources only ([What can be
+  checked of a drive whose acknowledgements are not
   trusted](RESEARCH.md#what-can-be-checked-of-a-drive-whose-acknowledgements-are-not-trusted-2026-12-22)): nothing can be
   checked at the time of a write; a lost write is found later, at a read, by something written apart from the block, and
   repaired from redundancy. The data has that, its CRC in the metadata; the metadata has no such parent, so a lost write of
   it leaves a valid old block a copy accepts: one copy of the bitmap lost and the other torn (the item above), 83, 91 to 94,
-  and 76, a limit. The log alone stands it, as a bit set wrongly costs only a resync. Ways to weigh, by the user's word one for
-  both: a version kept by an independent witness (version mirroring, Krioukov and others, FAST 2008), an order of writes that
-  never writes over the last good copy (three places a block, in turn), or a rule that makes what is not known safe, as the
-  log does. A question to the outside reviewer first, describing an abstract program, then the models, then the format
-  (34, 40) and the driver.
+  and 76, a limit. The outside reviewer, asked for one way for both on 2026-12-22, proposed a page of 63 chunks holding the
+  bits, the CRCs and where the data is, published by a new generation into three places of the other of two groups of
+  copies, the larger generation taken at an open and written into its group before serving, the data written out of place
+  while its parity is deferred, and no read back: checked in its models, it closes all of them and 76 too, at 9.5% of the
+  space for metadata against 3.1%, up to 11 writes of 4 KiB for one, and an open that reads every page (about 97 GiB a TiB).
+  Too dear for the drives of home users; taken in parts, by the user's choice of the same day: the rule of publication for the
+  blocks of the bitmaps, which have a generation already and are few (the bitmap of written chunks in the models since
+  [D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups)); for the entries a generation in each block (63 chunks a
+  block) with a copy of it in a table published by that rule, version mirroring, a stale block taken as lost; a lying flush
+  counted as one fault of its whole batch, to see what breaks; 94 fixed apart. Then the format (34, 40) and the driver.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector
@@ -247,7 +256,7 @@ in a run, **From reading** means it was only found in the code.
   Another way, from a second review of the same day: the flushes from above completed only once both copies of the
   changed blocks are durable, at the price of one flush more before them, as the two copies go in order. It changes
   the same order of `cache_sync` as the fix of the ack window, so both are decided together. The model of the bitmaps adds
-  a case with every copy readable (`model/cfg/bitmaps/KnownTornWritten.cfg`, `model/cfg/bitmaps/BitmapsLogTorn.cfg`): the write of the trailing copy
+  a case with every copy readable (`model/cfg/bitmaps/BitmapsTornWritten.cfg`, `model/cfg/bitmaps/BitmapsLogTorn.cfg`): the write of the trailing copy
   lost, unseen, and a crash that tears the leading one at the next change of the block. For the log it passed with a fix of
   two parts (run on a copy of the model): one valid copy taken as all set, and a write to a stripe that waits for both
   copies of its bit; the first part alone did not. Closed in the models by [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) for the bitmap of written chunks until its read back was found blind on 2026-12-22 (the item of the read back below), by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block) for the log, not in

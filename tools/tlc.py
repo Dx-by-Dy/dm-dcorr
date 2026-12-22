@@ -768,6 +768,7 @@ def block_files(log, generation, is_set, events):
     Seed = {{}}
     Failing = {{"first", "second", "flush"}}
     Drops = FALSE
+    Copies = 1
     Losing = {{}}
     Unreading = {{1, 2}}
     Discards = TRUE

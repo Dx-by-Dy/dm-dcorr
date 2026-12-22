@@ -394,49 +394,55 @@ configuration names its module in a line of its own, `\* Module: ParityContract`
 
 On the four configurations of the review the monitor came from, it gave the states of the review to the state.
 
-The slice of one chunk, `model/ChunkSlice.tla`, takes half a minute at most on each of its configurations (2026-12-22, with D54
-to D56 and a write the device lost kept in its cache for reads); TLC gave the same states on the model of 2026-12-19, and is not
+The slice of one chunk, `model/ChunkSlice.tla`, takes about three minutes at most on each of its configurations (2026-12-22,
+with D54 to D57, three copies a group of the bitmap of written chunks, `Copies = 3`, and a write the device lost kept in its
+cache for reads); TLC gave the same states on the model of 2026-12-19, and is not
 run on that of D54 yet. Since 2026-12-22 each checks `AckedAvailable` but the nine that lose a write, which break it as the four
 `KnownAcked*.cfg` below do (83, 91 to 93):
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `SliceNew.cfg` | a chunk never written, three writes or discards, two crashes | 1,696,484 | 3 s |
-| `SliceOld.cfg` | the same, the chunk written before | 2,553,588 | 4 s |
-| `SliceFaults.cfg` | two writes, two crashes, damage and a failed flush of the lower device, which may drop a write of the metadata | 4,133,289 | 6 s |
-| `SliceTables.cfg` | two writes, two crashes, under tables read only too, which write nothing (D53) | 285,314 | 1 s |
-| `SliceRestart.cfg` | three writes or discards, a restart of the host and a crash | 3,885,378 | 6 s |
-| `SliceOpening.cfg` | the same, two flushes of a resume refused, each of which may drop any write: the table may be shut (D50) | 10,723,407 | 18 s |
-| `SliceWindow.cfg` | a write of data lost, no crash: no read in the ack window takes the old data (D51) | 2,117 | 1 s |
-| `SliceDroppedOld.cfg` | a flush refused and a write of data dropped with it: the same after the next flush from above (D51) | 89,781 | 1 s |
-| `SliceDroppedRebuild.cfg` | a flush refused and the parity dropped with it, then the data damaged: the old data not rebuilt (D51) | 280,510 | 1 s |
-| `SliceLastFlush.cfg` | the last flush of a sync refused, a write back cut by a crash: the chunk stays written since the last flush, and its write back waits for a sync (D52) | 423,449 | 1 s |
-| `SliceReadOnly.cfg` | a crash, a table read only, then damage: the old data not rebuilt, as it marks the stripe by the log (D53) | 4,636 | 1 s |
-| `SliceLostTrail.cfg` | a write of the trailing copy lost, a deferred write cut by a crash, a table read only: no data older than an acknowledged flush (D53) | 62,878 | 1 s |
-| `SliceLostData.cfg` | a write of data lost, a crash after the ack: the old data does not read as good (36, D54) | 220,040 | 1 s |
-| `SliceLostLead.cfg` | a write of the leading copy lost, the parity deferred, a crash after the ack: the old data not rebuilt (36, D54) | 303,040 | 1 s |
-| `SliceOneWritten.cfg` | the newer copy of the bitmap of written chunks unread after a crash: no zeros for data a flush acknowledged (37, D54) | 138,311 | 1 s |
-| `SliceOldWritten.cfg` | the same after two crashes, with no flush from above: not the new data, then zeros (D54) | 86,167 | 1 s |
-| `SliceNoWritten.cfg` | both copies of that bitmap unread at one resume, read at the next: the table opens only once one reads (D54) | 22,543 | 1 s |
-| `SliceTornLostLogNew.cfg` | a chunk never written, a copy of the bitmap torn by a crash or the next change of its block, the write of a copy of the log lost (an outside review, 80 to 82) | 368,797 | 1 s |
-| `SliceTornLostLogOld.cfg` | the same, the chunk written before | 696,497 | 1 s |
-| `SliceTornLostLeadNew.cfg` | a chunk never written, a copy of the bitmap torn, the write of a leading copy lost (80) | 152,996 | 1 s |
-| `SliceTornLostLeadOld.cfg` | the same, the chunk written before | 300,911 | 1 s |
-| `SliceTornRefusedNew.cfg` | a chunk never written, a copy of the bitmap torn, a flush refused at a sync or at a resume, with what it drops (82) | 301,501 | 1 s |
-| `SliceTornRefusedOld.cfg` | the same, the chunk written before | 582,569 | 1 s |
-| `SliceTornUnreadNew.cfg` | a chunk never written, a copy of the bitmap torn, a copy unread at a resume | 126,693 | 1 s |
-| `SliceTornUnreadOld.cfg` | the same, the chunk written before | 242,645 | 1 s |
-| `SliceLostTwoCrashesNew.cfg` | a chunk never written, one write of data or of a copy lost, two crashes (the case of an outside review of 2026-12-13) | 985,484 | 2 s |
-| `SliceLostTwoCrashesOld.cfg` | the same, the chunk written before | 1,265,114 | 2 s |
-| `SliceLostTwoCrashesNewNoFlush.cfg` | the first of them with no flush from above | 208,744 | 1 s |
-| `SliceDiscardLost.cfg` | a discard, writes, one write of data lost, two crashes (49) | 6,045,503 | 8 s |
-| `SliceDroppedCrash.cfg` | a refused flush that drops the data or the parity, then a crash (60) | 511,073 | 2 s |
-| `SliceDroppedTwoCrashes.cfg` | a refused flush that drops any write, two crashes | 1,375,551 | 2 s |
-| `SliceUnreadLost.cfg` | a write of data lost, a crash, a copy of a bitmap unread | 1,034,821 | 2 s |
-| `SliceStaleEntries.cfg` | a first write back cut by a crash, zeros read, then one copy of the bitmap torn and the other unread (77) | 1,376,026 | 2 s |
-| `SliceLostLog.cfg` | a write of the first copy of the log lost, a crash before the second, then damage: the old data not rebuilt (D55) | 52,313 | 1 s |
-| `SliceOneLog.cfg` | the newer copy of the log unread after a crash, then damage: the same (D55) | 52,832 | 1 s |
-| `SliceLostUnreadLog.cfg` | a write of either copy of the log lost and either unread at a resume, two crashes, then damage: the same (87, D55) | 23,191,431 | 26 s |
+| `SliceNew.cfg` | a chunk never written, three writes or discards, two crashes | 9,754,747 | 13 s |
+| `SliceOld.cfg` | the same, the chunk written before | 12,288,322 | 16 s |
+| `SliceFaults.cfg` | two writes, two crashes, damage and a failed flush of the lower device, which may drop a write of the metadata | 24,815,933 | 37 s |
+| `SliceTables.cfg` | two writes, two crashes, under tables read only too, which write nothing (D53) | 1,377,064 | 3 s |
+| `SliceRestart.cfg` | three writes or discards, a restart of the host and a crash | 10,671,611 | 16 s |
+| `SliceOpening.cfg` | the same, two flushes of a resume refused, each of which may drop any write: the table may be shut (D50) | 32,726,502 | 60 s |
+| `SliceWindow.cfg` | a write of data lost, no crash: no read in the ack window takes the old data (D51) | 2,127 | 1 s |
+| `SliceDroppedOld.cfg` | a flush refused and a write of data dropped with it: the same after the next flush from above (D51) | 101,429 | 1 s |
+| `SliceDroppedRebuild.cfg` | a flush refused and the parity dropped with it, then the data damaged: the old data not rebuilt (D51) | 313,952 | 1 s |
+| `SliceLastFlush.cfg` | the last flush of a sync refused, a write back cut by a crash: the chunk stays written since the last flush, and its write back waits for a sync (D52) | 971,538 | 2 s |
+| `SliceReadOnly.cfg` | a crash, a table read only, then damage: the old data not rebuilt, as it marks the stripe by the log (D53) | 7,393 | 1 s |
+| `SliceLostTrail.cfg` | a write of the trailing copy lost, a deferred write cut by a crash, a table read only: no data older than an acknowledged flush (D53) | 107,521 | 1 s |
+| `SliceLostData.cfg` | a write of data lost, a crash after the ack: the old data does not read as good (36, D54) | 459,762 | 1 s |
+| `SliceLostLead.cfg` | a write of the leading copy lost, the parity deferred, a crash after the ack: the old data not rebuilt (36, D54) | 650,838 | 1 s |
+| `SliceOneWritten.cfg` | the newer copy of the bitmap of written chunks unread after a crash: no zeros for data a flush acknowledged (37, D54) | 1,362,051 | 2 s |
+| `SliceLostWritten.cfg` | a write of a copy of that bitmap lost in the cache of the device, then a crash: the same (37, D57) | 1,189,099 | 2 s |
+| `SliceOldWritten.cfg` | the same after two crashes, with no flush from above: not the new data, then zeros (D54) | 1,742,897 | 5 s |
+| `SliceNoWritten.cfg` | both copies of that bitmap unread at one resume, read at the next: the table opens only once one reads (D54) | 1,094,138 | 4 s |
+| `SliceTornLostLogNew.cfg` | a chunk never written, a copy of the bitmap torn by a crash or the next change of its block, the write of a copy of the log lost (an outside review, 80 to 82) | 1,871,643 | 3 s |
+| `SliceTornLostLogOld.cfg` | the same, the chunk written before | 3,419,377 | 5 s |
+| `SliceTornLostLeadNew.cfg` | a chunk never written, a copy of the bitmap torn, the write of a leading copy lost (80) | 818,930 | 2 s |
+| `SliceTornLostLeadOld.cfg` | the same, the chunk written before | 1,520,655 | 3 s |
+| `SliceTornLostBitmapNew.cfg` | a chunk never written, a copy of the bitmap torn, the write of a copy of the bitmap lost (81, D57) | 1,767,108 | 4 s |
+| `SliceTornLostBitmapOld.cfg` | the same, the chunk written before | 2,831,548 | 5 s |
+| `SliceTornLostBitmapThreeNew.cfg` | the same with three writes or discards, a chunk never written | 11,633,426 | 16 s |
+| `SliceTornLostBitmapThreeOld.cfg` | the same, the chunk written before | 19,842,191 | 25 s |
+| `SliceTornRefusedNew.cfg` | a chunk never written, a copy of the bitmap torn, a flush refused at a sync or at a resume, with what it drops (82) | 2,116,964 | 4 s |
+| `SliceTornRefusedOld.cfg` | the same, the chunk written before | 3,745,739 | 7 s |
+| `SliceTornUnreadNew.cfg` | a chunk never written, a copy of the bitmap torn, a copy unread at a resume | 2,341,725 | 5 s |
+| `SliceTornUnreadOld.cfg` | the same, the chunk written before | 4,158,566 | 8 s |
+| `SliceLostTwoCrashesNew.cfg` | a chunk never written, one write of data or of a copy lost, two crashes (the case of an outside review of 2026-12-13) | 5,601,395 | 9 s |
+| `SliceLostTwoCrashesOld.cfg` | the same, the chunk written before | 5,870,719 | 9 s |
+| `SliceLostTwoCrashesNewNoFlush.cfg` | the first of them with no flush from above | 1,189,788 | 3 s |
+| `SliceDiscardLost.cfg` | a discard, writes, one write of data lost, two crashes (49) | 28,779,371 | 34 s |
+| `SliceDroppedCrash.cfg` | a refused flush that drops the data or the parity, then a crash (60) | 1,259,381 | 2 s |
+| `SliceDroppedTwoCrashes.cfg` | a refused flush that drops any write, two crashes | 8,263,863 | 13 s |
+| `SliceUnreadLost.cfg` | a write of data lost, a crash, a copy of a bitmap unread | 5,559,633 | 7 s |
+| `SliceStaleEntries.cfg` | a first write back cut by a crash, zeros read, then one copy of the bitmap torn and the other unread (77) | 38,426,325 | 74 s |
+| `SliceLostLog.cfg` | a write of the first copy of the log lost, a crash before the second, then damage: the old data not rebuilt (D55) | 90,043 | 1 s |
+| `SliceOneLog.cfg` | the newer copy of the log unread after a crash, then damage: the same (D55) | 101,661 | 1 s |
+| `SliceLostUnreadLog.cfg` | a write of either copy of the log lost and either unread at a resume, two crashes, then damage: the same (87, D55) | 125,975,315 | 195 s |
 
 The model of the copies of the metadata, `model/Copies.tla`, two chunks in one metadata block, takes two minutes at most on
 each (2026-12-22, with D54 and a lost write kept in the cache); TLC gave the same states on the model of 2026-12-19, and is not
@@ -461,28 +467,29 @@ run on that of D54 yet:
 | `CopiesLostNew.cfg` | a chunk never written, the same (the case of an outside review of 2026-12-13, D54) | 1,833,603 | 9 s |
 
 The model of the bitmaps, `model/Bitmaps.tla`, one block of either bitmap with the bits of two chunks or two stripes, takes
-seconds on each (2026-12-22, with D54, D55 and a lost write kept in the cache); TLC gave the same states on the model of
+a minute at most on each (2026-12-22, with D54, D55, D57 with `Copies = 3`, and a lost write kept in the cache); TLC gave the same states on the model of
 2026-12-17, and is not run on that of D54 yet:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `BitmapsWritten.cfg` | the bitmap of written chunks: four writes or discards, two crashes | 240,009 | under 1 s |
-| `BitmapsWrittenFails.cfg` | three writes or discards, two crashes, any two requests refused, a refused flush dropping nothing | 838,371 | 1 s |
-| `BitmapsRestart.cfg` | the same with a restart of the host in place of one crash | 1,363,713 | 2 s |
-| `BitmapsWrittenOpening.cfg` | three writes or discards, a restart of the host, a crash, two flushes of a resume refused, which may drop copies of the block | 313,991 | 1 s |
-| `BitmapsLog.cfg` | the log: four writes, two crashes | 80,643 | under 1 s |
-| `BitmapsLogFails.cfg` | three writes, two crashes, any two requests refused, a refused flush dropping copies of the block or not | 965,108 | 1 s |
-| `BitmapsLogRestart.cfg` | three writes, a restart of the host and two crashes | 132,855 | under 1 s |
-| `BitmapsLogOpening.cfg` | three writes, a restart of the host, a crash, two flushes of a resume refused, which may drop copies of the block | 169,254 | under 1 s |
-| `BitmapsDroppedWritten.cfg` | the last flush of a sync refused and the second copy of the bitmap of written chunks dropped with it, then a crash tears the first (51, D54) | 21,730 | under 1 s |
-| `BitmapsWrittenUnread.cfg` | the bitmap of written chunks: three writes or discards, two crashes, a copy unread at a resume (37, 77) | 115,898 | under 1 s |
-| `BitmapsWrittenUnreadFails.cfg` | the same and one request refused (79) | 513,425 | 1 s |
-| `BitmapsWrittenUnreadThree.cfg` | the same with four writes or discards and three crashes | 644,440 | 1 s |
-| `BitmapsLogTorn.cfg` | the log: the write of the trailing copy lost, then a crash tears the leading one at the next change of the block (D55) | 48,621 | under 1 s |
-| `BitmapsLogUnread.cfg` | the log: a crash tears a copy, the other unread at the resume (52, D55) | 52,241 | under 1 s |
-| `BitmapsLogUnreadTwice.cfg` | the log: three writes, two crashes, a copy unread at two resumes (D55) | 275,823 | under 1 s |
-| `BitmapsLogUnreadLost.cfg` | the log: three writes, two crashes, a copy unread and a write lost (87, D55) | 788,208 | 1 s |
-| `BitmapsLogLostRefused.cfg` | the log: three writes, two crashes, a write lost and one request refused (88, D55) | 1,636,649 | 2 s |
+| `BitmapsWritten.cfg` | the bitmap of written chunks: four writes or discards, two crashes | 470,300 | 1 s |
+| `BitmapsWrittenFails.cfg` | three writes or discards, two crashes, any two requests refused, a refused flush dropping nothing | 2,967,392 | 13 s |
+| `BitmapsRestart.cfg` | the same with a restart of the host in place of one crash | 7,206,086 | 25 s |
+| `BitmapsWrittenOpening.cfg` | three writes or discards, a restart of the host, a crash, two flushes of a resume refused, which may drop copies of the block | 1,046,119 | 3 s |
+| `BitmapsLog.cfg` | the log: four writes, two crashes | 115,767 | under 1 s |
+| `BitmapsLogFails.cfg` | three writes, two crashes, any two requests refused, a refused flush dropping copies of the block or not | 1,668,364 | 2 s |
+| `BitmapsLogRestart.cfg` | three writes, a restart of the host and two crashes | 172,589 | under 1 s |
+| `BitmapsLogOpening.cfg` | three writes, a restart of the host, a crash, two flushes of a resume refused, which may drop copies of the block | 220,569 | under 1 s |
+| `BitmapsDroppedWritten.cfg` | the last flush of a sync refused and the second copy of the bitmap of written chunks dropped with it, then a crash tears the first (51, D54) | 42,909 | under 1 s |
+| `BitmapsTornWritten.cfg` | the write of a copy of that bitmap lost, then a crash tears the copies of the next publication (D57) | 38,650 | under 1 s |
+| `BitmapsWrittenUnread.cfg` | the bitmap of written chunks: three writes or discards, two crashes, a copy unread at a resume (37, 77) | 695,238 | 1 s |
+| `BitmapsWrittenUnreadFails.cfg` | the same and one request refused (79) | 4,599,280 | 15 s |
+| `BitmapsWrittenUnreadThree.cfg` | the same with four writes or discards and three crashes | 5,126,462 | 12 s |
+| `BitmapsLogTorn.cfg` | the log: the write of the trailing copy lost, then a crash tears the leading one at the next change of the block (D55) | 58,818 | under 1 s |
+| `BitmapsLogUnread.cfg` | the log: a crash tears a copy, the other unread at the resume (52, D55) | 62,187 | under 1 s |
+| `BitmapsLogUnreadTwice.cfg` | the log: three writes, two crashes, a copy unread at two resumes (D55) | 331,296 | under 1 s |
+| `BitmapsLogUnreadLost.cfg` | the log: three writes, two crashes, a copy unread and a write lost (87, D55) | 1,009,256 | 1 s |
+| `BitmapsLogLostRefused.cfg` | the log: three writes, two crashes, a write lost and one request refused (88, D55) | 2,588,657 | 3 s |
 
 The model of the sync, `model/Sync.tla`, a stripe of 2 + 1 through the passes of the worker and its syncs, one member deferred
 at most, takes two minutes at most on each (2026-12-22, with D54, D56 and a lost write kept in the cache, every configuration with
@@ -540,27 +547,23 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownTwoLostNew.cfg`, `KnownTwoLostOld.cfg` | two writes of one write back lost, of its data and its copies, then a crash: zeros or the old data for data a flush acknowledged (76, a limit by D49) | NoSilent |
 | `KnownSameImageLostDataTrail.cfg`, `KnownSameImageLostDataLead.cfg` | the same, to an image of the device where a read must fail, in `model/SliceImage.tla` | NotMustFail |
 | `KnownSameImageCutBeforeData.cfg`, `KnownSameImageCutBeforeSync.cfg` | the same image with no fault, a write back cut by a crash, where the data must be read: no rule of a resume serves both | NotMustRead |
-| `KnownLostWritten.cfg` | a write of a copy of the bitmap of written chunks lost in the cache of the device, so that its read back passes, then a crash: zeros for data a flush acknowledged (37 again) | NoSilent |
-| `KnownTornLostBitmapNew.cfg`, `KnownTornLostBitmapThreeNew.cfg` | a chunk never written, a copy of the bitmap torn, the write of a copy of the bitmap lost so, with two or three writes or discards (81 again) | WrittenSound |
-| `KnownTornLostBitmapOld.cfg`, `KnownTornLostBitmapThreeOld.cfg` | the same, the chunk written before: a copy of the CRC accepts what the contract does not allow | CopiesSound |
 | `KnownRestartLost.cfg` | a write of data lost in the cache, a restart of the host, the cache lets it go: the old data passes the trailing copy after the new was read (94) | NoSilent |
-| `KnownTornWritten.cfg` | in the model of the bitmaps, the write of the trailing copy of that bitmap lost so, then a crash tears the leading one | NoSilent |
-| `KnownWrittenUnreadLost.cfg` | in the model of the bitmaps, a copy unread at a resume and its fix lost so: a copy of a larger generation left on the device | Newest |
+| `KnownWrittenUnreadLost.cfg` | in the model of the bitmaps, a copy unread at a resume and the write of its cancel lost in the cache: the larger generation it hides stays on the device (two faults of two causes, D57) | Newest |
 | `KnownUnreadLead.cfg` | a crash, the leading copy then unread, a write back of the chunk only it accepts cut by a crash: no copy of the CRC accepts the data | Kept |
 | `KnownRefusedCopy.cfg` | a crash, then a write of a copy of the block refused: the chunk only that copy accepts fails its reads | Served |
 | `KnownSwapped.cfg` | both copies of a block refused: a settle writes the wrong CRC into the trailing one | NoSilent |
 | `KnownLetGo.cfg` | two flushes refused, each dropping any of the cache, the kept entries let go as after the third in a row: data a later flush from above acknowledges is lost, a read of it failing (D56, a limit) | AckedGiven |
 
-The last row is of the model of the sync, the three before it of that of the copies, the two before them of that of the
-bitmaps, the others of the slice. The eight of a lost write kept in the cache passed until 2026-12-22, while the device of the
-models dropped a lost write at once: seven as the read back of D54 reached the medium there, which a drive that answers from its
-cache does not let it, and `KnownRestartLost.cfg` as no read could see a value change below it. `KnownSameImage*.cfg` break an invariant that says an image is not reached: the path
+The last row is of the model of the sync, the three before it of that of the copies, the one before them of that of the
+bitmaps, the others of the slice. `KnownRestartLost.cfg` and `KnownWrittenUnreadLost.cfg` passed until 2026-12-22, while the
+device of the models dropped a lost write at once, as no read could see a value change below it or the read back of D54 reached
+the medium there; six more broke that day with them and pass again since
+[D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups),
+renamed back: `SliceLostWritten.cfg`, `SliceTornLostBitmap*.cfg`, `BitmapsTornWritten.cfg`. `KnownSameImage*.cfg` break an invariant that says an image is not reached: the path
 to it is the result. The nine known faults of the order of the sync of 2026-12-20 pass since
 [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back),
 renamed as ordinary configurations: `SliceLostData.cfg`, `SliceLostLead.cfg`, `SliceOneWritten.cfg`, `SliceLostWritten.cfg`,
-`SliceOldWritten.cfg`, `SliceNoWritten.cfg`, `CopiesOneCopy.cfg`, `BitmapsDroppedWritten.cfg`, `BitmapsTornWritten.cfg`; two of
-them broke again on 2026-12-22, with the read back made blind, and are known faults again, `KnownLostWritten.cfg` and
-`KnownTornWritten.cfg`. The
+`SliceOldWritten.cfg`, `SliceNoWritten.cfg`, `CopiesOneCopy.cfg`, `BitmapsDroppedWritten.cfg`, `BitmapsTornWritten.cfg`. The
 four known faults of the log pass since [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), renamed so too: `SliceLostLog.cfg`, `SliceOneLog.cfg`,
 `BitmapsLogTorn.cfg`, `BitmapsLogUnread.cfg`. The two of what a refused flush drops pass since [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them): `SyncDroppedData.cfg`,
 `SyncDroppedParity.cfg`.
@@ -573,8 +576,8 @@ read only, which the slice has, and a bitmap taken over by the next table (D27),
 members, one of them deferred at most (D = m = 1, without the guard of a group after an error), and leaves out the tombstone
 and the copies of the bitmaps; a last flush of a sync that fails is in the slice, and in the models of the sync and of the copies since D52.
 
-Each of the 151 mutations of `model/MUTATIONS` gives the violation it expects, in about four minutes of checking for
-all of them with tlx (230 s on 2026-12-22).
+Each of the 150 mutations of `model/MUTATIONS` gives the violation it expects, in about five minutes of checking for
+all of them with tlx (287 s on 2026-12-22).
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets
 a mutation in `model/MUTATIONS` that breaks it, and the checker must find it.

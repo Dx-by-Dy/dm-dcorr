@@ -656,3 +656,63 @@ read backs weighed again), FINDINGS (94, 95), TODO (the item of the bitmap open 
 metadata in place of the research), PROTOCOL, DEPLOY (the known faults, the states of the new device, 151 mutations). Committed
 at the user's word; next, a question to the outside reviewer on one way for the bitmap and the entries, describing an abstract
 program, not the driver or the project.
+
+**The answer of the outside reviewer to question 8, and what we take of it, 2026-12-22.** In
+`~/dm-dcorr-review/8-lost-metadata-writes/answers/` (README, checks, its TLA+ modules and configurations, results, traces). It
+proposes one shared page of 63 chunks, the bit, the eight CRCs and where the data is, with a header of 64 bytes and a
+generation, replacing the bitmap, the log and the leading and trailing copies; a rule of publication for any page: the next
+generation written whole into three places of the other of two groups, then a barrier, the group before left untouched; at an
+open the largest valid generation taken, even of one copy, held in RAM and written into the missing places of its group before
+anything is served; three copies so that two losses of one publication leave one; a place unread for long cancelled by two
+writes with FUA in turn (`T`, then `End`); the data written out of place, in two blocks A and B of a pool, while its parity is
+deferred, then home with a new parity Q (`Hot`, then `Clean`); no read back; no letting kept entries go. And a point on
+counting: if a lying flush is one fault of its whole batch, the copies of one thing go under separate barriers. Checked in its
+models with TLC: 10 configurations pass, 19 that each take out one rule break, and all 21 of our known faults reproduced; in its
+models every place of question 8 closes, 76 too. No error of ours found. Its cost, checked here: 9.52% of the space for
+metadata against 3.13%, 5 writes of 4 KiB before the ack and up to 11 in all for one written, up to 5 barriers, and an open
+that reads every page, about 97.5 GiB for a TiB of data.
+The user and I: too dear for home drives (D49, more than one fault only where cheap), but parts are worth taking. The user's
+choices: (1) the rule of publication for the blocks of the bitmaps first, in the slice and the bitmaps, as they have a
+generation already and are few (a block for 127 MiB), and it may cost a flush less before the ack than D54; (2) for the entries,
+a generation in each block, 63 chunks a block, its copy in a table published by that rule (version mirroring), a stale block
+taken as lost; (3) a lying flush counted as one fault of its whole batch, to see what breaks and how badly; and the misdirected
+write of the threat model into the models; (4) its models run again here first, as cheap. 94 apart, by a resume that takes a
+chunk whose copies differ for fresh until it is settled, or by what (2) gives.
+Its models run again here (its `check.py`, read first, on a copy in `/tmp/d57/rev8`, TLC 1.8.0 of `~/.cache/dcorr-tla`, one
+worker a run, four at once): 51 of 51 as it says, its 10 that pass, its 19 `Bad*` and `ReachPair` breaking what they say, our 21
+known faults on the copies sent; the distinct states equal to its table in every row.
+
+**The rule of publication for the bitmap of written chunks in the slice and the bitmaps, 2026-12-22.** Taken from the answer to
+question 8: two groups of `Copies` places a block, a generation in the group its parity tells; a sync publishes the block with a
+new generation into every place of the other group, in the batch of the trailing copies, then a flush, then the ack; no read
+back, no second copy, one flush less before the ack than D54. The new generation is above any the device may hold (`wtop`), of
+the other parity than the last published whole (`wgood`), so after a refusal it goes into the same group again. A resume takes
+the largest generation among the copies read, even of one, and before serving writes that block, with its generation, into
+every place of its group that does not read as it (a place unread may hide a refused publication of a larger generation in
+the same group, as a retry here takes a new generation where the reviewer retries the same image), and a block that never
+passes into every place of the other group that did not read (a cancel); then a flush; with any copy unread the next
+generation comes from the clock. Steps on the way, each found by the checker: publishing the chosen block into the other group
+at a resume, as first written, lost it when it had one copy and that one went unread (`SliceTornUnreadNew` and three more);
+`Copies = 2` lets two copies unread at one resume, two faults of one cause, take the old group and cancel the new one, silent
+(`SliceNoWritten`), so 3 as the reviewer has it, six places a block; `Newest` of the bitmaps now leaves out a table shut, which
+writes nothing and opens again as a new one, as a refused publication may lie under the cache of the device there
+(`BitmapsRestart`); `SliceImage` checks the copies of the group of its generation only. Closed: the five bitmap faults of the
+slice and `KnownTornWritten` of the bitmaps, back to ordinary configurations (git mv, staged). Left: `KnownWrittenUnreadLost`, a
+copy unread and its cancel lost, two faults of two causes, which the reviewer closes by two writes with FUA in turn.
+The clock dropped from the rule: once a resume writes its block over the unread places of its group and cancels those of the
+other, no larger generation is left hidden, and a mutation that takes the next generation above the chosen one only was
+not found. The mutations gone over: dropped those of the second copy (`second-copy-before-the-flush`,
+`second-copy-after-the-ack`, `second-copy-dropped-taken`) and of the choice of two copies, which for the log guard nothing
+either since D55 takes a block with a copy invalid whole (`older-copy-left`, `newer-copy-first`, `torn-copy-not-first`), and
+`opens-with-no-copy`, as no resume within the faults of the models finds none of six places valid; brought to the new text
+`zeroed-before-the-clear`, `ack-after-a-refused-flush`, `generation-not-raised`, `trail-after-the-ack`,
+`resume-without-the-fix`; new, each caught: `publish-in-place` (WrittenSound), `refused-into-the-other-group` (NoSilent, with a
+refused flush that drops the copies), `resume-takes-any-copy` (Available), `mend-leaves-unread` and `no-cancel` (Newest of the
+bitmaps), `mend-not-flushed` (WrittenSound).
+The runs before the commit: the bitmaps and the slice whole (all pass but the known faults left: of the bitmaps
+`KnownWrittenUnreadLost`, of the slice those of the entries, 76 and 94; `SliceLostUnreadLog` the longest, 126 million states in
+195 s with three copies a group), `--mutations` 150 caught (287 s), `--traces` 86 of 97 as expected, the same 11 of the bitmaps
+(the configuration of a trace of the bitmaps takes `Copies = 1`, two places as the two copies of the driver). The copies, the
+sync and the table not run again: none of their modules changed. Written: D57, a line in D54, the glossary (group of copies,
+publication, cancel), PROTOCOL, TODO, DEPLOY. Committed at the user's word; the user then says how the work goes on (the lying
+flush as one fault, the entries by (b), the misdirected write, 94).

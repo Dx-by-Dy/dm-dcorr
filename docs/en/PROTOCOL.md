@@ -1119,7 +1119,7 @@ CopiesSound ==
 CopiesSound, as in the slice: of the versions of a chunk the device can still give, a read takes only one the contract
 allows, though the parity of a stripe marked may give any value here. Broken by [`marked-chunk-by-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound),
 [`settle-takes-the-block`](../../model/MUTATIONS) (CopiesSound) and [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound), see
-[the order of D54](#the-trailing-copies-and-both-copies-of-the-bitmap-before-the-ack). The zeroing of the entries of a
+[the order of D54](#the-trailing-copies-before-the-ack-and-the-publication-of-the-bitmap). The zeroing of the entries of a
 chunk discarded is not needed here, and no mutation shows it: its leading copy, fresh, accepts only the data of the next write
 back ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)), and a first write back zeroes the trailing
 one ([D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back)); it stays for a range read only after both copies of its block of the bitmap are lost.
@@ -1159,8 +1159,7 @@ WrittenSound ==
 ```
 
 WrittenSound: a bit clear in the bitmap of written chunks only where the contract allows zeros, and one set only where it
-allows the data its chunk still gives. Broken by [`ack-after-a-refused-flush`](../../model/MUTATIONS) (WrittenSound),
-[`older-copy-left`](../../model/MUTATIONS) (WrittenSound), [`newer-copy-first`](../../model/MUTATIONS) (WrittenSound) and
+allows the data its chunk still gives. Broken by [`ack-after-a-refused-flush`](../../model/MUTATIONS) (WrittenSound) and
 [`generation-not-raised`](../../model/MUTATIONS) (WrittenSound).
 
 ```tla
@@ -1194,15 +1193,14 @@ CopyLeft == NoFault => \E i \in Copy : dev[i] # Torn
 ```
 
 CopyLeft: crashes alone never leave a block without a valid copy. Broken by
-[`second-copy-before-the-flush`](../../model/MUTATIONS) (CopyLeft), [`resume-without-a-flush-log`](../../model/MUTATIONS) (CopyLeft), [`torn-copy-not-first`](../../model/MUTATIONS) (CopyLeft) and
-[`log-copies-at-once`](../../model/MUTATIONS) (CopyLeft).
+[`resume-without-a-flush-log`](../../model/MUTATIONS) (CopyLeft) and [`log-copies-at-once`](../../model/MUTATIONS) (CopyLeft).
 
 ```tla
-Newest == Up /\ ~ram.ro /\ ~ram.dirty => \A i \in Copy : dev[i] # Torn => dev[i].gen <= ram.gen
+Newest == Up /\ ~ram.ro /\ ~ram.shut /\ ~ram.dirty => \A i \in Copy : dev[i] # Torn => dev[i].gen <= ram.gen
 ```
 
 Newest: once the block in RAM has been written, no copy on the device has a larger generation, which the next resume would
-take for the newer one. Broken by [`log-none-from-zero`](../../model/MUTATIONS) (Newest): a block of the log with no valid copy started from
+take for the newer one; not in a table shut, which writes nothing and opens again as a new one (D57). Broken by [`log-none-from-zero`](../../model/MUTATIONS) (Newest): a block of the log with no valid copy started from
 generation 0, as the driver does today (52), which `BitmapsLogUnread.cfg` finds.
 
 ## The order of the sync
@@ -1341,38 +1339,37 @@ finds them taken off before it, and their mutations were dropped. In the driver:
 `metadata_write_trails`, `metadata_unpin_synced`, `metadata_zero_leads`, `metadata_written_since_flush`; `src/sync.c`:
 `cache_sync`. Tests of the driver: [`test_pin_marks.py`](../../tests/test_pin_marks.py).
 
-### The trailing copies and both copies of the bitmap before the ack
+### The trailing copies before the ack, and the publication of the bitmap
 
 ```tla
-    /\ LET places == (IF ~ram.zero /\ ram.since THEN {"T"} ELSE {})
-                     \cup (IF ram.w.dirty THEN {W(ram.w.first)} ELSE {})
+NewGen(r) == LET g == r.wtop + 1 IN IF g % 2 # r.wgood % 2 THEN g ELSE g + 1
+Publish(r) == [x \in Group(NewGen(r)) |-> Block(NewGen(r), r.w.bit)]
 \* ...
-Verify1 ==
-    /\ ram.pc = "verify1"
-    /\ ram' = IF View(W(ram.w.first)) = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
-              ELSE [ram EXCEPT !.pc = "bits", !.w.dirty = TRUE]
-\* ...
-           /\ bad # {1, 2}
-           /\ shut => ~c.dirty
+Mend(r) ==
+    LET b == Block(r.w.gen, r.w.bit)
+        same == {x \in Group(r.w.gen) : x \in r.wout \/ View(x) # b}
+        cancel == r.wout \ Group(r.w.gen) IN
+    [x \in same \cup cancel |-> IF x \in same THEN b ELSE Bad]
 ```
 
 The order of [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back), in the models since 2026-12-21 and not in the driver: the trailing copies of the chunks written
-back go with the first copy of the bitmap of written chunks, before the flushes from above complete; each copy of the bitmap
-is read back after its flush and written again if it differs, and the second one too comes before the ack; a first write
-back zeroes the trailing copy beside the leading one; a resume takes the bit from the copies of the bitmap alone, writes the
-copy chosen over the other and reads it back before the table serves, and does not open with no copy read. In the slice it
-keeps NoSilent with a copy torn or unread, or a refused flush, and any two crashes, and with one lost write the drive drops
-from its cache before the read back. Broken by
+back go with the bitmap of written chunks, before the flushes from above complete; a first write back zeroes the trailing
+copy beside the leading one. The read backs of D54 do not reach the medium where the drive answers from its cache, and since
+2026-12-22 the device of the models keeps a write it lost in its cache for reads: they guarded nothing, and their mutations
+were dropped. In their place the bitmap of written chunks is published by
+[D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups),
+since 2026-12-22: six places a block in two groups of three, a sync writing the block with a new generation into the group that
+does not hold the one last published whole (`Publish`), the same group again after a refusal (`NewGen`), then a flush, then the
+ack; a resume takes the largest generation read, writes it over the places of its group that do not read as it and cancels the
+places of the other group that did not read (`Mend`), then a flush, before it serves. In the slice it keeps NoSilent with one
+lost write, a copy torn or unread, or a refused flush, and any two crashes, and with two copies unread at one resume. Broken by
 [`trail-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`first-write-back-keeps-the-trail`](../../model/MUTATIONS) (NoSilent),
-[`second-copy-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`resume-without-the-fix`](../../model/MUTATIONS) (NoSilent),
-[`opens-with-no-copy`](../../model/MUTATIONS) (AckedAvailable, a read failing first, as the table serves bits it did not read) and [`second-copy-dropped-taken`](../../model/MUTATIONS)
-(NoSilent); in the model of the copies by [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound). The read back does
-not reach the medium where the drive answers from its cache, and since 2026-12-22 the device of the models keeps a write it
-lost in its cache for reads, the read back too, until it lets it go or a crash comes: so the read back passes a lost write and
-guards nothing in the slice, its three mutations dropped, and one copy of the bitmap lost and the other torn gives zeros or the
-old data again (`KnownLostWritten.cfg`, `KnownTornLostBitmap*.cfg`, `KnownTornWritten.cfg`; 37, 80, 81), a limit of D54 until a
-way is chosen for the bitmap and the entries alike (TODO).
-
+[`publish-in-place`](../../model/MUTATIONS) (WrittenSound), [`resume-takes-any-copy`](../../model/MUTATIONS) (Available),
+[`resume-without-the-fix`](../../model/MUTATIONS) (NoSilent), [`mend-not-flushed`](../../model/MUTATIONS) (WrittenSound); in the
+model of the bitmaps by [`refused-into-the-other-group`](../../model/MUTATIONS) (NoSilent),
+[`mend-leaves-unread`](../../model/MUTATIONS) (Newest) and [`no-cancel`](../../model/MUTATIONS) (Newest); in the model of the copies
+by [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound). Left: a copy unread and its cancel lost, two faults of two
+causes (`KnownWrittenUnreadLost.cfg`).
 ## The change of the table
 
 `model/Table.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the change of

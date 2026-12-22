@@ -33,10 +33,12 @@ CONSTANTS
     Values,         \* what a write from above may write: model values
     Seed,           \* X at the start: Zero, never written, or a value, written and settled
     DeferMax,       \* D, 0 or 1
-    Losses,         \* the places whose writes the device may lose: of "data", "L", "T", "W1", "W2", "G1", "G2"
+    Copies,         \* the copies of the block of the bitmap of written chunks in each of its two groups, 2 or 3
+    Losses,         \* the places whose writes the device may lose: of "data", "L", "T", "W" (any copy of the bitmap of
+                    \* written chunks), "G1", "G2"
     Failing,        \* the flushes that may fail: of "sync", those of a sync, and "open", those of a resume
     Dropping,       \* the places one of whose writes a flush that fails may drop from the cache of the device
-    Unread,         \* the copies that may not read at a resume: of "W1", "W2", "G1", "G2"
+    Unread,         \* the copies that may not read at a resume: of "W", "G1", "G2"
     ReadOnly,       \* whether a table may be read only, D53: a set of BOOLEAN
     Flushes,        \* whether flushes come from above
     ReadsInSync,    \* whether reads come from above during a sync too, not only beside an idle worker
@@ -46,7 +48,17 @@ CONSTANTS
 INSTANCE Contract
 
 Zero == 0
-Places == {"data", "par", "L", "T", "W1", "W2", "G1", "G2"}
+(* The copies of the block of the bitmap of written chunks: two groups of   *)
+(* Copies places, a generation in the one its parity tells (the rule of     *)
+(* publication of the outside review of 2026-12-22).                        *)
+WName == <<"W1", "W2", "W3", "W4", "W5", "W6">>
+W(i) == WName[i]
+Slots == 1..(2 * Copies)
+WPlaces == {W(i) : i \in Slots}
+Group(gen) == {W(i) : i \in IF gen % 2 = 1 THEN 1..Copies ELSE (Copies + 1)..(2 * Copies)}
+Places == {"data", "par", "L", "T", "G1", "G2"} \cup WPlaces
+(* A set of places of a configuration, "W" for every copy of that bitmap. *)
+Expand(S) == (S \ {"W"}) \cup (IF "W" \in S THEN WPlaces ELSE {})
 
 VARIABLES
     dev,    \* what each place holds durably: the data of X, its value in the parity, the CRC in the leading
@@ -60,7 +72,6 @@ VARIABLES
 vars == <<dev, vol, ram, n, hist>>
 
 Block(gen, bit) == [gen |-> gen, bit |-> bit]
-W(i) == IF i = 1 THEN "W1" ELSE "W2"
 G(i) == IF i = 1 THEN "G1" ELSE "G2"
 Other(i) == 3 - i
 (* What a read of a place gives: a write the device lost while its cache   *)
@@ -83,6 +94,9 @@ NoVol == [x \in Places |-> None]
 (* flight with FUA. kept, pkept: the data and the parity written back since *)
 (* the last good flush, the kept entries, or None; redo: a flush was refused *)
 (* since, so the next sync writes them again first (D56).                    *)
+(* wgood: the generation of the block of the bitmap of written chunks last  *)
+(* published whole; wtop: the largest one the device may hold; wout: its    *)
+(* copies that did not read at the resume.                                  *)
 (* wrote: the table is read only, and wrote. shut: the                       *)
 (* flushes of the resume were refused, so nothing is written until the next  *)
 (* one; while the table is not up, that one of them was.                     *)
@@ -90,7 +104,8 @@ Start(l, t, w, g, ro, blocked) ==
     [pc |-> "idle", l |-> l, t |-> t, w |-> w, g |-> g, marked |-> g.bit, stuck |-> FALSE,
      cache |-> None, disc |-> FALSE, since |-> FALSE, zero |-> FALSE, clears |-> FALSE, pent |-> None, psince |-> FALSE,
      new |-> None, job |-> None, serving |-> FALSE, sent |-> {}, ro |-> ro, blocked |-> blocked,
-     second |-> {}, wrote |-> FALSE, shut |-> FALSE, kept |-> None, pkept |-> None, redo |-> FALSE]
+     second |-> {}, wrote |-> FALSE, shut |-> FALSE, kept |-> None, pkept |-> None, redo |-> FALSE,
+     wgood |-> w.gen, wtop |-> w.gen, wout |-> {}]
 Bit(gen, bit, first, dirty) == [gen |-> gen, bit |-> bit, first |-> first, dirty |-> dirty]
 
 Init ==
@@ -99,7 +114,8 @@ Init ==
         g == Block(0, FALSE) IN
     /\ dev = [x \in Places |-> CASE x \in {"data", "par"} -> Seed
                                  [] x \in {"L", "T"} -> crc
-                                 [] x \in {"W1", "W2"} -> w
+                                 [] x \in Group(0) -> w
+                                 [] x \in WPlaces -> Bad
                                  [] OTHER -> g]
     /\ vol = NoVol
     /\ ram = Start(crc, crc, Bit(0, w.bit, 1, FALSE), Bit(0, FALSE, 1, FALSE), FALSE, FALSE)
@@ -111,7 +127,7 @@ Init ==
 (* Writes of the device. ws gives what is written where; fua the places     *)
 (* written with FUA, durable at once. The device may lose one of them, and   *)
 (* says it is done; its cache gives it to a read till it lets it go.        *)
-Lost(ws) == {{}} \cup (IF n.losses < MaxLosses THEN {{x} : x \in DOMAIN ws \cap Losses} ELSE {})
+Lost(ws) == {{}} \cup (IF n.losses < MaxLosses THEN {{x} : x \in DOMAIN ws \cap Expand(Losses)} ELSE {})
 Cached(ws, lost) == [x \in Places |-> IF x \in lost THEN ws[x] ELSE IF x \in DOMAIN ws THEN None ELSE n.cached[x]]
 Send(ws, fua, lost) ==
     LET kept == DOMAIN ws \ lost IN
@@ -141,8 +157,8 @@ Destage ==
 
 (* What a read gave before the write of X still in the cache of the device: *)
 (* zeros, whatever lies below, if its bit was clear, which is durable then. *)
-Newer == CASE dev["W1"] = Bad -> dev["W2"] [] dev["W2"] = Bad -> dev["W1"]
-           [] OTHER -> IF dev["W2"].gen > dev["W1"].gen THEN dev["W2"] ELSE dev["W1"]
+Newest(S) == CHOOSE b \in S : \A c \in S : b.gen >= c.gen
+Newer == LET S == {dev[x] : x \in WPlaces} \ {Bad} IN IF S = {} THEN Block(0, FALSE) ELSE Newest(S)
 Before == IF Newer.bit THEN dev["data"] ELSE Zero
 
 (* A flush that fails leaves the cache of the device as it was, or without  *)
@@ -152,7 +168,7 @@ Before == IF Newer.bit THEN dev["data"] ELSE Zero
 FlushFails(which, h) ==
     /\ which \in Failing /\ n.failures < MaxFailures /\ n' = [n EXCEPT !.failures = @ + 1]
     /\ UNCHANGED dev
-    /\ \E D \in SUBSET {x \in Dropping : vol[x] # None} :
+    /\ \E D \in SUBSET {x \in Expand(Dropping) : vol[x] # None} :
          /\ vol' = [x \in Places |-> IF x \in D THEN None ELSE vol[x]]
          /\ hist' = IF "data" \in D THEN WriteLost(h, Before) ELSE h
 
@@ -180,7 +196,7 @@ Rebuilds == ram.pent = None /\ ram.w.bit /\ ~DataPasses /\ Taken
 -----------------------------------------------------------------------------
 (* From above. A write goes into the cache, unless X is under write back. *)
 (* A resume writing what it fixed serves nothing yet. *)
-Fixing == ram.pc \in {"fix", "fix2", "fixv"}
+Fixing == ram.pc \in {"fix", "fix2"}
 WriteAbove(v) ==
     /\ Up /\ ~Fixing /\ Writable /\ ~Writing /\ n.writes < MaxWrites
     /\ ram' = [ram EXCEPT !.cache = v]
@@ -394,17 +410,23 @@ SyncFlush1 ==
        \/ /\ FlushFails("sync", Failed(hist))
           /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE]
 
-(* The trailing copy of the CRC goes with the first copy of the bitmap of   *)
-(* written chunks, before the ack (D54).                                    *)
+(* The rule of publication: the block of the bitmap of written chunks goes *)
+(* with a new generation into every place of the group that does not hold  *)
+(* the one last published whole, beside the trailing copy of the CRC, before *)
+(* the ack; the other group is left as it is. The new generation is above   *)
+(* any the device may hold, of the other parity than the last published     *)
+(* whole, so after a refused flush it goes into the same group again.       *)
+NewGen(r) == LET g == r.wtop + 1 IN IF g % 2 # r.wgood % 2 THEN g ELSE g + 1
+Publish(r) == [x \in Group(NewGen(r)) |-> Block(NewGen(r), r.w.bit)]
 SyncBits ==
     /\ ram.pc = "bits"
-    /\ LET places == (IF ~ram.zero /\ ram.since THEN {"T"} ELSE {})
-                     \cup (IF ram.w.dirty THEN {W(ram.w.first)} ELSE {})
-           ws == [x \in places |-> CASE x = "T" -> ram.l
-                                     [] OTHER -> Block(ram.w.gen + 1, ram.w.bit)] IN
-       IF places # {}
+    /\ LET trail == IF ~ram.zero /\ ram.since THEN [x \in {"T"} |-> ram.l] ELSE <<>>
+           bits == IF ram.w.dirty THEN Publish(ram) ELSE <<>>
+           ws == [x \in DOMAIN trail \cup DOMAIN bits |-> IF x \in DOMAIN trail THEN trail[x] ELSE bits[x]] IN
+       IF DOMAIN ws # {}
        THEN /\ \E lost \in Lost(ws) : Send(ws, {}, lost)
-            /\ ram' = [ram EXCEPT !.pc = "flush2", !.w.gen = IF ram.w.dirty THEN @ + 1 ELSE @,
+            /\ ram' = [ram EXCEPT !.pc = "flush2", !.w.gen = IF ram.w.dirty THEN NewGen(ram) ELSE @,
+                                  !.wtop = IF ram.w.dirty THEN NewGen(ram) ELSE @,
                                   !.sent = IF ram.w.dirty THEN {"W"} ELSE {},
                                   !.t = IF ~ram.zero /\ ram.since THEN ram.l ELSE @]
        ELSE ram' = [ram EXCEPT !.pc = "ack"] /\ UNCHANGED <<dev, vol, n>>
@@ -413,44 +435,12 @@ SyncBits ==
 SyncFlush2 ==
     /\ ram.pc = "flush2"
     /\ \/ /\ Flushed
-          /\ ram' = [Released(ram) EXCEPT !.pc = IF "W" \in ram.sent THEN "verify1" ELSE "ack", !.psince = FALSE,
-                                           !.since = ram.zero /\ @]
+          /\ ram' = [Released(ram) EXCEPT !.pc = "ack", !.psince = FALSE, !.since = ram.zero /\ @, !.sent = {},
+                                           !.w.dirty = IF "W" \in ram.sent THEN FALSE ELSE @,
+                                           !.wgood = IF "W" \in ram.sent THEN ram.w.gen ELSE @]
           /\ hist' = IF ram.zero THEN hist ELSE SyncEnded(hist)
        \/ /\ FlushFails("sync", Failed(hist))
-          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE]
-
-(* Each copy of the block read back after its flush and compared with what  *)
-(* was written; a write the drive lost is sent again (D54). The read back   *)
-(* gets what a read gets, so a write lost in the cache of the device passes *)
-(* it (a limit of D54).                                                     *)
-Verify1 ==
-    /\ ram.pc = "verify1"
-    /\ ram' = IF View(W(ram.w.first)) = Block(ram.w.gen, ram.w.bit) THEN [ram EXCEPT !.pc = "bits2", !.sent = {}]
-              ELSE [ram EXCEPT !.pc = "bits", !.w.dirty = TRUE]
-    /\ UNCHANGED <<dev, vol, n, hist>>
-
-(* The second copy, flush, read back, before the ack. *)
-SyncBits2 ==
-    /\ ram.pc = "bits2"
-    /\ LET ws == [x \in {W(Other(ram.w.first))} |-> Block(ram.w.gen, ram.w.bit)] IN
-       \E lost \in Lost(ws) : Send(ws, {}, lost)
-    /\ ram' = [ram EXCEPT !.pc = "flushb", !.sent = {}]
-    /\ UNCHANGED hist
-
-Verify2 ==
-    /\ ram.pc = "verify2"
-    /\ ram' = IF View(W(Other(ram.w.first))) = Block(ram.w.gen, ram.w.bit)
-              THEN [ram EXCEPT !.pc = "ack", !.w = Bit(@.gen, @.bit, 1, FALSE)]
-              ELSE [ram EXCEPT !.pc = "bits2"]
-    /\ UNCHANGED <<dev, vol, n, hist>>
-
-SyncFlushB ==
-    /\ ram.pc = "flushb"
-    /\ \/ /\ Flushed
-          /\ ram' = [Released(ram) EXCEPT !.pc = "verify2"]
-          /\ UNCHANGED hist
-       \/ /\ FlushFails("sync", Failed(hist))
-          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE, !.w.dirty = TRUE]
+          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE, !.sent = {}]
 
 SyncAck ==
     /\ ram.pc = "ack"
@@ -464,10 +454,8 @@ SyncRest ==
     /\ LET clear == Clearable \/ ram.g.dirty
            gbit == ram.g.bit /\ ~Clearable
            places == (IF ram.zero THEN {"L", "T"} ELSE {})
-                     \cup (IF "W" \in ram.sent THEN {W(Other(ram.w.first))} ELSE {})
                      \cup (IF clear THEN {G(ram.g.first)} ELSE {})
            ws == [x \in places |-> CASE x \in {"L", "T"} -> Empty
-                                     [] x \in {"W1", "W2"} -> Block(ram.w.gen, ram.w.bit)
                                      [] OTHER -> Block(ram.g.gen + 1, gbit)] IN
        /\ \E lost \in Lost(ws) : Send(ws, {}, lost)
        /\ ram' = [ram EXCEPT
@@ -475,7 +463,6 @@ SyncRest ==
             !.l = IF ram.zero THEN Empty ELSE @,
             !.t = IF ram.zero THEN Empty ELSE @,
             !.since = ram.zero /\ @, !.zero = places # {} /\ @,
-            !.w = IF "W" \in ram.sent THEN Bit(@.gen, @.bit, 1, FALSE) ELSE @,
             !.g = IF clear THEN Bit(@.gen + 1, gbit, @.first, FALSE) ELSE @,
             !.sent = IF clear THEN {"G"} ELSE {}]
        /\ hist' = IF places = {} THEN SyncEnded(hist) ELSE hist
@@ -510,18 +497,21 @@ Off(pc) == [Start(Empty, Empty, Bit(0, FALSE, 1, FALSE), Bit(0, FALSE, 1, FALSE)
 Crash ==
     /\ Up /\ n.crashes < MaxCrashes
     /\ \E S \in SUBSET {x \in Places : vol[x] # None},
-         R \in SUBSET {x \in {"W1", "W2"} : vol[x] # None} :
+         R \in SUBSET {x \in WPlaces : vol[x] # None} :
          dev' = [x \in Places |-> IF x \in R \ S THEN Bad ELSE Landed(S)[x]]
     /\ vol' = NoVol
     /\ ram' = Off("down")
     /\ n' = [n EXCEPT !.crashes = @ + 1, !.cached = NoVol]
     /\ hist' = PowerLost(hist)
 
-(* A change of another chunk of the same block, and a crash that tears the   *)
-(* copy it was writing; X keeps its bit in the other.                       *)
+(* A change of another chunk of the same block, published by the same rule, *)
+(* and a crash amid it: each place of its group torn, new, or as it was; X *)
+(* keeps its bit in each.                                                   *)
 Neighbor ==
     /\ Idle /\ Writable /\ vol = NoVol /\ ~ram.w.dirty /\ n.crashes < MaxCrashes
-    /\ \E i \in {1, 2} : dev' = [dev EXCEPT ![W(i)] = Bad]
+    /\ \E new \in SUBSET Group(NewGen(ram)), torn \in SUBSET Group(NewGen(ram)) :
+         /\ new \cap torn = {} /\ new \cup torn # {}
+         /\ dev' = [x \in Places |-> IF x \in new THEN Block(NewGen(ram), ram.w.bit) ELSE IF x \in torn THEN Bad ELSE dev[x]]
     /\ UNCHANGED vol
     /\ ram' = Off("down")
     /\ n' = [n EXCEPT !.crashes = @ + 1, !.cached = NoVol]
@@ -537,7 +527,7 @@ UnderFua ==
            \cup (IF Idle /\ SettleDue /\ ~ram.shut THEN {[x \in {"T"} |-> ram.l]} ELSE {})
 HostRestart ==
     /\ Up /\ n.restarts < MaxRestarts
-    /\ \E unsent \in SUBSET (IF ram.pc \in {"flush2", "flushb", "flush3"} THEN {x \in Places : vol[x] # None} ELSE ram.second),
+    /\ \E unsent \in SUBSET (IF ram.pc \in {"flush2", "flush3"} THEN {x \in Places : vol[x] # None} ELSE ram.second),
           taken \in UnderFua :
          vol' = [x \in Places |-> IF x \in DOMAIN taken THEN taken[x] ELSE IF x \in unsent THEN None ELSE vol[x]]
     /\ ram' = Off("off")
@@ -568,43 +558,50 @@ LogChosen(c1, c2, out, ro) ==
 (* what it reads is durable (D50). Refused, the flush is sent again; after   *)
 (* some refusals, any number here, the table is shut: it reads, marks the    *)
 (* stripe by the log, and writes nothing.                                    *)
+(* The bitmap of written chunks takes the block of the largest generation  *)
+(* among the copies read, even of one, and before the table serves writes  *)
+(* it, with its generation, into each place of its group that does not read *)
+(* as it, as one that did not read may hide a refused publication of a      *)
+(* larger generation, leaving those that match; and a block that            *)
+(* never passes into each place of the other group that did not read, as   *)
+(* it may hide a larger generation (a cancel). With no copy read the resume *)
+(* opens again; a table shut opens only with nothing to write, as it cannot. *)
 Opened(shut) ==
-    \E out \in SUBSET Unread, ro \in ReadOnly :
+    \E out \in SUBSET Expand(Unread), ro \in ReadOnly :
         /\ n.unread + Cardinality(out) <= MaxUnread
-        /\ LET bad == {i \in {1, 2} : W(i) \in out \/ View(W(i)) = Bad}
+        /\ LET valid == {x \in WPlaces \ out : View(x) # Bad}
+               c == Newest({View(x) : x \in valid})
+               unread == out \cap WPlaces # {}
+               fix == unread \/ \E x \in Group(c.gen) : View(x) # c
+               w == Bit(c.gen, c.bit, 1, fix /\ ~ro)
                gout == {i \in {1, 2} : G(i) \in out}
-               c == Chosen(View("W1"), View("W2"), bad, ro)
                g == LogChosen(View("G1"), View("G2"), gout, ro)
                dl == View("L")
                dt == View("T")
                dd == View("data")
                given == IF ~c.bit THEN Zero ELSE IF dd \in {dl, dt} \ {Empty} THEN dd ELSE None IN
-           (* D54: no copy read, the resume opens again; a table shut          *)
-           (* opens only if the copies agree, as it cannot make them.          *)
-           /\ bad # {1, 2}
-           /\ shut => ~c.dirty
-           /\ ram' = [Start(dl, dt, c, g, ro, FALSE)
-                      EXCEPT !.shut = shut, !.pc = IF c.dirty /\ ~shut /\ ~ro THEN "fix" ELSE "idle"]
+           /\ valid # {}
+           /\ shut => ~w.dirty
+           /\ ram' = [Start(dl, dt, w, g, ro, FALSE)
+                      EXCEPT !.shut = shut, !.pc = IF w.dirty /\ ~shut THEN "fix" ELSE "idle",
+                             !.wout = out \cap WPlaces]
            /\ hist' = IF ram.pc = "off" THEN RamLost(hist, given) ELSE hist
         /\ n' = [n EXCEPT !.unread = @ + Cardinality(out)]
 Resume == ~Up /\ Opened(FALSE) /\ dev' = Landed(Places) /\ vol' = NoVol
-(* D54: before it serves, a resume whose copies were not both read         *)
-(* or not equal writes the one chosen, with its generation, over the other, *)
-(* flushes and reads it back. A refused flush opens it again.               *)
+(* The writes of a resume, and their flush. A refused flush opens it again. *)
+Mend(r) ==
+    LET b == Block(r.w.gen, r.w.bit)
+        same == {x \in Group(r.w.gen) : x \in r.wout \/ View(x) # b}
+        cancel == r.wout \ Group(r.w.gen) IN
+    [x \in same \cup cancel |-> IF x \in same THEN b ELSE Bad]
 FixWrite ==
     \/ /\ ram.pc = "fix"
-       /\ LET ws == [x \in {W(ram.w.first)} |-> Block(ram.w.gen, ram.w.bit)] IN
-          \E lost \in Lost(ws) : Send(ws, {}, lost)
+       /\ \E lost \in Lost(Mend(ram)) : Send(Mend(ram), {}, lost)
        /\ ram' = [ram EXCEPT !.pc = "fix2"]
        /\ UNCHANGED hist
     \/ /\ ram.pc = "fix2"
-       /\ \/ Flushed /\ ram' = [ram EXCEPT !.pc = "fixv"] /\ UNCHANGED hist
+       /\ \/ Flushed /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
           \/ FlushFails("open", hist) /\ ram' = Off("down")
-    \/ /\ ram.pc = "fixv"
-       /\ ram' = IF View(W(ram.w.first)) = Block(ram.w.gen, ram.w.bit)
-                 THEN [ram EXCEPT !.pc = "idle", !.w = Bit(@.gen, @.bit, 1, FALSE)]
-                 ELSE [ram EXCEPT !.pc = "fix"]
-       /\ UNCHANGED <<dev, vol, n, hist>>
 ResumeRefused == ~Up /\ FlushFails("open", hist) /\ ram' = [ram EXCEPT !.shut = TRUE]
 ResumeShut == ~Up /\ ram.shut /\ Opened(TRUE) /\ UNCHANGED <<dev, vol>>
 (* The next resume of a table shut opens it as a new one: it has changed     *)
@@ -619,8 +616,8 @@ Next ==
     \/ SyncRedo \/ SetLog \/ LogSecond \/ Settle \/ LeadWrite \/ DataWrite
     \/ ParityWrite \/ Resync \/ CatchUp \/ Discard
     \/ \E kind \in {"op", "defer", "rmw"} : StartWriteBack(kind)
-    \/ SyncStart \/ SyncFlush1 \/ SyncBits2 \/ SyncFlushB \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
-    \/ Verify1 \/ Verify2 \/ Neighbor
+    \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
+    \/ Neighbor
     \/ Destage \/ Damage \/ Crash \/ HostRestart \/ Resume \/ FixWrite \/ ResumeRefused \/ ResumeShut \/ Reopen
     \/ UNCHANGED vars
 

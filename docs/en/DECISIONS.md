@@ -63,6 +63,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) | 2026-12-21 | The order of the sync: the trailing copies and both copies of the bitmap of written chunks before the ack, each copy read back after its flush; a resume takes the bit from the copies alone and writes the copy chosen over the other before it serves | Checked by the model checker; not in the code |
 | [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block) | 2026-12-21 | The log: a write back waits for both copies of its bit, a second copy refused writes the block again; a block of the log with a copy invalid is taken with every bit set and a generation above any, from the clock | Checked by the model checker; not in the code |
 | [D56](#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them) | 2026-12-21 | Kept entries: the data and the parity written back stay in RAM until a flush covers them, are written again by the next sync after a refused flush, and are let go after three refused in a row | Checked by the model checker; not in the code |
+| [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups) | 2026-12-22 | The bitmap of written chunks published: a new generation into three places of the other of two groups, the group before left as it is; a resume takes the largest generation read, writes it over the places of its group that do not read as it and cancels the unread places of the other; no read back | Checked by the model checker; not in the code |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -2378,6 +2379,9 @@ bit clear that a block with no valid copy would read as written, where a copy re
   a read. The rest of the order holds: the trailing copies and both copies before the ack, a first write back zeroing the
   trailing copy. What replaces the read backs is to be one way for the bitmap and the entries alike (83, 91 to 94, 76), asked
   of the outside reviewer; the read backs are not in the driver, and whether any goes in is decided with that way.
+  For the bitmap of written chunks the reviewer's rule of publication took their place on the same day,
+  [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups): points 1 and 4
+  of this decision hold in the models for the trailing copies only.
 - Two lost writes of one write back (76): a limit, see [D49](#d49-how-many-faults-at-once-the-driver-stands).
 - The log (52), what a refused flush drops from the cache of the drive (53, 74), a lost trailing copy and a rewrite cut short
   (83): the next items of K10i. The log closed in the models the same day by
@@ -2533,3 +2537,62 @@ a write over a kept entry that took it, losing what a flush from above then ackn
 nothing that its configurations check, as with a flush that drops it checks no wrong data only, which D51 and D54 keep; the model
 of the copies keeps no data, and the rewrite gives back the device it would have had with nothing dropped (reasoned). Not in the
 driver yet: it goes with D54 and D55.
+
+## D57. The bitmap of written chunks published: a new generation into three places of the other of two groups
+
+**Why a choice was needed.** The read backs of
+[D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back)
+close nothing where the drive answers a read from its cache (weighed again on 2026-12-22): with two copies of a block a write of
+one lost unseen and the other torn by a crash or by the next change of the block give zeros or the old data for data a flush
+acknowledged (37, 80, 81), as the next change does not know which copy is good. The outside reviewer, asked on 2026-12-22 for one
+way against a lost write of the metadata (question 8), proposed a page holding the bits, the CRCs and where the data is,
+published by a rule of three copies in two groups, the data written out of place while its parity is deferred: it closes every
+place of that question and 76 too in its models, at 9.5% of the space for metadata against 3.1%, up to 11 writes of 4 KiB for
+one written, and an open that reads every page. Too dear for the drives of home users (D49); its rule of publication alone
+fits the blocks of the bitmaps, which have a generation and are few, one for 127 MiB of data.
+
+**Chosen**, on 2026-12-22, the user's choice, for the bitmap of written chunks; the log stays as
+[D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block) has it:
+
+1. A block of the bitmap of written chunks has six places, two groups of three; a generation lives in the group its parity
+   tells.
+2. A sync publishes a changed block with a new generation into the three places of the group that does not hold the one last
+   published whole, in the batch of the trailing copies, then a flush, then the ack; the other group is left as it is. The new
+   generation is above any the device may hold and of the other parity than the one last published whole, so after a
+   refused write or flush the next publication goes into the same group again and the last whole one stays untouched. No
+   read back and no second copy: one flush less before the ack than D54.
+3. A resume takes the block of the largest generation among the copies read, even of one. If its group is not whole or a copy
+   did not read, before the table serves it writes that block, with its generation, into every place of its group that does
+   not read as it, an unread one too, as it may hide a refused publication of a larger generation, leaving those that match;
+   and it cancels every place of the other group that did not read, with a block that never passes, as it may hide one too;
+   then a flush, refused, the resume opens again. With no copy read it opens again; a table shut opens only with nothing to
+   write.
+
+**What it closes**, in the models: one copy lost and the other torn (37, 80, 81 again, `SliceLostWritten.cfg`,
+`SliceTornLostBitmap*.cfg`, `BitmapsTornWritten.cfg`, known faults until then), with the cases of D54 that held before; and two
+copies unread at one resume, two faults of one cause, which two places a group do not stand (`SliceNoWritten.cfg`).
+
+**What it does not close.**
+
+- A copy unread at a resume and the write that cancels it lost, two faults of two causes: the larger generation it hides
+  stays (`KnownWrittenUnreadLost.cfg`, `Newest`). The reviewer closes it by two writes with FUA in turn, a cancel then an end,
+  the next resume writing both again where it reads the first: cheap, as it comes at a resume with a copy unread only; to be
+  decided.
+- Three lost writes of one publication: the old group stays, the bits of the last one unseen.
+- The entries (83, 91 to 94, 76), the next part of the work: a generation in each block of entries, its copy in a table
+  published by this rule.
+
+**What it costs.** Six blocks of 4 KiB for each block of the bitmap of written chunks, against two: 16 KiB more for 127 MiB of
+data, about 0.012%. Three writes of a changed block for each sync against two, in one batch, and one flush fewer before the ack
+than D54, two reads of a block fewer. At a resume six reads of a block against two, and the writes of a block not whole.
+
+**Checked.** In `model/ChunkSlice.tla` and `model/Bitmaps.tla`, since 2026-12-22 (`Copies = 3` in every configuration): every
+configuration of both passes but the known faults left. On the way the model checker refuted a resume that published the
+block chosen into the other group (it lost a block of one copy once that copy went unread), two places a group (two copies
+unread took the old group and cancelled the new one), and a resume that left the unread places of its group (a refused
+publication of a larger generation hid there); `Newest` of the bitmaps leaves out a table shut, which writes nothing and opens
+again as a new one. Mutations of `model/MUTATIONS` break its parts: the publication into the group of the last whole one, the
+next publication after a refusal into the other group, a resume that takes any copy, one that leaves the unread places of its
+group, one that cancels nothing, one that serves before its flush, and one that serves without its writes. A generation taken
+from a clock after a copy unread guards nothing within the faults of the models and was dropped. Not in the driver, nor in the
+format yet: six places a block are a change of the layout, with 34 and 40.

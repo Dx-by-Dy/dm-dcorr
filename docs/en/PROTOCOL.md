@@ -1052,6 +1052,21 @@ lost write and a crash, a read failing but never wrong data: `KnownAckedLostTrai
 until they are decided ([TODO](TODO.md#integrity-and-durability)).
 
 ```tla
+               ls == View("L").g < c.lg \/ View("L").v = Foreign
+               ts == View("T").g < c.tg \/ View("T").v = Foreign
+               dl == IF ls THEN Foreign ELSE View("L").v
+               dt == IF ts THEN Foreign ELSE View("T").v
+```
+
+The generations of the entries, since
+[D59](DECISIONS.md#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks),
+2026-12-22, in the slice only: a copy of the entries is a CRC with a generation (`E`), raised by each write of that copy; the
+block of the bitmap of written chunks carries their table (`TBlock`), published in every sync that wrote entries
+(`edirty`); a resume takes a copy below the table, or not its own, for stale, accepting nothing. Two writes of one write back
+lost then give no wrong data (`SliceTwoLostNew.cfg`, `SliceTwoLostOld.cfg`, 76). Broken by
+[`stale-copy-trusted`](../../model/MUTATIONS) (NoSilent) and [`table-not-published`](../../model/MUTATIONS) (NoSilent).
+
+```tla
 CopiesSound ==
     Below => /\ DataPasses => View("data") \in Allowed(hist)
              /\ ram.pent = None /\ Taken => Solved \in Allowed(hist)
@@ -1066,7 +1081,11 @@ WrittenSound == Up /\ ram.cache = None /\ ~ram.w.bit => Zero \in Allowed(hist)
 ```
 
 WrittenSound: a bit clear in the bitmap of written chunks only where the contract allows zeros. Broken by
-[`bit-not-written`](../../model/MUTATIONS) (WrittenSound).
+[`publish-in-place`](../../model/MUTATIONS) (WrittenSound) and [`mend-not-flushed`](../../model/MUTATIONS) (WrittenSound).
+`bit-not-written`, the first write back not marking the block of that bitmap to be written, was dropped with
+[D59](DECISIONS.md#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks):
+the slice carries the table of the generations in that block and publishes it at every sync that wrote entries, which a first
+write back always is, so the block goes whatever its mark; in the format they are two blocks, and the rule stays.
 
 ```tla
 LogSound ==
@@ -1353,10 +1372,10 @@ finds them taken off before it, and their mutations were dropped. In the driver:
 
 ```tla
 NewGen(r) == LET g == r.wtop + 1 IN IF g % 2 # r.wgood % 2 THEN g ELSE g + 1
-Publish(r) == [x \in Group(NewGen(r)) |-> Block(NewGen(r), r.w.bit)]
+Publish(r, tg) == [x \in Group(NewGen(r)) |-> TBlock(NewGen(r), r.w.bit, r.lg, tg)]
 \* ...
 Mend(r) ==
-    LET b == Block(r.w.gen, r.w.bit)
+    LET b == TBlock(r.w.gen, r.w.bit, r.tbl.lg, r.tbl.tg)
         same == {x \in Group(r.w.gen) : x \in r.wout \/ View(x) # b} IN
     [x \in same |-> b]
 \* ...
@@ -1374,7 +1393,7 @@ does not hold the one last published whole (`Publish`), the same group again aft
 ack; a resume takes the largest generation read, writes it over the places of its group that do not read as it and cancels the
 places of the other group that did not read (`Mend`), then a flush, before it serves. In the slice it keeps NoSilent with one
 lost write, a copy torn or unread, or a refused flush, and any two crashes, and with two copies unread at one resume. Broken by
-[`trail-after-the-ack`](../../model/MUTATIONS) (NoSilent), [`first-write-back-keeps-the-trail`](../../model/MUTATIONS) (NoSilent),
+[`trail-after-the-ack`](../../model/MUTATIONS) (NoSilent),
 [`publish-in-place`](../../model/MUTATIONS) (WrittenSound), [`resume-takes-any-copy`](../../model/MUTATIONS) (Available),
 [`resume-without-the-fix`](../../model/MUTATIONS) (NoSilent), [`mend-not-flushed`](../../model/MUTATIONS) (WrittenSound); in the
 model of the bitmaps by [`refused-into-the-other-group`](../../model/MUTATIONS) (NoSilent),

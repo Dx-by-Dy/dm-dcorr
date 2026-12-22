@@ -888,3 +888,36 @@ only. Written: D58, the glossary (cancel), PROTOCOL, TODO, DEPLOY.
 The runs before the commit of item 5: the bitmaps and the slice whole, 86 pass or find their known fault (25 min 48 s);
 `--mutations` 153 caught (313 s); `--traces` 86 of 97 as expected, the same 11 of the bitmaps; `tools/check-docs.py
 --no-mermaid` the three problems of `docs/ru`. The copies, the sync and the table not run again: no module of theirs changed.
+
+**Night, item 2: what came of the entries by (b), 2026-12-22.** Tried in the slice in copies, the design above first
+(`/tmp/eb`, then on the slice of D58, `/tmp/eb2`):
+- With the agreement of the data with the parity as the second witness and the easing of D42 point 4, 83 closes
+  (`KnownAckedLostTrail` passes, also 83 by a misdirected write onto the trailing copy, without parity deferred; with it
+  deferred the parity holds the old data, D39), and nothing else of 91 to 94, of the lying flush or of 93 by a misdirected
+  write closes, as expected. But the whole slice found wrong data, `SliceDiscardLost`: a crash keeps the table and drops the
+  trailing copy of its batch, so that copy reads stale with no loss at all, and the data and the parity, both from before a
+  discard whose resync has not run, agree on the old data: the old data after the zeros read. Finding 100, of the design,
+  never committed. The agreement is no witness: a parity in a stripe marked, or behind a discard, can match stale data.
+- Without the agreement (`/tmp/eb3`): 83 is back, and 76 closes: `KnownTwoLostNew` and `KnownTwoLostOld` pass, the copy lost
+  seen stale by the table once the sync publishes it, a read error in place of the old data or zeros. `SliceDiscardLost`
+  passes, at 154 million states in 415 s against 29 million in 35 s.
+- Without the easing of D42 point 4 too (`/tmp/eb4`): 76 closes the same, so the easing guards nothing and was left out, and
+  the flags of a stale copy in RAM with it, as a stale copy is `Foreign` in RAM and nothing else reads them.
+So D59 is the last: the generations and the table, a stale copy accepting nothing. It closes what the user tied to versions
+in the format, 76's silence, and nothing of 83, 91 to 94. Committed last, so that the morning may take the branch without it.
+The mutations whose texts it changed brought to it (`data-before-lead`, `trail-before-data`, `first-write-back-keeps-the-trail`,
+`zeroed-before-the-clear`, `marked-takes-the-trailing-copy`, `slice-fresh-rebuilt-by-either-copy`, `trail-after-the-ack`,
+`publish-in-place`); new, each caught: `stale-copy-trusted` (NoSilent, `SliceTwoLostNew`) and `table-not-published`
+(NoSilent, `SliceTwoLostOld`). `KnownTwoLost*.cfg` renamed `SliceTwoLost*.cfg` (git mv, staged). `SliceImage.tla` compares the
+values of the copies only, so its four known faults still find the images of the values; its comment says that the
+generations tell them apart now. Written: D59, a line of D49, FINDINGS (100), TODO, the glossary (metadata block, table of
+generations), PROTOCOL, DEPLOY.
+The runs before the commit of item 2: the slice whole on the same modules in `/tmp/eb4` (46 min; 60 pass or find their known
+fault, the two of 76 pass; the comments of `ChunkSlice.tla` and `SliceImage.tla` changed under the run, nothing else), then in
+the tree `SliceTwoLostNew` and `SliceTwoLostOld` (pass), and `SliceStaleEntries`, killed by the kernel for want of memory at 57
+million states with 25 GB taken, twice, so it and `SliceLostUnreadLog` are marked `\* Simulated:` and `tools/tlc.py`
+simulates them in a check (2,000,004 behaviours each passed; a mutation still checks them whole); `--mutations` 151 caught of
+155, then: `marked-takes-the-trailing-copy` and `slice-fresh-rebuilt-by-either-copy` had been brought to the easing of D42
+point 4, which was left out, so back to their text, caught; `bit-not-written` and `first-write-back-keeps-the-trail` caught by
+no configuration of the slice with D59 (tried on six more for the second), dropped and said so in D59 and PROTOCOL: 153 caught.
+The traces not run: no module of theirs changed. `tools/check-docs.py --no-mermaid` the three problems of `docs/ru`.

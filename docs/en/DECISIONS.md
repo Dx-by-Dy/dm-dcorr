@@ -65,6 +65,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D56](#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them) | 2026-12-21 | Kept entries: the data and the parity written back stay in RAM until a flush covers them, are written again by the next sync after a refused flush, and are let go after three refused in a row | Checked by the model checker; not in the code |
 | [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups) | 2026-12-22 | The bitmap of written chunks published: a new generation into three places of the other of two groups, the group before left as it is; a resume takes the largest generation read, writes it over the places of its group that do not read as it and cancels the unread places of the other; no read back | Checked by the model checker; not in the code |
 | [D58](#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end) | 2026-12-22 | A cancel of D57 is two writes with FUA in turn, the mark T then End, each waited for; a resume that reads T in the other group writes both again | Checked by the model checker; not in the code |
+| [D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks) | 2026-12-22 | A generation in each copy of a block of entries, a header telling the copy; their table published with the bitmap of written chunks in every sync that wrote entries; a copy below the table, or not its own, is stale and accepts nothing | Checked by the model checker in the slice; not in the code |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -2043,7 +2044,9 @@ numbers in [FINDINGS.md](FINDINGS.md):
   crash leaves with no fault, where the data must be read (shown by the model checker, `model/SliceImage.tla`); with both
   copies lost, data no copy accepts, as damage leaves it, which is to be rebuilt. No rule of a resume tells them apart,
   only a version of the copies, which the format does not have: weighed again with versions in the format, beside the read
-  back after a flush, which does not reach the medium (TODO).
+  back after a flush, which does not reach the medium (TODO). Since
+  [D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks), in the
+  slice on 2026-12-22, the copy lost reads stale by the table of generations: a read error, no wrong data, point 2 kept.
 - 91 to 93, found on 2026-12-22 by a check of availability, and 83: one lost write, of the data, of a copy of the CRC, and a
   crash make data a flush acknowledged unreadable, never wrong, against point 1. To decide after a research on what can be
   checked of a drive whose acknowledgements are not trusted (TODO).
@@ -2640,3 +2643,54 @@ Mutations: [`cancel-without-the-end`](../../model/MUTATIONS) (Newest), a cancel 
 resume does not end, as with D57.
 
 **Not in the driver, nor in the format**: the two marks are kinds of blocks of the bitmap, with 34 and 40.
+
+## D59. A generation in each block of entries, its copy in a table published with the bitmap of written chunks
+
+**Why a choice was needed.** A write of a block of entries the drive lost leaves a valid older block, which a copy of the CRC
+still accepts: the metadata has no parent to tell it stale, as the data has its CRC (the research of 2026-12-22). With two
+writes of one write back lost, the data and one copy, the old data passes the copy left behind: wrong data, 76, a limit by
+the user's choice of 2026-12-21 until versions are in the format. The outside reviewer's answer to question 8 has the page of
+a group of chunks carry a generation published by a rule of three copies; the user's choice for the entries was a generation
+in each block, with its copy in a table published by the rule of
+[D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups), version
+mirroring, a stale block taken as lost.
+
+**Chosen**, at night on 2026-12-22, by the plan the user agreed (item 2), in the slice only:
+
+1. Each copy of a block of entries has a header with its generation, raised by every write of that copy: the leading one at a
+   write back and when its entries are zeroed, the trailing one in a sync, at a settle, zeroed beside the leading one at a first
+   write back, and when its entries are zeroed. The header tells the copy and the block too, so a block at another place is
+   invalid there (99). The room of one entry: 63 chunks a block.
+2. A table of the generations of the blocks of entries of an area, as RAM has them, goes with the block of the bitmap of written
+   chunks of the area by its rule, into the other group, in the batch of the trailing copies before the ack; it is published in
+   every sync that wrote a block of entries of the area since the last publication, not only when a bit changed.
+3. At a resume, a copy whose generation is below the table's, or whose header is not its own, is stale: it accepts nothing and
+   is written again by the next write of that copy. A copy above the table is newer than the last publication and counts as
+   before.
+
+**What it closes**, in the slice: two writes of one write back lost, of the data and a copy, give no wrong data any more, a read
+fails instead (76: `SliceTwoLostNew.cfg`, `SliceTwoLostOld.cfg`, known faults until then); the copy lost is seen stale once the
+sync publishes the table. So 76 is no longer silent; it stays a read error, two faults of one cause, point 2 of D49.
+
+**What it does not close**: 83, the trailing copy lost and a rewrite cut, reads as an error still: the trailing copy is seen
+stale, but nothing else tells which data is right. The agreement of the data with what the parity gives was tried as the second
+witness and gave wrong data (100): a crash may keep the table and drop the trailing copy of its batch, which then reads stale
+with no loss, and the data and the parity can agree on a version from before a discard. A value rebuilt in a stripe marked
+taken by the leading copy alone where the trailing one is stale, D42 point 4 eased, was tried too: 76 closes without it, and
+83 does not close with it alone; left out. 91 to 94 and the faults of the lying
+flush: there the data is lost, or the table learns a leading copy only at the next sync.
+
+**What it makes guard nothing in the slice.** Point 2 of D54, a first write back zeroing the trailing copy beside the
+leading one, as a trailing copy left by a sync a crash cut may accept data a read gave as zeros: such a copy now reads stale,
+and the mutation that drops the zeroing (`first-write-back-keeps-the-trail`) is caught by no configuration of the slice, so it
+was dropped; whether the driver keeps that write with FUA is decided with the driver. And the mark of the block of the bitmap
+at a first write back (`bit-not-written`), as the slice carries the table in that block: in the format they are two blocks.
+
+**Cost.** In the format, the header: 63 chunks a block of entries instead of 64, 1.6% more of metadata, 0.05% of the device;
+the table, 4 bytes for each block of entries, 2 KiB for the 508 blocks of entries of a block of the bitmap, in a block of its
+own in each of the six places. In a sync that wrote a block of entries of an area: three writes of 4 KiB more, in the batch
+before the ack, no flush more; on an HDD three short writes in the header of the group, in the same seek as the publication of
+the bitmap where there is one. In checking: the slice holds three to five times the states it did, 46 minutes whole against
+15, and two of its configurations no longer fit the 30 GB of the host and are simulated.
+
+**Not in the driver, nor in the format yet**: with 34 and 40.

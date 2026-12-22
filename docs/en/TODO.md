@@ -141,16 +141,17 @@ in a run, **From reading** means it was only found in the code.
   again first, and three refused in a row let them go. In the models it closes 53 and 74. To go into the driver with D54
   and D55 (`cache_finish_entry`, the parity pool, `cache_sync`), with a test that drops the data and its parity at one
   refused flush on the emulated drive, as the enumeration of faults found 74.
-- **Two lost writes of one write back pass in silence.** By decision on 2026-12-21, an exception to point 2 of
+- **Two lost writes of one write back passed in silence; in the slice since D59 they fail a read instead.** By decision on 2026-12-21, an exception to point 2 of
   [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands); found in the slice the same day, not run. The drive
   loses two of the three writes of a write back, its data, its leading copy and its trailing copy, the flush from above is
   acknowledged, then a crash: the old data is read, or a chunk first written reads as zeros, without an error, with every
-  order of the sync weighed, today's too (`model/cfg/slice/KnownTwoLostOld.cfg`, `KnownTwoLostNew.cfg`). With the data
+  order of the sync weighed, today's too (`model/cfg/slice/SliceTwoLostOld.cfg`, `SliceTwoLostNew.cfg`, known faults until
+  [D59](DECISIONS.md#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks)). With the data
   lost and one copy, what the device holds is what a write back cut by a crash leaves with no fault, where the data must
   be read (`model/SliceImage.tla`, both shown by the model checker); with both copies lost, data no copy accepts, as
   damage leaves it, which is to be rebuilt. So no rule of a resume tells them apart: that needs a version of the copies,
-  which the format does not have. To be weighed again with versions in the format, beside the read back after a flush,
-  below, which they would answer too. The same for both writes of one change of a block of the log (89): the device holds
+  which the format does not have. D59 is such a version, in the slice since 2026-12-22: the copy lost reads stale by the
+  table of generations, and the read fails instead; to go into the format with 34 and 40, then the driver. The same for both writes of one change of a block of the log (89): the device holds
   what it held before, so a stripe written to is not marked, its protection lost, not wrong data; a limit too, by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block).
 - **A resume whose writes are refused serves by bits the drive does not hold.** Found on 2026-12-21 in the slice and the
   model of the bitmaps, in a copy of the models of K10i, with the rules of the resume chosen there; not run. Shut, it
@@ -244,7 +245,9 @@ in a run, **From reading** means it was only found in the code.
   blocks of the bitmaps, which have a generation already and are few (the bitmap of written chunks in the models since
   [D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups)); for the entries a generation in each block (63 chunks a
   block) with a copy of it in a table published by that rule, version mirroring, a stale block taken as lost; a lying flush
-  counted as one fault of its whole batch, to see what breaks (done on 2026-12-22, the item above); 94 fixed apart. Then the format (34, 40) and the driver.
+  counted as one fault of its whole batch, to see what breaks (done on 2026-12-22, the item above); 94 fixed apart. The entries
+  by a generation, D59, in the slice since that night: 76 no longer silent; 83, 91 to 94 not closed by it, the agreement of
+  the data with the parity as a second witness having given wrong data (100). Then the format (34, 40) and the driver.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector
@@ -579,6 +582,11 @@ By decision of the user on 2026-12-03, for stage 2; the site by decision of 2026
 
 ## Models of the protocols
 
+- **Two configurations of the slice are simulated, not checked whole, since D59.** The generations of the entries made the
+  slice three to five times larger: `SliceStaleEntries.cfg` ran out of the 30 GB of this host at 57 million states, and
+  `SliceLostUnreadLog.cfg`, 126 million before, would too. Both carry `\* Simulated:`, so `tools/tlc.py` simulates them
+  (2,000,004 behaviours each passed on 2026-12-22). To be checked whole on a host with more memory, or with TLC, whose states
+  go to the disk, at the end of the correction stage with `M2d.cfg` and `Lived.cfg`.
 - **The models of the sync and of the change of the table are not checked against the driver yet, and the scrub has none.** `model/Parity.tla`
   (D37, D39, with the rebuild at a read of D42 and discard of D43) is checked whole by the model checker within small
   bounds, and the traces of the tests of parity against it (D40); of the others where the order of the writes to the

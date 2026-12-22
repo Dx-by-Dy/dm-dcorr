@@ -11,10 +11,13 @@
 (* NotMustRead: the same image with no fault, a write back cut by a crash, *)
 (* and the data allowed: Available wants the read to give it.              *)
 (*                                                                         *)
-(* A resume decides by what it reads, and both read the same, so no rule   *)
-(* of a resume serves both: telling them apart needs what the device does  *)
-(* not hold, a version of the copies (the user's choice of 2026-12-21: a   *)
-(* limit until versions in the format are decided, with the read back).    *)
+(* A resume decides by what it reads, and both read the same values, so no *)
+(* rule of a resume serves both: telling them apart needs a version of the  *)
+(* copies (the user's choice of 2026-12-21: a limit until versions in the   *)
+(* format are decided). Since D59 a copy has a generation and the table of  *)
+(* the generations tells the copy lost stale, so the images of the values   *)
+(* are reached still, as checked here, but are no longer one image: the     *)
+(* two lost writes give no wrong data (SliceTwoLost*.cfg).                  *)
 (***************************************************************************)
 EXTENDS ChunkSlice
 
@@ -37,8 +40,8 @@ ImageW == [x \in Group(WGen) |-> Block(WGen, TRUE)]
 
 (* After a crash, before the resume: what the device holds is all there is. *)
 There == /\ ~Up /\ vol = NoVol
-         /\ \A x \in DOMAIN Image : dev[x] = Image[x]
-         /\ \A x \in DOMAIN ImageW : dev[x] = ImageW[x]
+         /\ \A x \in DOMAIN Image : IF x \in Entries THEN dev[x].v = Image[x] ELSE dev[x] = Image[x]
+         /\ \A x \in DOMAIN ImageW : dev[x] # Bad /\ dev[x].gen = WGen /\ dev[x].bit
 
 MustFail == There /\ dev["data"] \notin hist.can /\ dev["par"] \notin hist.can
 MustRead == There /\ Sound /\ dev["data"] \in hist.can

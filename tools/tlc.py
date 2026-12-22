@@ -15,7 +15,8 @@ fixed yet: it passes while the checker finds that invariant broken.
 
 A configuration named Sim*.cfg is too large to check whole: TLC simulates it instead, following random
 behaviours from the start to a depth, and checks the invariants and deadlock on each; --simulate does so
-with the configurations given, for a quicker look at the large ones.
+with the configurations given, for a quicker look at the large ones. One with a line '\\* Simulated: why' grew too
+large for the memory of this host: a check simulates it too, a mutation still checks it whole.
 
 A trace (D40) is a file of events of the protocol, one JSON object a line, as the tracepoints of the
 driver give them. It is projected on each stripe it touches, and model/Trace.tla checks each
@@ -156,6 +157,12 @@ def known_fault(cfg):
     return found[1] if found else None
 
 
+def simulated(cfg):
+    """Whether a configuration is too large to check whole on this host, as '\\* Simulated: WHY' in a line of its own:
+    a check simulates it, as a Sim*.cfg; a mutation still checks it whole, as its violation comes early."""
+    return re.search(r"^\\\* Simulated: ", config_path(cfg).read_text(), re.M) is not None
+
+
 def modules_under(name):
     """The modules of model/ a module is made of: itself and those it extends or has an instance of."""
     path = MODEL / f"{name}.tla"
@@ -248,6 +255,8 @@ def tail(out, lines=40):
 def check(configs, workers, traces, depth, memory=None):
     failed = 0
     for cfg in configs:
+        if simulated(cfg):
+            SIMULATE.add(cfg)
         start = time.monotonic()
         verdict, out = run_tlc(cfg, workers, traces, depth, heap=memory)
         took = time.monotonic() - start

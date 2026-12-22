@@ -570,11 +570,11 @@ The flushes from above are acknowledged though the flush of the lower device or 
 ## data-before-lead SliceOld.cfg Available
 The data of a write back is sent before the leading copy of its CRC is durable.
 <<<
-       \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
-    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data"]
+       /\ \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
+       /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data",
 ===
-       \E lost \in Lost(ws) : Send(ws, DOMAIN ws \ {"L"}, lost)
-    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data"]
+       /\ \E lost \in Lost(ws) : Send(ws, DOMAIN ws \ {"L"}, lost)
+       /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data",
 >>>
 
 ## no-barrier SliceOld.cfg Available
@@ -606,22 +606,24 @@ The bitmap of written chunks is written before the flush that makes its data dur
 ## trail-before-data SliceOld.cfg Available
 The trailing copy gets the new CRC with the leading one, before the data is durable.
 <<<
-    /\ LET ws == IF ram.w.bit \/ ram.t = Empty THEN [L |-> ram.job.val] ELSE [L |-> ram.job.val, T |-> Empty] IN
-       \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
-    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data"]
+    /\ LET ws == IF ram.w.bit \/ ram.t = Empty THEN [L |-> E(ram.job.val, ram.lg + 1)]
+                 ELSE [L |-> E(ram.job.val, ram.lg + 1), T |-> E(Empty, ram.tg + 1)] IN
+       /\ \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
+       /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data",
 ===
-    /\ LET ws == [x \in {"L", "T"} |-> ram.job.val] IN
-       \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
-    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = ram.job.val, !.pc = "data"]
+    /\ LET ws == [L |-> E(ram.job.val, ram.lg + 1), T |-> E(ram.job.val, ram.tg + 1)] IN
+       /\ \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
+       /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = ram.job.val, !.pc = "data",
 >>>
 
 ## zeroed-before-the-clear SliceOld.cfg Available
 A discard has the entries of its chunk zeroed with the publication of the bitmap, before the clear is durable (trace IV of
 the review).
 <<<
-    /\ LET trail == IF ~ram.zero /\ ram.since THEN [x \in {"T"} |-> ram.l] ELSE <<>>
+           trail == IF trails THEN [x \in {"T"} |-> E(ram.l, tg)] ELSE <<>>
 ===
-    /\ LET trail == IF ~ram.zero /\ ram.since THEN [x \in {"T"} |-> ram.l] ELSE IF ram.zero THEN [x \in {"L", "T"} |-> Empty] ELSE <<>>
+           trail == IF trails THEN [x \in {"T"} |-> E(ram.l, tg)]
+                    ELSE IF ram.zero THEN [x \in {"L", "T"} |-> E(Empty, IF x = "L" THEN ram.lg + 1 ELSE ram.tg + 1)] ELSE <<>>
 >>>
 
 ## older-copy-chosen SliceLostLog.cfg NoSilent
@@ -646,14 +648,6 @@ A sync clears the bit of the log though the parity entry of the stripe is not wr
 Clearable == ram.g.bit /\ ~ram.marked /\ ram.pent = None /\ ram.new = None
 ===
 Clearable == ram.g.bit /\ ~ram.marked /\ ram.new = None
->>>
-
-## bit-not-written SliceNew.cfg WrittenSound
-The first write back of a chunk sets its bit in RAM, and no sync writes the block of the bitmap.
-<<<
-!.w = IF @.bit THEN @ ELSE [@ EXCEPT !.bit = TRUE, !.dirty = TRUE],
-===
-!.w = IF @.bit THEN @ ELSE [@ EXCEPT !.bit = TRUE],
 >>>
 
 ## block-from-ram-unchecked CopiesUnread.cfg Kept
@@ -1349,14 +1343,9 @@ Reopen ==
 The trailing copy of the CRC is written after the flushes from above complete, not in the batch of the publication of the
 bitmap before them (D54, point 1): a write of data lost and a crash after the ack, and the old data passes (36).
 <<<
-    /\ LET trail == IF ~ram.zero /\ ram.since THEN [x \in {"T"} |-> ram.l] ELSE <<>>
+    /\ LET trails == ~ram.zero /\ ram.since
 ===
-    /\ LET trail == <<>>
->>>
-<<<
-                                  !.t = IF ~ram.zero /\ ram.since THEN ram.l ELSE @]
-===
-                                  !.t = @]
+    /\ LET trails == FALSE
 >>>
 <<<
           /\ ram' = [Released(ram) EXCEPT !.pc = "ack", !.psince = FALSE, !.since = ram.zero /\ @, !.sent = {},
@@ -1369,10 +1358,10 @@ bitmap before them (D54, point 1): a write of data lost and a crash after the ac
            places == (IF ram.zero THEN {"L", "T"} ELSE IF ram.since THEN {"T"} ELSE {})
 >>>
 <<<
-           ws == [x \in places |-> CASE x \in {"L", "T"} -> Empty
+                                     [] x = "T" -> E(Empty, ram.tg + 1)
 ===
-           ws == [x \in places |-> CASE x \in {"L", "T"} /\ ram.zero -> Empty
-                                     [] x = "T" -> ram.l
+                                     [] x = "T" /\ ram.zero -> E(Empty, ram.tg + 1)
+                                     [] x = "T" -> E(ram.l, ram.tg + 1)
 >>>
 <<<
             !.l = IF ram.zero THEN Empty ELSE @,
@@ -1380,19 +1369,6 @@ bitmap before them (D54, point 1): a write of data lost and a crash after the ac
 ===
             !.l = IF ram.zero THEN Empty ELSE @,
             !.t = IF ram.zero THEN Empty ELSE IF ram.since THEN ram.l ELSE @,
->>>
-
-## first-write-back-keeps-the-trail SliceLostTwoCrashesNew.cfg NoSilent
-A first write back leaves the trailing copy as it is (D54, point 2): one left by a sync a crash cut accepts data a read gave
-as zeros.
-<<<
-    /\ LET ws == IF ram.w.bit \/ ram.t = Empty THEN [L |-> ram.job.val] ELSE [L |-> ram.job.val, T |-> Empty] IN
-       \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
-    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data"]
-===
-    /\ LET ws == [L |-> ram.job.val] IN
-       \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
-    /\ ram' = [ram EXCEPT !.l = ram.job.val, !.pc = "data"]
 >>>
 
 ## resume-without-the-fix SliceStaleEntries.cfg NoSilent
@@ -1414,9 +1390,9 @@ In the model of the copies: a first write back leaves the trailing entries of it
 ## publish-in-place SliceTornLostBitmapNew.cfg WrittenSound
 A sync publishes the block of the bitmap of written chunks into the group of the one last published whole, over it.
 <<<
-Publish(r) == [x \in Group(NewGen(r)) |-> Block(NewGen(r), r.w.bit)]
+Publish(r, tg) == [x \in Group(NewGen(r)) |-> TBlock(NewGen(r), r.w.bit, r.lg, tg)]
 ===
-Publish(r) == [x \in Group(r.wgood) |-> Block(NewGen(r), r.w.bit)]
+Publish(r, tg) == [x \in Group(r.wgood) |-> TBlock(NewGen(r), r.w.bit, r.lg, tg)]
 >>>
 
 ## refused-into-the-other-group BitmapsDroppedWritten.cfg NoSilent
@@ -1484,4 +1460,24 @@ device, the restart of the host having come before End (D58).
         marks == {i \in Copy \ Group(c.gen) : Held(i) = TMark}
 ===
         marks == {}
+>>>
+
+## stale-copy-trusted SliceTwoLostNew.cfg NoSilent
+A resume takes a copy of the entries whose generation is below the table for good, as before the generations (D59): two writes
+of one write back lost, and the old data passes (76).
+<<<
+               ls == View("L").g < c.lg \/ View("L").v = Foreign
+               ts == View("T").g < c.tg \/ View("T").v = Foreign
+===
+               ls == View("L").v = Foreign
+               ts == View("T").v = Foreign
+>>>
+
+## table-not-published SliceTwoLostOld.cfg NoSilent
+A sync publishes the table of the generations of the entries only with a change of the bitmap of written chunks, so a copy
+lost in a rewrite is not seen stale (D59).
+<<<
+           pub == ram.w.dirty \/ ram.edirty \/ trails
+===
+           pub == ram.w.dirty
 >>>

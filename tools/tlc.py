@@ -773,6 +773,8 @@ def block_files(log, generation, is_set, events):
     Unreading = {{1, 2}}
     Discards = TRUE
     Flushes = FALSE
+    Misdirect = FALSE
+    Placed = TRUE
     MaxWrites = {big}
     MaxCrashes = {big}
     MaxRestarts = 0
@@ -972,6 +974,7 @@ def copy_files(lead, trail, is_set, flushed, events):
     Dropping = {{}}
     Unreading = {{}}
     Damaging = {{}}
+    Misdirect = {{}}
     Discards = TRUE
     Flushes = FALSE
     MaxWrites = {big}

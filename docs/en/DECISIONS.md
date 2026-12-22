@@ -2029,6 +2029,10 @@ numbers in [FINDINGS.md](FINDINGS.md):
   log (98); as the flush of a resume after a restart of the host, a read failing after a crash (97); as the last flush of a
   sync or the one after the writes of a resume, nothing. The copies of one thing under separate barriers, the publication in
   two batches with a flush between them, close 96 in a copy of the slice (TODO).
+- A misdirected write is one fault: a lost write of its own place and damage where it lands (run on 2026-12-22 in the
+  slice, the copies, the bitmaps and the sync). Landing on another member of its stripe it is two erasures of one cause,
+  so of point 2 there: no wrong data, and none came. It gives wrong data where a block of entries lands on its other copy,
+  which takes it as its own (99).
 - The fix of the ack window is the dear one: four flushes before a flush from above completes instead of two. A drive
   that loses what it acknowledged at a power fault likely ignores flushes too, and then more of them may not help:
   before that fix is chosen, the orders weighed and versions in the format are to be tried on a model of such a drive.

@@ -187,11 +187,21 @@ in a run, **From reading** means it was only found in the code.
   rule of a read can tell which is right. Ways weighed: for 91, a write back that finds the old data failing its CRC rebuilds
   and writes it in place first; for 92 and 93, the leading copy read back after its write with FUA, before the data; versions
   in the format, which would tell a stale copy by its number. To decide with the way of the item on a lost write of the metadata, below.
-- **A misdirected write is in no model.** The threat model counts it with lost writes
-  ([ARCHITECTURE.md](ARCHITECTURE.md#threat-model)), but neither the models nor the enumeration of faults has a write that
-  lands on another place: only tests written by hand, a region shifted whole with its metadata and a superblock found where
-  another belongs. For a block of metadata it is a lost write of its own place and a stale or foreign block at the other,
-  which the place in its header tells where it has one. To add to the models with the rules above (the user, 2026-12-22).
+- **A block of entries landing on its other copy, misdirected, is taken there as its own.** Found on 2026-12-22 by the
+  model of the copies, once its device let a write it lost land on another place when its cache lets it go; not run in
+  the VM (99, `model/cfg/copies/KnownCopiesMisdirectedTrail.cfg`, `KnownCopiesMisdirectedLead.cfg`). A block of entries has
+  no header, so the copy it lands on cannot tell it from its own, and it brings the entries of the neighbours as the other
+  copy held them: a CRC of a write back a crash cut, or the old CRC of a chunk whose new data was read. Both copies then
+  accept a version the reads did not give, and a rebuild in the stripe marked gives it: wrong data, one fault and a crash,
+  against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). Fix, closing it in a copy of the
+  model: a header in each block telling which copy it is, under a CRC, so that it is invalid at the other and read as a
+  copy that does not read; the room of one entry, 63 chunks a block, the same room the entries by a generation need
+  (below). The misdirected write is in the models since that day: the slice (any write lost landing on any place of the
+  slice; 83 and 93 found again by it, a block of a bitmap landing on a copy of the CRC, never wrong data, also with two
+  crashes, run once), the copies, the bitmaps (no break: a copy that lands on another carries the block that place would
+  get, or an older one; whether a copy of the bitmap of written chunks tells its place among the six makes no difference)
+  and the sync (no wrong data; landing on another member of the same stripe is two erasures, beyond m = 1). Not in the
+  enumeration of faults on the emulated drive.
 - **A lost write of data kept in the cache of the drive and a restart of the host give the old data after the new.**
   Found on 2026-12-22 by the slice, once its device kept a lost write in its cache for reads; not run in the VM (94,
   `model/cfg/slice/KnownRestartLost.cfg`). The resume finds the new data in the cache, the cache lets it go, and the old data

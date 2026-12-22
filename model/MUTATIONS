@@ -925,9 +925,9 @@ A block of the log with a copy not read is taken from the other as it is, not wi
 ## slice-log-one-copy-its-generation SliceLostUnreadLog.cfg NoSilent
 A block of the log with a copy not read keeps the generation of the copy read, which the other may exceed (D55, point 3).
 <<<
-    ELSE Bit(IF c2.gen > c1.gen THEN c2.gen ELSE c1.gen, TRUE,
+    ELSE Bit(IF Gen(c2) > Gen(c1) THEN Gen(c2) ELSE Gen(c1), TRUE,
 ===
-    ELSE Bit(IF out = {1} THEN c2.gen ELSE IF out = {2} THEN c1.gen ELSE 0, TRUE,
+    ELSE Bit(IF out = {1} THEN Gen(c2) ELSE IF out = {2} THEN Gen(c1) ELSE 0, TRUE,
 >>>
 
 ## sync-kept-not-written-again SyncDroppedParity.cfg ClearAfterParity
@@ -1461,4 +1461,12 @@ A resume serves once its writes are sent, before a flush makes them durable.
        /\ \/ Flush("fix") /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
 ===
        /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
+>>>
+
+## delta-on-damaged-parity SliceMisdirectedBitmaps.cfg LogSound
+A delta goes onto a parity that fails its CRC, damaged by a write misdirected onto it, instead of the stripe being marked.
+<<<
+    /\ IF ~ram.pent.whole /\ View("par") = Bad
+===
+    /\ IF FALSE
 >>>

@@ -443,6 +443,9 @@ run on that of D54 yet. Since 2026-12-22 each checks `AckedAvailable` but the ni
 | `SliceLostLog.cfg` | a write of the first copy of the log lost, a crash before the second, then damage: the old data not rebuilt (D55) | 90,043 | 1 s |
 | `SliceOneLog.cfg` | the newer copy of the log unread after a crash, then damage: the same (D55) | 101,661 | 1 s |
 | `SliceLostUnreadLog.cfg` | a write of either copy of the log lost and either unread at a resume, two crashes, then damage: the same (87, D55) | 125,975,315 | 195 s |
+| `SliceMisdirectedOld.cfg` | two writes, a crash, any write lost and landing on any other place, misdirected, a block of the bitmap of written chunks telling its place; of no wrong data only (2026-12-22) | 28,550,931 | 70 s |
+| `SliceMisdirectedNew.cfg` | the same, a chunk never written, a block of that bitmap not telling its place among the six | 29,808,880 | 97 s |
+| `SliceMisdirectedBitmaps.cfg` | two writes, two crashes, a write of a block of a bitmap lost and landing on another, the data or the parity | 78,742,174 | 133 s |
 | `SliceLieLast.cfg` | two writes, a restart of the host and a crash, the last flush of a sync or the one after the writes of a resume lying, one fault of its batch (2026-12-22) | 3,013,448 | 6 s |
 
 The model of the copies of the metadata, `model/Copies.tla`, two chunks in one metadata block, takes two minutes at most on
@@ -466,6 +469,7 @@ run on that of D54 yet:
 | `CopiesOneCopy.cfg` | a write of the trailing copy refused, the next write back cut by a crash: a copy of the CRC still accepts the data (46, D54) | 150,801 | 1 s |
 | `CopiesLostAck.cfg` | a write of data or of a copy lost, flushes from above, two crashes (36, D54) | 2,771,441 | 15 s |
 | `CopiesLostNew.cfg` | a chunk never written, the same (the case of an outside review of 2026-12-13, D54) | 1,833,603 | 9 s |
+| `CopiesMisdirectedData.cfg` | as `CopiesLostAck.cfg`, the write lost landing on the data of the other chunk or on a copy, misdirected (2026-12-22) | 6,944,300 | 39 s |
 
 The model of the bitmaps, `model/Bitmaps.tla`, one block of either bitmap with the bits of two chunks or two stripes, takes
 a minute at most on each (2026-12-22, with D54, D55, D57 with `Copies = 3`, and a lost write kept in the cache); TLC gave the same states on the model of
@@ -491,6 +495,8 @@ a minute at most on each (2026-12-22, with D54, D55, D57 with `Copies = 3`, and 
 | `BitmapsLogUnreadTwice.cfg` | the log: three writes, two crashes, a copy unread at two resumes (D55) | 331,296 | under 1 s |
 | `BitmapsLogUnreadLost.cfg` | the log: three writes, two crashes, a copy unread and a write lost (87, D55) | 1,009,256 | 1 s |
 | `BitmapsLogLostRefused.cfg` | the log: three writes, two crashes, a write lost and one request refused (88, D55) | 2,588,657 | 3 s |
+| `BitmapsMisdirected.cfg` | as `BitmapsTornWritten.cfg`, the copy lost landing on another, misdirected, its place not told (2026-12-22) | 169,068 | under 1 s |
+| `BitmapsLogMisdirected.cfg` | as `BitmapsLogUnreadLost.cfg`, the copy lost landing on the other (2026-12-22) | 1,528,059 | 2 s |
 
 The model of the sync, `model/Sync.tla`, a stripe of 2 + 1 through the passes of the worker and its syncs, one member deferred
 at most, takes two minutes at most on each (2026-12-22, with D54, D56 and a lost write kept in the cache, every configuration with
@@ -519,6 +525,7 @@ same states on the model of 2026-12-19, and is not run on that of D54 yet:
 | `SyncDroppedTwice.cfg` | the same with two flushes refused (D56) | 3,478,571 | 12 s |
 | `SyncLetGo.cfg` | the same, the kept entries let go as after the third refusal in a row; of no wrong data only (D56) | 7,917,783 | 26 s |
 | `SyncLetGoParity.cfg` | two flushes refused, each dropping the parity, the kept entries let go: the stripe stays in the log until its resync (D56) | 2,450,775 | 10 s |
+| `SyncMisdirected.cfg` | two writes or discards, a crash, a write of data or parity lost and landing on another member or the parity, misdirected; of no wrong data and the status only (2026-12-22) | 2,354,760 | 3 s |
 | `SyncLieLast.cfg` | three writes or discards, a crash, the last flush of a sync lying, one fault of its batch (2026-12-22) | 3,157,288 | 19 s |
 
 The model of the change of the table, `model/Table.tla`, the steps of `model/Sync.tla` with a suspend and what follows it,
@@ -554,17 +561,20 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownLieAckedOld.cfg` | the same at a discard, the entries zeroed after the ack kept: the zeros acknowledged read as an error (96; 83 behind it) | AckedAvailable |
 | `KnownLieData.cfg` | the first flush of a sync lies, a crash keeps the bitmap published and drops the data: a read fails, as with a lost write of the data | AckedAvailable |
 | `KnownLieParity.cfg` | the first flush of a sync lies over the parity, a crash keeps the clear of the log: a parity behind its data in a stripe clean (98) | LogSound |
+| `KnownMisdirectedTrail.cfg` | a write of the log lost lands on the trailing copy after the ack, a rewrite cut: a read of data a flush acknowledged fails (83 by a misdirected write) | AckedAvailable |
+| `KnownMisdirectedLead.cfg` | a write of the bitmap of written chunks lost lands on the leading copy of a first write back after a discard, a crash: the zeros acknowledged fail (93 by a misdirected write) | AckedAvailable |
 | `KnownLieOpen.cfg` | a restart of the host, the flush of the resume lies, the settle writes the trailing copy for data only the cache holds, a crash: a read fails (97) | AckedAvailable |
 | `KnownWrittenUnreadLost.cfg` | in the model of the bitmaps, a copy unread at a resume and the write of its cancel lost in the cache: the larger generation it hides stays on the device (two faults of two causes, D57) | Newest |
 | `KnownUnreadLead.cfg` | a crash, the leading copy then unread, a write back of the chunk only it accepts cut by a crash: no copy of the CRC accepts the data | Kept |
 | `KnownRefusedCopy.cfg` | a crash, then a write of a copy of the block refused: the chunk only that copy accepts fails its reads | Served |
 | `KnownSwapped.cfg` | both copies of a block refused: a settle writes the wrong CRC into the trailing one | NoSilent |
+| `KnownCopiesMisdirectedTrail.cfg`, `KnownCopiesMisdirectedLead.cfg` | a write of one copy of a block of entries lost lands on the other, which takes it as its own: both copies accept a version of a neighbour that is not the one read, and a rebuild gives it (99) | NoSilent |
 | `KnownLetGo.cfg` | two flushes refused, each dropping any of the cache, the kept entries let go as after the third in a row: data a later flush from above acknowledges is lost, a read of it failing (D56, a limit) | AckedGiven |
 | `KnownSyncLieSilent.cfg` | the flush before the ack lies, a crash drops the bit of a member written for the first time: zeros for data a flush acknowledged (96) | NoSilent |
 | `KnownSyncLieData.cfg` | the first flush of a sync lies, a crash keeps the bit and drops the data: a read fails | Given |
 | `KnownSyncLieOpen.cfg` | the flush of a resume after a restart of the host lies, the settle, a crash: a read fails (97) | Given |
 
-The last four rows are of the model of the sync, the three before them of that of the copies, the one before them of that of the
+The last four rows are of the model of the sync, the four before them of that of the copies, the one before them of that of the
 bitmaps, the others of the slice. `KnownRestartLost.cfg` and `KnownWrittenUnreadLost.cfg` passed until 2026-12-22, while the
 device of the models dropped a lost write at once, as no read could see a value change below it or the read back of D54 reached
 the medium there; six more broke that day with them and pass again since
@@ -578,7 +588,7 @@ four known faults of the log pass since [D55](DECISIONS.md#d55-the-log-a-write-b
 `BitmapsLogTorn.cfg`, `BitmapsLogUnread.cfg`. The two of what a refused flush drops pass since [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them): `SyncDroppedData.cfg`,
 `SyncDroppedParity.cfg`.
 
-The slice writes a block of a bitmap whole or not at all, and leaves out a lost write of the parity, the CRCs of the
+A misdirected write lands only on a place of the model it is in, as the others are in none. The slice writes a block of a bitmap whole or not at all, and leaves out a lost write of the parity, the CRCs of the
 parity, failed writes other than a flush, and unread metadata blocks; the last two are in the model of the copies. That
 leaves out the parity and the bitmaps themselves, a write back of a part of a chunk, and the tombstone, which counts as
 zeros there. The model of the bitmaps has the torn blocks and the refused writes of both bitmaps; it leaves out a table
@@ -586,7 +596,7 @@ read only, which the slice has, and a bitmap taken over by the next table (D27),
 members, one of them deferred at most (D = m = 1, without the guard of a group after an error), and leaves out the tombstone
 and the copies of the bitmaps; a last flush of a sync that fails is in the slice, and in the models of the sync and of the copies since D52.
 
-Each of the 150 mutations of `model/MUTATIONS` gives the violation it expects, in about five minutes of checking for
+Each of the 151 mutations of `model/MUTATIONS` gives the violation it expects, in about five minutes of checking for
 all of them with tlx (297 s on 2026-12-22, with the lying flush).
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets

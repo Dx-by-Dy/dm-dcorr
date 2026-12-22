@@ -791,3 +791,83 @@ The runs before the commit: the slice and the sync whole, 63 pass and the 21 kno
 caught (297 s), `tools/check-docs.py --no-mermaid` the three problems of `docs/ru`; the bitmaps, the copies, the table and the
 traces not run, as no module of theirs changed. Written: FINDINGS (96 to 98, a row for the new way), TODO (the item of a flush
 that lies), a line of D49, PROTOCOL, DEPLOY.
+
+**Night, item 3: the misdirected write in the models, 2026-12-22.** A write the device lost may, when its cache lets it go,
+land on another place instead of vanishing (`Misdirect`, the places it may land on); a crash before drops it, so the plain
+lost write is the case where it never lands. What it is where it lands: a block of entries has no header, so it is the block
+at the other copy and the entry of another chunk elsewhere (`Foreign` in the slice, accepting nothing); a block of a bitmap
+tells its role (D18), so it is invalid at the other bitmap, and at another place of its own if it tells its place too
+(`Placed`, the open choice of the format for the six places of D57); data or metadata on the data or the parity fail their
+CRC, damage, counted so. In the slice, the copies, the bitmaps and the sync (holes decided: landing below what the cache holds
+for that place or over it, both; in the sync, landing on another member of the stripe is two erasures of one cause, point 2
+of D49). Two fixes of the slice on the way, each found by the checker as an error of the model, not of the protocol: an
+invalid copy of the log, which no fault made before, is taken as one unread (D55 sets every bit of such a block), as the
+choice read its generation; and a parity that fails its CRC takes no delta, the stripe is marked instead, as the driver checks
+the CRC of the old parity (the slice made a wrong parity of it: `LogSound` broke). A new mutation, `delta-on-damaged-parity`.
+How it was counted, as the lost write itself breaks `AckedAvailable` and `LogSound` already: a matrix of each place whose
+write is lost, each seed, without the misdirected write and with it, the place told or not (scratch in `/tmp/mis`); only what
+breaks with it and not without it is of it. The results:
+- the slice: no wrong data, `NoSilent`, `CopiesSound`, `WrittenSound` passing with any write lost landing on any place, a
+  crash (`SliceMisdirectedOld`, `SliceMisdirectedNew`), and with two crashes, run once (four runs of about 100 million
+  states, five minutes each, not kept); what breaks only with it: a block of the log landing on the trailing copy after the
+  ack, a rewrite cut, 83 again (`KnownMisdirectedTrail`), and a block of the bitmap of written chunks landing on the leading
+  copy of a first write back after a discard, 93 again (`KnownMisdirectedLead`); a block of a bitmap landing on another
+  block of a bitmap, the data or the parity breaks nothing, also with two crashes (`SliceMisdirectedBitmaps`);
+- the copies: 99, wrong data, both ways (`KnownCopiesMisdirectedTrail`, `KnownCopiesMisdirectedLead`): a block of entries
+  landing on its other copy carries the entries of the neighbours as the other copy held them; the data landing elsewhere
+  breaks nothing (`CopiesMisdirectedData`). Tried in a copy (`/tmp/mis-fix`): a header telling the copy, so that such a
+  block accepts nothing at the other place, closes both;
+- the bitmaps: nothing, with the place told or not (`BitmapsMisdirected`, `BitmapsLogMisdirected`); no positive control
+  found: even the role of a copy of the log left unchecked breaks nothing, as a copy that lands on the other carries the
+  block that place would get, or an older one;
+- the sync: no wrong data and the status kept (`SyncMisdirected`); a read failing only where the lost write fails one
+  already, or where it lands on the other member of the stripe, two erasures at m = 1.
+So one new finding, 99, of the format; 83 and 93 found again by another way. What it says for the format: the blocks of
+entries want a header (the copy, the region, and with item 2 a generation), the room of one entry; the bitmaps need no
+place among the six in theirs.
+
+**Night, item 2: the entries by (b), the design, 2026-12-22.** Written before the slice, then tried there in a copy
+(`/tmp/eb`), as the tree was under the runs of item 3.
+- *What the generation counts.* Each block of entries, in each copy, gets a generation in a header (the header 99 wants too:
+  the copy, the region, the generation, under a CRC), raised by every write of that copy of the block: the leading copy at a
+  write back (and the trailing one zeroed beside it at a first write back), the trailing copy in a sync, at a settle and when
+  entries are zeroed. The room: one entry of the 64 of a block, so 63 chunks a block, as the reviewer's page has it.
+- *The table.* The generations of the blocks of entries of an area, as RAM has them, in a block published by the rule of D57
+  in the batch of the sync before the ack, beside the bitmap of written chunks, in every sync that wrote a block of entries
+  since the last publication (the bitmap of written chunks alone publishes only when a bit changed). In the slice, the
+  block of that bitmap carries the table, as both go by one rule in one batch; in the format a block of its own (508 blocks of
+  entries of 4 bytes for a block of the bitmap, 2 KiB), so 3 writes of 4 KiB more in a sync that wrote entries in that area,
+  and nothing more of flushes.
+- *A read of a copy older than the table.* A copy whose generation is below what the table published, or whose header says it
+  is another copy or another block, is stale: it accepts nothing and does not vote. A copy above the table is newer than the
+  last publication, as a write back since, and counts as before.
+- *What then accepts the data.* The other copy as before; with a copy stale and neither accepting the data, the agreement of
+  the data with what the parity gives, in the slice `View("data") = Solved`, the second witness; in a stripe marked a value
+  rebuilt is taken by the leading copy alone where the trailing one is stale (D42, point 4, asks both). A settle writes a
+  stale trailing copy again with the CRC of the data so taken.
+- *Expected.* 83 closed, also by a lie or a misdirected write; 92 and 93 not, as the table learns the generation of a
+  leading copy only at the next sync, and the crash comes before it; 91 and 94 not, as there the data is lost, not the
+  metadata; 76 told apart in its images (the copy lost is stale after the sync) but not closed, and with deferred parity the
+  agreement takes the old data, which 76 gives already.
+
+**Night, item 4: 94 alone, 2026-12-22.** (b) does not touch it: there the data is lost, not the metadata. Tried in copies
+(`/tmp/i4`, `/tmp/i4c`), nothing in the tree:
+- A read of a chunk whose settle is due (the data matches the leading copy, the copies differ) waits for the settle before it
+  returns the data, in a table that may write. It closes the path where a read gave the new data and the cache then let it
+  go: the old data matches neither copy after the settle and is rebuilt or fails. Its cost is small, a write with FUA before
+  the first read of such a chunk after a resume, a chunk a write back was writing at the crash or the restart.
+- It does not close 94: the cache may let the lost write go before any read, and the old data then passes the trailing copy,
+  while the contract has fixed at the resume the value the device gave then, its cache included, though no read saw it
+  (`RamLost`, the choice of 2026-12-17). Taking a chunk whose copies differ for fresh until it is settled, the way first
+  named, fails acknowledged data after a plain crash that cut a write back (the old data passes only the trailing copy
+  then), so it is no way. What is left is of the contract: whether, over a restart of the host, the value below a write the
+  drive lost and still holds in its cache stays allowed until a sync, as it is with no restart (`lost`). Keeping `lost` over
+  `RamLost` is not enough either: a write from above over the lost one clears `lost` (`Stored`), and after the restart the
+  cache may still fall back below both. The user's choice; no decision at night.
+The runs before the commit of item 3: the slice, the copies, the bitmaps and the sync whole, 132 pass or find their known fault
+(34 min 17 s); the table whole after its configurations were given `Misdirect` (it extends the sync), 8 pass; `--mutations`
+151 caught, of them 12 run again after the fix of the table and of the text of `slice-log-one-copy-its-generation`, which
+the reading of an invalid copy of the log changed; `--traces` 86 of 97 as expected, the same 11 of the bitmaps as on the commit
+before (run on both); `tools/check-docs.py --no-mermaid` the three problems of `docs/ru`. Written: FINDINGS (99, a row for the
+new way), TODO (the item of 99 in place of that of the misdirected write in no model), the threat model in ARCHITECTURE, a line
+of D49, PROTOCOL, DEPLOY.

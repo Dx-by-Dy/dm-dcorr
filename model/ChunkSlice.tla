@@ -30,6 +30,10 @@
 (* left in the cache, to land when the device likes or at the next good    *)
 (* flush, or be dropped by a crash; one fault of its whole batch (the      *)
 (* outside review of question 8, 2026-12-22). A write with FUA is honest.  *)
+(* A write the device lost may land on another place when its cache lets   *)
+(* it go, a misdirected write (the threat model): what it is there, Moved   *)
+(* tells; a crash before drops it. One fault, the lost write it is, but     *)
+(* damage too where it lands on the data or the parity (2026-12-22).        *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -44,12 +48,15 @@ CONSTANTS
     Lies,           \* the flushes that may lie, succeed with nothing made durable: of "flush1" to "flush3", those
                     \* of a sync, "open", the one of a resume before it reads, and "fix", the one after its writes
     Dropping,       \* the places one of whose writes a flush that fails may drop from the cache of the device
+    Misdirect,      \* the places a write the device lost may land on instead, of "data", "par", "L", "T", "W", "G1", "G2"
+    Placed,         \* whether a block of the bitmap of written chunks tells its place among the six in its header
     Unread,         \* the copies that may not read at a resume: of "W", "G1", "G2"
     ReadOnly,       \* whether a table may be read only, D53: a set of BOOLEAN
     Flushes,        \* whether flushes come from above
     ReadsInSync,    \* whether reads come from above during a sync too, not only beside an idle worker
     MaxWrites, MaxCrashes, MaxRestarts, MaxLosses, MaxUnread, MaxDamage, MaxFailures, MaxLies,
-    None, Empty, Bad, Garbage   \* model values: nothing, a CRC no data has, damaged data, a wrong parity
+    None, Empty, Bad, Garbage,  \* model values: nothing, a CRC no data has, damaged data, a wrong parity,
+    Foreign                     \* and the entry of another chunk, which accepts no value of X
 
 INSTANCE Contract
 
@@ -157,9 +164,25 @@ Flush(which) ==
 
 Up == ram.pc \notin {"down", "off"}
 
+(* What a write meant for x is at y, where it lands misdirected: a block   *)
+(* of entries has no header, so it is the entry of X at the other copy, and  *)
+(* that of another chunk anywhere else; a block of a bitmap tells its role   *)
+(* (D18), so it is invalid at the other bitmap, and at another place of its  *)
+(* own if it tells its place too; data or metadata on the data or the       *)
+(* parity fail their CRC, as damage (Bad).                                  *)
+Entries == {"L", "T"}
+Moved(x, v, y) ==
+    CASE y = "data" -> Bad
+      [] y = "par" -> Bad
+      [] y \in Entries -> IF x \in Entries THEN v ELSE Foreign
+      [] y \in WPlaces -> IF x \in WPlaces /\ ~Placed THEN v ELSE Bad
+      [] OTHER -> Bad
+
 (* The device writes some of its cache to the medium unasked. The copy of   *)
 (* the log in flight with FUA ends by LogSecond. Or it lets a write it lost *)
-(* go from its cache, and a read gives what is below again.                 *)
+(* go from its cache, and a read gives what is below again; or the write    *)
+(* lands on another place instead, below what the cache holds for it or     *)
+(* over it.                                                                 *)
 Destage ==
     /\ Up
     /\ \/ /\ \E x \in Places \ ram.second :
@@ -167,6 +190,11 @@ Destage ==
           /\ UNCHANGED n
        \/ /\ \E x \in Places : n.cached[x] # None /\ n' = [n EXCEPT !.cached[x] = None]
           /\ UNCHANGED <<dev, vol>>
+       \/ \E x \in Places, y \in Expand(Misdirect) :
+            /\ n.cached[x] # None /\ y # x
+            /\ n' = [n EXCEPT !.cached[x] = None, !.damage = @ + (IF y \in {"data", "par"} THEN 1 ELSE 0)]
+            /\ \/ dev' = [dev EXCEPT ![y] = Moved(x, n.cached[x], y)] /\ UNCHANGED vol
+               \/ vol' = [vol EXCEPT ![y] = Moved(x, n.cached[x], y)] /\ UNCHANGED dev
     /\ UNCHANGED <<ram, hist>>
 
 (* What a read gave before the write of X still in the cache of the device: *)
@@ -343,13 +371,16 @@ DataWrite ==
 
 (* The write back of the parity entry, whole or by read-modify-write of the *)
 (* parity; with a barrier of its own. A stripe operation writes it beside    *)
-(* the data.                                                                 *)
+(* the data. A parity that fails its CRC, damaged (Bad), takes no delta: the *)
+(* stripe is marked for its resync instead.                                  *)
 ParityWrite ==
     /\ ram.pent # None /\ ram.g.bit /\ Writable /\ ~ram.psince
     /\ Idle \/ (ram.pc \in {"lead", "data"} /\ ram.job.kind = "op")
-    /\ LET p == IF ram.pent.whole \/ View("par") = ram.pent.old THEN ram.pent.val ELSE Garbage IN
-       /\ vol' = [vol EXCEPT !["par"] = p]
-       /\ ram' = [ram EXCEPT !.pent = None, !.psince = TRUE, !.pkept = p]
+    /\ IF ~ram.pent.whole /\ View("par") = Bad
+       THEN ram' = Marked(ram) /\ UNCHANGED vol
+       ELSE LET p == IF ram.pent.whole \/ View("par") = ram.pent.old THEN ram.pent.val ELSE Garbage IN
+            /\ vol' = [vol EXCEPT !["par"] = p]
+            /\ ram' = [ram EXCEPT !.pent = None, !.psince = TRUE, !.pkept = p]
     /\ UNCHANGED <<dev, n, hist>>
 
 (* The resync: X read and verified, or zeros with its bit clear, or rebuilt  *)
@@ -561,12 +592,13 @@ Chosen(c1, c2, out, ro) ==
     ELSE IF one THEN Bit(c1.gen, c1.bit, 2, ~ro)
     ELSE IF two THEN Bit(c2.gen, c2.bit, 1, ~ro)
     ELSE Bit(0, TRUE, 1, ~ro)
-(* Of the log (D55): a copy not read, and the bit is taken as set, the block *)
-(* written again, with a generation above any the copy not read could hold, *)
-(* which the driver takes from the clock.                                    *)
+(* Of the log (D55): a copy not read or invalid, and the bit is taken as    *)
+(* set, the block written again, with a generation above any the copy not   *)
+(* read could hold, which the driver takes from the clock.                  *)
+Gen(c) == IF c = Bad THEN 0 ELSE c.gen
 LogChosen(c1, c2, out, ro) ==
     IF out = {} THEN Chosen(c1, c2, out, ro)
-    ELSE Bit(IF c2.gen > c1.gen THEN c2.gen ELSE c1.gen, TRUE, IF out = {2} THEN 2 ELSE 1, ~ro)
+    ELSE Bit(IF Gen(c2) > Gen(c1) THEN Gen(c2) ELSE Gen(c1), TRUE, IF out = {2} THEN 2 ELSE 1, ~ro)
 
 (* A table at its resume flushes the device before it reads anything, so    *)
 (* what it reads is durable (D50). Refused, the flush is sent again; after   *)
@@ -588,7 +620,7 @@ Opened(shut, lie) ==
                unread == out \cap WPlaces # {}
                fix == unread \/ \E x \in Group(c.gen) : View(x) # c
                w == Bit(c.gen, c.bit, 1, fix /\ ~ro)
-               gout == {i \in {1, 2} : G(i) \in out}
+               gout == {i \in {1, 2} : G(i) \in out \/ View(G(i)) = Bad}
                g == LogChosen(View("G1"), View("G2"), gout, ro)
                dl == View("L")
                dt == View("T")
@@ -682,6 +714,6 @@ WrittenSound == Up /\ ram.cache = None /\ ~ram.w.bit => Zero \in Allowed(hist)
 
 (* The log: a stripe with its bit clear has the parity of its data. *)
 LogSound ==
-    Up /\ ~ram.g.bit /\ ram.pent = None /\ View("data") # Bad =>
+    Up /\ ~ram.g.bit /\ ram.pent = None /\ View("data") # Bad /\ View("par") # Bad =>
         View("par") = IF ram.w.bit THEN View("data") ELSE Zero
 =============================================================================

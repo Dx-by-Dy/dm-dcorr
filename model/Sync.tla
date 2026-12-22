@@ -32,6 +32,10 @@
 (* A write the device loses is said done and stays in its cache for reads,  *)
 (* but never reaches the medium: the cache may let it go at any time, a     *)
 (* crash does, a restart of the host does not (n.cached).                   *)
+(* A write the device lost may land on another place when its cache lets   *)
+(* it go, a misdirected write (the threat model, 2026-12-22): on the data   *)
+(* of another member it fails its CRC, on the parity the parity fails its  *)
+(* own, so it is damage there too.                                         *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -45,6 +49,7 @@ CONSTANTS
     Dropping,       \* what a flush that fails may drop from the cache of the device, one: of "data", "par", "T"
     Losing,         \* the writes the device may lose: of "data", "par"
     Lying,          \* the flushes that may succeed with nothing made durable: "open", "flush1" to "flush3"
+    Misdirect,      \* where a write the device lost may land instead: of "data", another member, and "par"
     Discards,       \* whether discards come from above
     Flushes,        \* whether flushes do
     Rewrites,       \* whether a write comes over an entry that failed before its pass has completed the flush
@@ -160,6 +165,29 @@ Destage ==
                                                                   !.exposed = @ \/ Exposes(c)]
              \/ n.cached.par # None /\ n' = [n EXCEPT !.cached.par = None]
           /\ UNCHANGED <<dev, vol>>
+    /\ UNCHANGED <<ram, hist>>
+
+(* A write the device lost lands misdirected when its cache lets it go,    *)
+(* below what the cache holds for that place or over it: on the data of    *)
+(* another member, damaged, or on the parity, which then encodes nothing.  *)
+OnData(d) ==
+    /\ "data" \in Misdirect
+    /\ \/ dev' = [dev EXCEPT !.data[d] = Bad] /\ UNCHANGED vol
+       \/ vol' = [vol EXCEPT !.data[d] = Bad] /\ UNCHANGED dev
+OnPar ==
+    /\ "par" \in Misdirect
+    /\ \/ dev' = [dev EXCEPT !.par = All(Garbage)] /\ UNCHANGED vol
+       \/ vol' = [vol EXCEPT !.par = All(Garbage)] /\ UNCHANGED dev
+Misdirected ==
+    /\ \/ \E c \in Chunks :
+            /\ n.cached.data[c] # None
+            /\ \/ \E d \in Chunks \ {c} :
+                    OnData(d) /\ n' = [n EXCEPT !.cached.data[c] = None, !.damage = @ + 1,
+                                                !.exposed = @ \/ Exposes(c) \/ Exposes(d)]
+               \/ OnPar /\ n' = [n EXCEPT !.cached.data[c] = None, !.damage = @ + 1, !.exposed = @ \/ Exposes(c)]
+       \/ /\ n.cached.par # None
+          /\ \E d \in Chunks : OnData(d) /\ n' = [n EXCEPT !.cached.par = None, !.damage = @ + 1,
+                                                         !.exposed = @ \/ Exposes(d)]
     /\ UNCHANGED <<ram, hist>>
 
 In(x) == {c \in Chunks : vol[x][c] # None}
@@ -593,7 +621,7 @@ Next ==
                          \/ ReadAbove(c) \/ RebuildAbove(c) \/ Settle(c) \/ WriteBack(c) \/ Discard(c) \/ Damage(c)
     \/ FlushAbove \/ TakeFlush \/ SetLog \/ ParityWrite \/ Resync \/ CatchUp
     \/ SyncStart \/ SyncRedo \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
-    \/ Destage \/ Crash \/ HostRestart \/ Resume \/ ResumeRefused \/ Reopen
+    \/ Destage \/ Misdirected \/ Crash \/ HostRestart \/ Resume \/ ResumeRefused \/ Reopen
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

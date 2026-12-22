@@ -29,6 +29,11 @@
 (* loses is said done and stays in its cache for reads, but never reaches   *)
 (* the medium: the cache may let it go at any time, a crash does, a restart *)
 (* of the host does not (n.cached).                                         *)
+(* A write the device lost may land on another place when its cache lets   *)
+(* it go, a misdirected write (the threat model, 2026-12-22): a block of    *)
+(* entries, which has no header, is the block at the other copy, and        *)
+(* garbage on the data of a chunk; data is garbage at another chunk or at a *)
+(* copy, whose entries then accept nothing. On data it is damage too.      *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -43,6 +48,7 @@ CONSTANTS
     Dropping,       \* what a flush that fails may drop of, some of one write: "data", "L", "T"
     Unreading,      \* the copies of the block that may stop reading, and read again later: of "L", "T"
     Damaging,       \* what damage may hit: of "data", "L", "T"
+    Misdirect,      \* where a write the device lost may land instead: of "data", "L", "T"
     Discards,       \* whether discards come from above
     Flushes,        \* whether flushes do
     MaxWrites, MaxCrashes, MaxRestarts, MaxLosses, MaxFailures, MaxUnread, MaxDamage,
@@ -143,6 +149,25 @@ Destage ==
             /\ UNCHANGED n
          \/ /\ n.cached[x][c] # None /\ n' = [n EXCEPT !.cached[x][c] = None]
             /\ UNCHANGED <<dev, vol>>
+    /\ UNCHANGED <<out, ram, env, hist>>
+
+(* A write the device lost lands misdirected when its cache lets it go,    *)
+(* below what the cache holds for that place or over it.                    *)
+Lands(y, d, v) == \/ dev' = [dev EXCEPT ![y][d] = v] /\ UNCHANGED vol
+                  \/ vol' = [vol EXCEPT ![y][d] = v] /\ UNCHANGED dev
+LandsBlock(y, b) == \/ dev' = [dev EXCEPT ![y] = b] /\ UNCHANGED vol
+                    \/ vol' = [vol EXCEPT ![y] = b] /\ UNCHANGED dev
+Misdirected ==
+    /\ Up
+    /\ \/ \E x \in Copy, y \in Misdirect :
+            /\ y # x /\ \A c \in Chunks : n.cached[x][c] # None
+            /\ n' = [n EXCEPT !.cached[x] = NoBlock, !.damage = @ + (IF y = "data" THEN 1 ELSE 0)]
+            /\ IF y = "data" THEN \E d \in Chunks : Lands("data", d, Bad) ELSE LandsBlock(y, n.cached[x])
+       \/ \E c \in Chunks, y \in Misdirect :
+            /\ n.cached["data"][c] # None
+            /\ n' = [n EXCEPT !.cached["data"][c] = None, !.damage = @ + (IF y = "data" THEN 1 ELSE 0)]
+            /\ IF y = "data" THEN \E d \in Chunks \ {c} : Lands("data", d, Bad)
+               ELSE LandsBlock(y, [d \in Chunks |-> Bad])
     /\ UNCHANGED <<out, ram, env, hist>>
 
 (* A flush that fails leaves the cache of the device as it was, or without  *)
@@ -572,7 +597,7 @@ Next ==
     \/ \E x \in Unreading : StopsReading(x)
     \/ FlushAbove \/ LoadAgain \/ TrailZero \/ LeadWrite \/ DataWrite
     \/ SyncStart \/ SyncFlush \/ SyncTrail \/ SyncBits \/ SyncZero \/ SyncZeroTrail \/ SyncLast
-    \/ Destage \/ Crash \/ HostRestart \/ Resume \/ ResumeRefused \/ ResumeShut \/ Reload \/ Reopen
+    \/ Destage \/ Misdirected \/ Crash \/ HostRestart \/ Resume \/ ResumeRefused \/ ResumeShut \/ Reload \/ Reopen
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

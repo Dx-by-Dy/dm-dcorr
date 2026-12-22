@@ -1070,12 +1070,13 @@ WrittenSound: a bit clear in the bitmap of written chunks only where the contrac
 
 ```tla
 LogSound ==
-    Up /\ ~ram.g.bit /\ ram.pent = None /\ View("data") # Bad =>
+    Up /\ ~ram.g.bit /\ ram.pent = None /\ View("data") # Bad /\ View("par") # Bad =>
         View("par") = IF ram.w.bit THEN View("data") ELSE Zero
 ```
 
-LogSound: a stripe with its bit clear in the log has the parity of its data. Broken by
-[`log-cleared-early`](../../model/MUTATIONS) (LogSound). [`older-copy-chosen`](../../model/MUTATIONS) (NoSilent), the
+LogSound: a stripe with its bit clear in the log has the parity of its data, unless the data or the parity is damaged.
+Broken by [`log-cleared-early`](../../model/MUTATIONS) (LogSound) and [`delta-on-damaged-parity`](../../model/MUTATIONS)
+(LogSound), a delta onto a parity that fails its CRC, which marks the stripe instead. [`older-copy-chosen`](../../model/MUTATIONS) (NoSilent), the
 leading copy of a block taken whatever the generations, needs a write of the log lost since [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block): with a write back
 waiting for both copies of its bit, the older copy left by a crash between them holds every bit a write back needs.
 
@@ -1285,6 +1286,10 @@ A flush of the lower device that succeeds with nothing made durable, `Lying`, is
 as the flush before the ack, the first one or that of a resume after a restart of the host, so those are known faults
 (`KnownSyncLieSilent.cfg`, `KnownSyncLieData.cfg`, `KnownSyncLieOpen.cfg`); as the last flush it breaks nothing
 (`SyncLieLast.cfg`): see [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands) and the same in the slice.
+
+A write the device lost may land on another place when its cache lets it go, `Misdirect`, since 2026-12-22: on the data of
+another member it is damage, on the parity a parity that encodes nothing (`SyncMisdirected.cfg`). The slice, the copies and
+the bitmaps have it too; of the copies, a block of entries landing on its other copy is a known fault (99).
 
 ### A fresh chunk by its leading copy only
 

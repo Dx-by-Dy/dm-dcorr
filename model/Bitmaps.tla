@@ -28,6 +28,10 @@
 (* device loses is said done and stays in its cache for reads, a read back  *)
 (* after a flush too, but never reaches the medium: the cache may let it go *)
 (* at any time, a crash does, a restart of the host does not (n.cached).    *)
+(* A write the device lost may land on another copy of the block when its  *)
+(* cache lets it go, a misdirected write (the threat model, 2026-12-22): a  *)
+(* copy of the log tells its role in its header (D18), so it is torn at the *)
+(* other; one of the bitmap of written chunks is so if it tells its place.  *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -44,6 +48,8 @@ CONSTANTS
     Unreading,      \* the copies that may not read at a resume, so too
     Discards,       \* whether discards come from above
     Flushes,        \* whether flushes do
+    Misdirect,      \* whether a write the device lost may land on another copy of the block instead
+    Placed,         \* whether a copy of the bitmap of written chunks tells its place among the others in its header
     MaxWrites, MaxCrashes, MaxRestarts, MaxFailures, MaxLosses, MaxUnread,
     None, Torn      \* model values: nothing, a copy whose CRC fails
 
@@ -176,6 +182,17 @@ LetGoLost ==
     /\ Up
     /\ \E i \in Copy : n.cached[i] # None /\ n' = [n EXCEPT !.cached[i] = None]
     /\ UNCHANGED <<dev, vol, low, ram, hist>>
+(* Or it lands on another copy, below what the cache holds for it or over   *)
+(* it but one in flight with FUA.                                           *)
+Misdirected ==
+    /\ Up /\ Misdirect
+    /\ \E i \in Copy, j \in Copy :
+         /\ i # j /\ n.cached[i] # None
+         /\ n' = [n EXCEPT !.cached[i] = None]
+         /\ LET b == IF Placed \/ Kind = "log" THEN Torn ELSE n.cached[i] IN
+            \/ dev' = [dev EXCEPT ![j] = b] /\ UNCHANGED vol
+            \/ ~InFlight(j) /\ vol' = [vol EXCEPT ![j] = b] /\ UNCHANGED dev
+    /\ UNCHANGED <<low, ram, hist>>
 (* A flush that fails leaves the cache of the device as it was, or, if      *)
 (* Drops, without some copies: the next flush then succeeds without them.   *)
 FlushFails(which) ==
@@ -504,7 +521,7 @@ Next ==
     \/ \E S \in (SUBSET Bits) \ {{}} : LogSet(S)
     \/ FlushAbove \/ LogSetDone \/ LogSecondDone
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRestWritten \/ SyncRestLog \/ SyncFlush3
-    \/ Destage \/ LetGoLost \/ Crash \/ HostRestart \/ Resume \/ ResumeFix \/ ResumeRefused \/ ResumeShut \/ Reopen
+    \/ Destage \/ LetGoLost \/ Misdirected \/ Crash \/ HostRestart \/ Resume \/ ResumeFix \/ ResumeRefused \/ ResumeShut \/ Reopen
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

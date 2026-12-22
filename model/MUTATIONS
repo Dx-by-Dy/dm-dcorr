@@ -596,7 +596,7 @@ A chunk whose copies differ after a crash is written back without a settle.
 ## bits-before-data SliceNew.cfg Available
 The bitmap of written chunks is written before the flush that makes its data durable.
 <<<
-    /\ \/ /\ Flushed
+    /\ \/ /\ Flush("flush1")
           /\ ram' = [Released(ram) EXCEPT !.pc = "bits", !.psince = FALSE]
 ===
     /\ \/ /\ UNCHANGED <<dev, vol, n>>
@@ -1288,9 +1288,9 @@ Rebuilt(c) == Solved(c)
 ## resume-without-a-flush SliceRestart.cfg Available
 A table acts on what it read at its resume with no flush of the lower device before it: the clear of a bit only in its cache.
 <<<
-Resume == ~Up /\ Opened(FALSE) /\ dev' = Landed(Places) /\ vol' = NoVol
+         /\ IF lie THEN UNCHANGED <<dev, vol>> ELSE dev' = Landed(Places) /\ vol' = NoVol
 ===
-Resume == ~Up /\ Opened(FALSE) /\ UNCHANGED <<dev, vol>>
+         /\ UNCHANGED <<dev, vol>>
 >>>
 
 ## resume-without-a-flush-log BitmapsLogRestart.cfg CopyLeft
@@ -1458,7 +1458,7 @@ A resume does not cancel the places of the other group that did not read.
 ## mend-not-flushed SliceTornUnreadNew.cfg WrittenSound
 A resume serves once its writes are sent, before a flush makes them durable.
 <<<
-       /\ \/ Flushed /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
+       /\ \/ Flush("fix") /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
 ===
        /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
 >>>

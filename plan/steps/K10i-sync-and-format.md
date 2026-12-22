@@ -716,3 +716,78 @@ The runs before the commit: the bitmaps and the slice whole (all pass but the kn
 sync and the table not run again: none of their modules changed. Written: D57, a line in D54, the glossary (group of copies,
 publication, cancel), PROTOCOL, TODO, DEPLOY. Committed at the user's word; the user then says how the work goes on (the lying
 flush as one fault, the entries by (b), the misdirected write, 94).
+
+## The night of 2026-12-22 to 23: the plan
+
+Done in the day, the state the night starts from: `3607f0b`, D57 in `model/` (the bitmap of written chunks published), the
+known faults left: `KnownWrittenUnreadLost` (bitmaps), `KnownAckedLost*` (83, 91 to 93), `KnownRestartLost` (94),
+`KnownTwoLost*` and `KnownSameImage*` (76, a limit), and those of the copies and the sync as before.
+
+**How the night works** (as the night of 2026-12-18, `models-cde`): a branch `night-lost-metadata` from `3607f0b`; a commit for
+each item, without the user's look at the diff; the user reads the branch in the morning, then `sync-and-format` is
+fast-forwarded. Only `model/`, `docs/en`, `plan/` and `tools/tlc.py`; no driver, no tests, no VM, no farm; never `tools/tlc.py`
+with no names (Parity's `Faults.cfg` takes hours): `slice copies bitmaps sync table` by name, `--mutations`, `--traces`. The
+slice takes about 15 minutes whole now, the mutations about 5. A hole I decide myself, and each such decision goes into the
+report. After each commit: this file, `plan/README.md` and the memory of the step brought up to date (a compaction may come).
+At the end, a NIGHT REPORT below and in "Now" of `plan/README.md`.
+
+**The items, in this order:**
+
+1. **A lying flush as one fault of its whole batch** (the user: tighten it, see what breaks and how badly). In the slice: a flush
+   that says it succeeded and made nothing durable (`MaxLies`, `n.lies`, counted in `OneFault` and `Sound`), its writes left in
+   the cache of the device, to land at the next good flush or be dropped by a crash; at every flush of a sync and of a resume.
+   In the sync: its `Lying` exists and no configuration has it; configurations with it. Expected: a first write back, the flush
+   before the ack lies, a crash: all three copies of the publication gone with the trailing copy, zeros for acknowledged data.
+   Each break written down with how critical it is and what would close it at what cost (the copies of one thing under
+   separate barriers, the reviewer's point); no fix of the protocol at night unless it costs nothing, the choice is the user's.
+   Findings as the rules of FINDINGS say (out of the bounds of the models of before).
+2. **The entries by (b): a generation in each block of entries, its copy in a table published by the rule of D57** (version
+   mirroring). First the design written here (what the generation counts, when the table is written, what a read does with a
+   copy older than the table, the room: 63 chunks a block and a header, as the reviewer's page), then the slice: whether it
+   closes 83, 91 to 93, 94 and what it does to 76; a positive control for each part. A decision only if it closes something;
+   else the numbers and the counterexamples for the user.
+3. **The misdirected write** of the threat model into the slice: a write that lands on another place, a lost write of its own
+   place and a foreign block or data at the other; what the address in the seed of a CRC and a place in a header tell.
+4. **94 alone, if (b) does not close it**: a resume that takes a chunk whose copies differ for fresh until it is settled.
+5. **If time is left: `KnownWrittenUnreadLost`** by the reviewer's two writes with FUA in turn (a cancel, then an end).
+
+Not at night: the driver, the format of the code, `docs/ru`, the slides.
+
+**The user's answers before the night, 2026-12-22.** (1) A design of (b) dearer than D57 may be tried at night; its cost and
+the counting go into the report. (2) If the lying flush breaks D57 badly, (b) is still built on the rule of D57, to see what
+comes of it. (3) `MaxLies = 1` only in new configurations, not in all. The night is not bounded in time; 12:00 by the clock of
+the host to aim at. Of most interest: how many findings the misdirected write gives in the models.
+
+**Night, item 1: a lying flush as one fault of its batch, 2026-12-22.** In the slice: `Lies`, the flushes that may lie, by
+name as in the sync (`flush1` to `flush3`, `open` the flush of a resume before it reads, `fix` the one after its writes),
+`MaxLies`, `n.lies`, counted in `Sound` and `OneFault`; a flush that lies changes nothing of the device, its writes stay in the
+cache to land when the device likes, at the next good flush, or to be dropped by a crash. A hole decided: a write with FUA
+stays honest (Linux emulates FUA with a flush on a drive without it, which a lying drive would not honour; not in the
+models). Run first by a configuration for each flush, each seed and each invariant (one lie, one crash, two writes, a restart
+for `open` and `fix`; scratch in `/tmp/lie`): the flush before the ack breaks every invariant, `NoSilent` among them; the
+first flush `LogSound` and `AckedAvailable`; that of a resume after a restart `AckedAvailable`; the last flush and `fix`
+nothing, also with three writes and two crashes (run once, not kept: 90 million states for `fix`, minutes). In the sync, its
+`Lying` given configurations: the same picture, the flush before the ack `NoSilent`, the first `Given`, that of a resume
+`Given`, the last nothing, with every invariant of the sync. The breaks read trace by trace, six mechanisms:
+- the publication of the bitmap of written chunks dropped whole with the trailing copy, as all its places go under the last
+  flush before the ack: zeros for data acknowledged at a first write back, the old data after a discard acknowledged, and the
+  zeros acknowledged failing where the entries zeroed after the ack land: 96, wrong data with one lie and a crash, the
+  critical one;
+- the trailing copy dropped, then a rewrite cut: 83 again;
+- the data dropped under its bit published (the first flush): as a lost write of the data, 91 to 93, not counted again;
+- the parity dropped under a clear of the log (the first flush, a sync with nothing to publish): 98, never wrong data;
+- the settle at a resume after a restart writing the trailing copy for data only the cache holds: 97.
+How critical, and what would close each, at what cost, in TODO ("A flush that lies"). Tried in a copy of the slice, not in the
+tree (`/tmp/lie-fix`): the publication split in two batches, its first place with the trailing copy, a flush, then the other
+two places, the flush before the ack: every break of the flush before the ack gone, of either flush of the two, but 83 in a
+sync that publishes nothing; one flush more before the ack in a sync that publishes a block of the bitmap of written chunks.
+Known faults: `KnownLieSilentNew`, `KnownLieSilentOld`, `KnownLieAckedOld`, `KnownLieData`, `KnownLieParity`, `KnownLieOpen` of
+the slice, `KnownSyncLieSilent`, `KnownSyncLieData`, `KnownSyncLieOpen` of the sync; passing: `SliceLieLast`, `SyncLieLast`. The
+positive control of these two is the known faults, the same code with another flush lying; no mutation of their own. Three
+mutations whose texts the change touched brought up to date (`bits-before-data`, `resume-without-a-flush`,
+`mend-not-flushed`), each caught. A hole decided: item 3, the misdirected write, before item 2, as the user is most curious of
+it and (b) may take the rest of the night.
+The runs before the commit: the slice and the sync whole, 63 pass and the 21 known faults found (15 min 25 s), `--mutations` 150
+caught (297 s), `tools/check-docs.py --no-mermaid` the three problems of `docs/ru`; the bitmaps, the copies, the table and the
+traces not run, as no module of theirs changed. Written: FINDINGS (96 to 98, a row for the new way), TODO (the item of a flush
+that lies), a line of D49, PROTOCOL, DEPLOY.

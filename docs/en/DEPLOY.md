@@ -443,6 +443,7 @@ run on that of D54 yet. Since 2026-12-22 each checks `AckedAvailable` but the ni
 | `SliceLostLog.cfg` | a write of the first copy of the log lost, a crash before the second, then damage: the old data not rebuilt (D55) | 90,043 | 1 s |
 | `SliceOneLog.cfg` | the newer copy of the log unread after a crash, then damage: the same (D55) | 101,661 | 1 s |
 | `SliceLostUnreadLog.cfg` | a write of either copy of the log lost and either unread at a resume, two crashes, then damage: the same (87, D55) | 125,975,315 | 195 s |
+| `SliceLieLast.cfg` | two writes, a restart of the host and a crash, the last flush of a sync or the one after the writes of a resume lying, one fault of its batch (2026-12-22) | 3,013,448 | 6 s |
 
 The model of the copies of the metadata, `model/Copies.tla`, two chunks in one metadata block, takes two minutes at most on
 each (2026-12-22, with D54 and a lost write kept in the cache); TLC gave the same states on the model of 2026-12-19, and is not
@@ -518,6 +519,7 @@ same states on the model of 2026-12-19, and is not run on that of D54 yet:
 | `SyncDroppedTwice.cfg` | the same with two flushes refused (D56) | 3,478,571 | 12 s |
 | `SyncLetGo.cfg` | the same, the kept entries let go as after the third refusal in a row; of no wrong data only (D56) | 7,917,783 | 26 s |
 | `SyncLetGoParity.cfg` | two flushes refused, each dropping the parity, the kept entries let go: the stripe stays in the log until its resync (D56) | 2,450,775 | 10 s |
+| `SyncLieLast.cfg` | three writes or discards, a crash, the last flush of a sync lying, one fault of its batch (2026-12-22) | 3,157,288 | 19 s |
 
 The model of the change of the table, `model/Table.tla`, the steps of `model/Sync.tla` with a suspend and what follows it,
 takes less than a minute on each (2026-12-22, with D54, D56 and a lost write kept in the cache, one member deferred at most); TLC gave the same states on the model
@@ -548,13 +550,21 @@ passes as an ordinary one with its fault of the device taken out. The faults are
 | `KnownSameImageLostDataTrail.cfg`, `KnownSameImageLostDataLead.cfg` | the same, to an image of the device where a read must fail, in `model/SliceImage.tla` | NotMustFail |
 | `KnownSameImageCutBeforeData.cfg`, `KnownSameImageCutBeforeSync.cfg` | the same image with no fault, a write back cut by a crash, where the data must be read: no rule of a resume serves both | NotMustRead |
 | `KnownRestartLost.cfg` | a write of data lost in the cache, a restart of the host, the cache lets it go: the old data passes the trailing copy after the new was read (94) | NoSilent |
+| `KnownLieSilentNew.cfg`, `KnownLieSilentOld.cfg` | the flush before the ack lies, a crash drops the publication of the bitmap of written chunks: zeros for data a flush acknowledged, the old data after a discard acknowledged (96) | NoSilent |
+| `KnownLieAckedOld.cfg` | the same at a discard, the entries zeroed after the ack kept: the zeros acknowledged read as an error (96; 83 behind it) | AckedAvailable |
+| `KnownLieData.cfg` | the first flush of a sync lies, a crash keeps the bitmap published and drops the data: a read fails, as with a lost write of the data | AckedAvailable |
+| `KnownLieParity.cfg` | the first flush of a sync lies over the parity, a crash keeps the clear of the log: a parity behind its data in a stripe clean (98) | LogSound |
+| `KnownLieOpen.cfg` | a restart of the host, the flush of the resume lies, the settle writes the trailing copy for data only the cache holds, a crash: a read fails (97) | AckedAvailable |
 | `KnownWrittenUnreadLost.cfg` | in the model of the bitmaps, a copy unread at a resume and the write of its cancel lost in the cache: the larger generation it hides stays on the device (two faults of two causes, D57) | Newest |
 | `KnownUnreadLead.cfg` | a crash, the leading copy then unread, a write back of the chunk only it accepts cut by a crash: no copy of the CRC accepts the data | Kept |
 | `KnownRefusedCopy.cfg` | a crash, then a write of a copy of the block refused: the chunk only that copy accepts fails its reads | Served |
 | `KnownSwapped.cfg` | both copies of a block refused: a settle writes the wrong CRC into the trailing one | NoSilent |
 | `KnownLetGo.cfg` | two flushes refused, each dropping any of the cache, the kept entries let go as after the third in a row: data a later flush from above acknowledges is lost, a read of it failing (D56, a limit) | AckedGiven |
+| `KnownSyncLieSilent.cfg` | the flush before the ack lies, a crash drops the bit of a member written for the first time: zeros for data a flush acknowledged (96) | NoSilent |
+| `KnownSyncLieData.cfg` | the first flush of a sync lies, a crash keeps the bit and drops the data: a read fails | Given |
+| `KnownSyncLieOpen.cfg` | the flush of a resume after a restart of the host lies, the settle, a crash: a read fails (97) | Given |
 
-The last row is of the model of the sync, the three before it of that of the copies, the one before them of that of the
+The last four rows are of the model of the sync, the three before them of that of the copies, the one before them of that of the
 bitmaps, the others of the slice. `KnownRestartLost.cfg` and `KnownWrittenUnreadLost.cfg` passed until 2026-12-22, while the
 device of the models dropped a lost write at once, as no read could see a value change below it or the read back of D54 reached
 the medium there; six more broke that day with them and pass again since
@@ -577,7 +587,7 @@ members, one of them deferred at most (D = m = 1, without the guard of a group a
 and the copies of the bitmaps; a last flush of a sync that fails is in the slice, and in the models of the sync and of the copies since D52.
 
 Each of the 150 mutations of `model/MUTATIONS` gives the violation it expects, in about five minutes of checking for
-all of them with tlx (287 s on 2026-12-22).
+all of them with tlx (297 s on 2026-12-22, with the lying flush).
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets
 a mutation in `model/MUTATIONS` that breaks it, and the checker must find it.

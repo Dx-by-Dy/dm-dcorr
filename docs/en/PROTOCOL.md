@@ -1027,18 +1027,18 @@ models of the mechanisms are to start from. The faults it finds in the driver as
 [DEPLOY](DEPLOY.md#checking-the-model).
 
 ```tla
-Sound == n.losses = 0 /\ n.unread = 0 /\ n.damage = 0
+Sound == n.losses = 0 /\ n.unread = 0 /\ n.damage = 0 /\ n.lies = 0
 Available == Sound /\ Below => DataPasses
 ```
 
-Available: with no damage, no lost write and no copy of a bitmap unread, a read that goes to the device passes its CRC.
+Available: with no damage, no lost write, no flush that lied and no copy of a bitmap unread, a read that goes to the device passes its CRC.
 Broken by [`data-before-lead`](../../model/MUTATIONS) (Available), [`no-barrier`](../../model/MUTATIONS) (Available), [`no-settle`](../../model/MUTATIONS) (Available),
 [`trail-before-data`](../../model/MUTATIONS) (Available), [`bits-before-data`](../../model/MUTATIONS) (Available),
 [`zeroed-before-the-clear`](../../model/MUTATIONS) (Available), [`resume-without-a-flush`](../../model/MUTATIONS) (Available) and
 [`shut-table-writes`](../../model/MUTATIONS) (Available).
 
 ```tla
-OneFault == n.losses + n.unread + n.failures <= 1 /\ n.damage = 0
+OneFault == n.losses + n.unread + n.failures + n.lies <= 1 /\ n.damage = 0
 AckedAvailable ==
     Idle /\ ram.pent = None /\ n.acked /\ OneFault /\ Below /\ ram.kept = None => DataPasses \/ Rebuilds
 ```
@@ -1047,7 +1047,8 @@ AckedAvailable, since 2026-12-22: once a flush from above has acknowledged data 
 and any crashes X passes or is rebuilt, point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands); damage
 is left to the rebuild, as with the parity deferred it is beyond the protection (D39). Four known faults break it, each one
 lost write and a crash, a read failing but never wrong data: `KnownAckedLostTrail.cfg` (83), `KnownAckedLostData.cfg` (91),
-`KnownAckedLostLead.cfg` (92), `KnownAckedLostLeadNew.cfg` (93); ten configurations of the slice that lose a write leave it out
+`KnownAckedLostLead.cfg` (92), `KnownAckedLostLeadNew.cfg` (93); three more, a lying flush and a crash, since 2026-12-22:
+`KnownLieAckedOld.cfg` (96), `KnownLieData.cfg` (as 91 to 93), `KnownLieOpen.cfg` (97); ten configurations of the slice that lose a write leave it out
 until they are decided ([TODO](TODO.md#integrity-and-durability)).
 
 ```tla
@@ -1279,8 +1280,11 @@ FlushKept. Broken by [`sync-rewrite-hides-the-failure`](../../model/MUTATIONS) (
 `cache_finish_entry`, `cache_worker` (`cache->erred`); `src/sync.c`: `cache_complete_flushes`. Tests of the driver:
 [`test_flush_errors.py`](../../tests/test_flush_errors.py).
 
-A flush of the lower device that succeeds with nothing made durable, `Lying`, is there to weigh orders of the sync, not
-checked today, as the driver does not stand one: see [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands).
+A flush of the lower device that succeeds with nothing made durable, `Lying`, is one fault of its whole batch since
+2026-12-22: its writes stay in the cache of the device, for the next good flush or a crash. The driver does not stand one
+as the flush before the ack, the first one or that of a resume after a restart of the host, so those are known faults
+(`KnownSyncLieSilent.cfg`, `KnownSyncLieData.cfg`, `KnownSyncLieOpen.cfg`); as the last flush it breaks nothing
+(`SyncLieLast.cfg`): see [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands) and the same in the slice.
 
 ### A fresh chunk by its leading copy only
 

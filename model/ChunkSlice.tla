@@ -26,6 +26,10 @@
 (* may let it go at any time, a crash does, a restart of the host does not *)
 (* (n.cached). A drive that answers a read just flushed from its cache     *)
 (* does so (RESEARCH.md, a read back after a flush, 2026-12-21).           *)
+(* A flush may lie: say it succeeded and make nothing durable, its writes  *)
+(* left in the cache, to land when the device likes or at the next good    *)
+(* flush, or be dropped by a crash; one fault of its whole batch (the      *)
+(* outside review of question 8, 2026-12-22). A write with FUA is honest.  *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -37,12 +41,14 @@ CONSTANTS
     Losses,         \* the places whose writes the device may lose: of "data", "L", "T", "W" (any copy of the bitmap of
                     \* written chunks), "G1", "G2"
     Failing,        \* the flushes that may fail: of "sync", those of a sync, and "open", those of a resume
+    Lies,           \* the flushes that may lie, succeed with nothing made durable: of "flush1" to "flush3", those
+                    \* of a sync, "open", the one of a resume before it reads, and "fix", the one after its writes
     Dropping,       \* the places one of whose writes a flush that fails may drop from the cache of the device
     Unread,         \* the copies that may not read at a resume: of "W", "G1", "G2"
     ReadOnly,       \* whether a table may be read only, D53: a set of BOOLEAN
     Flushes,        \* whether flushes come from above
     ReadsInSync,    \* whether reads come from above during a sync too, not only beside an idle worker
-    MaxWrites, MaxCrashes, MaxRestarts, MaxLosses, MaxUnread, MaxDamage, MaxFailures,
+    MaxWrites, MaxCrashes, MaxRestarts, MaxLosses, MaxUnread, MaxDamage, MaxFailures, MaxLies,
     None, Empty, Bad, Garbage   \* model values: nothing, a CRC no data has, damaged data, a wrong parity
 
 INSTANCE Contract
@@ -120,7 +126,7 @@ Init ==
     /\ vol = NoVol
     /\ ram = Start(crc, crc, Bit(0, w.bit, 1, FALSE), Bit(0, FALSE, 1, FALSE), FALSE, FALSE)
     /\ n = [writes |-> 0, crashes |-> 0, restarts |-> 0, losses |-> 0, unread |-> 0, damage |-> 0, failures |-> 0,
-            acked |-> FALSE, cached |-> NoVol]
+            lies |-> 0, acked |-> FALSE, cached |-> NoVol]
     /\ hist = NewHistory(Seed)
 
 -----------------------------------------------------------------------------
@@ -140,6 +146,14 @@ Flushed ==
     /\ dev' = Landed(Places \ ram.second)
     /\ vol' = [x \in Places |-> IF x \in ram.second THEN vol[x] ELSE None]
     /\ UNCHANGED n
+(* Whether a flush of a sync or of a resume, which, may lie, and a flush    *)
+(* that succeeds or says so: lying, it leaves the device as it was.         *)
+CanLie(which) == {FALSE} \cup (IF which \in Lies /\ n.lies < MaxLies THEN {TRUE} ELSE {})
+Lied(lie) == IF lie THEN 1 ELSE 0
+Flush(which) ==
+    \E lie \in CanLie(which) :
+        IF lie THEN /\ n' = [n EXCEPT !.lies = @ + 1] /\ UNCHANGED <<dev, vol>>
+        ELSE Flushed
 
 Up == ram.pc \notin {"down", "off"}
 
@@ -404,7 +418,7 @@ SyncRedo ==
 
 SyncFlush1 ==
     /\ ram.pc = "flush1"
-    /\ \/ /\ Flushed
+    /\ \/ /\ Flush("flush1")
           /\ ram' = [Released(ram) EXCEPT !.pc = "bits", !.psince = FALSE]
           /\ UNCHANGED hist
        \/ /\ FlushFails("sync", Failed(hist))
@@ -434,7 +448,7 @@ SyncBits ==
 
 SyncFlush2 ==
     /\ ram.pc = "flush2"
-    /\ \/ /\ Flushed
+    /\ \/ /\ Flush("flush2")
           /\ ram' = [Released(ram) EXCEPT !.pc = "ack", !.psince = FALSE, !.since = ram.zero /\ @, !.sent = {},
                                            !.w.dirty = IF "W" \in ram.sent THEN FALSE ELSE @,
                                            !.wgood = IF "W" \in ram.sent THEN ram.w.gen ELSE @]
@@ -471,10 +485,10 @@ SyncFlush3 ==
     /\ ram.pc = "flush3"
     /\ \/ LET second == G(Other(ram.g.first))
               ws == IF "G" \in ram.sent THEN [x \in {second} |-> Block(ram.g.gen, ram.g.bit)] ELSE <<>> IN
-          /\ \E lost \in Lost(ws) :
-               /\ dev' = Landed(Places)
-               /\ vol' = [x \in Places |-> IF x \in DOMAIN ws \ lost THEN ws[x] ELSE None]
-               /\ n' = [n EXCEPT !.losses = @ + Cardinality(lost), !.cached = Cached(ws, lost)]
+          /\ \E lost \in Lost(ws), lie \in CanLie("flush3") :
+               /\ dev' = IF lie THEN dev ELSE Landed(Places)
+               /\ vol' = [x \in Places |-> IF x \in DOMAIN ws \ lost THEN ws[x] ELSE IF lie THEN vol[x] ELSE None]
+               /\ n' = [n EXCEPT !.losses = @ + Cardinality(lost), !.cached = Cached(ws, lost), !.lies = @ + Lied(lie)]
                /\ ram' = [Released(ram) EXCEPT !.pc = "idle", !.sent = {}, !.psince = FALSE, !.since = FALSE, !.zero = FALSE,
                                      !.second = DOMAIN ws \ lost,
                                      !.g = IF "G" \in ram.sent THEN [@ EXCEPT !.first = 1] ELSE @]
@@ -566,7 +580,7 @@ LogChosen(c1, c2, out, ro) ==
 (* never passes into each place of the other group that did not read, as   *)
 (* it may hide a larger generation (a cancel). With no copy read the resume *)
 (* opens again; a table shut opens only with nothing to write, as it cannot. *)
-Opened(shut) ==
+Opened(shut, lie) ==
     \E out \in SUBSET Expand(Unread), ro \in ReadOnly :
         /\ n.unread + Cardinality(out) <= MaxUnread
         /\ LET valid == {x \in WPlaces \ out : View(x) # Bad}
@@ -586,8 +600,12 @@ Opened(shut) ==
                       EXCEPT !.shut = shut, !.pc = IF w.dirty /\ ~shut THEN "fix" ELSE "idle",
                              !.wout = out \cap WPlaces]
            /\ hist' = IF ram.pc = "off" THEN RamLost(hist, given) ELSE hist
-        /\ n' = [n EXCEPT !.unread = @ + Cardinality(out)]
-Resume == ~Up /\ Opened(FALSE) /\ dev' = Landed(Places) /\ vol' = NoVol
+        /\ n' = [n EXCEPT !.unread = @ + Cardinality(out), !.lies = @ + Lied(lie)]
+Resume ==
+    /\ ~Up
+    /\ \E lie \in CanLie("open") :
+         /\ Opened(FALSE, lie)
+         /\ IF lie THEN UNCHANGED <<dev, vol>> ELSE dev' = Landed(Places) /\ vol' = NoVol
 (* The writes of a resume, and their flush. A refused flush opens it again. *)
 Mend(r) ==
     LET b == Block(r.w.gen, r.w.bit)
@@ -600,10 +618,10 @@ FixWrite ==
        /\ ram' = [ram EXCEPT !.pc = "fix2"]
        /\ UNCHANGED hist
     \/ /\ ram.pc = "fix2"
-       /\ \/ Flushed /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
+       /\ \/ Flush("fix") /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
           \/ FlushFails("open", hist) /\ ram' = Off("down")
 ResumeRefused == ~Up /\ FlushFails("open", hist) /\ ram' = [ram EXCEPT !.shut = TRUE]
-ResumeShut == ~Up /\ ram.shut /\ Opened(TRUE) /\ UNCHANGED <<dev, vol>>
+ResumeShut == ~Up /\ ram.shut /\ Opened(TRUE, FALSE) /\ UNCHANGED <<dev, vol>>
 (* The next resume of a table shut opens it as a new one: it has changed     *)
 (* nothing, and what it read may be dropped by now.                          *)
 Reopen == Up /\ ram.shut /\ ram' = Off("off") /\ UNCHANGED <<dev, vol, n, hist>>
@@ -631,9 +649,10 @@ Below == Up /\ ram.cache = None /\ ram.w.bit
 (* A table read only leaves the device as it is (D53). *)
 ReadOnlyKept == ~ram.wrote
 
-(* X fails no read but for damage, a lost write or a copy of a bitmap that   *)
-(* did not read: a copy of its CRC accepts what the device holds.            *)
-Sound == n.losses = 0 /\ n.unread = 0 /\ n.damage = 0
+(* X fails no read but for damage, a lost write, a lying flush or a copy of *)
+(* a bitmap that did not read: a copy of its CRC accepts what the device     *)
+(* holds.                                                                   *)
+Sound == n.losses = 0 /\ n.unread = 0 /\ n.damage = 0 /\ n.lies = 0
 Available == Sound /\ Below => DataPasses
 
 (* Once a flush from above has acknowledged data of X, X fails no read with *)
@@ -641,7 +660,7 @@ Available == Sound /\ Below => DataPasses
 (* kept entry gives it (D56). Damage is left to the rebuild, as with the    *)
 (* parity deferred it is beyond the protection (D39). n.acked, a ghost:     *)
 (* such an ack came. Since 2026-12-22.                                      *)
-OneFault == n.losses + n.unread + n.failures <= 1 /\ n.damage = 0
+OneFault == n.losses + n.unread + n.failures + n.lies <= 1 /\ n.damage = 0
 AckedAvailable ==
     Idle /\ ram.pent = None /\ n.acked /\ OneFault /\ Below /\ ram.kept = None => DataPasses \/ Rebuilds
 

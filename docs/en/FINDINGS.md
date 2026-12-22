@@ -30,7 +30,7 @@ word. An error fixed on the way and written nowhere is not here, so the counts a
 
 ## What found them
 
-95 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
+98 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
 findings made since both did.
 
 | Way | There since | Findings | In the model | Out of it | Numbers |
@@ -45,6 +45,7 @@ findings made since both did.
 | Drawing the diagrams and the chain from requirement to test | 2026-12-13 | 2 | 1 | 1 | 42, 44 |
 | The slice model of one chunk, `model/ChunkSlice.tla` | 2026-12-16 | 9 | 6 | 3 | 45, 60, 61, 68, 76, 79, 85, 86, 94 |
 | The check of availability of the slice, `AckedAvailable`: data a flush acknowledged readable with one fault and crashes | 2026-12-22 | 3 | 3 | 0 | 91 to 93 |
+| A lying flush in the slice and the sync, one fault of its batch, a flush that says it succeeded and made nothing durable | 2026-12-22 | 3 | 0 | 3 | 96 to 98 |
 | A mutation of a model that the model checker did not find, or that did not apply | 2026-12-03 | 2 | 2 | 0 | 50, 95 |
 | The same tests on the smallest pools, where the ordinary ones pass | Before the model | 1 | 0 | 1 | 5 |
 | The model checker on `model/Parity.tla` under the contract monitor, `model/ParityContract.tla` | 2026-12-16 | 0 | 0 | 0 | None |
@@ -57,12 +58,12 @@ findings made since both did.
 | Reading the driver or the protocol by itself | Before the model | 2 | 1 | 1 | 27, 78 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
-61 are within the bounds of the models, 31 out of them; the other 3 are of the trace itself.
+61 are within the bounds of the models, 34 out of them; the other 3 are of the trace itself.
 
 | Where the error was | Findings | Numbers |
 | --- | --- | --- |
 | The driver alone | 33 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49, 51, 52, 54, 56, 61, 62, 65 to 67, 70, 71, 87 |
-| The protocol | 30 | 1 to 4, 11, 19, 34 to 37, 53, 60, 68, 74 to 83, 88 to 94 |
+| The protocol | 33 | 1 to 4, 11, 19, 34 to 37, 53, 60, 68, 74 to 83, 88 to 94, 96 to 98 |
 | The model, the driver right | 16 | 13, 18, 22, 24, 26, 31, 41, 42, 50, 63, 64, 69, 73, 84 to 86 |
 | The tests, a gap | 8 | 10, 28, 32, 57 to 59, 72, 95 |
 | The events of the trace | 3 | 15 to 17 |
@@ -180,6 +181,9 @@ The dates are of 2026.
 | 93 | 12-22 | Protocol | 92 at the first write back after a discard acknowledged: the leading copy left empty, the zeros acknowledged read as an error after the crashes | The check of availability of the slice, as 91 | In: as 91 | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownAckedLostLeadNew.cfg` |
 | 94 | 12-22 | Protocol | A write of data the drive lost and kept in its cache, then a restart of the host with the drive powered: the resume finds the new data, the cache lets it go, and the old data passes the trailing copy, as a table that lost what it held in RAM no longer takes the chunk for fresh, before the settle comes: a read gives the old data after the new, with no loss of power and no error. One lost write and no crash, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). The device of the models had dropped a lost write at once, so no read could see a value change below it | The slice model of one chunk, once its device kept a lost write in its cache for reads, as a drive that answers a read from its cache does, when the read back of D54 was weighed again | In: the device of that day kept it | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownRestartLost.cfg` |
 | 95 | 12-22 | Tests | Four mutations of the models, of the flushes of the sync and of the trailing copy before the ack (`bits-before-data`, `sync-without-the-first-flush`, `sync-without-the-second-flush`, `trail-after-the-ack`), had texts to replace that D56 changed, `Released(ram)`: `tools/tlc.py --mutations` said a text to replace occurs 0 times and checked nothing, and the records of the runs since D56 counted them among the caught | The run of the mutations of the models, read line by line | In | Not known | The step that found it: the texts brought up to date, all four caught |
+| 96 | 12-22 | Protocol | The publication of the bitmap of written chunks, every copy of it, goes with the trailing copies under one flush, the last before the ack: that flush lies, the ack comes, a crash drops the publication: at a first write back zeros for data a flush acknowledged, at a discard of a chunk written the old data after the zeros acknowledged, and with the entries zeroed after the ack kept, the zeros read as an error. One lie and a crash, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands), wrong data with no error | A lying flush in the slice and the sync, one fault of its batch | Out: no configuration had a flush lie | Seen in the model of the sync on 2026-12-17 in the order of that day and written in D49, not counted, as a lie was no fault then (run); a split of the publication under two flushes closes it in a copy of the slice (run) | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownLieSilentNew.cfg`, `KnownLieSilentOld.cfg`, `KnownLieAckedOld.cfg`, `KnownSyncLieSilent.cfg` |
+| 97 | 12-22 | Protocol | After a restart of the host the flush of a resume lies: the resume reads data only the cache of the drive holds, takes the chunk as its leading copy accepts it, and the settle writes that CRC into the trailing copy with FUA; a crash drops the data: the data on the medium, acknowledged before, matches no copy of the CRC, and reads as an error. One lie and a crash, against point 1 of D49; never wrong data. D50 has a resume trust what it reads after its flush | A lying flush in the slice and the sync, as 96 | Out: as 96 | D49 on 2026-12-17 said the lie of that flush breaks nothing where the host was not restarted; with a restart not known | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownLieOpen.cfg`, `KnownSyncLieOpen.cfg` |
+| 98 | 12-22 | Protocol | The first flush of a sync lies over the parity written back; a sync with no block of the bitmap to publish has no other flush before the clear of the log, and a crash keeps the clear and drops the parity: a stripe clean whose parity is behind its data. Never wrong data, as a CRC refuses what such a parity rebuilds; a read fails only with damage of the chunk after it, a second fault | A lying flush in the slice, as 96 | Out: as 96 | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownLieParity.cfg` |
 
 ## Before the model
 

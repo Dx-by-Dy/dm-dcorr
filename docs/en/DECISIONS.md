@@ -2023,6 +2023,12 @@ numbers in [FINDINGS.md](FINDINGS.md):
   of a sync it breaks every invariant there, `NoSilent` among them; as the last one it leaves data no copy of its CRC accepts,
   after a crash in the next write back, but gives no wrong data, and what a flush acknowledged is still rebuilt; as the flush before the first settle of a table it breaks nothing
   where the host was not restarted. The orders weighed for 36 are to be given the same.
+  Run again on 2026-12-22 in the slice and the sync with the orders of D54 to D57, a lie counted as one fault of its batch:
+  as the flush before the ack it gives wrong data, the publication of the bitmap of written chunks dropped whole (96); as the
+  first flush of a sync, a read failing as with a lost write of the data, and a parity behind its data under a clear of the
+  log (98); as the flush of a resume after a restart of the host, a read failing after a crash (97); as the last flush of a
+  sync or the one after the writes of a resume, nothing. The copies of one thing under separate barriers, the publication in
+  two batches with a flush between them, close 96 in a copy of the slice (TODO).
 - The fix of the ack window is the dear one: four flushes before a flush from above completes instead of two. A drive
   that loses what it acknowledged at a power fault likely ignores flushes too, and then more of them may not help:
   before that fix is chosen, the orders weighed and versions in the format are to be tried on a model of such a drive.

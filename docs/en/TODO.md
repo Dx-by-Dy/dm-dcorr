@@ -198,6 +198,26 @@ in a run, **From reading** means it was only found in the code.
   passes the trailing copy before the settle, as a table that lost its RAM no longer takes the chunk for fresh: one lost write
   and no crash, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). To be closed by the way
   of the next item, or by a resume that takes a chunk whose copies differ for fresh until it is settled.
+- **A flush that lies, one fault of its batch, gives zeros or old data for data a flush acknowledged.** Found on 2026-12-22
+  by the slice and the model of the sync, with a flush that says it succeeded and made nothing durable, its writes left in the
+  cache of the drive till it destages them, the next good flush or a crash; a write with FUA stays honest there (a drive
+  without FUA has it emulated by Linux with a flush, which a lying drive would not honour either: not in the models). One lie
+  and one crash, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands); not run in the VM.
+  The last flush before the ack lying: the publication of the bitmap of written chunks, all three places, is dropped with
+  the trailing copy, zeros for data acknowledged at a first write back, the old data after a discard acknowledged (96,
+  `model/cfg/slice/KnownLieSilentNew.cfg`, `KnownLieSilentOld.cfg`, `KnownLieAckedOld.cfg`, `model/cfg/sync/KnownSyncLieSilent.cfg`),
+  and 83 again, the trailing copy dropped. The first flush lying: the data written back dropped under its bit published, a
+  read failing as with a lost write of the data (as 91 to 93, `KnownLieData.cfg`, `KnownSyncLieData.cfg`), and the parity
+  dropped under a clear of the log (98, `KnownLieParity.cfg`). The flush of a resume lying after a restart of the host: the
+  settle writes the trailing copy for data only the cache holds, a read failing after a crash (97, `KnownLieOpen.cfg`,
+  `KnownSyncLieOpen.cfg`). The last flush of a sync and the one after the writes of a resume lie harmlessly
+  (`SliceLieLast.cfg`, `SyncLieLast.cfg`, and with three writes and two crashes, run once). Weighed in a copy of the slice,
+  not in the tree: the publication split in two batches under two flushes, its first place with the trailing copy, then a
+  flush, then the two other places, then the flush before the ack: one lie leaves one batch, and every break of the last
+  flush is gone but 83 in a sync that publishes nothing. Its cost: one flush more before the ack, only in a sync that
+  publishes a block of the bitmap of written chunks, a first write to a chunk or a discard of one written; nothing in a
+  rewrite. 98 would take a flush between the parity and the clear in every sync, or the clear left to the next sync; 97, a
+  resume that settles nothing before a second flush. To decide (the user), with the entries below.
 - **A lost write of the metadata, the bitmaps and the entries.** The research of 2026-12-22, from sources only ([What can be
   checked of a drive whose acknowledgements are not
   trusted](RESEARCH.md#what-can-be-checked-of-a-drive-whose-acknowledgements-are-not-trusted-2026-12-22)): nothing can be
@@ -213,7 +233,7 @@ in a run, **From reading** means it was only found in the code.
   blocks of the bitmaps, which have a generation already and are few (the bitmap of written chunks in the models since
   [D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups)); for the entries a generation in each block (63 chunks a
   block) with a copy of it in a table published by that rule, version mirroring, a stale block taken as lost; a lying flush
-  counted as one fault of its whole batch, to see what breaks; 94 fixed apart. Then the format (34, 40) and the driver.
+  counted as one fault of its whole batch, to see what breaks (done on 2026-12-22, the item above); 94 fixed apart. Then the format (34, 40) and the driver.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
   from above before it writes the trailing copies (`cache_sync`), and a read, and a stripe operation, take a sector

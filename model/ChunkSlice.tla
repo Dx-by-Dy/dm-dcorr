@@ -38,6 +38,10 @@
 (* it; the block of the bitmap of written chunks carries the table of them, *)
 (* published by its rule in every sync that wrote entries; a resume takes a  *)
 (* copy below the table, or not its own, for stale: it accepts nothing.     *)
+(* The generation is in every sector of a block of entries: a crash may     *)
+(* tear a write of a copy at the border of a sector (the threat model), so   *)
+(* the sector of X and the others, the header among them, land apart, and   *)
+(* the sector of X is judged by its own (TornEntries, 2026-12-22).          *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -54,6 +58,7 @@ CONSTANTS
     Dropping,       \* the places one of whose writes a flush that fails may drop from the cache of the device
     Misdirect,      \* the places a write the device lost may land on instead, of "data", "par", "L", "T", "W", "G1", "G2"
     Placed,         \* whether a block of the bitmap of written chunks tells its place among the six in its header
+    TornEntries,    \* whether a crash may tear a write of a copy of the entries by sectors
     Unread,         \* the copies that may not read at a resume: of "W", "G1", "G2"
     ReadOnly,       \* whether a table may be read only, D53: a set of BOOLEAN
     Flushes,        \* whether flushes come from above
@@ -92,9 +97,16 @@ Block(gen, bit) == [gen |-> gen, bit |-> bit, lg |-> 0, tg |-> 0]
 (* D59: a block of the bitmap of written chunks carries the table of the  *)
 (* generations of the blocks of entries, published with it.                *)
 TBlock(gen, bit, lg, tg) == [gen |-> gen, bit |-> bit, lg |-> lg, tg |-> tg]
-(* A block of entries on the device: the CRC of X and the generation of the *)
-(* block.                                                                   *)
-E(v, g) == [v |-> v, g |-> g]
+(* A block of entries on the device: the CRC of X and the generation in its *)
+(* sector, g, and the generation in the other sectors of the block, h, the   *)
+(* header among them; a whole write gives both the same.                    *)
+E(v, g) == [v |-> v, g |-> g, h |-> g]
+(* A write of a copy torn at the border of the sector of X: the sector of X  *)
+(* of one version, the others of the other.                                  *)
+Torn(old, new) == {[v |-> new.v, g |-> new.g, h |-> old.h], [v |-> old.v, g |-> old.g, h |-> new.h]}
+(* The largest generation a copy shows in any of its sectors, and the least. *)
+Top(e) == IF e.g > e.h THEN e.g ELSE e.h
+Low(e) == IF e.g < e.h THEN e.g ELSE e.h
 (* The two marks of a cancel (D58), empty blocks of two kinds. *)
 TMark == [gen |-> 0, bit |-> FALSE, lg |-> 0, tg |-> 0, mark |-> "T"]
 EndMark == [gen |-> 0, bit |-> FALSE, lg |-> 0, tg |-> 0, mark |-> "End"]
@@ -132,8 +144,8 @@ Start(l, t, w, g, ro, blocked) ==
      cache |-> None, disc |-> FALSE, since |-> FALSE, zero |-> FALSE, clears |-> FALSE, pent |-> None, psince |-> FALSE,
      new |-> None, job |-> None, serving |-> FALSE, sent |-> {}, ro |-> ro, blocked |-> blocked,
      second |-> {}, wrote |-> FALSE, shut |-> FALSE, kept |-> None, pkept |-> None, redo |-> FALSE,
-     wgood |-> w.gen, wtop |-> w.gen, wout |-> {}, wmarks |-> {}, lg |-> 0, tg |-> 0, edirty |-> FALSE,
-     tbl |-> [lg |-> 0, tg |-> 0]]
+     wgood |-> w.gen, wtop |-> w.gen, wout |-> {}, wmarks |-> {}, lg |-> 0, tg |-> 0, lp |-> 0, tp |-> 0,
+     edirty |-> FALSE, tbl |-> [lg |-> 0, tg |-> 0]]
 Bit(gen, bit, first, dirty) == [gen |-> gen, bit |-> bit, first |-> first, dirty |-> dirty]
 
 Init ==
@@ -327,7 +339,7 @@ SettleVal == ram.l
 Settle ==
     /\ Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
     /\ \E lost \in Lost([T |-> E(SettleVal, ram.tg + 1)]) : Send([T |-> E(SettleVal, ram.tg + 1)], {"T"}, lost)
-    /\ ram' = [ram EXCEPT !.t = SettleVal, !.tg = @ + 1, !.edirty = TRUE, !.wrote = ram.ro]
+    /\ ram' = [ram EXCEPT !.t = SettleVal, !.tg = @ + 1, !.tp = ram.tg + 1, !.edirty = TRUE, !.wrote = ram.ro]
     /\ UNCHANGED hist
 
 (* A write back waits for a sync if X was written since the last flush, or   *)
@@ -371,7 +383,8 @@ LeadWrite ==
                  ELSE [L |-> E(ram.job.val, ram.lg + 1), T |-> E(Empty, ram.tg + 1)] IN
        /\ \E lost \in Lost(ws) : Send(ws, DOMAIN ws, lost)
        /\ ram' = [ram EXCEPT !.l = ram.job.val, !.t = IF ram.w.bit THEN @ ELSE Empty, !.pc = "data",
-                             !.lg = @ + 1, !.tg = IF "T" \in DOMAIN ws THEN @ + 1 ELSE @, !.edirty = TRUE]
+                             !.lg = @ + 1, !.tg = IF "T" \in DOMAIN ws THEN @ + 1 ELSE @,
+                             !.lp = ram.lg + 1, !.tp = IF "T" \in DOMAIN ws THEN ram.tg + 1 ELSE @, !.edirty = TRUE]
     /\ UNCHANGED hist
 
 AddDelta(p, old, val) ==
@@ -480,20 +493,21 @@ SyncFlush1 ==
 (* any the device may hold, of the other parity than the last published     *)
 (* whole, so after a refused flush it goes into the same group again.       *)
 NewGen(r) == LET g == r.wtop + 1 IN IF g % 2 # r.wgood % 2 THEN g ELSE g + 1
-Publish(r, tg) == [x \in Group(NewGen(r)) |-> TBlock(NewGen(r), r.w.bit, r.lg, tg)]
+Publish(r, tp) == [x \in Group(NewGen(r)) |-> TBlock(NewGen(r), r.w.bit, r.lp, tp)]
 SyncBits ==
     /\ ram.pc = "bits"
     /\ LET trails == ~ram.zero /\ ram.since
            tg == IF trails THEN ram.tg + 1 ELSE ram.tg
+           tp == IF trails THEN tg ELSE ram.tp
            trail == IF trails THEN [x \in {"T"} |-> E(ram.l, tg)] ELSE <<>>
            pub == ram.w.dirty \/ ram.edirty \/ trails
-           bits == IF pub THEN Publish(ram, tg) ELSE <<>>
+           bits == IF pub THEN Publish(ram, tp) ELSE <<>>
            ws == [x \in DOMAIN trail \cup DOMAIN bits |-> IF x \in DOMAIN trail THEN trail[x] ELSE bits[x]] IN
        IF DOMAIN ws # {}
        THEN /\ \E lost \in Lost(ws) : Send(ws, {}, lost)
             /\ ram' = [ram EXCEPT !.pc = "flush2", !.w.gen = IF pub THEN NewGen(ram) ELSE @,
                                   !.wtop = IF pub THEN NewGen(ram) ELSE @,
-                                  !.sent = IF pub THEN {"W"} ELSE {}, !.tg = tg, !.edirty = FALSE,
+                                  !.sent = IF pub THEN {"W"} ELSE {}, !.tg = tg, !.tp = tp, !.edirty = FALSE,
                                   !.w.dirty = IF pub THEN TRUE ELSE @,
                                   !.t = IF trails THEN ram.l ELSE @]
        ELSE ram' = [ram EXCEPT !.pc = "ack"] /\ UNCHANGED <<dev, vol, n>>
@@ -532,6 +546,8 @@ SyncRest ==
             !.t = IF ram.zero THEN Empty ELSE @,
             !.lg = IF ram.zero THEN @ + 1 ELSE @,
             !.tg = IF ram.zero THEN @ + 1 ELSE @,
+            !.lp = IF ram.zero THEN ram.lg + 1 ELSE @,
+            !.tp = IF ram.zero THEN ram.tg + 1 ELSE @,
             !.edirty = @ \/ ram.zero,
             !.since = ram.zero /\ @, !.zero = places # {} /\ @,
             !.g = IF clear THEN Bit(@.gen + 1, gbit, @.first, FALSE) ELSE @,
@@ -564,12 +580,17 @@ Damage ==
 
 Off(pc) == [Start(Empty, Empty, Bit(0, FALSE, 1, FALSE), Bit(0, FALSE, 1, FALSE), FALSE, FALSE) EXCEPT !.pc = pc]
 (* A crash keeps any of the writes in flight, and may tear a copy of the    *)
-(* bitmap among them: Bad.                                                  *)
+(* bitmap among them: Bad; and a copy of the entries by sectors.            *)
+TornOf(x) == IF TornEntries /\ vol[x] # None THEN Torn(dev[x], vol[x]) ELSE {}
 Crash ==
     /\ Up /\ n.crashes < MaxCrashes
     /\ \E S \in SUBSET {x \in Places : vol[x] # None},
-         R \in SUBSET {x \in WPlaces : vol[x] # None} :
-         dev' = [x \in Places |-> IF x \in R \ S THEN Bad ELSE Landed(S)[x]]
+         R \in SUBSET {x \in WPlaces : vol[x] # None},
+         tl \in {None} \cup TornOf("L"), tt \in {None} \cup TornOf("T") :
+         dev' = [x \in Places |-> CASE x \in R \ S -> Bad
+                                    [] x = "L" /\ tl # None -> tl
+                                    [] x = "T" /\ tt # None -> tt
+                                    [] OTHER -> Landed(S)[x]]
     /\ vol' = NoVol
     /\ ram' = Off("down")
     /\ n' = [n EXCEPT !.crashes = @ + 1, !.cached = NoVol]
@@ -582,7 +603,21 @@ Neighbor ==
     /\ Idle /\ Writable /\ vol = NoVol /\ ~ram.w.dirty /\ n.crashes < MaxCrashes
     /\ \E new \in SUBSET Group(NewGen(ram)), torn \in SUBSET Group(NewGen(ram)) :
          /\ new \cap torn = {} /\ new \cup torn # {}
-         /\ dev' = [x \in Places |-> IF x \in new THEN TBlock(NewGen(ram), ram.w.bit, ram.lg, ram.tg) ELSE IF x \in torn THEN Bad ELSE dev[x]]
+         /\ dev' = [x \in Places |-> IF x \in new THEN TBlock(NewGen(ram), ram.w.bit, ram.lp, ram.tp) ELSE IF x \in torn THEN Bad ELSE dev[x]]
+    /\ UNCHANGED vol
+    /\ ram' = Off("down")
+    /\ n' = [n EXCEPT !.crashes = @ + 1, !.cached = NoVol]
+    /\ hist' = PowerLost(hist)
+
+(* A write of a copy of the block of entries for another chunk, from RAM:   *)
+(* the leading one with FUA at its write back, or the trailing one in a sync *)
+(* or at its settle; and a crash amid it, the copy whole or torn by sectors; *)
+(* the sector of X carries what RAM has for X.                              *)
+NeighborEntries ==
+    /\ TornEntries /\ Idle /\ Writable /\ vol = NoVol /\ n.crashes < MaxCrashes
+    /\ \E x \in Entries :
+         LET new == IF x = "L" THEN E(ram.l, ram.lg + 1) ELSE E(ram.t, ram.tg + 1) IN
+         \E e \in {new} \cup Torn(dev[x], new) : dev' = [dev EXCEPT ![x] = e]
     /\ UNCHANGED vol
     /\ ram' = Off("down")
     /\ n' = [n EXCEPT !.crashes = @ + 1, !.cached = NoVol]
@@ -639,7 +674,11 @@ LogChosen(c1, c2, out, ro) ==
 (* it may hide a larger generation (a cancel, D58: T then End with FUA, and  *)
 (* again where T is read). With no copy read the resume                     *)
 (* opens again; a table shut opens only with nothing to write, as it cannot. *)
-(* A copy of the entries below the table, or not its own, is stale (D59).  *)
+(* A copy of the entries below the table, or not its own, is stale (D59),  *)
+(* by the generation in the sector of X. RAM writes a copy next above every *)
+(* generation its sectors show (lg, tg), and publishes for it the least of   *)
+(* those of its sectors not stale (lp, tp), as a crash may have torn it: the *)
+(* largest would make a sector a torn write did not reach stale.             *)
 Opened(shut, lie) ==
     \E out \in SUBSET Expand(Unread), ro \in ReadOnly :
         /\ n.unread + Cardinality(out) <= MaxUnread
@@ -662,8 +701,10 @@ Opened(shut, lie) ==
            /\ ram' = [Start(dl, dt, w, g, ro, FALSE)
                       EXCEPT !.shut = shut, !.pc = IF w.dirty /\ ~shut THEN "fix" ELSE "idle",
                              !.wout = out \cap WPlaces, !.wmarks = marks,
-                             !.lg = IF View("L").g > c.lg THEN View("L").g ELSE c.lg,
-                             !.tg = IF View("T").g > c.tg THEN View("T").g ELSE c.tg,
+                             !.lg = IF Top(View("L")) > c.lg THEN Top(View("L")) ELSE c.lg,
+                             !.tg = IF Top(View("T")) > c.tg THEN Top(View("T")) ELSE c.tg,
+                             !.lp = IF Low(View("L")) > c.lg THEN Low(View("L")) ELSE c.lg,
+                             !.tp = IF Low(View("T")) > c.tg THEN Low(View("T")) ELSE c.tg,
                              !.tbl = [lg |-> c.lg, tg |-> c.tg]]
            /\ hist' = IF ram.pc = "off" THEN RamLost(hist, given) ELSE hist
         /\ n' = [n EXCEPT !.unread = @ + Cardinality(out), !.lies = @ + Lied(lie)]
@@ -709,7 +750,7 @@ Next ==
     \/ ParityWrite \/ Resync \/ CatchUp \/ Discard
     \/ \E kind \in {"op", "defer", "rmw"} : StartWriteBack(kind)
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
-    \/ Neighbor
+    \/ Neighbor \/ NeighborEntries
     \/ Destage \/ Damage \/ Crash \/ HostRestart \/ Resume \/ FixWrite \/ ResumeRefused \/ ResumeShut \/ Reopen
     \/ UNCHANGED vars
 

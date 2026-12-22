@@ -65,7 +65,8 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D56](#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them) | 2026-12-21 | Kept entries: the data and the parity written back stay in RAM until a flush covers them, are written again by the next sync after a refused flush, and are let go after three refused in a row | Checked by the model checker; not in the code |
 | [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups) | 2026-12-22 | The bitmap of written chunks published: a new generation into three places of the other of two groups, the group before left as it is; a resume takes the largest generation read, writes it over the places of its group that do not read as it and cancels the unread places of the other; no read back | Checked by the model checker; not in the code |
 | [D58](#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end) | 2026-12-22 | A cancel of D57 is two writes with FUA in turn, the mark T then End, each waited for; a resume that reads T in the other group writes both again | Checked by the model checker; not in the code |
-| [D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks) | 2026-12-22 | A generation in each copy of a block of entries, a header telling the copy; their table published with the bitmap of written chunks in every sync that wrote entries; a copy below the table, or not its own, is stale and accepts nothing | Checked by the model checker in the slice; not in the code |
+| [D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks) | 2026-12-22 | A generation in every sector of each copy of a block of entries, telling the copy too; their table published with the bitmap of written chunks in every sync that wrote entries; a copy below the table, or not its own, is stale and accepts nothing | Checked by the model checker in the slice; not in the code |
+| [D60](#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees) | 2026-12-22 | Three levels of reliability, strict, balanced by default and optimize, choosing which defences are on, never the format; no level gives wrong data without an error with one fault and crashes; a defence that costs only at a resume is on at every level | Not in the models nor in the code: a step before the first baseline |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -2657,20 +2658,30 @@ mirroring, a stale block taken as lost.
 
 **Chosen**, at night on 2026-12-22, by the plan the user agreed (item 2), in the slice only:
 
-1. Each copy of a block of entries has a header with its generation, raised by every write of that copy: the leading one at a
+1. Each copy of a block of entries has its generation, raised by every write of that copy: the leading one at a
    write back and when its entries are zeroed, the trailing one in a sync, at a settle, zeroed beside the leading one at a first
-   write back, and when its entries are zeroed. The header tells the copy and the block too, so a block at another place is
-   invalid there (99). The room of one entry: 63 chunks a block.
+   write back, and when its entries are zeroed. It is in every sector of the block, with the copy and the block, so a block at
+   another place is invalid there (99), and each sector is judged by its own: a write torn at 512 bytes, which the threat model
+   has, may land the sector of a header without that of a chunk, and a generation in one header for the block took the old
+   entry for current (101, found the day after the night; the first form of this point). The room of one entry in each sector:
+   56 chunks a block.
 2. A table of the generations of the blocks of entries of an area, as RAM has them, goes with the block of the bitmap of written
    chunks of the area by its rule, into the other group, in the batch of the trailing copies before the ack; it is published in
    every sync that wrote a block of entries of the area since the last publication, not only when a bit changed.
-3. At a resume, a copy whose generation is below the table's, or whose header is not its own, is stale: it accepts nothing and
-   is written again by the next write of that copy. A copy above the table is newer than the last publication and counts as
-   before.
+3. At a resume, the entries of a sector of a copy whose generation is below the table's, or which is not of its copy and
+   block, are stale: they accept nothing, and the copy is written again by its next write. A sector above the table is newer
+   than the last publication and counts as before. RAM takes for the next write of a copy a generation above every one its
+   sectors show, and publishes for it in the table the least among its sectors not stale, as a crash may have torn its last
+   write: the largest made a sector that write did not reach stale, and a plain crash failed a read (found by the slice on
+   the way, `table-of-the-largest-sector`). A write of the copy that completes gives all its sectors its generation, which is
+   published then.
 
 **What it closes**, in the slice: two writes of one write back lost, of the data and a copy, give no wrong data any more, a read
 fails instead (76: `SliceTwoLostNew.cfg`, `SliceTwoLostOld.cfg`, known faults until then); the copy lost is seen stale once the
-sync publishes the table. So 76 is no longer silent; it stays a read error, two faults of one cause, point 2 of D49.
+sync publishes the table. So 76 is no longer silent; it stays a read error, two faults of one cause, point 2 of D49. Also with
+a crash that tears a later write of that copy by sectors (`SliceTornEntriesNew.cfg`, `SliceTornEntriesOld.cfg`); a crash that
+tears a write by sectors fails no read by itself (`SliceTornCrashesNew.cfg`, `SliceTornCrashesOld.cfg`), nor gives wrong data
+with one lost write (`SliceTornEntriesOne.cfg`).
 
 **What it does not close**: 83, the trailing copy lost and a rewrite cut, reads as an error still: the trailing copy is seen
 stale, but nothing else tells which data is right. The agreement of the data with what the parity gives was tried as the second
@@ -2689,22 +2700,82 @@ at a first write back (`bit-not-written`), as the slice carries the table in tha
 **Cost**, counted again on 2026-12-22 after the night by the layout of `src/dcorr-format.h` (the night's count had the room
 of the header and the size of the table wrong):
 
-- *The room of the header*, 63 chunks a block of entries instead of 64: nothing for groups up to 1 GiB, as the last block of
-  an area is padded already (R = 991 = 15 × 64 + 31) and R stays; 0.1% of the slots at 4 GiB with 32 columns.
+- *The room of the generation in every sector*, 56 chunks a block of entries instead of 64: 18 blocks a copy of an area
+  instead of 16, 0.4% of the slots at every size of a group (R = 987 instead of 991 at 1 GiB), 0.5% at 4 GiB with 32 columns.
+  A header in one sector, as first chosen, cost nothing up to 1 GiB, the last block of an area being padded, but did not stand
+  a torn write (101).
 - *The table*: two generations for each block of entries, of its leading and of its trailing copy (`lg`, `tg` in the slice), 4
-  bytes each: 32 KiB for a group of 1 GiB, 9 blocks of the table of 31 regions each, about 120 MiB of slots, each block in six
-  places by the rule of D57, so 54 blocks of 4 KiB in the header. The header of 1 MiB, 256 blocks, holds 19 today, 51 with
-  D57, 105 with D59 at 1 GiB; at 4 GiB 195 with D57 and 399 with D59, which does not fit (297 with generations of 2 bytes).
+  bytes each: 36 KiB for a group of 1 GiB, 10 blocks of the table of 28 regions each, about 108 MiB of slots, each block in six
+  places by the rule of D57, so 60 blocks of 4 KiB in the header. The header of 1 MiB, 256 blocks, holds 19 today, 51 with
+  D57, 111 with D59 at 1 GiB; at 4 GiB 195 with D57 and 417 with D59, which does not fit.
 - *RAM*: the whole table, as the bitmap of written chunks is, since a publication writes a block of the table whole and the
-  metadata cache holds 32 areas only: 32 MiB per TiB, as much as the bitmap, so about 116 MiB for a drive of 4 TB.
+  metadata cache holds 32 areas only: 36 MiB per TiB, a little more than the bitmap, so about 130 MiB for a drive of 4 TB.
 - *Writes*: in a sync that wrote a block of entries, three writes of 4 KiB for each block of the table whose areas it wrote,
   mostly one, in the batch before the ack, no flush more; but that is every sync after a write back, not only one that changes
   a bit. On an NVMe tens of microseconds in the batch; on an HDD a pass of the head to the header of the group before the ack,
   one if the three places are in one header and up to three if they are apart (where the six places lie is not decided), of
   the order of a flush, 8.9 ms on the HDD of the host, an estimate, not measured.
-- *Resume*: the header of each group is read in one request, 420 KiB at 1 GiB against 204 with D57 and 76 today; on an HDD
+- *Resume*: the header of each group is read in one request, 444 KiB at 1 GiB against 204 with D57 and 76 today; on an HDD
   about 1 ms more a group, some 4 to 5 s for 4 TB, an estimate.
-- *Checking*: the slice holds three to five times the states it did, 46 minutes whole against 15, and two of its
+- *Checking*: the slice holds three to five times the states it did, 46 minutes whole against 15, 60 with the configurations
+  of the writes torn by sectors, and two of its
   configurations no longer fit the 30 GB of the host and are simulated.
 
 **Not in the driver, nor in the format yet**: with 34 and 40.
+
+## D60. Three levels of reliability over one format, above a floor of guarantees
+
+**Why a choice was needed.** The defences of K10i cost unevenly: some only at a resume, some at a first write, some in every
+sync, some in RAM, and they guard against faults of unequal weight, from a crash alone to a flush the drive lies about once.
+The split of the publication under two flushes (96) costs a flush in nearly every sync once
+[D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks) publishes in
+each, against a lie that a drive which ignores flushes would tell at the next flush too; two flushes in a row were turned down
+for that reason. One choice for every user either pays that on every drive or leaves 96 open on every drive. Deferred parity
+([D39](#d39-deferred-parity)) is such a knob already, `defer_parity <D>`, 0 by default.
+
+**Chosen**, on 2026-12-22, the user's choice:
+
+1. Three levels of reliability, `strict`, `balanced` and `optimize`, `balanced` by default. A level chooses which defences are
+   on, never the format: the room, the places and the generations of
+   [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups) and D59 are
+   the same at every level.
+2. A floor: no level gives wrong data without an error with one fault and any crashes, point 1 of
+   [D49](#d49-how-many-faults-at-once-the-driver-stands); what guards against a crash alone or against such a fault is on at
+   every level. The levels differ only in what guards against a read error or a protection lost with one fault, against two
+   faults of one cause, and against a lie of a flush.
+3. A defence that costs only at a resume or in a rare case is on at every level: a knob for what is free in ordinary work
+   costs a test of it for nothing.
+4. Each level is a set of constants of the models; the known fault of a defence that a level leaves off is what that level
+   gives up, as `KnownLieSilent*.cfg` for 96, known at `balanced` and `optimize` and passing at `strict`. Every level is
+   checked: the slice whole for each, and on the farm.
+
+**The draft of the table**, by what a defence guards against, P0 a crash alone, P1 one fault and crashes against wrong data,
+P2 one fault and crashes against a read error or a protection lost, P3 two faults of one cause against wrong data, P4 a lie of
+a flush, once; and by what it costs, C0 the format, C1 a resume or a rare case, C2 a first write back or a discard, C3 every sync,
+C4 RAM or writes in the background:
+
+| Defence | Guards | Costs | strict | balanced | optimize |
+| --- | --- | --- | --- | --- | --- |
+| The barrier, the settle, the flush of a resume (D50), the leading copy before the data | P0 | — | on | on | on |
+| The trailing copies before the ack (D54, point 1) | P1 (36) | C3, writes in the batch before the ack | on | on | on |
+| The publication of the bitmap of written chunks (D57) | P1 (37, 80, 81) | C0, C2 | on | on | on |
+| The writes of a resume (D57, point 3), the cancel (D58), a block of the log with a copy invalid set whole (D55, point 2) | P1, P3 | C1 | on | on | on |
+| A generation in every sector of a block of entries (D59, point 1) | P3 (76), P1 (99) | C0 | on | on | on |
+| The table of generations published in every sync that wrote entries (D59, point 2) | P3 (76) | C3, C4 | on | on | only with a change of a bit |
+| A write back waits for both copies of its bit in the log (D55, point 1) | P2 (52) | C2, C3 under fsync | on | on | to settle |
+| Kept entries (D56) | P2 (53, 74) | C4 | on | on | to settle |
+| The publication split under two flushes | P4 (96) | C3, a flush in a sync that publishes | on | off | off |
+| A flush between the parity and the clear of the log (98) | P4 | C3, a flush | on | off | off |
+| A resume that settles nothing before a second flush (97) | P4 | C1 | on | on | on |
+| Deferred parity, D | the strict protection, m − D | saves writes | 0 | 0 | to settle |
+
+Left out until decided: a read that waits for a due settle (94, with the contract), the zeroing of the trailing copy at a first
+write back (D54, point 2, which guards nothing in the slice since D59), the rate of the scrub (K11).
+
+**Open**: whether `optimize` leaves off D55 point 1 and D56, and its D with how a level and `defer_parity` given at once
+combine, the user's word: to be seen; the table is settled again at the end of K10i. How a level is given, an argument of the
+table and a message as `defer_parity`, is decided with the driver.
+
+**Not in the models nor in the driver yet**: the step before the first baseline
+([plan](../../plan/steps/K10j-reliability-levels.md)) settles the table, gives the levels to the models as constants and puts
+them into the driver.

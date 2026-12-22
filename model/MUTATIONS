@@ -1390,9 +1390,9 @@ In the model of the copies: a first write back leaves the trailing entries of it
 ## publish-in-place SliceTornLostBitmapNew.cfg WrittenSound
 A sync publishes the block of the bitmap of written chunks into the group of the one last published whole, over it.
 <<<
-Publish(r, tg) == [x \in Group(NewGen(r)) |-> TBlock(NewGen(r), r.w.bit, r.lg, tg)]
+Publish(r, tp) == [x \in Group(NewGen(r)) |-> TBlock(NewGen(r), r.w.bit, r.lp, tp)]
 ===
-Publish(r, tg) == [x \in Group(r.wgood) |-> TBlock(NewGen(r), r.w.bit, r.lg, tg)]
+Publish(r, tp) == [x \in Group(r.wgood) |-> TBlock(NewGen(r), r.w.bit, r.lp, tp)]
 >>>
 
 ## refused-into-the-other-group BitmapsDroppedWritten.cfg NoSilent
@@ -1480,4 +1480,27 @@ lost in a rewrite is not seen stale (D59).
            pub == ram.w.dirty \/ ram.edirty \/ trails
 ===
            pub == ram.w.dirty
+>>>
+
+## generation-per-block SliceTornEntriesNew.cfg NoSilent
+The generation of a copy of the entries only in the header of its block, as D59 first had it, not in every sector: a later
+write of the block torn by a crash leaves the header current over an old sector of X, and two writes of one write back lost
+give the old data or zeros again (76, 101).
+<<<
+               ls == View("L").g < c.lg \/ View("L").v = Foreign
+               ts == View("T").g < c.tg \/ View("T").v = Foreign
+===
+               ls == View("L").h < c.lg \/ View("L").v = Foreign
+               ts == View("T").h < c.tg \/ View("T").v = Foreign
+>>>
+
+## table-of-the-largest-sector SliceTornCrashesNew.cfg Available
+After a resume RAM publishes for a copy of the entries the largest generation its sectors show, not the least of those not
+stale: a crash that tore a write of the copy leaves the sector of X below the table, and a plain crash fails a read (D59).
+<<<
+                             !.lp = IF Low(View("L")) > c.lg THEN Low(View("L")) ELSE c.lg,
+                             !.tp = IF Low(View("T")) > c.tg THEN Low(View("T")) ELSE c.tg,
+===
+                             !.lp = IF Top(View("L")) > c.lg THEN Top(View("L")) ELSE c.lg,
+                             !.tp = IF Top(View("T")) > c.tg THEN Top(View("T")) ELSE c.tg,
 >>>

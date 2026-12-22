@@ -14,8 +14,8 @@ a split under two flushes closes it in a copy), the misdirected write in four mo
 data: a block of entries taken at its other copy; a header closes it in a copy), D58, a cancel in two writes with FUA
 (`136dfa5`, `KnownWrittenUnreadLost` closed), and D59, the generations of the entries in the slice (`f1b85b2`, last, to be
 taken or left: 76 no longer silent; 83, 91 to 94 not closed; 100 found in its first design). 94 weighed: a question of the
-contract. After the night: the cost of D59 counted again (no room lost up to groups of 1 GiB; the table two generations a block, 32 MiB of RAM per TiB, too large for the header at groups of 4 GiB), two flushes in a row against 96 not taken, D59 against a write torn by sectors under way. For the user: the split of 96, the header of 99, D59, the contract of 94. Then the format (34, 40), the driver, the local findings.
-- **After it:** [faults in the recovery and under load](steps/K10i-enumeration-more.md), then the [first baseline](steps/B1-baseline.md), before K11.
+contract. After the night: the cost of D59 counted again (the table two generations a block, too large for the header at groups of 4 GiB), two flushes in a row against 96 not taken; D59 against a write torn by sectors: 101, the generation in the header only, so a generation in every sector (56 chunks a block, 0.4% of the slots; 36 MiB of RAM per TiB for the table), and the table given the least generation of the sectors of a copy (`2ce54a4` and the commit after it). Three levels of reliability decided (D60): the split of 96 for `strict` only, the table settled again at the end of K10i, the levels before the baseline (K10j). For the user: D59, the header of 99, the contract of 94. Then the format (34, 40), the driver, the local findings.
+- **After it:** [faults in the recovery and under load](steps/K10i-enumeration-more.md), then [the levels of reliability](steps/K10j-reliability-levels.md) (D60), then the [first baseline](steps/B1-baseline.md), before K11.
 - **Behind:** the Russian documents, since `276c2d8`: they catch up after K10i.
 
 ## The steps
@@ -50,6 +50,7 @@ In the order they were done or are to be. The dates are those of the commits, of
 | [K10i, the enumeration](steps/K10i-fault-enumeration.md) | The enumeration of faults | Done | 12-21 |
 | [K10i, the sync and the format](steps/K10i-sync-and-format.md) | The protocol and the format finished, every open finding | Under way |  |
 | [K10i, more faults](steps/K10i-enumeration-more.md) | Faults in the recovery, and under load | To come |  |
+| [K10j](steps/K10j-reliability-levels.md) | The levels of reliability, in the models and the driver | To come |  |
 | [B1](steps/B1-baseline.md) | The first baseline | To come |  |
 | [K11](steps/K11-scrub.md) | The scrub | To come |  |
 | [T6](steps/T6-test-gaps.md) | The gaps of the tests | To come |  |

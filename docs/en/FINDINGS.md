@@ -30,7 +30,7 @@ word. An error fixed on the way and written nowhere is not here, so the counts a
 
 ## What found them
 
-100 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
+101 findings since 2026-12-03. The ways did not all exist at once: a way can be compared with another only over the
 findings made since both did.
 
 | Way | There since | Findings | In the model | Out of it | Numbers |
@@ -47,6 +47,7 @@ findings made since both did.
 | The check of availability of the slice, `AckedAvailable`: data a flush acknowledged readable with one fault and crashes | 2026-12-22 | 3 | 3 | 0 | 91 to 93 |
 | A lying flush in the slice and the sync, one fault of its batch, a flush that says it succeeded and made nothing durable | 2026-12-22 | 3 | 0 | 3 | 96 to 98 |
 | A misdirected write in the models of the slice, the copies, the bitmaps and the sync: a write the device lost lands on another place when its cache lets it go | 2026-12-22 | 1 | 0 | 1 | 99 |
+| A write of a copy of the entries torn by sectors in the slice, a crash keeping its sector of the chunk and the others apart | 2026-12-22 | 0 | 0 | 0 | None: 101, which it was built for, is its positive control |
 | A mutation of a model that the model checker did not find, or that did not apply | 2026-12-03 | 2 | 2 | 0 | 50, 95 |
 | The same tests on the smallest pools, where the ordinary ones pass | Before the model | 1 | 0 | 1 | 5 |
 | The model checker on `model/Parity.tla` under the contract monitor, `model/ParityContract.tla` | 2026-12-16 | 0 | 0 | 0 | None |
@@ -56,15 +57,15 @@ findings made since both did.
 | The trace of a test, checked against the model of the bitmaps, `model/BitmapsTrace.tla` | 2026-12-16 | 0 | 0 | 0 | None |
 | The trace of a test, checked against the model of the copies of the metadata, `model/CopiesTrace.tla` | 2026-12-17 | 1 | 1 | 0 | 73 |
 | The enumeration of faults on the emulated drive, [`enumerate_faults.py`](TESTS.md#the-enumeration-of-faults) | 2026-12-20 | 2 | 1 | 1 | 74, 75 |
-| Reading the driver or the protocol by itself | Before the model | 2 | 1 | 1 | 27, 78 |
+| Reading the driver or the protocol by itself | Before the model | 3 | 1 | 2 | 27, 78, 101 |
 | Counting what a write costs below against the paper | 2026-12-12 | 1 | 0 | 1 | 33 |
 
-62 are within the bounds of the models, 35 out of them; the other 3 are of the trace itself.
+62 are within the bounds of the models, 36 out of them; the other 3 are of the trace itself.
 
 | Where the error was | Findings | Numbers |
 | --- | --- | --- |
 | The driver alone | 33 | 5 to 9, 12, 14, 20, 21, 23, 27, 29, 33, 38, 39, 44 to 49, 51, 52, 54, 56, 61, 62, 65 to 67, 70, 71, 87 |
-| The protocol | 34 | 1 to 4, 11, 19, 34 to 37, 53, 60, 68, 74 to 83, 88 to 94, 96 to 98, 100 |
+| The protocol | 35 | 1 to 4, 11, 19, 34 to 37, 53, 60, 68, 74 to 83, 88 to 94, 96 to 98, 100, 101 |
 | The model, the driver right | 16 | 13, 18, 22, 24, 26, 31, 41, 42, 50, 63, 64, 69, 73, 84 to 86 |
 | The tests, a gap | 8 | 10, 28, 32, 57 to 59, 72, 95 |
 | The events of the trace | 3 | 15 to 17 |
@@ -187,6 +188,7 @@ The dates are of 2026.
 | 98 | 12-22 | Protocol | The first flush of a sync lies over the parity written back; a sync with no block of the bitmap to publish has no other flush before the clear of the log, and a crash keeps the clear and drops the parity: a stripe clean whose parity is behind its data. Never wrong data, as a CRC refuses what such a parity rebuilds; a read fails only with damage of the chunk after it, a second fault | A lying flush in the slice, as 96 | Out: as 96 | Not known | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownLieParity.cfg` |
 | 99 | 12-22 | Format | A block of entries has no header, so a write of one copy of it that lands on the other, misdirected, is taken there as its own, and brings with it the entries of the neighbours as that copy held them: the leading block carries the CRC of a neighbour whose write back a crash cut after its leading copy, whose old data was read since, into the trailing copy; or a settle of the trailing block carries the old CRC of a neighbour whose new data was read into the leading copy. Either way both copies accept a version the reads did not give, and a rebuild in the stripe marked gives it: wrong data, one fault and a crash | A misdirected write in the models | Out: no model had a misdirected write | Not known; a header telling the copy, which makes such a block invalid at the other place, closes it in a copy of the model of the copies (run) | Open: [Integrity and durability](TODO.md#integrity-and-durability); `KnownCopiesMisdirectedTrail.cfg`, `KnownCopiesMisdirectedLead.cfg` |
 | 100 | 12-22 | Protocol | The agreement of the data with what the parity gives, as a second witness where a copy of the entries reads stale, as written for the generations of the entries (D59) before the slice: a crash keeps the table of generations and drops the trailing copy of the same batch, which then reads stale with no loss, and the data and the parity, both from before a discard whose resync has not run, agree on the old data: the old data read after the zeros. Wrong data with one lost write and two crashes | The slice model of one chunk, run on the design in a copy | In: the slice of that night with the generations | Not known | Before the commit of the step: the agreement left out of D59 |
+| 101 | 12-22 | Protocol | The generation of a copy of the entries, as D59 had it at night, in the header of its block only: a block is 8 sectors, and a write torn at 512 bytes, which the threat model has, lands its header without the sector of a chunk. Two writes of one write back lost, of the data and a copy, the table published, then a crash tearing a later write of that copy for a neighbour: the header above the table over the old entry, the copy taken as current, and the old data read after a flush acknowledged the new. Two faults of one cause and a crash, against point 2 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands), wrong data with no error | Reading the protocol by itself, while the cost of D59 was counted again at the user's question | Out: the copies of the entries landed whole in the slice, torn by sectors in no model | The slice with the copies torn by sectors reproduces it, with the trailing copy (run, `generation-per-block`) | Before the commit of its step: a generation in every sector of a block of entries, D59 point 1; `SliceTornEntriesNew.cfg`, `SliceTornEntriesOld.cfg` |
 
 ## Before the model
 

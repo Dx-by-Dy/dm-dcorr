@@ -196,9 +196,9 @@ in a run, **From reading** means it was only found in the code.
   copy held them: a CRC of a write back a crash cut, or the old CRC of a chunk whose new data was read. Both copies then
   accept a version the reads did not give, and a rebuild in the stripe marked gives it: wrong data, one fault and a crash,
   against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). Fix, closing it in a copy of the
-  model: a header in each block telling which copy it is, under a CRC, so that it is invalid at the other and read as a
-  copy that does not read; the room of one entry, 63 chunks a block, the same room the entries by a generation need
-  (below). The misdirected write is in the models since that day: the slice (any write lost landing on any place of the
+  model: a header in each block telling which copy it is, so that it is invalid at the other and read as a copy that does not
+  read; in every sector, as a write torn at 512 bytes may land one sector without the others (101), the room of one entry a
+  sector, 56 chunks a block, the room the generations of D59 take (below). The misdirected write is in the models since that day: the slice (any write lost landing on any place of the
   slice; 83 and 93 found again by it, a block of a bitmap landing on a copy of the CRC, never wrong data, also with two
   crashes, run once), the copies, the bitmaps (no break: a copy that lands on another carries the block that place would
   get, or an older one; whether a copy of the bitmap of written chunks tells its place among the six makes no difference)
@@ -232,7 +232,9 @@ in a run, **From reading** means it was only found in the code.
   batch would pass the model of the lie as well, at the same cost, and are not taken, by the user's word of 2026-12-22: a drive
   that ignored a flush may well ignore the next one, so more flushes raise the reliability on paper, not in practice. The split
   stands on the same ground, one lie and not two in a row, which is to be weighed with it. 98 would take a flush between the parity and the clear in every sync, or the clear left to the next sync; 97, a
-  resume that settles nothing before a second flush. To decide (the user), with the entries below.
+  resume that settles nothing before a second flush. By [D60](DECISIONS.md#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees)
+  the split and the flush of 98 are for the level `strict` only, 96 a limit at the others; 97 at every level, as it costs only at a
+  resume. Generations in the entries do not close 96: the lie drops the publication, the table and the trailing copies together.
 - **A lost write of the metadata, the bitmaps and the entries.** The research of 2026-12-22, from sources only ([What can be
   checked of a drive whose acknowledgements are not
   trusted](RESEARCH.md#what-can-be-checked-of-a-drive-whose-acknowledgements-are-not-trusted-2026-12-22)): nothing can be
@@ -246,10 +248,11 @@ in a run, **From reading** means it was only found in the code.
   space for metadata against 3.1%, up to 11 writes of 4 KiB for one, and an open that reads every page (about 97 GiB a TiB).
   Too dear for the drives of home users; taken in parts, by the user's choice of the same day: the rule of publication for the
   blocks of the bitmaps, which have a generation already and are few (the bitmap of written chunks in the models since
-  [D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups)); for the entries a generation in each block (63 chunks a
-  block) with a copy of it in a table published by that rule, version mirroring, a stale block taken as lost; a lying flush
+  [D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups)); for the entries a generation in each block (in every
+  sector since 101, 56 chunks a block) with a copy of it in a table published by that rule, version mirroring, a stale block taken as lost; a lying flush
   counted as one fault of its whole batch, to see what breaks (done on 2026-12-22, the item above); 94 fixed apart. The entries
-  by a generation, D59, in the slice since that night: 76 no longer silent; 83, 91 to 94 not closed by it, the agreement of
+  by a generation, D59, in the slice since that night: 76 no longer silent, also with a later write of the copy torn by
+  sectors once the generation is in every sector (101); 83, 91 to 94 not closed by it, the agreement of
   the data with the parity as a second witness having given wrong data (100). Then the format (34, 40) and the driver.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
@@ -453,6 +456,11 @@ in a run, **From reading** means it was only found in the code.
 The goal of the project; today the driver detects damage, writes the parity of each stripe and rebuilds a damaged
 data member at a read and in a stripe operation.
 
+- **The levels of reliability are decided, not built.** By decision on 2026-12-22 ([D60](DECISIONS.md#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees)):
+  `strict`, `balanced` by default and `optimize` choose which defences are on, over one format, above the floor of point 1 of D49.
+  The table of D60 is a draft: what `optimize` leaves off of D55 and D56, and its D, are open, and the table is settled again at
+  the end of K10i. Then the levels go into the models as constants, each checked whole, and into the driver with the defences
+  of D54 to D59, before the first baseline ([plan](../../plan/steps/K10j-reliability-levels.md)).
 - **The design is settled on paper** in [ECC.md](ECC.md), and partly in the code: an erasure code between chunks, our
   own Reed-Solomon (D38), k + m per stripe, the redundancy and the width chosen per device at the format (D29), the format
   still version 1 (D30); the layout, the write hole, the metadata of parity, the cache and the stripe cache, and the
@@ -768,6 +776,7 @@ until the release (D30).
    monitor (D48), see [Models of the protocols](#models-of-the-protocols); on them the ack window and the copies
    taken alone, with every other open finding, also where the format changes, see [Integrity and durability](#integrity-and-durability),
    and the bound of the crashes of the order chosen justified before the driver takes it, see [Models of the protocols](#models-of-the-protocols);
+   the levels of reliability (D60) settled and put into the models and the driver, see [Correction](#correction);
    the benchmarks written and a first baseline, to know where the driver stands: no thresholds yet; the scrub, with its model; every
    configuration of the models checked whole; KCSAN, the coverage of the code, crashes with the writes reordered, xfstests and blktests, see [Testing](#testing); the refactoring of the
    structure of the code, as parity has settled: the worker, the long functions (`cache_write_back_parity`,

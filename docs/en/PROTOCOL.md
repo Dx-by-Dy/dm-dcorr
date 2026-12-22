@@ -1063,8 +1063,14 @@ The generations of the entries, since
 2026-12-22, in the slice only: a copy of the entries is a CRC with a generation (`E`), raised by each write of that copy; the
 block of the bitmap of written chunks carries their table (`TBlock`), published in every sync that wrote entries
 (`edirty`); a resume takes a copy below the table, or not its own, for stale, accepting nothing. Two writes of one write back
-lost then give no wrong data (`SliceTwoLostNew.cfg`, `SliceTwoLostOld.cfg`, 76). Broken by
-[`stale-copy-trusted`](../../model/MUTATIONS) (NoSilent) and [`table-not-published`](../../model/MUTATIONS) (NoSilent).
+lost then give no wrong data (`SliceTwoLostNew.cfg`, `SliceTwoLostOld.cfg`, 76). The generation is in every sector of a block
+of entries, and `g` above is that of the sector of X: a crash may tear a write of a copy by sectors (`TornEntries`, `Torn`,
+`NeighborEntries`), and a header current over an old sector would accept the old data (`SliceTornEntriesNew.cfg`,
+`SliceTornEntriesOld.cfg`, 101). RAM writes a copy next above every generation its sectors show (`lg`, `tg`) and publishes for
+it the least of those not stale (`lp`, `tp`), so that a crash alone fails no read (`SliceTornCrashesNew.cfg`,
+`SliceTornCrashesOld.cfg`). Broken by [`stale-copy-trusted`](../../model/MUTATIONS) (NoSilent),
+[`table-not-published`](../../model/MUTATIONS) (NoSilent), [`generation-per-block`](../../model/MUTATIONS) (NoSilent), the
+generation in the header only, and [`table-of-the-largest-sector`](../../model/MUTATIONS) (Available).
 
 ```tla
 CopiesSound ==
@@ -1372,7 +1378,7 @@ finds them taken off before it, and their mutations were dropped. In the driver:
 
 ```tla
 NewGen(r) == LET g == r.wtop + 1 IN IF g % 2 # r.wgood % 2 THEN g ELSE g + 1
-Publish(r, tg) == [x \in Group(NewGen(r)) |-> TBlock(NewGen(r), r.w.bit, r.lg, tg)]
+Publish(r, tp) == [x \in Group(NewGen(r)) |-> TBlock(NewGen(r), r.w.bit, r.lp, tp)]
 \* ...
 Mend(r) ==
     LET b == TBlock(r.w.gen, r.w.bit, r.tbl.lg, r.tbl.tg)

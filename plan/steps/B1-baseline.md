@@ -14,3 +14,6 @@ Moved here word for word from the plan kept in one file until 2026-12-20; what i
 
 Added on 2026-12-20: the user moves B1 before K11, so it no longer waits for the merge. Right after the protocol and the format are
 finished ([K10i](K10i-sync-and-format.md)) and the faults in the recovery and under load; the tuning of the format comes after its numbers.
+
+Added on 2026-12-22: [the levels of reliability](K10j-reliability-levels.md) (D60) come before it, so the baseline measures
+`strict`, `balanced` and `optimize`.

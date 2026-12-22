@@ -394,8 +394,8 @@ configuration names its module in a line of its own, `\* Module: ParityContract`
 
 On the four configurations of the review the monitor came from, it gave the states of the review to the state.
 
-The slice of one chunk, `model/ChunkSlice.tla`, takes about nine minutes at most on each of its configurations, 46 minutes
-whole (2026-12-22, with D54 to D59, three copies a group of the bitmap of written chunks, `Copies = 3`, a write the device
+The slice of one chunk, `model/ChunkSlice.tla`, takes about nine minutes at most on each of its configurations, 60 minutes
+whole (2026-12-22, with D54 to D59 and the copies of the entries torn by sectors, three copies a group of the bitmap of written chunks, `Copies = 3`, a write the device
 lost kept in its cache for reads, a lying flush and a misdirected write); since the generations of D59 it holds three to five
 times the states it did, and `SliceStaleEntries.cfg` and `SliceLostUnreadLog.cfg` no longer fit the 30 GB of this host (the
 first killed for want of memory at 57 million states), so they are simulated until a larger one: a line
@@ -449,6 +449,11 @@ run on that of D54 yet. Since 2026-12-22 each checks `AckedAvailable` but the ni
 | `SliceLostUnreadLog.cfg` | a write of either copy of the log lost and either unread at a resume, two crashes, then damage: the same (87, D55) | simulated: 200,004 behaviours to depth 300 | 21 s |
 | `SliceTwoLostNew.cfg` | a chunk never written, two writes of one write back lost, of the data and its copies, a crash: no wrong data, the copy lost stale by the table (76, D59; a known fault until then) | 8,099,521 | 12 s |
 | `SliceTwoLostOld.cfg` | the same, the chunk written before | 12,765,468 | 15 s |
+| `SliceTornEntriesNew.cfg` | the same as `SliceTwoLostNew.cfg`, with a crash that may tear a write of a copy of the entries by sectors, a later one for a neighbour among them: no wrong data, as the sector of X has its own generation (101, D59) | 15,747,102 | 21 s |
+| `SliceTornEntriesOld.cfg` | the same, the chunk written before | 26,885,334 | 31 s |
+| `SliceTornCrashesNew.cfg` | `SliceNew.cfg` with crashes that may tear a write of a copy of the entries by sectors: no read fails, as the table gets the least generation of the sectors (D59) | 112,954,726 | 162 s |
+| `SliceTornCrashesOld.cfg` | the same, the chunk written before | 252,583,669 | 510 s |
+| `SliceTornEntriesOne.cfg` | one write of data or of a copy lost, two crashes that may tear a write of a copy of the entries; of no wrong data only | 98,283,974 | 142 s |
 | `SliceMisdirectedOld.cfg` | two writes, a crash, any write lost and landing on any other place, misdirected, a block of the bitmap of written chunks telling its place; of no wrong data only (2026-12-22) | 106,840,428 | 123 s |
 | `SliceMisdirectedNew.cfg` | the same, a chunk never written, a block of that bitmap not telling its place among the six | 58,679,190 | 110 s |
 | `SliceMisdirectedBitmaps.cfg` | two writes, two crashes, a write of a block of a bitmap lost and landing on another, the data or the parity | 333,102,899 | 546 s |
@@ -597,7 +602,7 @@ four known faults of the log pass since [D55](DECISIONS.md#d55-the-log-a-write-b
 `BitmapsLogTorn.cfg`, `BitmapsLogUnread.cfg`. The two of what a refused flush drops pass since [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them): `SyncDroppedData.cfg`,
 `SyncDroppedParity.cfg`.
 
-A misdirected write lands only on a place of the model it is in, as the others are in none. The slice writes a block of a bitmap whole or not at all, and leaves out a lost write of the parity, the CRCs of the
+A misdirected write lands only on a place of the model it is in, as the others are in none. A copy of the entries of the slice is written whole unless `TornEntries`, which lets a crash tear it at the border of the sector of X, the generations of D59 being in every sector; the slice writes a block of a bitmap whole or not at all, and leaves out a lost write of the parity, the CRCs of the
 parity, failed writes other than a flush, and unread metadata blocks; the last two are in the model of the copies. That
 leaves out the parity and the bitmaps themselves, a write back of a part of a chunk, and the tombstone, which counts as
 zeros there. The model of the bitmaps has the torn blocks and the refused writes of both bitmaps; it leaves out a table
@@ -605,8 +610,8 @@ read only, which the slice has, and a bitmap taken over by the next table (D27),
 members, one of them deferred at most (D = m = 1, without the guard of a group after an error), and leaves out the tombstone
 and the copies of the bitmaps; a last flush of a sync that fails is in the slice, and in the models of the sync and of the copies since D52.
 
-Each of the 153 mutations of `model/MUTATIONS` gives the violation it expects, in about five minutes of checking for
-all of them with tlx (297 s on 2026-12-22, with the lying flush).
+Each of the 155 mutations of `model/MUTATIONS` gives the violation it expects, in about five minutes of checking for
+all of them with tlx (397 s on 2026-12-22, with the generations of D59 by sectors).
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets
 a mutation in `model/MUTATIONS` that breaks it, and the checker must find it.

@@ -1008,3 +1008,36 @@ split stands on the same ground, one lie and not two in a row (TODO, "A flush th
 the threat model has writes torn at 512 bytes, so a block whose header sector landed and whose sector of a chunk did not
 looks current with an old entry. Reasoned first: 76 with a crash tearing a later write of the same block is silent again.
 To be checked in the slice with the copies of the entries by sectors, a generation per sector against one per block.
+
+**D59 by sectors, 2026-12-22, at the user's word ("a version a sector").** The slice gets the copies of the entries by sectors:
+a copy is the CRC of X and the generation in its sector, `g`, with the generation in the other sectors of the block, the
+header among them, `h` (`E`, `Torn`, `Top`, `Low`); `TornEntries`, false in every configuration of before, lets a crash tear a
+write of a copy in flight at the border of the sector of X, and a new action, `NeighborEntries`, rewrites a copy from RAM for
+another chunk of the block, the leading one at its write back or the trailing one in a sync or at a settle, with a crash amid
+it, whole or torn. A resume judges the sector of X by its own generation, as D59 by sectors would.
+- `SliceTornEntriesNew`, `SliceTornEntriesOld` (76 with such a crash): pass. The generation in the header only, as at night
+  (`generation-per-block`, NoSilent): wrong data, the trailing copy lost with the data, the table published, then a rewrite
+  of that copy torn, the header above the table over the old sector of X: 101, reproduced.
+- `SliceTornCrashesNew`, `SliceTornCrashesOld` (crashes alone, three writes, two crashes): first `Available` broken. A resume
+  took for a copy the largest generation its sectors showed, which a later publication put into the table, so the sector a
+  torn write did not reach was stale with nothing lost: a read failed after a plain crash. Fixed, on the way: RAM writes a copy
+  next above the largest generation of its sectors (`lg`, `tg`) and publishes the least of those not stale (`lp`, `tp`); a
+  write that completes gives all its sectors one generation. Then both pass; `table-of-the-largest-sector` (Available)
+  breaks it.
+- The cost by sectors: the room of one entry in each sector, 56 chunks a block, 0.4% of the slots at every size of a group;
+  the table 36 KiB a group of 1 GiB in 10 blocks, 36 MiB of RAM per TiB; the header 111 blocks of 256 at 1 GiB, 417 at 4 GiB,
+  which does not fit. Written into D59.
+
+**Levels of reliability, D60, 2026-12-22, the user's choice.** Asked whether the split of the publication is needed once a
+generation is in every sector: yes, D59 does not close 96 (`KnownLieSilent*` still break `NoSilent` with it), as a lie of the
+last flush and a crash drop the publication, the table and the trailing copies together, and leave an older state whole on the
+medium, which no format tells; but the split stands on the ground the user turned down two flushes in a row for. The user then
+chose settings of reliability in the driver: three levels, `strict`, `balanced` by default, `optimize`, over one format, above a
+floor (no wrong data without an error with one fault and crashes), the defences sorted by what they guard against and what they
+cost; the split of 96 for `strict` only. The table of D60 is a draft, settled again at the end of K10i; the levels go into the
+models and the driver in a step of their own before the first baseline, [K10j](K10j-reliability-levels.md). Written: D60, the
+glossary (reliability level), TODO, the plan.
+The runs before the commit of D59 by sectors and D60: the slice whole, 52 pass (two of them simulated) and the 17 known faults
+found, the states of every configuration of before unchanged (60 min 9 s); `--mutations` 155 caught (397 s), with
+`publish-in-place` brought to the text of `Publish`; `tools/check-docs.py --no-mermaid` the three problems of `docs/ru`. The
+copies, the bitmaps, the sync, the table and the traces not run: no module of theirs changed.

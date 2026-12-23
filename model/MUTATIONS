@@ -272,11 +272,11 @@ data: no value passes the CRC, and a stripe within its strict protection fails t
 <<<
         U == LostData(st) \cup Deferred(st)
         C == Cleared(st) \ U
-        zeros ==
+        Once ==
 ===
         U == LostData(st)
         C == Cleared(st) \ U
-        zeros ==
+        Once ==
 >>>
 
 ## rebuild-unchecked M1.cfg RebuildRight
@@ -352,29 +352,45 @@ nothing else encodes, is not rebuilt.
 The classifying try takes a member discarded with its data below even where its CRC accepts nothing: with the data
 below of the one discarded damaged too, the parities suffice for both, and the member lost is not rebuilt.
 <<<
-        Damaged == {j \in C \ Tombs : crc[<<st, j>>] # {} /\ ReadOf(<<st, j>>) \notin crc[<<st, j>>]}
+        Damaged == {j \in Once \ Tombs : ReadOf(<<st, j>>) \notin crc[<<st, j>>]}
 ===
         Damaged == {}
 >>>
 
-## tombstones-never-unknown R3.cfg DiscardRebuild
+## tombstones-never-unknown R3u.cfg DiscardRebuild
 No fourth try: a member discarded whose clear a sync made durable before the resync has a tombstone, and with its data
 below damaged the member lost is not rebuilt, though the parities suffice for both.
 <<<
-               THEN Solve(U \cup C, zeros) \cup Solve(U \cup Damaged, below)
-                    \cup Solve(U \cup Damaged \cup Tombs, below)
+N \in SUBSET (B \cap Tombs)} :
 ===
-               THEN Solve(U \cup C, zeros) \cup Solve(U \cup Damaged, below)
+N \in {{}}} :
+>>>
+
+## tombstones-unknown-together R3u.cfg DiscardRebuild
+The members with a tombstone are unknowns all at once or not at all: with two discarded, the data below one of them damaged, and a third
+member lost, two parities do not suffice for the three, though two are lost.
+<<<
+N \in SUBSET (B \cap Tombs)} :
+===
+N \in {{}, B \cap Tombs}} :
 >>>
 
 ## discarded-not-read M1.cfg DiscardRebuild
 The rebuild never takes the data below of a member discarded: with one parity the member lost is not rebuilt, though
 its stripe met nothing but the discard.
 <<<
-               THEN Solve(U \cup C, zeros) \cup Solve(U \cup Damaged, below)
-                    \cup Solve(U \cup Damaged \cup Tombs, below)
+                                   B \in SUBSET Once}
 ===
-               THEN Solve(U \cup C, zeros)
+                                   B \in {{}}}
+>>>
+
+## discarded-by-its-entry-alone R3t.cfg DiscardRebuild
+Every member discarded whose entry is not zeros is taken with its data below, in one try: with one discarded before the last resync,
+whose data the parity encodes no more, and one after it, the member lost is not rebuilt (finding 35).
+<<<
+                                   B \in SUBSET Once}
+===
+                                   B \in {Once}}
 >>>
 
 ## no-tombstone M1.cfg DiscardRebuild
@@ -1178,26 +1194,26 @@ THEN [Marks(ram) EXCEPT !.L[c] = v, !.T[c] = Prev(c), !.eg[c] = e.g, !.ep[c] = e
 ## table-bitmap-not-taken-over TableFails.cfg NoSilent
 A new table reads the bitmap of written chunks from the device though the old one failed to write it.
 <<<
-    /\ LET bit == IF ram.dirty THEN ram.bit ELSE ReadBits IN
+NextTable == TakesOver(IF ram.dirty THEN [Opened EXCEPT !.bit = ram.bit, !.dirty = TRUE, !.clears = TRUE] ELSE Opened)
 ===
-    /\ LET bit == ReadBits IN
+NextTable == TakesOver(Opened)
 >>>
 
 ## table-bitmap-not-written TableFails.cfg FlushKept
 A new table that took the bitmap of the old one does not write the blocks the old one failed to write: the next sync zeroes
 the entries of a chunk discarded, handed over by the pin marks, while its bit is still set on the device.
 <<<
-!.dirty = TRUE, !.clears = TRUE, !.own = TRUE] ELSE Opened)
+!.dirty = TRUE, !.clears = TRUE] ELSE Opened)
 ===
-!.dirty = FALSE, !.clears = TRUE, !.own = TRUE] ELSE [Opened EXCEPT !.dirty = FALSE])
+!.dirty = FALSE, !.clears = TRUE] ELSE [Opened EXCEPT !.dirty = FALSE])
 >>>
 
 ## table-log-not-read TableFails.cfg ClearAfterParity
 A new table does not mark the stripe whose bit is set in the log.
 <<<
-!.dirty = TRUE, !.clears = TRUE, !.own = TRUE] ELSE Opened)
+!.dirty = TRUE, !.clears = TRUE] ELSE Opened)
 ===
-!.dirty = TRUE, !.clears = TRUE, !.own = TRUE, !.marked = FALSE] ELSE [Opened EXCEPT !.marked = FALSE])
+!.dirty = TRUE, !.clears = TRUE, !.marked = FALSE] ELSE [Opened EXCEPT !.marked = FALSE])
 >>>
 
 ## resume-without-a-flush-sync SyncLostRestart.cfg Given
@@ -1233,9 +1249,10 @@ A suspend whose sync failed keeps the pin marks but which members were written b
     /\ ram' = [ram EXCEPT !.since = {}, !.unsure = {}, !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
 >>>
 
-## table-suspend-forgets-the-failed TableFails.cfg TGiven
+## table-suspend-forgets-the-failed TableThreeRefused.cfg OutAfterData
 A suspend whose sync failed keeps the pin marks but which write backs failed: a member whose write back failed is
-taken for fresh, and its old data, which the leading copy does not accept, fails to read.
+taken for fresh, and as the next table writes it back, its new CRC goes out as the one before, though its old data is below.
+Since D66 it takes three refusals, the write and both syncs of the suspend: with one of them good the mark goes before it ends.
 <<<
     /\ ram' = [ram EXCEPT !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
 ===
@@ -1245,10 +1262,72 @@ taken for fresh, and its old data, which the leading copy does not accept, fails
 ## table-pin-marks-not-handed-over TableForgotten.cfg NoSilent
 A new table after a suspend whose sync failed does not take the pin marks of the old one.
 <<<
-PinMarks(r) == [r EXCEPT
+              !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince, !.parity = ram.parity,
+              !.first = ram.first \cap r.bit,
+              !.ep = [c \in Chunks |-> Max(ram.ep[c], @[c])], !.eg = [c \in Chunks |-> Max(ram.eg[c], @[c])],
 ===
-PinMarks(r) == r
-PinMarksNot(r) == [r EXCEPT
+>>>
+
+## table-failed-not-handed-over TableReadOnly.cfg NoSilent
+A new table takes the bitmap and the pin marks of the old one, but not the entries that failed to write back at its suspend: the
+data before, or zeros, reads without an error, and the next flush from above succeeds (finding 75).
+<<<
+              !.cache = ram.cache, !.failed = ram.failed, !.kept = ram.kept, !.pkept = ram.pkept, !.redo = ram.redo,
+===
+              !.kept = ram.kept, !.pkept = ram.pkept, !.redo = ram.redo,
+>>>
+
+## table-kept-not-handed-over TableReadOnly.cfg TServed
+A new table does not take the kept entries of the old one, whose flush was refused and dropped what they hold: a read fails.
+<<<
+              !.cache = ram.cache, !.failed = ram.failed, !.kept = ram.kept, !.pkept = ram.pkept, !.redo = ram.redo,
+===
+              !.cache = ram.cache, !.failed = ram.failed,
+>>>
+
+## table-refusal-not-handed-over TableReadOnly.cfg OutAfterData
+A new table takes the kept entries of the old one, but not that a flush was refused since: its next sync does not write them
+again, and lets them go once its flush succeeds, and the CRC before goes out of force over the old data.
+<<<
+!.pkept = ram.pkept, !.redo = ram.redo,
+===
+!.pkept = ram.pkept,
+>>>
+
+## table-crc-not-of-the-kept-entry TableReadOnly.cfg CrcKept
+The entry of a chunk first written back that the refused flush dropped is read again at the resume and accepts nothing, though
+its data is kept: written again without its CRC.
+<<<
+ELSE IF ram.kept[c] # None THEN ram.kept[c] ELSE Empty]
+===
+ELSE Empty]
+>>>
+
+## table-read-only-takes-nothing TableReadOnly.cfg NoSilent
+A table read only reads the bitmap and the entries from the device, as the driver does it with the bitmap, though the old table
+failed to write them.
+<<<
+    /\ ram' = [NextTable EXCEPT !.shut = TRUE, !.own = TRUE] /\ FlushOk("open")
+===
+    /\ ram' = [Opened EXCEPT !.shut = TRUE, !.own = TRUE] /\ FlushOk("open")
+>>>
+
+## table-shut-forgets-what-it-took TableReadOnly.cfg NoSilent
+A table that writes nothing, read only or shut, drops at its suspend the entries it took over, so the next table has none.
+<<<
+    /\ ram' = [ram EXCEPT !.shut = FALSE]
+===
+    /\ ram' = [ram EXCEPT !.shut = FALSE, !.cache = All(None), !.failed = {}]
+>>>
+
+## table-read-only-passes-every-flush TableReadOnly.cfg FlushKept
+A flush from above of a table read only goes to the device as it is, though the table holds what the old one failed to write.
+<<<
+    /\ IF ram.own /\ ~Owes THEN FlushOk("open") ELSE UNCHANGED <<dev, vol, n>>
+    /\ hist' = [c \in Chunks |-> Completed(hist[c], ram.own /\ ~Owes)]
+===
+    /\ IF ram.own THEN FlushOk("open") ELSE UNCHANGED <<dev, vol, n>>
+    /\ hist' = [c \in Chunks |-> Completed(hist[c], ram.own)]
 >>>
 
 ## table-removal-keeps-the-history TableForgotten.cfg NoSilent
@@ -1341,6 +1420,23 @@ A sync clears the bit of a stripe with a member deferred, whose parity on the de
 Clearable == ram.log /\ ~ram.marked /\ ram.pent = None /\ ram.defer = None /\ Dirty = {}
 ===
 Clearable == ram.log /\ ~ram.marked /\ ram.pent = None /\ Dirty = {}
+>>>
+
+## sync-resync-after-a-failed-write-back SyncParityDropped.cfg ClearAfterParity
+The resync of a stripe does not wait for a sync after a write back of a member that failed: it computes the parity from data that is in
+the cache of the device alone, which a refused flush drops (finding 120).
+<<<
+~ram.clears /\ \A c \in Chunks : ~NotSettled(c)
+===
+~ram.clears /\ \A c \in Chunks : ~SettleDue(c)
+>>>
+
+## sync-operation-after-a-failed-write-back SyncParityDropped.cfg ClearAfterParity
+The same of a write back of another member by a stripe operation, which reads the one that failed.
+<<<
+Unsettled(c) == \E d \in Chunks \ {c} : NotSettled(d)
+===
+Unsettled(c) == \E d \in Chunks \ {c} : SettleDue(d)
 >>>
 
 ## sync-suspend-without-the-catch-up TableClean.cfg Clean

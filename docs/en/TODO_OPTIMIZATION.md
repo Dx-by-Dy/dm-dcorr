@@ -296,6 +296,11 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
   with the numbers of the baseline: a bound, about 2000 values for each sector, needed for the time anyway, or a mode
   of the driver that sets it; such places may gather into modes of work, with the idea
   of turning parity or CRCs off, see [TODO.md](TODO.md#device-mapper-integration).
+- **How many values a rebuild tries speaks for narrower stripes.** The user's note of 2026-12-23, to be counted again when the driver takes the search over the
+  discarded members ([D67](DECISIONS.md#d67-a-rebuild-tries-each-discarded-member-both-ways)). Each member that may be zeros or its old data in the parity doubles the values, and a stripe
+  has at most one fewer of them than it has data members: at most 28 values a sector at 4 + 2 and 704 at 8 + 2; at 30 + 2 only a bound ends it. The bound is counted and measured
+  there too, by the width of the CRC as it is then, of 64 bits or fewer. Against narrow stripes stands the room for parity: a third of the device at 4 + 2, a fifth at 8 + 2, a sixteenth
+  at 30 + 2.
 - **A tombstone is replaced by zeros after every resync, by a stripe operation or of a stripe with no data left.**
   By decision of the user on 2026-12-11 (D44): the next sync writes the entries of the discarded members of the stripe
   again, in the metadata areas of their columns, up to k − 1 of them for each stripe recomputed after a large discard.

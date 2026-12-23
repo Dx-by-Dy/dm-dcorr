@@ -226,28 +226,32 @@ FromNew(d) ==
 (* the parities; none if the unknowns are more than the parities read. The *)
 (* unknowns are the erasures and the deferred members, whose old data the  *)
 (* parity on the device encodes. A member whose bit is clear counts as     *)
-(* zeros. In a stripe to recompute it may be a member discarded, whose     *)
-(* data the parity still encodes: all of them are tried as unknowns too,   *)
-(* and each by its entry: zeros, known with its data below where a copy of *)
-(* its CRC accepts it or unchecked with a tombstone, an unknown where its   *)
-(* CRC accepts nothing; then with the tombstones among the unknowns too.   *)
-(* Only the CRC of the member lost checks what they gave.                   *)
+(* zeros. In a stripe to recompute it may be one discarded, whose data the *)
+(* parity still encodes, and an entry that is not zeros tells that it was  *)
+(* written once, not which of the two holds: a resync since the discard    *)
+(* leaves the entry till a sync after it (35, D67). So all the members     *)
+(* cleared are tried as unknowns; and each written once as zeros or, those *)
+(* in B, by its data below, in every choice of them: known where a copy of *)
+(* its CRC accepts it, an unknown where its CRC accepts nothing, and with  *)
+(* a tombstone, which hides damage below, either of the two, those in N    *)
+(* unknown. Only the CRC of the member lost checks what they gave.         *)
 Rebuilds(d) ==
     LET st == d[1]
         U == LostData(st) \cup Deferred(st)
         C == Cleared(st) \ U
-        zeros == [j \in DataIdx |-> ReadAt(<<st, j>>)]
-        below == [j \in DataIdx |-> IF j \in C /\ crc[<<st, j>>] # {} THEN ReadOf(<<st, j>>)
-                                    ELSE ReadAt(<<st, j>>)]
+        Once == {j \in C : crc[<<st, j>>] # {}}
         Tombs == {j \in C : crc[<<st, j>>] = {Tomb}}
-        Damaged == {j \in C \ Tombs : crc[<<st, j>>] # {} /\ ReadOf(<<st, j>>) \notin crc[<<st, j>>]}
+        Damaged == {j \in Once \ Tombs : ReadOf(<<st, j>>) \notin crc[<<st, j>>]}
+        zeros == [j \in DataIdx |-> ReadAt(<<st, j>>)]
+        below(B) == [j \in DataIdx |-> IF j \in B THEN ReadOf(<<st, j>>) ELSE ReadAt(<<st, j>>)]
         Solve(V, val) == {FromParity(d, Q, V, val) :
                             Q \in {Q \in SUBSET GoodPar(st) : Cardinality(Q) = Cardinality(V)}} IN
     IF d[2] \in Deferred(st) THEN {FromNew(d)}
     ELSE Solve(U, zeros)
          \cup (IF resync[st]
-               THEN Solve(U \cup C, zeros) \cup Solve(U \cup Damaged, below)
-                    \cup Solve(U \cup Damaged \cup Tombs, below)
+               THEN Solve(U \cup C, zeros)
+                    \cup UNION {UNION {Solve(U \cup (B \cap Damaged) \cup N, below(B)) : N \in SUBSET (B \cap Tombs)} :
+                                   B \in SUBSET Once}
                ELSE {})
 
 (* A value rebuilt is taken if it passes the CRC of the member. In a stripe *)
@@ -260,14 +264,14 @@ Accept(d, r) == r \in crc[d] /\ (resync[d[1]] => crc[d] = {r} \/ fresh[d] = r)
 Rebuilt(d) == {r \in Rebuilds(d) : Accept(d, r)}
 
 -----------------------------------------------------------------------------
-Init ==
-    /\ dur = [s \in Slots |-> IF IsData(s) THEN Zero ELSE ZeroVec]
+InitAs(data, par, accepts, bit) ==
+    /\ dur = [s \in Slots |-> IF IsData(s) THEN data ELSE par]
     /\ vol = [s \in Slots |-> None]
     /\ bad = [s \in Slots |-> FALSE]
-    /\ crc = [d \in DataSlots |-> {}]
+    /\ crc = [d \in DataSlots |-> accepts]
     /\ fresh = [d \in DataSlots |-> None]
-    /\ bitRam = [s \in Slots |-> FALSE]
-    /\ bitDur = [s \in Slots |-> FALSE]
+    /\ bitRam = [s \in Slots |-> bit]
+    /\ bitDur = [s \in Slots |-> bit]
     /\ logRam = [st \in Stripes |-> FALSE]
     /\ logDur = [st \in Stripes |-> FALSE]
     /\ logKnown = [st \in Stripes |-> FALSE]
@@ -290,6 +294,12 @@ Init ==
     /\ dlim \in 0..DeferMax
     /\ guard = FALSE
     /\ writes = 0 /\ crashes = 0 /\ failures = 0 /\ damages = 0 /\ dchanges = 0
+
+(* A device just formatted; or every data member written and the stripes at *)
+(* rest, for a history of discards, which takes K writes more from an      *)
+(* empty stripe.                                                           *)
+Init == InitAs(Zero, ZeroVec, {}, FALSE)
+InitFull == \E v \in Values : InitAs(v, [i \in DataIdx |-> v], {v}, TRUE)
 
 -----------------------------------------------------------------------------
 (* The environment: writes from above, damage and crashes. *)
@@ -1137,26 +1147,23 @@ StrictRebuild ==
 (* The rebuild with a discarded member: in a stripe that met nothing but   *)
 (* discards since it was at rest, or had only deferred writes pending, a   *)
 (* lost data member whose copies of the CRC agree is rebuilt, also after a *)
-(* sync or a crash, as long as the parities suffice for the erasures and   *)
-(* the deferred members with those cleared; or, if none cleared before has *)
-(* a tombstone left, for them with those discarded since whose data below  *)
-(* is damaged, unless one with a tombstone is, or with all the tombstones. *)
+(* sync or a crash, as long as the parities suffice for what is lost of    *)
+(* what they encode: the erasures, the deferred members and those          *)
+(* discarded since with their data below damaged. Not where a crash undid  *)
+(* a discard after the resync that took it as zeros: the parity has its    *)
+(* data no more. The protocol has the resync wait for a sync (D61, point   *)
+(* 8), which the driver does not do yet, nor this model.                   *)
 DiscardRebuild ==
     Up => \A d \in DataSlots :
         LET st == d[1]
             U == LostData(st) \cup Deferred(st)
             C == Cleared(st) \ U
             Lost == {j \in C : j \in held[st] /\ ReadOf(<<st, j>>) = Bad}
-            Tombs == {j \in C : crc[<<st, j>>] = {Tomb}}
             good == Cardinality(GoodPar(st)) IN
         (/\ bitRam[d] /\ ReadOf(d) = Bad /\ crc[d] = {View(d)}
-         /\ resync[st] /\ held[st] # None
+         /\ resync[st] /\ held[st] # None /\ (\A j \in DataIdx : bitRam[<<st, j>>] => j \in held[st])
          /\ op[st] = None /\ ~InFlight(st) /\ NoPar(st)
-         /\ \/ d[2] \in Deferred(st)
-            \/ Cardinality(U \cup C) <= good
-            \/ /\ \A j \in C \ held[st] : crc[<<st, j>>] = {}
-               /\ \/ Lost \cap Tombs = {} /\ Cardinality(U \cup Lost) <= good
-                  \/ Cardinality(U \cup Lost \cup Tombs) <= good)
+         /\ d[2] \in Deferred(st) \/ Cardinality(U \cup Lost) <= good)
         => View(d) \in Rebuilt(d)
 
 (* The worker trusts a bit of the log only once it is on the device. *)

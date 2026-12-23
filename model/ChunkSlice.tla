@@ -570,7 +570,9 @@ ParityWrite ==
 (* The resync: X read and verified, or zeros with its bit clear, or rebuilt  *)
 (* and written in place with FUA; else the stripe is stuck until X is        *)
 (* written. After a discard not before the clear of the bit is durable: the  *)
-(* parity it writes over may be all that gives the data till then (91).      *)
+(* parity it writes over may be all that gives the data till then (91). That *)
+(* it waits for a sync after a write back that failed (D66) is in Sync.tla:  *)
+(* here only the pair may be refused, before the data is sent.               *)
 Resyncs == Idle /\ Writable /\ ram.marked /\ ~ram.stuck /\ ~SettleDue /\ ~ram.clears
 Resync ==
     /\ Resyncs

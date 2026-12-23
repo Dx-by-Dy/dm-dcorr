@@ -349,16 +349,17 @@ followed; it reaches sizes the whole check cannot, and it found a hole the other
 
 The configurations without `d` keep D = 0, the protocol of D37; those with `d` defer parity. The results of 2026-12-10
 by tlx on 12 cores, on the model of D44; on 2026-12-11 the model of the leading copy of D42 and of the tries by the
-entries of D44 was checked whole on `M1.cfg`, `M1d.cfg`, `R2d.cfg`, `R3.cfg` and `Live.cfg`, whose rows give those
-results, and the others simulated, 200,000 behaviours each, all passed: by the user's choice, they are checked whole
-again after the fixes of the correction stage that change the model. On
-2026-12-17 the device of the model got the write of its cache at any time and a refused flush that drops a write, and a
-sync settles only the chunks written back since the last one (D48): the
-rows of `M1.cfg`, `M1d.cfg` and `R3.cfg` give that model, checked whole, with 1.4 to 1.6 times the states of before; the
-others passed 200,000 behaviours each, and their rows give the model before it. The times are of tlx 0.2.1, but for those
-three and `Lived.cfg`; 0.3.0 took up to a fifth longer on the five configurations it checked whole. Every configuration is checked whole but `Sim.cfg`,
+entries of D44 was checked whole on `M1.cfg`, `M1d.cfg`, `R2d.cfg`, `R3.cfg` and `Live.cfg`, and the others simulated, 200,000
+behaviours each, all passed: by the user's choice, they are checked whole again after the fixes of the correction stage that change
+the model. On 2026-12-17 the device of the model got the write of its cache at any time and a refused flush that drops a write, and a
+sync settles only the chunks written back since the last one (D48): `M1.cfg`, `M1d.cfg` and `R3.cfg` were checked whole on it, with 1.4
+to 1.6 times the states of before, and the others passed 200,000 behaviours each. On 2026-12-23 the rebuild got the search over the
+discarded members ([D67](DECISIONS.md#d67-a-rebuild-tries-each-discarded-member-both-ways)): `M1.cfg`, `M1d.cfg`, `R2d.cfg`, `R3.cfg`,
+`Live.cfg` and the new `R3t.cfg` and `R3u.cfg` were checked whole on it, and their rows give that, by tlx 0.3.0 on 8 cores beside other
+programs; the others passed 200,000 behaviours each on it. The rows of `M2.cfg`, `S2.cfg`, `S2d.cfg`, `Faults.cfg` and `Faultsd.cfg` still give the model of 2026-12-10,
+checked whole by tlx 0.2.1. Every configuration is checked whole but `Sim.cfg`,
 `M2d.cfg` and `Lived.cfg`: since the model of D40 lets more steps interleave, `M2d.cfg` takes hours whole, so it is
-simulated (`--simulate --behaviours 100000`). Checked whole by TLC on 2026-12-06, `M2d.cfg` was stopped after 10 h at
+simulated (`--simulate`). Checked whole by TLC on 2026-12-06, `M2d.cfg` was stopped after 10 h at
 depth 38, with 4,817,948,853 distinct states, 644,813,912 still on the queue and 240 GB of states on the disk; it is
 checked whole at the end of the correction stage (see [TODO](TODO.md#models-of-the-protocols)). `Live.cfg` and
 `Lived.cfg`, simulated until then as TLC would have taken hours, take minutes whole with tlx. The check of liveness
@@ -371,34 +372,36 @@ for it for ever: `tools/tlc.py` stops TLC then and reports an error.
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 99,929,679 | 145 s |
+| `M1.cfg` | one stripe of 2 + 1, two lower requests in flight | 99,929,679 | 222 s |
 | `M2.cfg` | one stripe of 2 + 2 | 3,141,129,098 | 144 min |
 | `S2.cfg` | two stripes of 2 + 1, a pool of one parity entry, fewer entries of data than data slots | 1,208,275,660 | 53 min |
 | `Faults.cfg` | `M1.cfg` with two crashes and two failures | 1,224,067,584 | 23 min |
-| `Live.cfg` | the liveness of `M1.cfg` | 143,666,185 | 9 min |
-| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 421,382,208 | 12 min |
-| `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 100,008 behaviours | 55 s |
+| `Live.cfg` | the liveness of `M1.cfg` | 199,835,891 | 17 min |
+| `M1d.cfg` | `M1.cfg` with D up to 1, changed once at run time | 421,382,208 | 14 min |
+| `M2d.cfg` | `M2.cfg` with D up to 2 = m, simulated | 200,000 behaviours | 312 s |
 | `S2d.cfg` | `S2.cfg` with D up to 1, a pool of the parity of new data for one stripe | 2,730,650,793 | 165 min |
 | `Faultsd.cfg` | `Faults.cfg` with D up to 1 | 2,492,918,460 | 87 min |
-| `Lived.cfg` | the liveness of `M1d.cfg`, simulated | 200,004 behaviours | 4 min |
-| `R2d.cfg` | one stripe of 2 + 2 with D up to 1, two members damaged, a crash and three writes | 351,847,711 | 9 min |
-| `R3.cfg` | one stripe of 3 + 2, two members damaged, no crash: the tries by the entries of D44 | 47,805,906 | 133 s |
-| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,004 behaviours | 5 min |
+| `Lived.cfg` | the liveness of `M1d.cfg`, simulated | 200,000 behaviours | 394 s |
+| `R2d.cfg` | one stripe of 2 + 2 with D up to 1, two members damaged, a crash and three writes | 492,159,882 | 20 min |
+| `R3.cfg` | one stripe of 3 + 2, two members damaged, no crash: the tries by the entries of D44 | 47,805,906 | 170 s |
+| `R3t.cfg` | one stripe of 3 + 1, all written, two discards, a member damaged, a crash: the search over the discarded members (35, D67) | 3,169,563 | 27 s |
+| `R3u.cfg` | the same with two parities and two members damaged, one of them below a tombstone (D44, D67) | 85,831,620 | 319 s |
+| `Sim.cfg` | three stripes of 3 + 2, three lower requests in flight, D up to 2 changed at run time, simulated | 200,001 behaviours | 12 min |
 
 The contract monitor ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them))
 has configurations of its own, which check `NoSilent` alone on `model/ParityContract.tla`: the steps of
 `model/Parity.tla` with the reads, the flushes and the FUA writes from above, and the history of one sector. A
 configuration names its module in a line of its own, `\* Module: ParityContract`; without one it checks
-`model/Parity.tla`. Checked whole on 2026-12-17 by tlx 0.3.0 on 12 cores, D up to 1 in each:
+`model/Parity.tla`. Checked whole on 2026-12-23, with the search of D67, by tlx 0.3.0 on 8 cores beside other programs, D up to 1 in each:
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `ContractM1d.cfg` | one stripe of 2 + 1, three writes, a crash, a slot damaged | 149,004,913 | 146 s |
-| `ContractCrashd.cfg` | one stripe of 2 + 1, two writes, two crashes, a slot damaged | 17,661,310 | 13 s |
-| `ContractFaultsd.cfg` | one stripe of 2 + 1, two writes, a crash, a failure, a slot damaged | 62,600,748 | 56 s |
-| `ContractR2d.cfg` | one stripe of 2 + 2, two writes, a crash, two slots damaged | 172,037,971 | 199 s |
-| `ContractS2d.cfg` | two stripes of 2 + 1, two writes, a crash | 27,307,046 | 46 s |
-| `ContractW2d.cfg` | two stripes of 3 + 2, one write, a crash | 1,288,614 | 4 s |
+| `ContractM1d.cfg` | one stripe of 2 + 1, three writes, a crash, a slot damaged | 149,004,913 | 195 s |
+| `ContractCrashd.cfg` | one stripe of 2 + 1, two writes, two crashes, a slot damaged | 17,661,310 | 48 s |
+| `ContractFaultsd.cfg` | one stripe of 2 + 1, two writes, a crash, a failure, a slot damaged | 62,600,748 | 101 s |
+| `ContractR2d.cfg` | one stripe of 2 + 2, two writes, a crash, two slots damaged | 172,037,971 | 243 s |
+| `ContractS2d.cfg` | two stripes of 2 + 1, two writes, a crash | 27,307,046 | 199 s |
+| `ContractW2d.cfg` | two stripes of 3 + 2, one write, a crash | 1,288,614 | 10 s |
 
 On the four configurations of the review the monitor came from, it gave the states of the review to the state.
 
@@ -410,9 +413,7 @@ takes long and not how long it takes alone. `SliceStaleEntries.cfg` and `SliceLo
 host, so they are simulated until a larger one: a line `\* Simulated: why` in each has `tools/tlc.py` simulate them in a check,
 and check them whole in a mutation, whose violation comes early. TLC gave the same states on the model of 2026-12-19, and is
 not run on that of D54 and later yet.
-The slice was run again with D62 and D63 on 2026-12-23, all but `SliceAckedLostOld.cfg`, `SliceDiscardLost.cfg`,
-`SliceDroppedTwoCrashes.cfg`, `SliceFaults.cfg`, `SliceRestart.cfg`, `SliceTornCrashesNew.cfg`, `SliceTornCrashesOld.cfg` and
-`SliceTornEntriesOne.cfg`, and gave the same states, as those rules act only where a flush of an emulated FUA, or the cache of the drive, is
+The slice was run again whole with D62 and D63 on 2026-12-23, and gave the same states, as those rules act only where a flush of an emulated FUA, or the cache of the drive, is
 refused, lies or is lost, or where no place shows the block published. Since 2026-12-22 a
 configuration checks `AckedAvailable` too where it can hold: not where a write of the data may be lost, as what is left of 91
 breaks it (`KnownAckedLostData.cfg`), but `AckedUnlessBlind` in the two of the stranded chunk and in `SliceLieOpenThree.cfg`,
@@ -495,8 +496,7 @@ which leaves out that case alone.
 | `SliceCacheLostTwice.cfg` | the same, the cache lost twice: published again once, then the sync fails (117, D63) | 33,118,582 | 304 s |
 
 The model of the copies of the metadata, `model/Copies.tla`, two chunks in one metadata block, with D61, the fix of 111 and D62, run on
-2026-12-23, but for `CopiesMisdirectedData.cfg` and `CopiesNew.cfg`, which are of before D62: they refuse nothing, and where nothing is
-refused the others have the states of before. The pair of copies written at once, with the mark and the generations, made it many times
+2026-12-23, but for `CopiesNew.cfg`, which is of before D62: it refuses nothing, and where nothing is refused the others have the states of before. The pair of copies written at once, with the mark and the generations, made it many times
 larger than it was. TLC gave the same states on the model of 2026-12-19. On this one it ran `CopiesNew.cfg` alone, for which tlx ran out of
 the 32 GB of RAM of this host: with the two values taken for one another (`Symmetry`, sound as long as `NoTie` holds, checked with it), so
 its count is of about half the states, and with `--checker tlc --memory 12g` (16g since the queue, which tells the checker three quarters):
@@ -564,60 +564,66 @@ three minutes at most on each (run again on 2026-12-23, with D54, D55, D57 with 
 | `BitmapsLogMisdirected.cfg` | as `BitmapsLogUnreadLost.cfg`, the copy lost landing on the other (2026-12-22) | 1,528,059 | 7 s |
 
 The model of the sync, `model/Sync.tla`, a stripe of 2 + 1 through the passes of the worker and its syncs, one member deferred
-at most (`Defers = TRUE`, but in `SyncLostRestart.cfg`, as with the only parity deferred a lost write is beyond the protection),
-with D61 to D64, run whole on 2026-12-23: with the bits and the table in one block it has fewer states than before. TLC gave the same states on the
+at most (`Defers = TRUE`, but in `SyncLostRestart.cfg`, as with the only parity deferred a lost write is beyond the protection, and in
+`SyncParityDropped.cfg`, to keep it small), with D61 to D64 and D66, run whole on 2026-12-23: with the bits and the table in one block it has fewer states than before. TLC gave the same states on the
 model of 2026-12-19, and is not run on that of D54 and later yet:
 
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `SyncOrder.cfg` | both members written before, three writes or discards, a restart of the host and a crash | 70,315,411 | 542 s |
-| `SyncNew.cfg` | one of them never written, three writes or discards, two crashes | 4,872,509 | 100 s |
-| `SyncFails.cfg` | two writes or discards, a crash, any two refused of the writes of data and the flushes but the last of a sync | 24,428,676 | 461 s |
-| `SyncRestart.cfg` | the same with a restart of the host too | 80,706,846 | 619 s |
-| `SyncOpening.cfg` | two writes or discards, a restart of the host, a crash, two flushes of a resume refused, each of which may drop a write | 8,283,311 | 237 s |
-| `SyncDamage.cfg` | damage to the data of a member, two writes or discards, a crash; of no wrong data only | 2,834,028 | 63 s |
-| `SyncSame.cfg` | every write of the value there before, two of them refused: the status a flush completes with | 106,669 | 6 s |
-| `SyncRewrites.cfg` | the same, with a write over an entry that failed too, no flush from above | 1,724,340 | 103 s |
-| `SyncLost.cfg` | three writes, one write of data or parity lost, no discard and no crash; of the data acknowledged only | 5,439,400 | 54 s |
-| `SyncLostMember.cfg` | a write of a member lost, deferred or not, a discard of another before the sync: the new data rebuilt (D51) | 362,453 | 10 s |
-| `SyncSameChange.cfg` | a write of a member lost, another damaged, both changed by the same difference: the old data not rebuilt (D51) | 89,936 | 4 s |
-| `SyncDropped.cfg` | a flush refused and the parity dropped with it, then a member damaged: the old data not rebuilt (D51) | 1,022,452 | 46 s |
-| `SyncLastFlush.cfg` | two writes or discards, a crash, any two refused of the flushes of a sync, the last among them (D52) | 8,434,988 | 222 s |
-| `SyncOverFailed.cfg` | a write back refused, and a write from above over its entry before the pass ends: the flush completes with an error (54) | 459,116 | 24 s |
-| `SyncDroppedData.cfg` | a flush amid a pass refused and the data dropped with it, then a crash: the kept entry written again before the flush from above is acknowledged (53, D56) | 2,055,198 | 103 s |
-| `SyncDroppedParity.cfg` | a flush refused and the parity dropped with it: the kept parity written again before the bit of the stripe is cleared (53, D56) | 234,762 | 14 s |
-| `SyncDroppedAll.cfg` | a flush refused that drops any of the cache, the data with its parity among it, then a crash (74, D56) | 2,151,742 | 109 s |
-| `SyncDroppedTwice.cfg` | the same with two flushes refused (D56) | 6,168,892 | 151 s |
-| `SyncLetGo.cfg` | the same, the kept entries let go as after the third refusal in a row; of no wrong data only (D56) | 9,734,095 | 222 s |
-| `SyncLetGoParity.cfg` | two flushes refused, each dropping the parity, the kept entries let go: the stripe stays in the log until its resync (D56) | 4,989,704 | 139 s |
+| `SyncOrder.cfg` | both members written before, three writes or discards, a restart of the host and a crash | 70,315,411 | 572 s |
+| `SyncNew.cfg` | one of them never written, three writes or discards, two crashes | 4,872,509 | 98 s |
+| `SyncFails.cfg` | two writes or discards, a crash, any two refused of the writes of data and the flushes but the last of a sync | 18,371,904 | 357 s |
+| `SyncRestart.cfg` | the same with a restart of the host too | 63,551,344 | 513 s |
+| `SyncOpening.cfg` | two writes or discards, a restart of the host, a crash, two flushes of a resume refused, each of which may drop a write | 8,283,311 | 478 s |
+| `SyncDamage.cfg` | damage to the data of a member, two writes or discards, a crash; of no wrong data only | 2,834,028 | 39 s |
+| `SyncSame.cfg` | every write of the value there before, two of them refused: the status a flush completes with | 85,032 | 6 s |
+| `SyncRewrites.cfg` | the same, with a write over an entry that failed too, no flush from above | 1,458,702 | 40 s |
+| `SyncLost.cfg` | three writes, one write of data or parity lost, no discard and no crash; of the data acknowledged only | 5,439,400 | 44 s |
+| `SyncLostMember.cfg` | a write of a member lost, deferred or not, a discard of another before the sync: the new data rebuilt (D51) | 362,453 | 9 s |
+| `SyncSameChange.cfg` | a write of a member lost, another damaged, both changed by the same difference: the old data not rebuilt (D51) | 89,936 | 3 s |
+| `SyncDropped.cfg` | a flush refused and the parity dropped with it, then a member damaged: the old data not rebuilt (D51) | 1,022,452 | 24 s |
+| `SyncLastFlush.cfg` | two writes or discards, a crash, any two refused of the flushes of a sync, the last among them (D52) | 8,434,988 | 218 s |
+| `SyncOverFailed.cfg` | a write back refused, and a write from above over its entry before the pass ends: the flush completes with an error (54) | 326,448 | 17 s |
+| `SyncDroppedData.cfg` | a flush amid a pass refused and the data dropped with it, then a crash: the kept entry written again before the flush from above is acknowledged (53, D56) | 2,055,198 | 46 s |
+| `SyncDroppedParity.cfg` | a flush refused and the parity dropped with it: the kept parity written again before the bit of the stripe is cleared (53, D56) | 234,762 | 13 s |
+| `SyncParityDropped.cfg` | a write back of the data refused though the drive took it into its cache, then a flush that drops it: no parity is computed from it before a sync (120, D66); two writes, no crash | 467,643 | 16 s |
+| `SyncDroppedAll.cfg` | a flush refused that drops any of the cache, the data with its parity among it, then a crash (74, D56) | 2,151,742 | 39 s |
+| `SyncDroppedTwice.cfg` | the same with two flushes refused (D56) | 6,168,892 | 82 s |
+| `SyncFailsDropped.cfg` | any two refused of the writes of the data and the flushes, as by a dying drive, each flush dropping any of the cache; two writes or discards, a crash (D56, D66) | 6,474,536 | 124 s |
+| `SyncLetGo.cfg` | the same, the kept entries let go as after the third refusal in a row; of no wrong data only (D56) | 9,734,095 | 231 s |
+| `SyncLetGoParity.cfg` | two flushes refused, each dropping the parity, the kept entries let go: the stripe stays in the log until its resync (D56) | 4,989,704 | 289 s |
 | `SyncMisdirected.cfg` | two writes or discards, a crash, a write of data or parity lost and landing on another member or the parity, misdirected; of no wrong data and the status only (2026-12-22) | 2,812,932 | 20 s |
-| `SyncLieLast.cfg` | three writes or discards, a crash, the last flush of a sync lying, one fault of its batch (2026-12-22) | 4,801,293 | 93 s |
-| `SyncLieOpen.cfg` | a restart of the host, the flush of the resume lying, a write back or a settle, a crash (97, D61; a known fault until then) | 13,806,778 | 235 s |
-| `SyncLostFails.cfg` | a write of the data lost and a flush refused: the member stays fresh (D51, D52) | 23,116 | 2 s |
-| `SyncLostRestart.cfg` | a restart of the host, a write of the data lost, that of the settle among them, a crash: the flush of the resume (D50, 110) | 95,032 | 4 s |
-| `SyncFuaRefused.cfg` | a flush of an emulated FUA refused, of the stripe or of another, dropping any of the cache; a crash (112) | 3,019,030 | 77 s |
-| `SyncFuaRefusedNew.cfg` | the same with discards and a member never written (112) | 1,087,319 | 26 s |
-| `SyncCacheLost.cfg` | the cache lost with nothing told, two writes or discards, a crash: no wrong data, as the publication is read back (115, D63) | 877,969 | 16 s |
-| `SyncCacheLostTwice.cfg` | the same, the cache lost twice: published again once, then the sync fails (117, D63), and no data of before a discard (118, D64) | 2,057,480 | 36 s |
-| `SyncLieTwice.cfg` | the last flush of a sync and the first of the next lie, two writes or discards, a crash: no data of before a discard (118, D64) | 896,891 | 16 s |
+| `SyncLieLast.cfg` | three writes or discards, a crash, the last flush of a sync lying, one fault of its batch (2026-12-22) | 4,801,293 | 74 s |
+| `SyncLieOpen.cfg` | a restart of the host, the flush of the resume lying, a write back or a settle, a crash (97, D61; a known fault until then) | 13,806,778 | 123 s |
+| `SyncLostFails.cfg` | a write of the data lost and a flush refused: the member stays fresh (D51, D52) | 23,116 | 1 s |
+| `SyncLostRestart.cfg` | a restart of the host, a write of the data lost, that of the settle among them, a crash: the flush of the resume (D50, 110) | 95,032 | 3 s |
+| `SyncFuaRefused.cfg` | a flush of an emulated FUA refused, of the stripe or of another, dropping any of the cache; a crash (112) | 2,453,256 | 42 s |
+| `SyncFuaRefusedNew.cfg` | the same with discards and a member never written (112) | 984,919 | 18 s |
+| `SyncCacheLost.cfg` | the cache lost with nothing told, two writes or discards, a crash: no wrong data, as the publication is read back (115, D63) | 877,969 | 31 s |
+| `SyncCacheLostTwice.cfg` | the same, the cache lost twice: published again once, then the sync fails (117, D63), and no data of before a discard (118, D64) | 2,057,480 | 35 s |
+| `SyncLieTwice.cfg` | the last flush of a sync and the first of the next lie, two writes or discards, a crash: no data of before a discard (118, D64) | 896,891 | 33 s |
 
 The model of the change of the table, `model/Table.tla`, the steps of `model/Sync.tla` with a suspend and what follows it, one
-member deferred at most, with D61 to D64, run whole on 2026-12-23. TLC gave the same states on the model of 2026-12-19, and is not run on that
+member deferred at most, with D61 to D66, run whole on 2026-12-23. TLC gave the same states on the model of 2026-12-19, and is not run on that
 of D54 and later yet:
 
 
 | Configuration | What | Distinct states | tlx |
 | ------------- | ---- | --------------- | --- |
-| `TableClean.cfg` | two suspends, each with a resume, a reload or a removal after it; two writes or discards, a crash | 1,993,370 | 125 s |
-| `TableFails.cfg` | a suspend, then a reload or a removal; two writes or discards, a crash, any two refused of the writes of data and the flushes | 43,595,657 | 668 s |
-| `TableResumes.cfg` | a suspend, then the same table resumed; two writes or discards, a crash, any two refused of the writes of data and the flushes | 40,747,866 | 618 s |
-| `TableRestart.cfg` | a suspend with any of the three after it; two writes or discards, a restart of the host and a crash | 4,201,227 | 26 s |
-| `TableOpening.cfg` | two suspends with any of the three after each; a write or discard, a restart of the host, a crash, two flushes of a resume refused, each of which may drop a write | 470,628 | 34 s |
-| `TableForgotten.cfg` | the sync of a suspend refused and a write dropped with it, then a resume, a reload or a removal; two writes or discards, no crash: the pin marks handed over (D52) | 2,164,790 | 109 s |
-| `TableDropped.cfg` | the same with damage after it, a resume or a reload; a write or discard | 33,559 | 4 s |
-| `TableLastFlush.cfg` | two flushes refused, as by a dying drive, each of which may drop a write, then a resume or a reload; two writes or discards, no crash (D52) | 8,902,205 | 219 s |
-| `TableFuaRefused.cfg` | a flush of an emulated FUA refused, dropping any of the cache, then a suspend with a resume, a reload or a removal; no crash (112) | 603,569 | 18 s |
+| `TableClean.cfg` | two suspends, each with a resume, a reload or a removal after it; two writes or discards, a crash | 1,993,370 | 44 s |
+| `TableFails.cfg` | a suspend, then a reload or a removal; two writes or discards, a crash, any two refused of the writes of data and the flushes | 35,452,539 | 635 s |
+| `TableResumes.cfg` | a suspend, then the same table resumed; two writes or discards, a crash, any two refused of the writes of data and the flushes | 31,939,416 | 398 s |
+| `TableRestart.cfg` | a suspend with any of the three after it; two writes or discards, a restart of the host and a crash | 4,201,227 | 101 s |
+| `TableOpening.cfg` | two suspends with any of the three after each; a write or discard, a restart of the host, a crash, two flushes of a resume refused, each of which may drop a write | 470,628 | 12 s |
+| `TableForgotten.cfg` | the sync of a suspend refused and a write dropped with it, then a resume, a reload or a removal; two writes or discards, no crash: the pin marks handed over (D52) | 2,145,468 | 40 s |
+| `TableHandedOver.cfg` | a write back or a flush of a suspend refused, the flush dropping any of the cache, then the same table resumed or a reload; two writes or discards, a crash: what failed and what was dropped goes on in RAM (75, D65) | 12,100,713 | 340 s |
+| `TableReadOnly.cfg` | the same with a table read only between the old one and the next; a write or discard, two changes of the table, a crash (D53, D65) | 304,649 | 18 s |
+| `TableShut.cfg` | one of these refused at a suspend, then the flush of the resume of the next table, which is shut, and a table after it; a write or discard, no crash (D50, D65) | 321,464 | 23 s |
+| `TableThreeRefused.cfg` | up to three of the write backs and the flushes of a suspend refused, as by a dying drive, each flush dropping any of the cache, then a reload; two writes, no member deferred, no crash (D65, D66); with two it found 120 | 5,153,637 | 169 s |
+| `TableDropped.cfg` | the same with damage after it, a resume or a reload; a write or discard | 33,415 | 4 s |
+| `TableLastFlush.cfg` | two flushes refused, as by a dying drive, each of which may drop a write, then a resume or a reload; two writes or discards, no crash (D52) | 8,813,554 | 526 s |
+| `TableFuaRefused.cfg` | a flush of an emulated FUA refused, dropping any of the cache, then a suspend with a resume, a reload or a removal; no crash (112) | 520,482 | 35 s |
 
 A configuration with a line `\* Known fault: NoSilent` reproduces a fault the driver has today: it passes while the
 checker finds that invariant broken, and fails once it does not, when the fault is fixed and the line has to go. Each
@@ -669,16 +675,16 @@ read only, which the slice has, and a bitmap taken over by the next table (D27),
 members, one of them deferred at most (D = m = 1, without the guard of a group after an error), and leaves out the tombstone
 and the copies of the bitmaps; a last flush of a sync that fails is in the slice, and in the models of the sync and of the copies since D52.
 
-Each of the 179 mutations of `model/MUTATIONS` gives the violation it expects, in about 67 minutes of checking for
-all of them with tlx, most on one worker beside other checks (3994 s added up on 2026-12-23, with D64); 15 take more than a minute, the longest six. Two of the sync, `sync-no-barrier` and `sync-without-the-second-flush`,
+Each of the 190 mutations of `model/MUTATIONS` gives the violation it expects, in about 49 minutes of checking for
+all of them with tlx, most on one worker to three beside other checks (2955 s added up on 2026-12-23, with D67); 5 take more than a minute, the longest six. Two of the sync, `sync-no-barrier` and `sync-without-the-second-flush`,
 break two invariants at one depth: with more than one worker tlx may name `CrcKept` first, and `tools/tlc.py` then says MISSED; with
 `--workers 1` it names the one expected.
 
 After a change of a model a quick look comes first, since 2026-12-23. `--limit SECONDS` stops each configuration, or each mutation with
-`--mutations`, or both with `--all`, after so long. A search breadth first finds the shortest way to what breaks: of the 179 mutations 153 were caught that day
-within half a minute and 164 within one, the known faults within 40 s. The five models of K10h with their mutations, 306 runs, took 39
+`--mutations`, or both with `--all`, after so long. A search breadth first finds the shortest way to what breaks: of the 190 mutations 171 were caught that day
+within half a minute and 185 within one, the known faults within 40 s. The five models of K10h with their mutations, 306 runs then, took 39
 minutes so through the queue below; whole they take more than five hours, by the times of each. What has not broken by then has not passed:
-the tool says how far it came, and its exit code is 2, as for a run stopped over its memory; the other 15 mutations take up to six minutes.
+the tool says how far it came, and its exit code is 2, as for a run stopped over its memory; the other 5 mutations take up to six minutes.
 So before a commit the rest is run whole, with `--left`: what has come out as it should is not run again, what broke is.
 
 The runs go through one queue, planned by what each took the last time: the core-seconds and the most RAM, which the tool measures of every

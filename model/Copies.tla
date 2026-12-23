@@ -765,8 +765,9 @@ Whole == n.damage = 0 /\ (n.losses = 0 \/ (n.losses = 1 /\ "data" \notin Losing)
 Kept == Whole => \A c \in Chunks : OnDevice(c) => View("data", c) \in Held(c) \cup Crcs(ram, c)
 
 (* The same of a chunk whose data is still that of the start, also where a   *)
-(* suspend failed and another table took over, which lets go of what was      *)
-(* written since the last good flush (D56, a limit), so that Kept fails.      *)
+(* suspend failed and another table took over. That one has the kept entries  *)
+(* too (D65), but they are not in this model, so here it lets go of what was  *)
+(* written since the last good flush, and Kept fails.                         *)
 KeptOld == Whole => \A c \in Written : OnDevice(c) /\ View("data", c) = Old => Old \in Held(c) \cup Crcs(ram, c)
 
 (* And its read does not fail while a copy on the device accepts its data,  *)

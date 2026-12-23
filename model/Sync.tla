@@ -418,7 +418,13 @@ Repair(c) ==
     /\ InPlace(c, CHOOSE v \in Rebuilt(c) : TRUE)
     /\ UNCHANGED <<ram, hist>>
 Prev(c) == IF c \in ram.bit THEN ram.L[c] ELSE ram.cache[c]
-Unsettled(c) == \E d \in Chunks \ {c} : SettleDue(d)
+(* What a stripe operation reads of the other members goes into its parity, *)
+(* so it waits until each is settled; and for a sync where a write back of   *)
+(* one has failed: the device may have taken the data into its cache all the *)
+(* same, no kept entry has it, and a refused flush then drops it from under  *)
+(* the parity, which no later delta puts right (120, D66).                   *)
+NotSettled(d) == SettleDue(d) \/ d \in ram.unsure
+Unsettled(c) == \E d \in Chunks \ {c} : NotSettled(d)
 
 (* The ways a write back of c may go: "op", a stripe operation in a stripe  *)
 (* marked, which reads the others; "rmw", read-modify-write; "defer", its   *)
@@ -508,11 +514,11 @@ ParityWrite ==
 (* The resync of the stripe marked: every member read and verified, or      *)
 (* rebuilt and written in place, a deferred one from the parity of new      *)
 (* data, which is given back then; or the stripe is stuck. Not before every *)
-(* member is settled, nor before the clear of a member discarded is durable, *)
-(* as the parity it writes over may be all that gives its data till then     *)
-(* (91).                                                                     *)
+(* member is settled, see NotSettled, nor before the clear of a member       *)
+(* discarded is durable, as the parity it writes over may be all that gives  *)
+(* its data till then (91).                                                  *)
 Resync ==
-    /\ Works /\ ram.marked /\ ~ram.stuck /\ ~ram.clears /\ \A c \in Chunks : ~SettleDue(c)
+    /\ Works /\ ram.marked /\ ~ram.stuck /\ ~ram.clears /\ \A c \in Chunks : ~NotSettled(c)
     /\ LET whole == [c \in Chunks |-> Member(c)] IN
        IF \E c \in Chunks : whole[c] = None
        THEN ram' = [ram EXCEPT !.stuck = TRUE, !.defer = None, !.nent = None] /\ UNCHANGED <<dev, vol, n>>

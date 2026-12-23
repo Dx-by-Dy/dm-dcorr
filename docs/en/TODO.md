@@ -37,7 +37,8 @@ in a run, **From reading** means it was only found in the code.
   so the chunks first written since the last good sync read as zeros under the next table, and those discarded
   since then read their old data. The destructor says how many blocks are lost. Fix, if it matters: keep the
   bitmap in the module by UUID for the next table, with a check that the device did not change in between. A reload as a
-  table read only loses them too, from reading on 2026-12-17: it takes the bitmap over, and never writes it. The pin marks
+  table read only loses them too, from reading on 2026-12-23: `written_take_over` gives the bitmap only to a table that may write, so
+  the others read as said, without an error. Closed in the models by [D65](DECISIONS.md#d65-a-reload-takes-over-the-entries-its-suspend-failed-to-write): every table takes it. The pin marks
   go with them by [D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds): the chunks written back since the last flush before the suspend are then not fresh, their
   trailing copies are not written and the entries of the chunks discarded are not zeroed, as the destructor says too.
 - **The device cannot grow.** By decision on 2026-11-15: the size of the lower device must be the one it was
@@ -354,15 +355,25 @@ in a run, **From reading** means it was only found in the code.
   the flushes from above that covered them failed, but a later one succeeds, though data it covers may not be durable
   (`model/cfg/sync/KnownLetGo.cfg`): a read of it fails, never wrong. Failing the next flush from above once would tell a
   file system that data was lost, as its semantics ask; whether that is worth it, and for how long, is to decide.
-- **A suspend whose sync is refused loses the kept entries at a reload or a removal.** A limit of [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them): they go
-  with the table, as the entries that failed do (the item below), which the kernel log tells.
+- **A suspend whose sync is refused loses the kept entries at a removal.** A limit of [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them): they go
+  with the table, as the entries that failed do, which the kernel log tells. At a reload the next table takes them over, by
+  [D65](DECISIONS.md#d65-a-reload-takes-over-the-entries-its-suspend-failed-to-write), in the models only.
 - **A reload loses the chunks its suspend failed to write.** By decision
-  ([D6](DECISIONS.md#d6-a-failed-write-back-stays-in-ram)), to be weighed again: found on the driver by the [enumeration
+  ([D6](DECISIONS.md#d6-a-failed-write-back-stays-in-ram)) until 2026-12-23, found on the driver by the [enumeration
   of faults](TESTS.md#the-enumeration-of-faults) on 2026-12-20. One write or flush refused at the suspend of a reload is enough: the next table takes
   over the bitmap and the pin marks of the old one (D27, D52), not the chunks that failed, so they read as before the write, and
   its flushes succeed. Only the kernel log tells. That is against point 1 of
-  [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). The same table resumed keeps them in RAM and writes them. Fix, to decide: hand
-  the failed chunks over as well, or have the next table fail its flushes or its resume.
+  [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). The same table resumed keeps them in RAM and writes them. Closed in the models by
+  [D65](DECISIONS.md#d65-a-reload-takes-over-the-entries-its-suspend-failed-to-write): the next table takes over the entries too, those that failed and the
+  kept ones, also one read only or shut, whose flushes from above fail while it holds any. To go into the driver with D56.
+- **A parity may be that of data the drive has dropped, with its stripe clean in the log.** Found by the model checker on 2026-12-23 (120,
+  `model/cfg/sync/SyncParityDropped.cfg`). A write of the data is refused, though the drive has taken it into its cache; the resync
+  of the stripe computes the parity from it; a refused flush drops it, and no kept entry has it, as its write back failed. The next write back
+  adds to that parity a difference from the old data, and the sync takes the stripe out of the log. A rebuild there fails, never wrong data
+  (run): two faults of one cause, so within [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands), but the protection is lost
+  unseen. Closed in the models by [D66](DECISIONS.md#d66-a-stripe-operation-waits-for-a-sync-after-a-write-back-that-failed): a stripe operation that reads the
+  members, the resync among them, waits for a sync while a write back of one of them has failed since the last one. To go into the driver with
+  D56, by the mark it has already (`write_failed` of a metadata area).
 - **A copy of a block of a bitmap the drive refuses for good stops the flushes.** By decision on 2026-12-16: the copy
   to be written first is the one not known to be good, so when the drive never takes it, every sync that changes the
   block fails, and the flushes from above with it. Writing the other copy instead would risk the only good one.
@@ -516,8 +527,11 @@ data member at a read and in a stripe operation.
   4. **A tombstone left from a resync before** (D44, its limits): the stripe settled, marked again by a discard of
      another member before the sync that replaces the tombstone, as `cache_zero_tombs` passes over a stripe not
      settled. The third try then takes the data below for X, which the parity no longer encodes, and the rebuild fails.
-     Found by an outside review on 2026-12-12. Fix: without a crash between, RAM knows the stripe settled since the
-     tombstone was put (the bitmap `tombs` of the cache), so the rebuild may take it as zeros; after a crash it stays.
+     Found by an outside review on 2026-12-12 (35). It needs no tombstone: with the CRCs of X not zeroed yet it is the same (run in the model on
+     2026-12-23). Closed in the models by [D67](DECISIONS.md#d67-a-rebuild-tries-each-discarded-member-both-ways): each discarded member tried as zeros and by
+     its data, in every choice of them, and one with a tombstone as an unknown by itself, which closes the case of the item above of two members
+     discarded, one damaged below, and a third damaged. How many values a rebuild may try is counted and measured with the driver, once the CRC
+     and its width are chosen: with 48 bits one value a sector is already too many for a chance of 10⁻¹⁵ a chunk.
 - **The code of parity against its model:** trace validation, D40: tracepoints in every build, off by default, are
   to emit the events of the protocol of D37 and D39, and the model checker to check that the trace of each test of parity is a
   behaviour of `model/Parity.tla`, each stripe apart, so that the code cannot drift from the model unseen. The

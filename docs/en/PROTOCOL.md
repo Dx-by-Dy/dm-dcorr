@@ -425,21 +425,23 @@ among its unknowns, within the strict protection m − D; a deferred member is s
 
 ### The discarded members tried
 
-In a stripe marked for its resync, the parity may still encode the data of members a discard cleared since. A sector
-the first try does not rebuild is tried with all of them among the unknowns, then each by its entry, then with those
-holding the tombstone among the unknowns too ([D44](DECISIONS.md#d44-the-rebuild-with-a-discarded-member)).
+In a stripe marked for its resync, the parity may still encode the data of a member a discard cleared, or zeros for it if the stripe was recomputed since; its entry does not tell
+which. A sector the first try does not rebuild is tried with all the members cleared among the unknowns, then with each one that was written once as zeros or by its data below, in every
+choice of them, one with a tombstone also as an unknown ([D44](DECISIONS.md#d44-the-rebuild-with-a-discarded-member), [D67](DECISIONS.md#d67-a-rebuild-tries-each-discarded-member-both-ways)).
 
 ```tla
          \cup (IF resync[st]
-               THEN Solve(U \cup C, zeros) \cup Solve(U \cup Damaged, below)
-                    \cup Solve(U \cup Damaged \cup Tombs, below)
+               THEN Solve(U \cup C, zeros)
+                    \cup UNION {UNION {Solve(U \cup (B \cap Damaged) \cup N, below(B)) : N \in SUBSET (B \cap Tombs)} :
+                                   B \in SUBSET Once}
                ELSE {})
 ```
 
 - **Keeps:** [DiscardRebuild](#discardrebuild).
 - **Broken by:** [`discarded-not-read`](../../model/MUTATIONS) (DiscardRebuild),
   [`damaged-below-known`](../../model/MUTATIONS) (DiscardRebuild), [`tombstones-never-unknown`](../../model/MUTATIONS)
-  (DiscardRebuild).
+  (DiscardRebuild), [`discarded-by-its-entry-alone`](../../model/MUTATIONS) (DiscardRebuild, finding 35),
+  [`tombstones-unknown-together`](../../model/MUTATIONS) (DiscardRebuild).
 - **Tests of the driver:** [`test_rebuild.py`](../../tests/test_rebuild.py):
   `test_a_member_is_rebuilt_with_the_discarded_ones_its_parity_still_encodes`, `test_a_discarded_member_is_read_quietly`,
   `test_a_sync_before_the_resync_leaves_a_tombstone_the_rebuild_takes`.
@@ -714,7 +716,9 @@ StrictRebuild ==
 
 The rebuild with a discarded member: in a stripe that met nothing but discards since it was at rest, or had only
 deferred writes pending, a lost data member whose copies of the CRC agree is rebuilt, also after a sync or a crash,
-as long as the parities suffice for the unknowns of one of the tries.
+as long as the parities suffice for what is lost of what they encode: the erasures, the deferred members and those discarded since with their data below damaged. Not where a crash undid a
+discard after the resync that took it as zeros, which point 8 of [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) closes, not in this model. Until
+[D67](DECISIONS.md#d67-a-rebuild-tries-each-discarded-member-both-ways) it left out an old tombstone too, and one that hides damage.
 
 ```tla
 DiscardRebuild ==
@@ -723,16 +727,11 @@ DiscardRebuild ==
             U == LostData(st) \cup Deferred(st)
             C == Cleared(st) \ U
             Lost == {j \in C : j \in held[st] /\ ReadOf(<<st, j>>) = Bad}
-            Tombs == {j \in C : crc[<<st, j>>] = {Tomb}}
             good == Cardinality(GoodPar(st)) IN
         (/\ bitRam[d] /\ ReadOf(d) = Bad /\ crc[d] = {View(d)}
-         /\ resync[st] /\ held[st] # None
+         /\ resync[st] /\ held[st] # None /\ (\A j \in DataIdx : bitRam[<<st, j>>] => j \in held[st])
          /\ op[st] = None /\ ~InFlight(st) /\ NoPar(st)
-         /\ \/ d[2] \in Deferred(st)
-            \/ Cardinality(U \cup C) <= good
-            \/ /\ \A j \in C \ held[st] : crc[<<st, j>>] = {}
-               /\ \/ Lost \cap Tombs = {} /\ Cardinality(U \cup Lost) <= good
-                  \/ Cardinality(U \cup Lost \cup Tombs) <= good)
+         /\ d[2] \in Deferred(st) \/ Cardinality(U \cup Lost) <= good)
         => View(d) \in Rebuilt(d)
 ```
 
@@ -741,6 +740,7 @@ DiscardRebuild ==
   log](#a-discard-marks-its-stripe-after-the-log).
 - **Broken by:** [`discarded-not-read`](../../model/MUTATIONS) (DiscardRebuild),
   [`damaged-below-known`](../../model/MUTATIONS) (DiscardRebuild), [`tombstones-never-unknown`](../../model/MUTATIONS)
+  (DiscardRebuild), [`discarded-by-its-entry-alone`](../../model/MUTATIONS) (DiscardRebuild), [`tombstones-unknown-together`](../../model/MUTATIONS)
   (DiscardRebuild), [`no-tombstone`](../../model/MUTATIONS) (DiscardRebuild),
   [`tombstone-dropped-early`](../../model/MUTATIONS) (DiscardRebuild), [`discard-drops-new-data`](../../model/MUTATIONS)
   (DiscardRebuild).
@@ -1255,8 +1255,9 @@ does not.
 KeptOld == Whole => \A c \in Written : OnDevice(c) /\ View("data", c) = Old => Old \in Held(c) \cup Crcs(ram, c)
 ```
 
-KeptOld: the same of a chunk whose data nobody has written since the start, also where a suspend failed and another table took over,
-which lets go of what was written since the last good flush, a limit of D56 that breaks Kept.
+KeptOld: the same of a chunk whose data nobody has written since the start, also where a suspend failed and another table took over. That one takes the kept entries too
+([D65](DECISIONS.md#d65-a-reload-takes-over-the-entries-its-suspend-failed-to-write)), but this model has none, so here it lets go of what was written since the last good flush, which breaks Kept: more
+than the driver may do, so what holds here holds.
 
 ```tla
 Served == Whole /\ n.unread = 0 /\ Idle => \A c \in Chunks : OnDevice(c) /\ View("data", c) \in Held(c) => Passes(c)
@@ -1376,6 +1377,16 @@ Broken by [`sync-log-before-the-parity`](../../model/MUTATIONS) (ClearAfterParit
 and [`sync-log-of-a-deferred-stripe`](../../model/MUTATIONS) (ClearAfterParity); with a refused flush that drops the parity,
 by [`sync-kept-not-written-again`](../../model/MUTATIONS) (ClearAfterParity), [`sync-kept-parity-not-written-again`](../../model/MUTATIONS) (ClearAfterParity) and
 [`sync-let-go-unmarked`](../../model/MUTATIONS) (ClearAfterParity) ([D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them)).
+
+```tla
+NotSettled(d) == SettleDue(d) \/ d \in ram.unsure
+Unsettled(c) == \E d \in Chunks \ {c} : NotSettled(d)
+```
+
+It needs too that no parity is computed from data the drive may still drop. A write refused may be in the cache of the drive all the same, with no kept entry of it, so a stripe operation
+that reads the members, the resync among them, waits for a sync while a write back of one has failed since the last one, and then for its settle
+([D66](DECISIONS.md#d66-a-stripe-operation-waits-for-a-sync-after-a-write-back-that-failed), 120). Broken by [`sync-resync-after-a-failed-write-back`](../../model/MUTATIONS) (ClearAfterParity) and
+[`sync-operation-after-a-failed-write-back`](../../model/MUTATIONS) (ClearAfterParity).
 
 ```tla
 Given == Idle /\ ram.pent = None /\ ~n.exposed => \A c \in Chunks : Below(c) => Passes(c) \/ Rebuilds(c)
@@ -1514,12 +1525,19 @@ cancel lost leave no larger generation (`BitmapsWrittenUnreadLost.cfg`, a known 
 
 `model/Table.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the change of
 the table: the steps of `model/Sync.tla` as they are, and a suspend, also one whose sync fails, then the same table resumed,
-a reload, which takes over the bitmap the old table failed to write
-([D27](DECISIONS.md#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write)), or a removal and a table created later.
+a reload, also as a table read only, which takes over all that the old table failed to write
+([D27](DECISIONS.md#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write), [D65](DECISIONS.md#d65-a-reload-takes-over-the-entries-its-suspend-failed-to-write)), or a removal and a table created later.
 It keeps the invariants of [the order of the sync](#the-order-of-the-sync) through all of them. Broken by
 [`table-bitmap-not-taken-over`](../../model/MUTATIONS) (NoSilent), [`table-bitmap-not-written`](../../model/MUTATIONS) (FlushKept)
 and [`table-log-not-read`](../../model/MUTATIONS) (ClearAfterParity). Given holds of a live
-table only, as a suspended one has no CRC in RAM: `TGiven`.
+table only, as a suspended one has no CRC in RAM: `TGiven`; where a refused flush may drop what was written back, a read takes the kept entry: `TServed`.
+
+```tla
+TServed ==
+    table = "live" /\ Idle /\ ram.pent = None /\ ~n.exposed =>
+        \A c \in Chunks : Below(c) => ram.kept[c] # None \/ Passes(c) \/ Rebuilds(c)
+```
+
 A table flushes the device at its resume before it reads anything, or, with that flush refused, is shut until the next resume
 ([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)). In the driver: `src/sync.c`: `cache_open`;
 `src/dm-dcorr.c`: `dcorr_preresume`. Tests of the driver: [`test_resume.py`](../../tests/test_resume.py).
@@ -1531,20 +1549,57 @@ Opens(r) ==
 ```
 
 ```tla
-PinMarks(r) == [r EXCEPT !.L = Left(@), !.T = Left(@), !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince,
-                         !.parity = ram.parity, !.first = ram.first \cap r.bit,
-                         !.ep = [c \in Chunks |-> Max(ram.ep[c], @[c])], !.eg = [c \in Chunks |-> Max(ram.eg[c], @[c])], !.own = @ \/ ram.since # {} \/ ram.zero # {} \/ ram.psince]
+Owes == ram.dirty \/ Dirty # {} \/ Kept \/ ram.since # {} \/ ram.zero # {} \/ ram.psince
 ```
 
-A suspend whose sync failed keeps the pin marks, though it drops the CRCs; the same table resumed holds them, and a reload hands
-them to the new table as the bitmap ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)), which holds them as its own, also if its resume is refused: a member written back
-since the last flush stays fresh, and the next sync publishes its generation. The entry of a member first written back that is
-below that generation was dropped by the refused flush, and accepts nothing (`Left`, 106); the same table resumed takes the CRC from the
-data it kept. A removal loses them, which the model counts as
-an entry lost with the table. Keeps NoSilent where a refused flush of the suspend dropped a write, with no crash. Broken by
-[`table-suspend-forgets-the-pin-marks`](../../model/MUTATIONS) (NoSilent), [`table-suspend-forgets-the-written-back`](../../model/MUTATIONS) (NoSilent),
-[`table-suspend-forgets-the-failed`](../../model/MUTATIONS) (TGiven), [`table-pin-marks-not-handed-over`](../../model/MUTATIONS) (NoSilent) and
-[`table-removal-keeps-the-history`](../../model/MUTATIONS) (NoSilent); in the model of the copies by
+```tla
+Crcs(read) == [c \in Chunks |-> IF ~Gone(c) THEN read[c] ELSE IF ram.kept[c] # None THEN ram.kept[c] ELSE Empty]
+```
+
+```tla
+TakesOver(r) ==
+    [r EXCEPT !.L = Crcs(@), !.T = Crcs(@),
+              !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince, !.parity = ram.parity,
+              !.first = ram.first \cap r.bit,
+              !.ep = [c \in Chunks |-> Max(ram.ep[c], @[c])], !.eg = [c \in Chunks |-> Max(ram.eg[c], @[c])],
+              !.cache = ram.cache, !.failed = ram.failed, !.kept = ram.kept, !.pkept = ram.pkept, !.redo = ram.redo,
+              !.own = @ \/ Owes]
+NextTable == TakesOver(IF ram.dirty THEN [Opened EXCEPT !.bit = ram.bit, !.dirty = TRUE, !.clears = TRUE] ELSE Opened)
+```
+
+What the old table owes, `Owes`, is what a suspend that failed left only in its RAM. A reload takes over all of it
+([D65](DECISIONS.md#d65-a-reload-takes-over-the-entries-its-suspend-failed-to-write)), so its step leaves the history of the contract as it was: from above a
+reload is no other than the same table resumed. The pin marks a suspend whose sync failed keeps, though it drops the CRCs ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)): a
+member written back since the last flush stays fresh, and the next sync publishes its generation. The entries that failed to write back, still failed: a read gets their data, and the
+next flush from above or suspend tries them again. The kept entries, with `redo`, by which the next sync writes them again before its first flush. The next table holds it all as its own,
+also if its resume is refused. The entry of a member first written back that is below its generation was dropped by the refused flush: its CRC comes from the data kept (`Crcs`, 106).
+The parity in RAM is not handed over, as the log marks the stripe. Broken by [`table-failed-not-handed-over`](../../model/MUTATIONS) (NoSilent, finding 75),
+[`table-kept-not-handed-over`](../../model/MUTATIONS) (TServed), [`table-refusal-not-handed-over`](../../model/MUTATIONS) (OutAfterData) and
+[`table-crc-not-of-the-kept-entry`](../../model/MUTATIONS) (CrcKept).
+
+```tla
+ReloadReadOnly ==
+    /\ table = "suspended" /\ "readonly" \in Changes
+    /\ ram' = [NextTable EXCEPT !.shut = TRUE, !.own = TRUE] /\ FlushOk("open")
+    /\ table' = "live"
+    /\ UNCHANGED <<hist, changes>>
+FlushPassed ==
+    /\ Idle /\ ram.shut /\ ~NoFlush
+    /\ IF ram.own /\ ~Owes THEN FlushOk("open") ELSE UNCHANGED <<dev, vol, n>>
+    /\ hist' = [c \in Chunks |-> Completed(hist[c], ram.own /\ ~Owes)]
+    /\ UNCHANGED ram
+```
+
+A table read only takes the same, and as one shut writes nothing ([D53](DECISIONS.md#d53-a-table-read-only-writes-nothing-to-the-lower-device)); the next table takes it from there. A flush from
+above fails while it owes anything, and else goes to the device as it is. Broken by [`table-read-only-takes-nothing`](../../model/MUTATIONS) (NoSilent) and
+[`table-read-only-passes-every-flush`](../../model/MUTATIONS) (FlushKept); a table that writes nothing and forgets at its suspend what it took over, by
+[`table-shut-forgets-what-it-took`](../../model/MUTATIONS) (NoSilent).
+
+A removal loses all of it, which the kernel log tells and the model counts as lost, a limit: without that count
+[`table-removal-keeps-the-history`](../../model/MUTATIONS) breaks NoSilent.
+
+The pin marks are broken by [`table-suspend-forgets-the-pin-marks`](../../model/MUTATIONS) (NoSilent), [`table-suspend-forgets-the-written-back`](../../model/MUTATIONS) (NoSilent),
+[`table-suspend-forgets-the-failed`](../../model/MUTATIONS) (OutAfterData, with three refusals) and [`table-pin-marks-not-handed-over`](../../model/MUTATIONS) (NoSilent); in the model of the copies by
 [`copies-pin-marks-not-handed-over`](../../model/MUTATIONS) and [`copies-pin-marks-not-held`](../../model/MUTATIONS) (CopiesSound). The mark of the parity and those of the entries to zero have no positive
 control, see D52. In the driver: `src/cache.c`: `cache_suspend`; `src/metadata_trail.c`: `metadata_keep_marks`,
 `metadata_take_kept_locked`, `metadata_load_kept`, `metadata_take_marks_over`; `src/dm-dcorr.c`: `dcorr_take_bitmap`,
@@ -1555,11 +1610,11 @@ bitmap was taken over: it is there for the entries of a discard to be zeroed fir
 
 ```tla
 Clean == table = "suspended" /\ n.failures = 0 =>
-    /\ Dirty = {} /\ ~ram.dirty /\ ram.pent = None /\ ram.defer = None
+    /\ ~Owes /\ ram.pent = None /\ ram.defer = None
     /\ dev.W = [c \in Chunks |-> c \in ram.bit] /\ (dev.G => ram.stuck)
     /\ n.crashes = 0 /\ n.restarts = 0 => \A c \in ram.bit : Cardinality(CrcsOf(c)) = 1
 ```
 
-Clean: after a suspend with nothing refused, all the next table needs is durable on the device, and no member is left
+Clean: after a suspend with nothing refused, all the next table needs is durable on the device, it has nothing to take over, and no member is left
 deferred, as a suspend catches every stripe up. Broken by [`table-suspend-without-a-sync`](../../model/MUTATIONS) (Clean) and
 [`sync-suspend-without-the-catch-up`](../../model/MUTATIONS) (Clean).

@@ -39,6 +39,11 @@ The 17 findings open on that day, sorted by reading the documents, not on the mo
 3. The user's choice, the models, the outside review of it.
 4. The format in one change: what the choice of 3 needs, 34, 40.
 5. The driver: the sync, then the local ones. The enumeration of faults again, whole.
+
+   **First, before a VM is started again** (the user, 2026-12-23): `deploy/vm.sh stop` removes the test disk where it is in RAM, and `deploy/farm.py stop` with
+   it, on every host, also of a VM that is off already. Until then the disk stays in `/dev/shm` after its VM: the four of this host, 2 GiB each, off since
+   2026-12-21, had filled its swap, 8 GB of 8, beside the runs of the checker, till the user removed them by hand. `start` makes a disk that is gone, so nothing
+   else changes. `reset` leaves it, as it starts the VM again at once; and `stop` leaves a disk in a directory of a real drive (`CORRDM_TEST_DISK_DIR`).
 6. Checked that what is left open changes neither the format nor the protocol.
 
 ## Questions
@@ -1277,16 +1282,81 @@ closed and only the driver has yet to take:
 
 | Finding | What happens | What is known of a way |
 | --- | --- | --- |
-| 75, the change of the table | one write or flush refused at the suspend of a reload: the next table gives the old data, or zeros, and its flush succeeds, silent | the chunks that failed handed over, as the bitmap and the pin marks are, or failed by the next table; a choice |
-| 35, the rebuild | a tombstone left from a resync before, the stripe marked again: a rebuild fails that could be made | RAM knows of it where no crash came between; each member with a tombstone tried both ways would do after one too (reasoned, not run) |
+| 75, the change of the table | one write or flush refused at the suspend of a reload: the next table gives the old data, or zeros, and its flush succeeds, silent | the chunks that failed handed over, as the bitmap and the pin marks are, or failed by the next table; a choice. **Closed in the models the same day**, handed over, see [below](#75-and-120-closed-in-the-models-2026-12-23) |
+| 120, the resync, found with 75 | a write of data and a flush refused: a parity of no data in a stripe clean in the log; a rebuild fails, never wrong data | a stripe operation waits for a sync after a write back that failed. **Closed in the models the same day**, agreed by the user |
+| 35, the rebuild | a tombstone left from a resync before, the stripe marked again: a rebuild fails that could be made | RAM knows of it where no crash came between; each member with a tombstone tried both ways would do after one too. **Closed in the models the same day**, tried both ways, see [below](#35-closed-in-the-models-2026-12-23) |
 | 91, what is left of it | the lost data still given by the cache of the drive as its rewrite begins, then a crash: a read error | none: the rule that closed it gave old data after new (105). A way, or two histories that show there is none, as for 96 |
-| 34, the format | the CRC is linear | another function, with the widths D61 needs for the CRC and the one before it |
+| 34, the format | the CRC is linear | another function, with the widths D61 needs for the CRC and the one before it. The width decides on the rebuild too: with 48 bits no rebuild keeps a chance of 10⁻¹⁵ a chunk of a wrong value, not even with one value a sector ([D67](../../docs/en/DECISIONS.md#d67-a-rebuild-tries-each-discarded-member-both-ways)) |
 | 40, the format | the last group may be short, and a burst then takes more than m members of a stripe | no short group, the last full one made longer, up to twice |
 | 39 and 77, with the format | a block of the bitmap with no good place left: its range reads as written, so old data in place of zeros | goes with where the six places lie, whose price on the two drives is measured |
 
 Not among them: 96, 98, 114 and the read error of 115, which the level `strict` closes ([K10j](K10j-reliability-levels.md)); 44, of the tests of the driver; 119, decided in D64.
 
-Proposed, not agreed yet: 75 first, as it is silent and takes one fault; then 35, then 91; then the format in one change, 34, 40 and the six places with 39 and 77.
+The order: 75 first, as it is silent and takes one fault, agreed by the user the same day; then, as proposed, 35, then 91; then the format in one change, 34, 40 and the six places with 39 and 77.
+
+## 75 and 120 closed in the models, 2026-12-23
+
+The user's choice: the entries that failed go to the next table, data and all, where the bitmap and the pin marks are taken over already ([D65](../../docs/en/DECISIONS.md#d65-a-reload-takes-over-the-entries-its-suspend-failed-to-write)).
+
+- `model/Table.tla`: a reload no longer counts the chunks that failed as lost but leaves the history of the contract as it was, so whatever the next table does not take breaks
+  NoSilent. It takes over all the old one owes (`Owes`): the entries that failed, the kept ones with the mark that a flush was refused, the CRC of a first write back from its
+  kept entry. The parity in RAM is not handed over: the log marks the stripe, and no invariant asks for more.
+- A reload as a table read only is new there. By reading, the driver gives such a table the pin marks but not the bitmap (`written_take_over` asks for a table that may write),
+  so the chunks first written since the last good sync read as zeros under it, without an error. TODO said it takes the bitmap; put right. By D65 it takes all, and fails a flush
+  from above while it holds any of it; confirmed by the user the same evening.
+- New configurations: `TableHandedOver.cfg`, `TableReadOnly.cfg`, `TableShut.cfg`, `TableThreeRefused.cfg`; `Clean` says now that a good suspend leaves nothing to take over. Seven new
+  mutations, each part of the rule left out; five older ones brought to the new text. One of them, `table-suspend-forgets-the-failed`, was caught by a read that failed; now the data is in RAM, and it takes three refusals, the write and both syncs of the suspend since D66, and the next write back to show it, OutAfterData.
+- `Copies.tla` has no kept entries, so its next table lets go of what was written since the last good flush: more than the driver may do, what holds there holds. A comment only.
+
+**120, found on the way**, by the last of these with two refusals, with no change of the table in its history; one write is enough to show it in the model of the sync.
+A write of the data is refused though the drive took it into its cache; the resync reads it there and computes the parity; a refused flush drops it. The chunk goes back to its old data,
+the parity does not, the next write back adds its difference to it, and the stripe leaves the log. Two faults of one cause, no wrong data (run, with damage on top), so within D49; the
+protection is lost unseen. It was in the bounds of the model, but no configuration had a refused write of data beside a flush that drops: one more pair for the matrix.
+
+*Closed*, agreed by the user the same evening, [D66](../../docs/en/DECISIONS.md#d66-a-stripe-operation-waits-for-a-sync-after-a-write-back-that-failed): a stripe operation that reads the members,
+the resync among them, waits for a sync while a write back of one of them has failed since the last one; after the sync the member is settled in place, as D61 has it, and the parity is
+computed from that. It was tried in a copy of the model first. It only takes steps away, so what passed still holds; a sync comes anyway, as its pin mark asks for one, so nothing waits
+for good (reasoned). It costs a sync after a write that failed. New: `SyncParityDropped.cfg`, `SyncFailsDropped.cfg`, the pair no configuration had, and two mutations.
+
+**For the driver**, from reading `src/`, when it takes D56, D65 and D66:
+
+- the entries go where `dcorr_take_bitmap` takes the bitmap and the marks, under the lock of the list, before anything of the first resume can fail: device mapper destroys the old table also if it does;
+- `CACHE_ENTRIES` is fixed when the module is built, so there is room for all; the pages are swapped, as those of the bitmap are;
+- `written_take_over` drops its condition that the table may write; `dcorr_map` passes a flush of a table read only down only while the table holds nothing of another;
+- D66 goes by `write_failed` of a metadata area, in `cache_resync_marked` and where a write back in a stripe marked picks its members;
+- the tests: the enumeration of faults, which found 75, with a reload; and one for a table read only between two others.
+
+## 35 closed in the models, 2026-12-23
+
+Agreed by the user: every choice of the discarded members tried, and then each tombstone an unknown by itself ([D67](../../docs/en/DECISIONS.md#d67-a-rebuild-tries-each-discarded-member-both-ways)). The user's remark: it is the search
+the four tries of D44 are a part of. The bound of eight members, proposed first, was dropped at the user's word: it depends on the CRC, which is still to change, and is counted and
+measured with the driver.
+
+- `model/Parity.tla`: DiscardRebuild first without its exception of an old tombstone, which the tries of before break in 10 s; then the search; then the exception of a tombstone that hides
+  damage taken out too, which only the single unknowns stand. What is left out is a discard a crash undid after its resync: D61, point 8, closes that, and this model stays as the driver is.
+- 35 is wider than it was written down: with no tombstone and no sync, two discards with a resync between them do.
+- `InitFull` is a second start of that model, a full stripe at rest: a history of discards takes K writes more from an empty one. New: `R3t.cfg`, `R3u.cfg`, two mutations; four older ones
+  brought to the new text.
+- *For the driver*: the search goes in `cache_rebuild_chunk` after the first tries, one member changed at a time, so each step is one addition of its data and one CRC of the sector
+  (reasoned). To be counted there: the bound on the values, by the width of the CRC, and what it says of the width of a stripe
+  ([TODO_OPTIMIZATION](../../docs/en/TODO_OPTIMIZATION.md)).
+
+## The runs of 75, 120 and 35, 2026-12-23 and 24
+
+On the models as they are committed, counted by what has a result, not by the lack of a failure:
+
+- **The sync and the change of the table**, 49 configurations, whole, each as it should. Thirteen have fewer states than before, all of them with a write or a flush refused, as D66 only takes
+  steps away or as the next table takes over what failed; the others have the same.
+- **The parity**: `M1`, `M1d`, `R2d`, `R3`, `R3t` and `R3u` whole, and the six of the contract. Where the count of the model of 2026-12-17 was known it is the same to the last state, so the search of D67 adds
+  no behaviour there. `R2d.cfg` had not been run whole since: 492,159,882 states in place of 351,847,711. `M2`, `S2`, `S2d`, `Faults`, `Faultsd`, `M2d`, `Lived` and `Sim`
+  simulated, 200,000 behaviours each.
+- `Live.cfg`, the liveness, whole: 199,835,891 states, about twice those of `M1.cfg`, as a check of liveness cannot take the two values for one another. It went over its memory at first and was run again alone.
+- **The 190 mutations**, each caught, on the files as they are; five take more than a minute.
+- **The traces of the driver**: 86 of the 97 as they say, the 11 of the bitmaps refused since D54, as before.
+- *Not run*: `CopiesNew.cfg`, 98 minutes of TLC and nearly all the memory of the host, whose model D65 to D67 do not touch but for a comment. The farm, as the driver did not change.
+
+On the way `tools/tlc.py` was put right: its queue took the memory of the host once, as it started, so one begun while others held it cut its runs short for good and gave none of them more.
+It is measured at every step now.
 
 ## What was decided on 2026-12-23
 
@@ -1404,7 +1474,8 @@ end of their count.
   `SliceTornCrashesNew.cfg`, `SliceTornCrashesOld.cfg`, `SliceTornEntriesOne.cfg`, `CopiesMisdirectedData.cfg` and `CopiesNew.cfg`. In the last two
   nothing is refused, and every other configuration of the copies of which that is true gave the count of states of before D62. Of the slice every
   other one of before D62 and D63 gave the same count, those with the same faults and fewer writes or crashes among them. No mutation rests on one of
-  the ten.
+  the ten. **In the evening of the same day** nine of the ten were run whole, each passed, each with the count of states DEPLOY has of before; only
+  `CopiesNew.cfg` is left, 98 minutes of TLC.
 - The 179 mutations of `model/MUTATIONS`, each caught, each on a configuration that passes without it.
 - The 97 traces of `model/traces`: 86 as they say, the other 11, those of the bitmaps, refused as before, till the driver takes D54.
 - Not run: `model/Parity.tla` and its contract, whose code did not change; the farm, as the driver did not change.

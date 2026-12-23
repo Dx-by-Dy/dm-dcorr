@@ -82,7 +82,7 @@ in a run, **From reading** means it was only found in the code.
   it out of the data, or, as the outside review of 2026-12-14 proposes with its layouts B and C (D46), no short group:
   the last full group made longer, up to twice, so that the distance of its members stays G / c or more.
 - **A chunk is written back with one copy of its CRC on the device.** Found on 2026-12-16 in the model of the copies
-  (`model/cfg/copies/CopiesOneCopy.cfg`, `model/cfg/copies/KnownUnreadLead.cfg`), confirmed by reading; not run in the VM. The write back
+  (`model/cfg/copies/CopiesOneCopy.cfg`, `model/cfg/copies/CopiesUnreadLead.cfg`), confirmed by reading; not run in the VM. The write back
   puts the new CRC over the leading copy and relies on the trailing one for the data below until it is replaced. When
   the drive refused the write of the trailing block, RAM takes its new contents and marks it failed
   (`metadata_trail_done`), `metadata_settle` counts it as equal to the leading one, and the write back goes on: a
@@ -93,19 +93,21 @@ in a run, **From reading** means it was only found in the code.
   that writes the trailing block again first, and a write back that waits, or fails, while it cannot have the CRC of
   the data below on the device in a copy it does not write. Closed in the models by [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back), not in the driver yet.
 - **A refused write of a metadata block takes its copy in RAM out of use.** Found on 2026-12-16 in the model of the
-  copies (`model/cfg/copies/KnownRefusedCopy.cfg`), confirmed by reading; not run in the VM. `bad` means both that a block did
+  copies (`model/cfg/copies/CopiesRefusedCopy.cfg`), confirmed by reading; not run in the VM. `bad` means both that a block did
   not read, when RAM lacks it, and that it failed to write, when RAM holds the right entries. Reads take the other
   copy for both (`metadata_entries_locked`), so after a crash a chunk whose data matches only the copy refused fails,
   though that CRC is in RAM and below, until the area is dropped and read again. With both copies refused, the leading
   one by a sync that zeroes entries, every read and write back of the 64 chunks of the block fails until then. Fix:
-  two marks, reads going on with RAM after a refused write. With that the model keeps `Served` (run).
+  two marks, reads going on with RAM after a refused write. With that the model keeps `Served` (run). Closed in the models by [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it)
+  with no rule of its own, as both copies hold the same; not in the driver yet.
 - **A settle of a block failed in both copies takes the copies swapped.** Found on 2026-12-16 in the model of the
-  copies (`model/cfg/copies/KnownSwapped.cfg`), confirmed by reading; not run in the VM. `metadata_entries_locked` gives for a
+  copies (`model/cfg/copies/CopiesRefusedBoth.cfg`), confirmed by reading; not run in the VM. `metadata_entries_locked` gives for a
   failed copy the other one, without asking whether that failed too, and `cache_prepare_street` settles before
   `cache_submit_job` refuses the block: the data that matches the trailing copy seems to match the leading one, whose
   CRC then goes into the trailing copy on the device. No copy accepts the data below any more; a rebuild may give the
   value of a write cut by the crash instead, after a read had given the one before it. Needs a crash and two refused
-  writes. Fix: no settle of such a block; with that the model passes (run).
+  writes. Fix: no settle of such a block; with that the model passes (run). Closed in the models by [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it)
+  with no rule of its own, as both copies hold the same; not in the driver yet.
 - **Two crashes, one just after a discard, give back the data discarded.** Found on 2026-12-16 in the model of the
   copies and in the slice, confirmed by reading; not run in the VM. A sync makes the clear of the bit durable and zeroes
   the entries after it (D26); a crash between the two leaves both copies with the CRC of the data discarded, and no
@@ -123,7 +125,7 @@ in a run, **From reading** means it was only found in the code.
   back with one copy of its CRC (46), two crashes after a discard (49), the second copy dropped (51), and a resume whose
   writes are refused (79, 82); the rules of a resume weighed before it, the bits rebuilt from the entries, were refuted by
   an outside review (80, 81). What a refused flush drops (53, 74) closed in the models by [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them). The log (52) closed in the models by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), the item below. Left: a lost
-  trailing copy and a rewrite cut short (83), with 91 to 94 found since; a block of the bitmap invalid for good in both copies,
+  trailing copy and a rewrite cut short (83), with 91 to 94 found since, all closed in the models by D61 but a part of 91 (the items below); a block of the bitmap invalid for good in both copies,
   which the models leave out and D18 makes read only, bringing back 39 and 77 (open in D54); one copy of the bitmap lost and
   the other torn, open again as the read back does not reach the medium (the item below); 76 is a limit. With it a part of D51 and one of D52 guard nothing in the models (see D54); whether the
   driver keeps them is decided with it. Then the driver and its tracepoints, the traces of the bitmaps written again in that order,
@@ -141,7 +143,7 @@ in a run, **From reading** means it was only found in the code.
   again first, and three refused in a row let them go. In the models it closes 53 and 74. To go into the driver with D54
   and D55 (`cache_finish_entry`, the parity pool, `cache_sync`), with a test that drops the data and its parity at one
   refused flush on the emulated drive, as the enumeration of faults found 74.
-- **Two lost writes of one write back passed in silence; in the slice since D59 they fail a read instead.** By decision on 2026-12-21, an exception to point 2 of
+- **Two lost writes of one write back passed in silence; in the models since D59 they fail a read instead.** By decision on 2026-12-21, an exception to point 2 of
   [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands); found in the slice the same day, not run. The drive
   loses two of the three writes of a write back, its data, its leading copy and its trailing copy, the flush from above is
   acknowledged, then a crash: the old data is read, or a chunk first written reads as zeros, without an error, with every
@@ -150,7 +152,7 @@ in a run, **From reading** means it was only found in the code.
   lost and one copy, what the device holds is what a write back cut by a crash leaves with no fault, where the data must
   be read (`model/SliceImage.tla`, both shown by the model checker); with both copies lost, data no copy accepts, as
   damage leaves it, which is to be rebuilt. So no rule of a resume tells them apart: that needs a version of the copies,
-  which the format does not have. D59 is such a version, in the slice since 2026-12-22: the copy lost reads stale by the
+  which the format does not have. D59 is such a version, in the models since 2026-12-22: the copy lost reads stale by the
   table of generations, and the read fails instead; to go into the format with 34 and 40, then the driver. The same for both writes of one change of a block of the log (89): the device holds
   what it held before, so a stripe written to is not marked, its protection lost, not wrong data; a limit too, by [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block).
 - **A resume whose writes are refused serves by bits the drive does not hold.** Found on 2026-12-21 in the slice and the
@@ -171,58 +173,43 @@ in a run, **From reading** means it was only found in the code.
   the layout, with 34 and 40) nor in the driver. A copy unread at a resume and its cancel lost, two faults of two causes, closed
   in the models by [D58](DECISIONS.md#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end) on 2026-12-22, a cancel
   in two writes with FUA in turn; not in the driver.
-- **A lost write of the trailing copy leaves data a flush acknowledged unreadable after a rewrite cut short.** From an
-  outside review on 2026-12-21, run in its copy of the slice; not run in the VM. The trailing copy written in a sync is lost
-  unseen, the flush from above is acknowledged; a rewrite then puts its leading copy and is cut short by a crash before its
-  data: neither the data nor the parity matches a copy of the CRC, and the read fails, also in the order of today (83). A
-  fresh chunk guards a refused write, not one the drive says it made. Fix, from that review: the trailing copy read back
-  after its flush before a write back may go over the leading one, one read of a metadata block. Found again on 2026-12-22 by
-  the check of availability of the slice, with D54 to D56 (`model/cfg/slice/KnownAckedLostTrail.cfg`). A read back right
-  after a flush is answered from the cache of the drive (D54), so the fix is to come from the way of the item on a lost write of the metadata, below.
-- **One lost write and a crash make data a flush acknowledged unreadable.** Found on 2026-12-22 by the check of availability
-  of the slice (`AckedAvailable`), with D54 to D56, also with no parity deferred; not run in the VM. Never wrong data, but
-  against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands): the data lost, the parity covering it,
-  then a rewrite marks the stripe and is cut after its leading copy (91, `model/cfg/slice/KnownAckedLostData.cfg`), also with a
-  discard whose resync makes the parity of zeros before the clear of the bit is durable; the leading copy lost and a crash
-  before the sync (92, `KnownAckedLostLead.cfg`), also at the first write back after a discard (93,
-  `KnownAckedLostLeadNew.cfg`); and 83 above. Each leaves the data and the parity agreeing and the copies of the CRC apart, so no
-  rule of a read can tell which is right. Ways weighed: for 91, a write back that finds the old data failing its CRC rebuilds
-  and writes it in place first; for 92 and 93, the leading copy read back after its write with FUA, before the data; versions
-  in the format, which would tell a stale copy by its number. To decide with the way of the item on a lost write of the metadata, below.
-- **A block of entries landing on its other copy, misdirected, is taken there as its own.** Found on 2026-12-22 by the
-  model of the copies, once its device let a write it lost land on another place when its cache lets it go; not run in
-  the VM (99, `model/cfg/copies/KnownCopiesMisdirectedTrail.cfg`, `KnownCopiesMisdirectedLead.cfg`). A block of entries has
-  no header, so the copy it lands on cannot tell it from its own, and it brings the entries of the neighbours as the other
-  copy held them: a CRC of a write back a crash cut, or the old CRC of a chunk whose new data was read. Both copies then
-  accept a version the reads did not give, and a rebuild in the stripe marked gives it: wrong data, one fault and a crash,
-  against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). Fix, closing it in a copy of the
-  model: a header in each block telling which copy it is, so that it is invalid at the other and read as a copy that does not
-  read; in every sector, as a write torn at 512 bytes may land one sector without the others (101), the room of one entry a
-  sector, 56 chunks a block, the room the generations of D59 take (below). The misdirected write is in the models since that day: the slice (any write lost landing on any place of the
-  slice; 83 and 93 found again by it, a block of a bitmap landing on a copy of the CRC, never wrong data, also with two
-  crashes, run once), the copies, the bitmaps (no break: a copy that lands on another carries the block that place would
-  get, or an older one; whether a copy of the bitmap of written chunks tells its place among the six makes no difference)
-  and the sync (no wrong data; landing on another member of the same stripe is two erasures, beyond m = 1). Not in the
-  enumeration of faults on the emulated drive.
-- **A lost write of data kept in the cache of the drive and a restart of the host give the old data after the new.**
-  Found on 2026-12-22 by the slice, once its device kept a lost write in its cache for reads; not run in the VM (94,
-  `model/cfg/slice/KnownRestartLost.cfg`). The resume finds the new data in the cache, the cache lets it go, and the old data
-  passes the trailing copy before the settle, as a table that lost its RAM no longer takes the chunk for fresh: one lost write
-  and no crash, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). To be closed by the way
-  of the next item, or by a resume that takes a chunk whose copies differ for fresh until it is settled.
+- **Both copies of the CRC before the data, the order of D61, are in the models only.** The driver writes the leading copy before
+  the data and the trailing one in the sync, so between the two only one copy accepts what the device holds. Found on 2026-12-21
+  and 22 by an outside review and by the models, not run in the VM; each is one fault, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands):
+  - a read of data a flush acknowledged fails after one lost write and a crash: the trailing copy lost, then a rewrite cut after its
+    leading copy (83); the leading copy lost and a crash before the sync (92), also at the first write back after a discard (93); a
+    sync that acknowledges nothing writing the trailing copy of a chunk whose parity is only in RAM (103); the parity of a stripe
+    operation landing before the leading copy of its chunk (104);
+  - the same after a restart of the host, as the settle trusts data only the cache of the drive holds: a lost write the cache then
+    lets go (102), or a flush of the resume that lied and a crash (97);
+  - the old data after the new: a lost write kept in the cache of the drive, a restart of the host, the cache lets it go before the
+    settle (94);
+  - wrong data: a block of entries landing on its other copy, misdirected, is taken there as its own, with the entries of the
+    neighbours as the other copy held them (99).
+
+  Closed in the models on 2026-12-22 by [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it): both copies written at once with FUA before the data, the same, each with the CRC in
+  force before; a chunk with two in force settled before a read of it returns, its data written again in place first. To go into
+  the format with 34 and 40, then into the driver; its price on a drive is to be measured before (`plan/steps/K10i-sync-and-format.md`).
+  Not in the enumeration of faults on the emulated drive: a misdirected write.
+- **A lost write of data the drive still gives from its cache, and a rewrite cut by a crash, make data a flush acknowledged
+  unreadable.** What is left of 91 since [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it), also in the models (`model/cfg/slice/KnownAckedLostData.cfg`); not run in the VM. The
+  rewrite reads the lost data from the cache of the drive, so nothing shows the loss; a crash after its pair leaves two CRCs in force
+  in a stripe marked, where point 4 of [D42](DECISIONS.md#d42-the-rebuild-at-a-read) takes neither from the parity: a read error,
+  never wrong data, one lost write against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands). That point eased closes it and was refuted (105), as it may give the
+  old data after the new. The rest of 91 is closed in the models: the resync of a discard after its clear is durable, and old data
+  that fails rebuilt in place before a write back. A way for what is left is to be looked for.
 - **A flush that lies, one fault of its batch, gives zeros or old data for data a flush acknowledged.** Found on 2026-12-22
   by the slice and the model of the sync, with a flush that says it succeeded and made nothing durable, its writes left in the
   cache of the drive till it destages them, the next good flush or a crash; a write with FUA stays honest there (a drive
-  without FUA has it emulated by Linux with a flush, which a lying drive would not honour either: not in the models). One lie
+  without FUA has it emulated by Linux with a flush, which a lying drive would not honour either: not in the models yet, planned before the matrix of faults). One lie
   and one crash, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands); not run in the VM.
   The last flush before the ack lying: the publication of the bitmap of written chunks, all three places, is dropped with
-  the trailing copy, zeros for data acknowledged at a first write back, the old data after a discard acknowledged (96,
-  `model/cfg/slice/KnownLieSilentNew.cfg`, `KnownLieSilentOld.cfg`, `KnownLieAckedOld.cfg`, `model/cfg/sync/KnownSyncLieSilent.cfg`),
-  and 83 again, the trailing copy dropped. The first flush lying: the data written back dropped under its bit published, a
-  read failing as with a lost write of the data (as 91 to 93, `KnownLieData.cfg`, `KnownSyncLieData.cfg`), and the parity
-  dropped under a clear of the log (98, `KnownLieParity.cfg`). The flush of a resume lying after a restart of the host: the
-  settle writes the trailing copy for data only the cache holds, a read failing after a crash (97, `KnownLieOpen.cfg`,
-  `KnownSyncLieOpen.cfg`). The last flush of a sync and the one after the writes of a resume lie harmlessly
+  the table of the generations, zeros for data acknowledged at a first write back, the old data after a discard acknowledged (96,
+  `model/cfg/slice/KnownLieSilentNew.cfg`, `KnownLieSilentOld.cfg`, `KnownLieAckedOld.cfg`, `model/cfg/sync/KnownSyncLieSilent.cfg`).
+  The first flush lying: the data written back dropped under its bit published, a
+  read failing as with a lost write of the data (as in 91, `KnownLieData.cfg`, `KnownSyncLieData.cfg`), and the parity
+  dropped under a clear of the log (98, `KnownLieParity.cfg`). The flush of a resume lying after a restart of the host failed a
+  read (97) until [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) (`SliceLieOpen.cfg`, `SyncLieOpen.cfg`). The last flush of a sync and the one after the writes of a resume lie harmlessly
   (`SliceLieLast.cfg`, `SyncLieLast.cfg`, and with three writes and two crashes, run once). Weighed in a copy of the slice,
   not in the tree: the publication split in two batches under two flushes, its first place with the trailing copy, then a
   flush, then the two other places, then the flush before the ack: one lie leaves one batch, and every break of the last
@@ -231,17 +218,15 @@ in a run, **From reading** means it was only found in the code.
   rewrite, but with D59, which publishes in every sync after a write back, nearly every sync. Two flushes in a row after one
   batch would pass the model of the lie as well, at the same cost, and are not taken, by the user's word of 2026-12-22: a drive
   that ignored a flush may well ignore the next one, so more flushes raise the reliability on paper, not in practice. The split
-  stands on the same ground, one lie and not two in a row, which is to be weighed with it. 98 would take a flush between the parity and the clear in every sync, or the clear left to the next sync; 97, a
-  resume that settles nothing before a second flush. By [D60](DECISIONS.md#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees)
-  the split and the flush of 98 are for the level `strict` only, 96 a limit at the others; 97 at every level, as it costs only at a
-  resume. Generations in the entries do not close 96: the lie drops the publication, the table and the trailing copies together.
+  stands on the same ground, one lie and not two in a row, which is to be weighed with it. 98 would take a flush between the parity and the clear in every sync, or the clear left to the next sync. By [D60](DECISIONS.md#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees)
+  the split and the flush of 98 are for the level `strict` only, 96 a limit at the others. Generations in the entries do not close 96: the lie drops the publication, the table and the trailing copies together.
 - **A lost write of the metadata, the bitmaps and the entries.** The research of 2026-12-22, from sources only ([What can be
   checked of a drive whose acknowledgements are not
   trusted](RESEARCH.md#what-can-be-checked-of-a-drive-whose-acknowledgements-are-not-trusted-2026-12-22)): nothing can be
   checked at the time of a write; a lost write is found later, at a read, by something written apart from the block, and
   repaired from redundancy. The data has that, its CRC in the metadata; the metadata has no such parent, so a lost write of
-  it leaves a valid old block a copy accepts: one copy of the bitmap lost and the other torn (the item above), 83, 91 to 94,
-  and 76, a limit. The outside reviewer, asked for one way for both on 2026-12-22, proposed a page of 63 chunks holding the
+  it leaves a valid old block a copy accepts: one copy of the bitmap lost and the other torn (the item above), 83, 91 to 94
+  and 76. The outside reviewer, asked for one way for both on 2026-12-22, proposed a page of 63 chunks holding the
   bits, the CRCs and where the data is, published by a new generation into three places of the other of two groups of
   copies, the larger generation taken at an open and written into its group before serving, the data written out of place
   while its parity is deferred, and no read back: checked in its models, it closes all of them and 76 too, at 9.5% of the
@@ -250,9 +235,9 @@ in a run, **From reading** means it was only found in the code.
   blocks of the bitmaps, which have a generation already and are few (the bitmap of written chunks in the models since
   [D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups)); for the entries a generation in each block (in every
   sector since 101, 56 chunks a block) with a copy of it in a table published by that rule, version mirroring, a stale block taken as lost; a lying flush
-  counted as one fault of its whole batch, to see what breaks (done on 2026-12-22, the item above); 94 fixed apart. The entries
+  counted as one fault of its whole batch, to see what breaks (done on 2026-12-22, the item above). The entries
   by a generation, D59, in the slice since that night: 76 no longer silent, also with a later write of the copy torn by
-  sectors once the generation is in every sector (101); 83, 91 to 94 not closed by it, the agreement of
+  sectors once the generation is in every sector (101); 83 and 92 to 94 closed by [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) on top of it, the agreement of
   the data with the parity as a second witness having given wrong data (100). Then the format (34, 40) and the driver.
 - **A crash in the ack window leaves a stale CRC accepted for ever.** From reading, by an outside review on
   2026-12-13, with a replay in TLC against a model changed for it; not run in the VM. A sync completes the flushes
@@ -326,8 +311,8 @@ in a run, **From reading** means it was only found in the code.
   checked). The driver has dropped the data from RAM by then, so after the next flush that succeeds it counts as
   durable: a lost write the drive did tell of. After the next sync a sector of data is found by its CRC and rebuilt, if
   its parity is on the device: where the refused flush was amid a pass, the flush from above may be acknowledged with the parity still
-  in RAM, and a crash then loses the data (`model/cfg/sync/KnownDroppedData.cfg`). A sector of parity leaves its stripe clean
-  in the log with a parity behind its data, the protection lost unseen (`model/cfg/sync/KnownDroppedParity.cfg`). Both were
+  in RAM, and a crash then loses the data (`model/cfg/sync/SyncDroppedData.cfg`). A sector of parity leaves its stripe clean
+  in the log with a parity behind its data, the protection lost unseen (`model/cfg/sync/SyncDroppedParity.cfg`). Both were
   reproduced in the model of the sync, not in the VM. Until that sync the trailing copy still accepts the value before, so
   the old data also reads as good, found on 2026-12-17 in the slice, not run in the VM: the data dropped, a read in the ack
   window gives the old data after a flush covered the new; the parity dropped and the data

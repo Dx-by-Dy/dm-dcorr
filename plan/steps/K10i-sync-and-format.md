@@ -1041,3 +1041,233 @@ The runs before the commit of D59 by sectors and D60: the slice whole, 52 pass (
 found, the states of every configuration of before unchanged (60 min 9 s); `--mutations` 155 caught (397 s), with
 `publish-in-place` brought to the text of `Publish`; `tools/check-docs.py --no-mermaid` the three problems of `docs/ru`. The
 copies, the bitmaps, the sync, the table and the traces not run: no module of theirs changed.
+
+## The findings with no fix known: 83, 92, 93, 2026-12-22
+
+**The user's word.** 94 as proposed: a read of a chunk whose settle is due waits for the settle before it returns, so the old data
+never follows the new; what nobody has read the contract leaves open. And another order: first the findings with no fix known,
+83, 92 and 93, ways to close each with its price, for the user's choice; the models checked for errors on the way.
+
+**How it was tried.** Copies of `ChunkSlice.tla` and `Contract.tla`, nothing in `model/` changed: patches as scripts, the
+configurations and the two last forms in `~/.cache/dcorr-tla/variants-83-92-93`. Each way on the known fault it is for, with that
+fault found on the model as it is as the control; the two whole candidates on configurations of their own, one lost write of each
+place, two crashes, a restart, a refused flush, sectors torn, two lost writes, no fault.
+
+**One bound for 92.** The write of the leading copy is lost and the data goes over the old in place: whatever a resume does, the
+new data is told right only by something written apart before it. So its CRC has to be durable in two places before the data, or
+92 stays. The agreement of the data with the parity is no such thing: it fails where another member of the stripe was under
+write back at the crash, and gave wrong data after a discard (100).
+
+**The ways, each by itself:**
+
+| Finding | Way | Writes | Waits before the ack | Room | Run |
+| --- | --- | --- | --- | --- | --- |
+| 83 | the CRC in force before, short, beside the new one in the leading copy; taken while the trailing copy is stale and the leading one above the table | none | none | 16 to 32 bits a sector of data, see below | closed, over the way for 93 |
+| 83 | the trailing copy written again after the ack, in the last batch of the sync | one of 4 KiB a block of entries a sync, 3 for one chunk at 30+2 | none | none | closed |
+| 92 | the leading copy written twice with FUA, in turn, before the data | one of 4 KiB a street rewritten, and one for each parity | one more a street and one more for the parity: 3.6 ms each on the NVMe, 8 to 9 ms on the HDD | none | closed |
+| 93 | at a first write back the trailing copy gets the new CRC before the first flush of the sync, with no FUA, in place of the zeroing of D54 point 2 | none; one more of a trailing block that has first writes and rewrites in one sync | none | none | closed |
+
+**Both copies before the data**, one way for the three. At a rewrite the leading and the trailing copy are written at once with
+FUA, before the data, each with the new CRC and, short, the one in force before; the data goes once both are durable. The pair
+has one generation; at a resume the newer copy not stale decides alone, and the CRC before counts until the table of generations
+of D59 is published with that generation, which each sync that wrote entries does before the ack. A first write back needs no FUA
+at all: its bit is clear, so both copies and the data go in one batch before the first flush, and the bit is published after
+it. The trailing copy leaves the sync, and with it the pin of an area until its trailing copy is written.
+
+Its price, against D54 to D59:
+
+- *Writes*: none more, the trailing copy moves from the sync to the write back: one chunk of a quiet stripe rewritten and flushed at
+  30+2 is 17 writes of 4 KiB before the ack in both, 8 of them with FUA against 5; with the ways for 83 and 92 each by itself, 20,
+  and two waits more. A block of entries written back several times
+  between two syncs writes its trailing copy each time, not once.
+- *Waits*: as many as before at a rewrite, each of two writes at once, four for the two parities. On the NVMe of the host, a
+  write of 4 KiB with `RWF_DSYNC` on a file, medians of 1000 rounds with nothing beside: one 3.68 ms, two at once 3.85, four at
+  once 3.95, two in turn 7.33; two runs beside the checker gave the same ratios. On an HDD up to one
+  short seek more a street before the data, not measured, and the sync shorter by its trailing copies. One wait less a street at a
+  first write.
+- *Room*: a sector of a block of entries has 504 bytes for 7 chunks with the generation of D59, 9 bytes a sector of data: a new
+  CRC of 48 bits with 24 of the old, nothing more than D59; or 64 with 16, 48 chunks a block, 4.17% of the space against
+  3.57%; or 64 with 32, 40 chunks, 5.0%. To be settled with 34, which changes the function anyway. One bit an entry, that both
+  CRCs still count, for a neighbour written before a chunk is settled.
+- *The table* halves: one generation a block of entries, 18 KiB a group of 1 GiB, 18 MiB of RAM per TiB. But it is what takes the
+  old CRC out of force, so no level may leave it out, `optimize` neither, where the draft of D60 would write it only with a
+  change of a bit: the control gives the old data after the ack.
+- *After a crash* a settle writes three times, not once: the data again in place, then both copies (102).
+- *The risk*: both copies of a block are in flight at once, where today one is at rest. The threat model has a sector written
+  whole or not at all, so the model sees nothing in it; a drive that spoils what it was writing as the power went could spoil
+  both, and with them the CRCs of the neighbours, 56 chunks. In turn rather than at once: twice the wait on an NVMe, little more
+  on an HDD. A candidate for `strict`.
+
+What leaving 92 as a limit costs, by the odds of D49: about 10^-10 a year for a lost write and a crash apart, 10^-4 to 10^-2 on
+a bad SSD, whose power fault loses the write itself; there both copies, sent at once, may go together too, and the read fails.
+
+It closes 99 too, by reasoning: the two copies hold the same, so one landing on the other brings what belongs there, and the
+header needs to tell the block, not the copy.
+
+**What both candidates need besides**, each found by a counterexample and each with a control:
+
+1. A read settles what it finds both ways, also the old data, before it returns it (94).
+2. A settle writes the data again in place with FUA before the copies (102, and 97 with it).
+3. A sync leaves a chunk whose parity is only in RAM fresh, its bit and its copies as they were (103).
+4. The parity of a stripe operation goes once the copies of the chunk are durable (104).
+5. The resync of a discard waits until the clear of the bit is durable (91).
+
+**The contract of 94**, as agreed, first written as "the old value until the next sync": wrong, as a sync inside the driver promises
+nothing to anybody. It reads: until the chunk is read or written, whatever flushes come between; a flush from above in that
+time covers neither value.
+
+**The two candidates whole**, first with point 4 of D42 eased, a value rebuilt in a stripe marked taken by either CRC in force, as a
+chunk not settled was never read: that closed 91 too, and was refuted the same day, below. *Both copies before the data* with the
+five rules passes its 22 configurations so, 60,399,162 states the largest: the four known faults of availability, one lost write of the data, of either copy and of the bitmap of written chunks with two
+crashes, a restart of the host, a refused flush that drops anything, sectors torn, two lost writes (never wrong data), no fault
+with three writes. Thirteen of its parts broken one at a time are each found: the old CRC never out of force and the table
+published only with a change of a bit, both the old data after the ack (`NoSilent`); the pair with no FUA, with no old CRC, with no
+mark that both count, its generation published at a resume (`Available`); the leading copy only, the first copies not written
+again after a refused flush, and each of the five rules (`AckedAvailable`). Two rules tried on the way guard nothing once the parity of
+an operation goes after the copies, and are left out: old data that fails rebuilt in place before a write back, and FUA for what a
+rebuild writes in place.
+
+**Point 4 of D42 stays as it is.** The ordinary configurations of the slice, run on that form after the report to the user, broke
+`CopiesSound` twice (105): a table read only or shut gives a read the new data and can settle nothing, and a restart of the host loses no
+write of the drive; in both the parity may still encode the old data, which the CRC in force before accepts, so damage of
+the data then would give the old data after the new without an error. The rule of 2026-12-11, both CRCs or a fresh chunk, refuses it. With it
+back, and old data that fails rebuilt in place with FUA before a write back: 83, 92 and 93 closed (`KnownAckedLost*.cfg` but `Data`, run
+whole), 102, 103 and 104 closed, each by an invariant of its own image, run whole; 91 stays open where the drive still gave the lost
+data from its cache as the rewrite began, so nothing showed that it was lost. Its regression, the evening of the same day: 78 runs, all
+passed, its own configurations and every ordinary one of the slice, the two that broke the eased form among them, two simulated as in
+`model/` (200,007 behaviours each), 346,276,140 states the largest; and 97, `KnownLieOpen.cfg`, closed. Not closed: 91 in the part
+above, 96 and 98. Its parts broken again one at a time, fourteen with point 4 of D42 eased as one of them: all found, the order of the parity of a stripe
+operation only with a restart of the host, as without one the old data rebuilt in place first covers it.
+
+*The separate ways put together* (the old CRC in the leading copy, that copy twice, the trailing copy first at a first write
+back, the five rules) needed three rules more on the way, each from a counterexample, one of them the old data read after the
+new: a trailing copy equal to neither CRC of the leading one is stale; the generation of the leading copy not published after a resume
+while the old CRC counts; the settle both ways writes either copy. Stopped there: not run whole.
+
+**What it shows of 91.** A configuration of a known fault stops at its first counterexample, so 91 hid two paths of other causes,
+103 and 104, both in the driver too (`cache_crowded_flush`, `cache_write_back_op`). `AckedAvailable` leaves damage out for the
+sake of a parity deferred; asked with D = 0, a bad sector and a crash that cuts its rewrite read as an error in the slice as it is, a
+limit REQUIREMENTS.md states. Both copies before the data narrow it: such a chunk is rebuilt where the damage came before the crash;
+after it, before the resync, a stripe marked has no protection, as before.
+
+**The models, read on the way.** The two writes with FUA of a first write back landed as one step in the slice; a crash
+between them added: nothing new breaks, 18 configurations pass, 256,213,443 states the largest, and the known faults stay. A change of a neighbour in the slice may publish the table while the chunk is fresh and waits to be
+written again after a refused flush, which no sync does: harmless with the protocol as it is, a false counterexample with
+the pair, so the step is bounded there. No step for a write of the block for a neighbour that goes to its end, with its sync: added in
+a copy, `SliceLostLead.cfg` passes. The model of the copies has no crash amid the zeroing of a trailing copy, and zeroes it before
+the leading one where the slice and D54 have the two beside each other. The model of the sync has the parity of an operation
+after its write back always, so it cannot show 104. The bitmaps read whole: nothing.
+
+## The port of D61 to the models, 2026-12-22 and 23
+
+Ported to the slice, the copies, the sync and the change of the table; `Bitmaps.tla` and `Contract.tla` followed the contract, whose
+restart of the host may leave either of two values. `CopiesDriver.tla` keeps the copies as the driver has them, for its traces.
+`Parity.tla`, `ParityContract.tla` and `Trace.tla` are not changed.
+
+- *Found on the way*: 106 to 109 in the design and the models, 110 (the settle of the sync could not lose its write, so nothing there
+  needed the flush of a resume), 111 (what a table shut gave a read went into the block written for a neighbour, and took the CRC of what
+  the drive held out of it: two refused flushes, a chunk lost for nothing, never wrong data).
+- *Closed*: thirteen known faults, renamed as ordinary configurations; the names are in `docs/en/DEPLOY.md`.
+- *Mutations*: every one of the slice, the copies, the sync, the table, the bitmaps and the contract is caught. Two went, as they proved
+  nothing where they were: `table-resumed-without-a-flush`, the same change of the same line as `resume-without-a-flush-sync`; and
+  `resume-without-a-flush-copies`, not caught in an hour after the fix of 111. Four were moved to a configuration that has the fault they
+  are for: `pins-lost-after-a-failed-flush`, `pinned-area-dropped`, `sync-pins-lost`, `resume-without-a-flush`.
+- *New configurations beside the thirteen*: `SliceAckedLostOld`, `SliceAckedLostNew`, `SliceStrandedCrash`, `SliceStrandedRestart`,
+  `SliceLieOpenThree`, `CopiesLostCopy`, `CopiesShutDamage`, `CopiesLostFails`, `SyncLostFails`, `SyncLostRestart`.
+- *Runs*: the numbers are in `docs/en/DEPLOY.md`. Every configuration of the slice, the sync, the table, the bitmaps and the contract passed, or
+  gave its known fault; so did those of the copies.
+  `CopiesNew.cfg` ran out of memory in tlx three times, the last with symmetry at 265,818,156 states, see [the traps](../TRAPS.md); it was
+  then checked whole by TLC with the symmetry of the values: 384,069,445 states, 98 min, nothing broken.
+- *The runs before the commit*, 2026-12-23, on the tree committed: `--mutations` whole, those of `Parity.tla` too: 163 caught, 820 s added
+  up. `sync-no-barrier` and `sync-without-the-second-flush` break `CrcKept` at the same depth as the invariant they are for, so they are
+  sure to name theirs only with `--workers 1` (three times of three). No configuration of today is a better place: each that checks
+  `OutAfterData` checks `CrcKept` too, and of the five with `FlushKept` alone two pass and three gave nothing in 100 s.
+  `--traces` 86 of 97 as expected, the same 11 of the bitmaps. The farm not: the driver did not change.
+
+## The order of what is left, 2026-12-22
+
+The user: every finding is closed in the models first; then [the matrix of faults of the models](K10i-fault-matrix.md), every single fault
+and every pair; only then the driver, step 5 above, once there is some confidence in the models. Left to close after D61: 91 in part, 34,
+35 and 75, for which no way is known or a choice is open; 40 with the format; 39 and 44 in the driver; 96 and 98 by the levels of D60.
+
+### Before the matrix: the FUA of a drive that has none, and the price of D61 (the user, 2026-12-22)
+
+Both may change the protocol, so they come before the matrix, which is not to be run twice.
+
+**1. The FUA in the models.** They take a write with FUA as durable once it completes, whatever the flushes do (`Send` in
+`ChunkSlice.tla`, "A write with FUA is honest"), while a flush may lie or be refused. The user: a FUA is mostly carried out by a
+flush, which we do not trust. So it is wherever the drive reports no FUA: Linux sends the write and then a flush. libata has FUA off by
+default, so on SATA always; on this host `queue/fua` is 0 for the HDD, 1 for the NVMe drive. `docs/en/TODO.md` had it as a note, "not
+in the models". An emulated FUA differs in three ways:
+
+| The flush after the write | What it does | Against the models of today |
+| --- | --- | --- |
+| succeeds | all that completed before is durable too, not this write alone | fewer states: nothing to fear |
+| lies | the write stays in the cache of the drive, reported durable; the data after it may reach the medium first | not there |
+| is refused | the write fails, and the drive may drop its cache: other writes that completed before it, with no FUA, are gone, though no flush of ours failed | not there: a failed write takes nothing else with it |
+
+D61 stands on the pair being durable before the data, so the second row takes away its order, and the third may lose first write backs,
+sent with no FUA, with nobody writing them again. Reasoned, not run.
+
+- A constant of the models, the FUA native or emulated, the lie and the refusal within the bounds they have for flushes; the slice
+  first, then `Copies.tla` and `Sync.tla`; `Bitmaps.tla` and `Table.tla` for the log and for a cancel (D58).
+- Each place written with FUA is a cell: the pair, the data of a settle and of a repair, the log, a cancel.
+- One likely rule: a write with FUA refused is taken as a flush refused, all written since the last good flush written again. For the
+  lie none is seen yet; what it breaks is judged by point 1 of D49, as one fault.
+- What fails goes into `docs/en/FINDINGS.md` with its number. The matrix then has the FUA emulated as an axis.
+
+**2. A drive that loses its cache while the host runs** (agreed the same day). The drive restarts by itself, by its power, its firmware or a
+bad cable, over USB above all; all it held in its cache is gone, and the next flush succeeds, as nothing is left to flush. The models have
+the cache dropped only with a refused flush, which tells of it, or with a crash, after which there is no table to go on in the wrong belief.
+Reasoned, not run.
+
+- A step of the models: any of `vol` dropped while the table runs, nothing told; one fault for the whole cache. The slice first.
+- In danger: what goes with no FUA and is not written again: the first write backs with their pairs, the data and the parity of a
+  rewrite, a block of a bitmap before its flush.
+- What the driver could see: whether Linux tells it of the reset, to be looked up; a canary, a sector written with no FUA before
+  the others of a batch and read after the flush: the old value there means the cache was lost between. A drive that destaged the
+  canary alone hides it, so it catches many of these, not all. A read back does not find a lie (D54), but this is no lie: the cache
+  is empty, so the read comes from the medium.
+- Kept entries (D56) hold the data and the parity till a flush covers them: the same canary may tell when to write them again.
+
+**3. The price of D61 on the drives**, with no driver: a load with the same order of writes, a file in a file system on the NVMe drive
+and on the HDD of the host, as the measurements of 2026-12-21.
+
+- A rewrite of 4 KiB: the data alone; one copy with FUA, then the data (as the driver today); both copies with FUA at once, then the
+  data (D61). Alone and with several in flight; the medians and the 99th percentile.
+- The copies near each other and far apart, as the format places them: two seeks on an HDD.
+- With the FUA emulated each copy costs a flush of the whole drive. So also: both copies with no FUA and one flush after them, in place of
+  two FUAs; and one flush for many write backs at once.
+- A control: the same with no FUA and no flush must be much faster, else the drive or the file system hides the cost.
+- Nothing else heavy runs on the host meanwhile: after the runs of the checker.
+- If it is too dear, the protocol is thought over again before the matrix.
+
+**4. 96, its half with a first write back, closed with no flush more?** (from the night, agreed on 2026-12-23) The flush before the ack lies, a
+crash drops the publication, and zeros are read for data a flush acknowledged (`KnownLieSilentNew.cfg`). By then the data and the pair of CRCs are
+durable by the first flush, and their generation is above the table, so the image still tells of them. The rule to try: a resume takes such a
+chunk as written, in place of giving zeros.
+
+- In a copy of the slice, before the matrix. `KnownLieSilentNew.cfg` has to pass, and every configuration that passes today still has to.
+- It may well fail: the rule is near the one 80 refuted, and a block written for a neighbour while the entries of a discarded chunk wait to be
+  zeroed may carry the old CRC of that chunk under a new generation. The configurations with a discard and a neighbour decide.
+- If it holds, it goes to the user as a change of D60 and D61. If not, the counterexample is written down, and 96 stays as it is.
+- The other half, with a discard, is not tried: by a pair of histories found by hand and not run (`K10i-lower-bounds.md`), no rule and no format
+  closes it with the whole publication under one flush, so the second flush of `strict` stays.
+
+## What was decided on 2026-12-23
+
+In the night another session, in a worktree of its own, sorted the 42 findings of the protocol by kind and read the sources on what cannot be
+better: `K10i-findings-by-kind.md`, `K10i-lower-bounds.md` and `K10i-night-questions.md`, in this directory by a commit of their own. In the
+morning the counts were checked against FINDINGS.md, the same 42, and what it says of the models where it was looked up; the sorting itself and
+the summaries of the papers were not gone through again by their sources.
+
+| Question of the night | Decided by the user |
+| --- | --- |
+| The form "publication" has the name of a term of the glossary | The form is called *claim* |
+| A fourth kind, progress, for 2, 3, 4 and 11 | Taken, checked apart from the outcomes of a read |
+| The cache of the drive as a fifth thing shared, a column for the witness of a choice | Both taken |
+| 81 says a little more than its pair proves | Narrowed, in FINDINGS, D54 and RESEARCH: shown for the rules of choice, not for every order of the writes of a resume |
+| 96, its half with a first write back | Tried in a copy of the model before the matrix, item 4 above |
+
+The first three are in [the plan of the matrix](K10i-fault-matrix.md). Beside them, for [D60](../../docs/en/DECISIONS.md#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees):
+the table of generations is published at `optimize` too, in every sync that wrote entries, as D61 takes the CRC before out of force by it.

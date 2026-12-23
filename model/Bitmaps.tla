@@ -492,7 +492,7 @@ Opened(shut) ==
            /\ ram' = [c EXCEPT !.shut = shut, !.pc = IF Kind = "written" /\ c.dirty /\ ~shut THEN "open0" ELSE "idle"]
         /\ n' = [n EXCEPT !.unread = @ + Cardinality(out)]
         /\ hist' = IF ram.pc = "down" THEN hist
-                   ELSE [b \in Bits |-> RamLost(hist[b], IF b \in ram'.bits THEN Gives(b) ELSE Zero)]
+                   ELSE [b \in Bits |-> RamLost(hist[b], IF b \in ram'.bits THEN Gives(b) ELSE Zero, None)]
 Resume == ~Up /\ Opened(FALSE) /\ Durable
 ResumeRefused == ~Up /\ FlushFails("open") /\ ram' = [ram EXCEPT !.shut = TRUE] /\ UNCHANGED hist
 ResumeShut == ~Up /\ ram.shut /\ Opened(TRUE) /\ UNCHANGED <<dev, vol, low>>

@@ -1,6 +1,7 @@
 ---------------------------- MODULE CopiesTrace ----------------------------
 (***************************************************************************)
-(* Trace validation of the driver against Copies.tla (D40, D48): the       *)
+(* Trace validation of the driver against the copies as it keeps them      *)
+(* today, CopiesDriver.tla (D40, D48): the                                 *)
 (* writes of the two copies of a metadata block, the CRCs put into them,   *)
 (* the data of a chunk sent and read to settle it, and what a load of the  *)
 (* area found, as the tracepoints of the driver give them, are a behaviour *)
@@ -18,7 +19,7 @@
 (* asks for is what the model asks, by its own operators: Ready, SettleDue,*)
 (* MayWrite, Trailing, Passes.                                             *)
 (***************************************************************************)
-EXTENDS Copies, Sequences, TraceData
+EXTENDS CopiesDriver, Sequences, TraceData
 
 CONSTANT Untold \* a CRC the trace has not told, in a block read while the bit of the chunk was clear
 

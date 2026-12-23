@@ -54,9 +54,8 @@ old data waits for it before the write:
 - **In the models since [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block), not in the driver yet:** the write back waits for both copies of the write of its
   bit, not the first only, and a second copy refused has the block written again first; a block of the log with a copy
   invalid is taken with every bit set. Broken in the model of the bitmaps as in [LogSound](#the-bitmaps), and in the slice
-  by [`slice-log-write-before-the-second-copy`](../../model/MUTATIONS) (NoSilent),
-  [`slice-log-one-copy-as-it-is`](../../model/MUTATIONS) (NoSilent) and
-  [`slice-log-one-copy-its-generation`](../../model/MUTATIONS) (NoSilent).
+  by [`slice-log-write-before-the-second-copy`](../../model/MUTATIONS) (LogSound) and
+  [`slice-log-one-copy-as-it-is`](../../model/MUTATIONS) (LogSound).
 
 ### The clear after the parity
 
@@ -512,7 +511,8 @@ Allowed(h) == IF h.last = None THEN h.can ELSE {v \in h.can : v = h.last \/ v = 
 \* ...
 Returned(h, v) ==
     [h EXCEPT !.wrong = @ \/ v \notin Allowed(h), !.can = IF h.last = None /\ ~h.powered THEN {v} ELSE @,
-              !.last = IF h.powered THEN v ELSE @, !.powered = FALSE]
+              !.last = IF h.powered \/ h.open THEN v ELSE @, !.powered = FALSE,
+              !.lost = IF h.open THEN None ELSE @, !.open = FALSE]
 ```
 
 A loss of power leaves the sector with any value of `can`, and the first read after it settles which. A restart of the
@@ -521,12 +521,16 @@ durable: a loss of power later may still give any value of `can`, as of a bare d
 the slice and the models of the copies, the bitmaps, the sync and the change of the table do.
 
 ```tla
-PowerLost(h) == [h EXCEPT !.last = None, !.powered = FALSE, !.lost = None, !.flush = None]
+PowerLost(h) == [h EXCEPT !.last = None, !.powered = FALSE, !.lost = None, !.open = FALSE, !.flush = None]
 \* ...
-RamLost(h, v) ==
+RamLost(h, v, b) ==
+    LET open == h.last # None /\ v # None /\ b \notin {None, v} IN
     [h EXCEPT !.last = IF @ = None THEN None ELSE v, !.powered = @ \/ (h.last # None /\ v = None),
-              !.lost = None, !.flush = None]
+              !.lost = IF open THEN b ELSE None, !.open = open, !.flush = None]
 ```
+
+After a restart of the host over a write the drive lost and still gives from its cache, either value may come first, `open`: the
+first read settles which, and the other is wrong from there on.
 
 - **Kept by:** all the rules together, and by what the model takes of its neighbours: no write is lost, the copies of a
   CRC are one set, the bitmaps have one copy. The faults known between the mechanisms are outside it, see [Integrity and
@@ -1032,9 +1036,8 @@ Available == Sound /\ Below => DataPasses
 ```
 
 Available: with no damage, no lost write, no flush that lied and no copy of a bitmap unread, a read that goes to the device passes its CRC.
-Broken by [`data-before-lead`](../../model/MUTATIONS) (Available), [`no-barrier`](../../model/MUTATIONS) (Available), [`no-settle`](../../model/MUTATIONS) (Available),
-[`trail-before-data`](../../model/MUTATIONS) (Available), [`bits-before-data`](../../model/MUTATIONS) (Available),
-[`zeroed-before-the-clear`](../../model/MUTATIONS) (Available), [`resume-without-a-flush`](../../model/MUTATIONS) (Available) and
+Broken by [`no-barrier`](../../model/MUTATIONS) (Available), [`bits-before-data`](../../model/MUTATIONS) (Available),
+[`zeroed-before-the-clear`](../../model/MUTATIONS) (Available), [`first-pair-not-written-again`](../../model/MUTATIONS) (Available) and
 [`shut-table-writes`](../../model/MUTATIONS) (Available).
 
 ```tla
@@ -1045,29 +1048,65 @@ AckedAvailable ==
 
 AckedAvailable, since 2026-12-22: once a flush from above has acknowledged data of X (`n.acked`, a ghost), with one fault
 and any crashes X passes or is rebuilt, point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands); damage
-is left to the rebuild, as with the parity deferred it is beyond the protection (D39). Four known faults break it, each one
-lost write and a crash, a read failing but never wrong data: `KnownAckedLostTrail.cfg` (83), `KnownAckedLostData.cfg` (91),
-`KnownAckedLostLead.cfg` (92), `KnownAckedLostLeadNew.cfg` (93); three more, a lying flush and a crash, since 2026-12-22:
-`KnownLieAckedOld.cfg` (96), `KnownLieData.cfg` (as 91 to 93), `KnownLieOpen.cfg` (97); ten configurations of the slice that lose a write leave it out
-until they are decided ([TODO](TODO.md#integrity-and-durability)).
+is left to the rebuild, as with the parity deferred it is beyond the protection (D39). Of the four known faults that broke it
+that day by one lost write and a crash, [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) closed three (83, 92, 93: `SliceAckedLostTrail.cfg`, `SliceAckedLostLead.cfg`,
+`SliceAckedLostLeadNew.cfg`) and that of a resume whose flush lies (97, `SliceLieOpen.cfg`). `KnownAckedLostData.cfg` still
+does, what is left of 91; so do a lying flush before the ack and a crash, `KnownLieAckedOld.cfg` (96) and `KnownLieData.cfg`.
+Each is a read that fails, never wrong data ([TODO](TODO.md#integrity-and-durability)).
 
 ```tla
-               ls == View("L").g < c.lg \/ View("L").v = Foreign
-               ts == View("T").g < c.tg \/ View("T").v = Foreign
-               dl == IF ls THEN Foreign ELSE View("L").v
-               dt == IF ts THEN Foreign ELSE View("T").v
+AckedUnlessBlind == n.blind \/ AckedAvailable
+\* ...
+Stranded ==
+    /\ Idle /\ ram.pent = None /\ n.acked /\ OneFault /\ Below /\ ram.kept = None
+    /\ ram.l = ram.t /\ ~DataPasses /\ Solved # ram.l
+NotStranded == ~Stranded
 ```
+
+AckedUnlessBlind: the same but for what is left of 91, a rewrite begun while the drive still gave from its cache the data of a
+write it had lost (`n.blind`, a ghost), so that nothing showed the loss. NotStranded: a chunk with one CRC in force is never left
+with neither its data nor its parity passing it, as then no rule of a read helps, only the order of the writes. Broken by
+[`settle-trusts-the-cache`](../../model/MUTATIONS) (NotStranded), [`sync-takes-a-held-chunk`](../../model/MUTATIONS) (NotStranded),
+[`operation-parity-before-the-pair`](../../model/MUTATIONS) (NotStranded), [`resync-before-the-clear`](../../model/MUTATIONS) (NotStranded) and
+[`resume-without-a-flush`](../../model/MUTATIONS) (NotStranded): the data a settle reads after a restart of the host is only in the cache of the
+drive, and the settle's own write of it is lost. AckedUnlessBlind is broken by [`old-data-not-rebuilt-first`](../../model/MUTATIONS) (AckedUnlessBlind) and
+[`write-back-before-the-settle`](../../model/MUTATIONS) (AckedUnlessBlind).
+
+```tla
+E(v, o, u, g) == [v |-> v, o |-> o, u |-> u, g |-> g, h |-> g]
+\* ...
+SettleDue == Unsettled /\ (DataPasses \/ Rebuilds)
+\* ...
+    /\ Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
+    /\ \E lost \in Lost([data |-> SettleVal]) : Send([data |-> SettleVal], {"data"}, lost)
+\* ...
+Pair(e) == [x \in Entries |-> e]
+\* ...
+    /\ \E lost \in Lost(PairWs) : Send(PairWs, IF ram.w.bit THEN Entries ELSE {}, lost)
+```
+
+The entries since [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it), in the models since 2026-12-22 and not in the driver: both copies of an entry are written at once, the
+pair, before the data, and are the same: the new CRC `v`, the CRC in force before it `o`, a mark `u` and the generation `g`. A
+rewrite sends them with FUA; a first write back, its bit clear, with its data and no FUA. The CRC before stays in force while `g`
+is above the table of the generations or `u` is set. A chunk with two in force is settled first, before a read of it returns,
+before a resync and before a write back over it: the data that tells which one is right is written again in place with FUA, then
+the pair with its CRC alone. So a read waits for it: [`read-before-the-settle`](../../model/MUTATIONS) (NoSilent), and a CRC before that never goes
+out of force gives the old data back: [`crc-before-never-out-of-force`](../../model/MUTATIONS) (NoSilent). Each part of the pair has its own:
+[`data-before-the-pair`](../../model/MUTATIONS) (Available), [`pair-without-the-crc-before`](../../model/MUTATIONS) (Available),
+[`both-crcs-not-marked`](../../model/MUTATIONS) (Available), the block written for a neighbour without the mark, and
+[`one-copy-before-the-data`](../../model/MUTATIONS) (AckedAvailable), the order before D61.
 
 The generations of the entries, since
 [D59](DECISIONS.md#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks),
-2026-12-22, in the slice only: a copy of the entries is a CRC with a generation (`E`), raised by each write of that copy; the
+2026-12-22, in every model that has the entries since [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it), one for the pair: raised by each write of the block; the
 block of the bitmap of written chunks carries their table (`TBlock`), published in every sync that wrote entries
-(`edirty`); a resume takes a copy below the table, or not its own, for stale, accepting nothing. Two writes of one write back
+(`edirty`); a resume takes a copy below the table, or not its own, for stale, accepting nothing, and the newer of the others
+decides alone. Two writes of one write back
 lost then give no wrong data (`SliceTwoLostNew.cfg`, `SliceTwoLostOld.cfg`, 76). The generation is in every sector of a block
 of entries, and `g` above is that of the sector of X: a crash may tear a write of a copy by sectors (`TornEntries`, `Torn`,
 `NeighborEntries`), and a header current over an old sector would accept the old data (`SliceTornEntriesNew.cfg`,
-`SliceTornEntriesOld.cfg`, 101). RAM writes a copy next above every generation its sectors show (`lg`, `tg`) and publishes for
-it the least of those not stale (`lp`, `tp`), so that a crash alone fails no read (`SliceTornCrashesNew.cfg`,
+`SliceTornEntriesOld.cfg`, 101). RAM writes the pair next above every generation the sectors of either copy show (`eg`) and
+publishes for it the least of those of a copy (`ep`), so that a crash alone fails no read (`SliceTornCrashesNew.cfg`,
 `SliceTornCrashesOld.cfg`). Broken by [`stale-copy-trusted`](../../model/MUTATIONS) (NoSilent),
 [`table-not-published`](../../model/MUTATIONS) (NoSilent), [`generation-per-block`](../../model/MUTATIONS) (NoSilent), the
 generation in the header only, and [`table-of-the-largest-sector`](../../model/MUTATIONS) (Available).
@@ -1079,8 +1118,10 @@ CopiesSound ==
 ```
 
 CopiesSound: of the versions of the chunk the device can still give, in its place or by its parity, a read takes only
-one the contract allows. Broken by [`marked-takes-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound) and
-[`shut-table-opened-as-it-is`](../../model/MUTATIONS) (CopiesSound).
+one the contract allows. Broken by [`shut-table-opened-as-it-is`](../../model/MUTATIONS) (CopiesSound) and
+[`resume-takes-any-copy`](../../model/MUTATIONS) (CopiesSound), and by
+[`marked-takes-the-crc-before`](../../model/MUTATIONS) (CopiesSound), a rebuild in a stripe marked that takes a value either CRC in force accepts,
+point 4 of D42 eased (105).
 
 ```tla
 WrittenSound == Up /\ ram.cache = None /\ ~ram.w.bit => Zero \in Allowed(hist)
@@ -1101,7 +1142,7 @@ LogSound ==
 
 LogSound: a stripe with its bit clear in the log has the parity of its data, unless the data or the parity is damaged.
 Broken by [`log-cleared-early`](../../model/MUTATIONS) (LogSound) and [`delta-on-damaged-parity`](../../model/MUTATIONS)
-(LogSound), a delta onto a parity that fails its CRC, which marks the stripe instead. [`older-copy-chosen`](../../model/MUTATIONS) (NoSilent), the
+(LogSound), a delta onto a parity that fails its CRC, which marks the stripe instead. [`older-copy-chosen`](../../model/MUTATIONS) (LogSound), the
 leading copy of a block taken whatever the generations, needs a write of the log lost since [D55](DECISIONS.md#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block): with a write back
 waiting for both copies of its bit, the older copy left by a crash between them holds every bit a write back needs.
 
@@ -1116,7 +1157,7 @@ ReadOnlyKept: a table read only leaves the device as it is ([D53](DECISIONS.md#d
 ```tla
     [pc |-> "idle", l |-> l, t |-> t, w |-> w, g |-> g, marked |-> g.bit, stuck |-> FALSE,
 \* ...
-    /\ IF ram.shut \/ ram.ro THEN UNCHANGED <<dev, vol, n, ram>>
+    /\ IF ram.shut \/ ram.ro THEN UNCHANGED <<dev, vol, n>> /\ ram' = Given(Solved)
 \* ...
     /\ Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
 ```
@@ -1131,44 +1172,54 @@ driver: [`test_read_only.py`](../../tests/test_read_only.py).
 ## The copies of the metadata
 
 `model/Copies.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the copies:
-two chunks of one metadata block, its leading and its trailing copy, the area in RAM, the write back, the settle and the
-sync that writes the trailing copies. The bitmaps, the log, the parity and the order of the sync are their interface
+two chunks of one metadata block, its two copies, the area in RAM, the write back, the settle and the
+sync that publishes the generation of the block ([D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it), in the models only). The bitmaps, the log, the parity and the order of the sync are their interface
 guarantees. Besides [NoSilent](#nosilent) it keeps the invariants below, each within the faults its configurations
-allow; where the driver as it is breaks them are its known faults, in [DEPLOY](DEPLOY.md#checking-the-model).
+allow. It has no known fault since D61, in [DEPLOY](DEPLOY.md#checking-the-model).
 
 ```tla
 CopiesSound ==
-    \A c \in Chunks : Below(c) =>
+    \A c \in Chunks : OnDevice(c) =>
         /\ Passes(c) => View("data", c) \in Allowed(hist[c])
         /\ ~Passes(c) => Rebuilt(c) \subseteq Allowed(hist[c])
 ```
 
 CopiesSound, as in the slice: of the versions of a chunk the device can still give, a read takes only one the contract
-allows, though the parity of a stripe marked may give any value here. Broken by [`marked-chunk-by-the-trailing-copy`](../../model/MUTATIONS) (CopiesSound),
-[`settle-takes-the-block`](../../model/MUTATIONS) (CopiesSound) and [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound), see
-[the order of D54](#the-trailing-copies-before-the-ack-and-the-publication-of-the-bitmap). The zeroing of the entries of a
-chunk discarded is not needed here, and no mutation shows it: its leading copy, fresh, accepts only the data of the next write
-back ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)), and a first write back zeroes the trailing
-one ([D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back)); it stays for a range read only after both copies of its block of the bitmap are lost.
+allows, though the parity of a stripe marked may give any value here. Broken by [`marked-chunk-by-the-crc-before`](../../model/MUTATIONS) (CopiesSound),
+[`dropped-pair-not-told`](../../model/MUTATIONS) (CopiesSound), the pair of a first write back dropped by a refused flush and an older entry read in
+its place (106), and by the pin marks lost, as the chunk is then no longer fresh and the CRC before accepts the data a lost
+write left: [`pins-lost-after-a-failed-flush`](../../model/MUTATIONS) (CopiesSound) and [`pinned-area-dropped`](../../model/MUTATIONS) (CopiesSound).
 
 ```tla
-OnDevice(c) == {View("L", c), View("T", c)}
-Whole == n.losses = 0 /\ n.damage = 0
-Kept == Whole => \A c \in Chunks : Below(c) => View("data", c) \in OnDevice(c) \cup {ram[x][c] : x \in Held}
+InForce(e, table) == {e.v} \cup (IF e.g > table \/ e.u THEN {e.o} ELSE {})
+\* ...
+Decides(c, S, table) ==
+    LET es == {e \in {View(x, c) : x \in S} \ {Bad} : e.g >= table} IN
+    IF es = {} THEN One(Empty, 0) ELSE CHOOSE e \in es : \A d \in es : e.g >= d.g
+\* ...
+Held(c) == {v \in Versions : \A t \in env.tbl : v \in InForce(Decides(c, Copy, t), t)}
+Whole == n.damage = 0 /\ (n.losses = 0 \/ (n.losses = 1 /\ "data" \notin Losing))
+Kept == Whole => \A c \in Chunks : OnDevice(c) => View("data", c) \in Held(c) \cup Crcs(ram, c)
 ```
 
-Kept: with no lost write and no damage, a chunk is never left without a CRC of its data: a copy on the device, though it
-may not read now, or RAM has it. Broken by [`block-from-ram-unchecked`](../../model/MUTATIONS) (Kept), [`data-after-a-refused-lead`](../../model/MUTATIONS) (Kept),
-[`sync-takes-the-block`](../../model/MUTATIONS) (Kept), [`failed-chunk-takes-the-trail`](../../model/MUTATIONS) (Kept),
-[`pins-lost-after-a-failed-flush`](../../model/MUTATIONS) (Kept), [`pinned-area-dropped`](../../model/MUTATIONS) (Kept),
-[`resume-without-a-flush-copies`](../../model/MUTATIONS) (Kept) and [`no-barrier-after-a-clear`](../../model/MUTATIONS) (Kept).
+Kept: with no damage and at most one write of a copy lost, a chunk is never left without a CRC of its data: the entry a resume
+would take, once both copies read, has it, or RAM does. Broken by [`block-without-the-mark`](../../model/MUTATIONS) (Kept), the block written for a
+neighbour while this chunk has two CRCs in force; [`one-copy-of-the-pair`](../../model/MUTATIONS) (Kept);
+[`data-after-a-refused-pair`](../../model/MUTATIONS) (Kept); [`failed-write-back-published`](../../model/MUTATIONS) (Kept); [`no-barrier-after-a-clear`](../../model/MUTATIONS) (Kept); and
+[`given-value-in-the-block`](../../model/MUTATIONS) (Kept): what a table shut gave a read rules that read alone, and the block, written for the
+neighbours too, keeps both CRCs of the entry (111). It leaves out the data a refused flush drops, which the driver keeps in RAM
+([D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them)) and this model
+does not.
 
 ```tla
-Served == Whole /\ n.unread = 0 /\ Idle => \A c \in Chunks : Below(c) /\ View("data", c) \in OnDevice(c) => Passes(c)
+Served == Whole /\ n.unread = 0 /\ Idle => \A c \in Chunks : OnDevice(c) /\ View("data", c) \in Held(c) => Passes(c)
 ```
 
 Served: with every copy readable too, a read does not fail while a copy on the device accepts the data, once the worker
-has tried it again. No mutation breaks it alone: `KnownRefusedCopy.cfg`, the driver as it is, does.
+has tried it again. No mutation breaks it alone.
+
+The flush of a resume (D50) is held by the slice and the sync: here its want shows nowhere, as the parity of this model cannot
+tell a chunk that nothing gives any more.
 
 ## The bitmaps
 
@@ -1255,16 +1306,18 @@ kept entries of [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-writ
 [`sync-kept-taken-by-a-write`](../../model/MUTATIONS) (FlushKept).
 
 ```tla
-TrailAfterData == \A c \in Chunks : dev.W[c] /\ dev.L[c] = dev.T[c] => dev.data[c] = dev.T[c]
-CrcKept == \A c \in Chunks : dev.W[c] => dev.data[c] \in {dev.L[c], dev.T[c]}
+CrcsOf(c) == InForce(dev.E[c], dev.X[c])
+OutAfterData == \A c \in Chunks : dev.W[c] /\ Cardinality(CrcsOf(c)) = 1 => dev.data[c] \in CrcsOf(c)
+CrcKept == \A c \in Chunks : dev.W[c] => dev.data[c] \in CrcsOf(c)
 ```
 
-TrailAfterData: the trailing copy of a CRC follows the data it accepts. Broken by
-[`sync-without-the-first-flush`](../../model/MUTATIONS) (TrailAfterData), [`sync-without-the-second-flush`](../../model/MUTATIONS) (TrailAfterData),
-[`sync-trails-with-the-leads`](../../model/MUTATIONS) (TrailAfterData), [`sync-entries-with-the-bits`](../../model/MUTATIONS) (TrailAfterData),
-[`sync-pins-lost`](../../model/MUTATIONS) (TrailAfterData), [`resume-without-a-flush-sync`](../../model/MUTATIONS) (TrailAfterData) and [`sync-failed-data-trailed`](../../model/MUTATIONS) (TrailAfterData). CrcKept: under a bit set one of
-the copies accepts the data below. Broken by [`sync-no-barrier`](../../model/MUTATIONS) (CrcKept) and
-[`sync-no-barrier-after-a-clear`](../../model/MUTATIONS) (CrcKept).
+OutAfterData: the CRC before goes out of force only once the data the new one accepts is durable, so where one is left alone it
+accepts what is below; until D61 this was TrailAfterData, of the trailing copy. Broken by
+[`sync-without-the-first-flush`](../../model/MUTATIONS) (OutAfterData), [`sync-without-the-crc-before`](../../model/MUTATIONS) (OutAfterData),
+[`sync-failed-write-back-published`](../../model/MUTATIONS) (OutAfterData), [`sync-no-barrier`](../../model/MUTATIONS) (OutAfterData) and
+[`sync-no-barrier-after-a-clear`](../../model/MUTATIONS) (OutAfterData). CrcKept: under a bit set one of the CRCs in force accepts the data below.
+Broken by [`sync-entries-with-the-bits`](../../model/MUTATIONS) (CrcKept). The second flush, before the ack, keeps FlushKept:
+[`sync-without-the-second-flush`](../../model/MUTATIONS) (FlushKept).
 
 ```tla
 ClearAfterParity == ~dev.G => \A c \in Chunks : dev.par[c] = Durable(c)
@@ -1285,7 +1338,10 @@ AckedGiven ==
 ```
 
 Given: with no write lost, a member read from the device passes its CRC or is rebuilt. AckedGiven: with one lost too, for a
-member whose last value a flush acknowledged. Neither asks it of a member hit by a fault while another was deferred, beyond
+member whose last value a flush acknowledged. Given holds too with a lost write and a restart of the host where nothing is
+deferred, by the flush of the resume: [`resume-without-a-flush-sync`](../../model/MUTATIONS) (Given); and with that flush lying, as a clear read at a
+resume does not count as durable until the first sync and a write back waits for the settle:
+[`sync-clear-read-trusted`](../../model/MUTATIONS) (Given) and [`sync-write-back-before-the-settle`](../../model/MUTATIONS) (Given). Neither asks it of a member hit by a fault while another was deferred, beyond
 the protection of m - D, none here (`n.exposed`). Broken by [`sync-discard-drops-the-parity-entry`](../../model/MUTATIONS) (AckedGiven) and
 [`sync-mark-drops-the-parity-of-new-data`](../../model/MUTATIONS) (AckedGiven); `KnownLetGo.cfg`, the kept entries let go after
 refused flushes, breaks the second, a limit of [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them).
@@ -1309,15 +1365,15 @@ FlushKept. Broken by [`sync-rewrite-hides-the-failure`](../../model/MUTATIONS) (
 
 A flush of the lower device that succeeds with nothing made durable, `Lying`, is one fault of its whole batch since
 2026-12-22: its writes stay in the cache of the device, for the next good flush or a crash. The driver does not stand one
-as the flush before the ack, the first one or that of a resume after a restart of the host, so those are known faults
-(`KnownSyncLieSilent.cfg`, `KnownSyncLieData.cfg`, `KnownSyncLieOpen.cfg`); as the last flush it breaks nothing
-(`SyncLieLast.cfg`): see [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands) and the same in the slice.
+as the first flush of a sync or the one before the ack, so those are known faults (`KnownSyncLieData.cfg`,
+`KnownSyncLieSilent.cfg`); as that of a resume after a restart of the host it breaks nothing since D61 (`SyncLieOpen.cfg`), nor as
+the last flush (`SyncLieLast.cfg`): see [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands) and the same in the slice.
 
 A write the device lost may land on another place when its cache lets it go, `Misdirect`, since 2026-12-22: on the data of
 another member it is damage, on the parity a parity that encodes nothing (`SyncMisdirected.cfg`). The slice, the copies and
-the bitmaps have it too; of the copies, a block of entries landing on its other copy is a known fault (99).
+the bitmaps have it too; of the copies, a block of entries landing on its other copy was a known fault (99) until D61 made the two the same.
 
-### A fresh chunk by its leading copy only
+### A fresh chunk by its new CRC only
 
 ```tla
 Fresh(c) == c \in ram.since \ ram.unsure
@@ -1325,15 +1381,14 @@ Accepts(c) == (IF Fresh(c) THEN {ram.L[c]} ELSE {ram.L[c], ram.T[c]}) \ {Empty}
 Passes(c) == Data(c) \in Accepts(c)
 ```
 
-A fresh chunk, written back since the last sync with a write back that did not fail, passes by its leading copy alone, in a
+A fresh chunk, written back since the last sync with a write back that did not fail, passes by its new CRC alone, in a
 read from above, as a member of a stripe operation, as the old data of read-modify-write, and in a rebuild in a stripe not
-marked ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)): the trailing copy may still accept the data before a write the drive lost or a refused flush dropped. Keeps
+marked ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)): the CRC before may still accept the data before a write the drive lost or a refused flush dropped. Keeps
 NoSilent and AckedGiven. A parity written since the last sync is fresh too, for a rebuild, so `ParityGood` takes it by its
-leading copy alone. Broken by [`sync-fresh-passes-by-either-copy`](../../model/MUTATIONS) (AckedGiven), as a member of a
-stripe operation, and [`sync-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS) (NoSilent), the parity and the value taken
+new CRC alone. Broken by [`sync-fresh-passes-by-either-copy`](../../model/MUTATIONS) (NoSilent), by [`sync-pins-lost`](../../model/MUTATIONS) (NoSilent), a refused flush
+that makes the sync forget which members are fresh, and [`sync-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS) (NoSilent), the parity and the value taken
 together, as either alone stands one fault; in the slice by [`slice-fresh-rebuilt-by-either-copy`](../../model/MUTATIONS)
-(NoSilent). Since [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) the rule guards nothing in a read from above in the models, as the trailing copy holds the new
-CRC before the ack: no configuration of the slice or of the model of the copies finds it taken out of a read. In the driver: `src/read.c`: `lower_read_check`; `src/parity.c`:
+(NoSilent). In the driver: `src/read.c`: `lower_read_check`; `src/parity.c`:
 `cache_member_mismatches`; `src/rebuild.c`: `cache_rebuild_member`, `cache_rebuild_take`. Tests of the driver:
 [`test_fresh.py`](../../tests/test_fresh.py), [`test_lost_writes.py`](../../tests/test_lost_writes.py):
 `test_lost_data_of_a_rewrite_is_rebuilt_at_once`.
@@ -1355,42 +1410,40 @@ and the parity of new data by [`sync-mark-drops-the-parity-of-new-data`](../../m
 ### The pin marks until the last flush
 
 ```tla
-Ready(c) ==
-    /\ c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
+Ready(c) == c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
 \* ...
-       /\ ram' = [ram EXCEPT !.pc = IF sent THEN "flush3" ELSE "idle", !.L = L, !.T = T,
-                             !.since = IF sent THEN @ ELSE {}, !.unsure = IF sent THEN @ ELSE {},
+                             !.since = IF sent THEN @ ELSE Holds, !.unsure = IF sent THEN @ ELSE {},
                              !.zero = IF sent THEN @ ELSE {}, !.psince = sent /\ @, !.relog = clear, !.log = @ /\ ~Clearable]
 ```
 
-A sync takes the pin marks off only once its last flush succeeds ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)): refused, the trailing copies and the zeroed entries
+A sync takes the pin marks off only once its last flush succeeds ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)): refused, the zeroed entries
 of its last batch may not be on the device, so the chunks stay written since the last flush, fresh, and the next sync writes
 the batch again; a chunk whose entries wait to be zeroed takes the barrier too, so that they are not zeroed over a write back
-after the discard. Broken by [`sync-zeroed-without-a-barrier`](../../model/MUTATIONS) (TrailAfterData), and in the slice by
-[`slice-zeroed-without-a-barrier`](../../model/MUTATIONS) (Available). Since [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) the trailing copies are durable
-before the last batch, which holds only the entries of the chunks discarded and the clear of the log: the marks kept to the
+after the discard. Broken by [`sync-zeroed-without-a-barrier`](../../model/MUTATIONS) (CrcKept), and in the slice by
+[`slice-zeroed-without-a-barrier`](../../model/MUTATIONS) (Available). Since [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) the last batch holds only the entries of the chunks discarded and the clear of the log: the marks kept to the
 last flush guard nothing more in the models, no configuration of the slice, the copies, the sync or the change of the table
 finds them taken off before it, and their mutations were dropped. In the driver: `src/metadata_trail.c`:
 `metadata_write_trails`, `metadata_unpin_synced`, `metadata_zero_leads`, `metadata_written_since_flush`; `src/sync.c`:
 `cache_sync`. Tests of the driver: [`test_pin_marks.py`](../../tests/test_pin_marks.py).
 
-### The trailing copies before the ack, and the publication of the bitmap
+### The publication of the bitmap before the ack
 
 ```tla
 NewGen(r) == LET g == r.wtop + 1 IN IF g % 2 # r.wgood % 2 THEN g ELSE g + 1
-Publish(r, tp) == [x \in Group(NewGen(r)) |-> TBlock(NewGen(r), r.w.bit, r.lp, tp)]
+\* ...
+Publish(r) == [x \in Group(NewGen(r)) |-> TBlock(NewGen(r), PubBit(r), PubEg(r))]
 \* ...
 Mend(r) ==
-    LET b == TBlock(r.w.gen, r.w.bit, r.tbl.lg, r.tbl.tg)
+    LET b == TBlock(r.w.gen, r.w.bit, r.tbl)
         same == {x \in Group(r.w.gen) : x \in r.wout \/ View(x) # b} IN
     [x \in same |-> b]
 \* ...
 Cancels(r) == (r.wout \cup r.wmarks) \ Group(r.w.gen)
 ```
 
-The order of [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back), in the models since 2026-12-21 and not in the driver: the trailing copies of the chunks written
-back go with the bitmap of written chunks, before the flushes from above complete; a first write back zeroes the trailing
-copy beside the leading one. The read backs of D54 do not reach the medium where the drive answers from its cache, and since
+The order of [D54](DECISIONS.md#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back), in the models since 2026-12-21 and not in the driver: the bitmap of written chunks is published
+before the flushes from above complete. The trailing copies went with it until [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) put both copies before the data; what goes
+with it now is the table of the generations. The read backs of D54 do not reach the medium where the drive answers from its cache, and since
 2026-12-22 the device of the models keeps a write it lost in its cache for reads: they guarded nothing, and their mutations
 were dropped. In their place the bitmap of written chunks is published by
 [D57](DECISIONS.md#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups),
@@ -1399,16 +1452,16 @@ does not hold the one last published whole (`Publish`), the same group again aft
 ack; a resume takes the largest generation read, writes it over the places of its group that do not read as it and cancels the
 places of the other group that did not read (`Mend`), then a flush, before it serves. In the slice it keeps NoSilent with one
 lost write, a copy torn or unread, or a refused flush, and any two crashes, and with two copies unread at one resume. Broken by
-[`trail-after-the-ack`](../../model/MUTATIONS) (NoSilent),
-[`publish-in-place`](../../model/MUTATIONS) (WrittenSound), [`resume-takes-any-copy`](../../model/MUTATIONS) (Available),
+[`table-not-published`](../../model/MUTATIONS) (NoSilent),
+[`publish-in-place`](../../model/MUTATIONS) (WrittenSound), [`resume-takes-any-copy`](../../model/MUTATIONS) (CopiesSound),
 [`resume-without-the-fix`](../../model/MUTATIONS) (NoSilent), [`mend-not-flushed`](../../model/MUTATIONS) (WrittenSound); in the
 model of the bitmaps by [`refused-into-the-other-group`](../../model/MUTATIONS) (NoSilent),
-[`mend-leaves-unread`](../../model/MUTATIONS) (Newest) and [`no-cancel`](../../model/MUTATIONS) (Newest); in the model of the copies
-by [`copies-trail-not-zeroed`](../../model/MUTATIONS) (CopiesSound). A cancel is two writes with FUA in turn since
+[`mend-leaves-unread`](../../model/MUTATIONS) (Newest) and [`no-cancel`](../../model/MUTATIONS) (Newest). A cancel is two writes with FUA in turn since
 [D58](DECISIONS.md#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end), 2026-12-22: each place of the other group
 that did not read, or shows the mark T, gets T, then End, each waited for (`Cancels`), so a copy unread and one write of its
 cancel lost leave no larger generation (`BitmapsWrittenUnreadLost.cfg`, a known fault until then). Broken by
 [`cancel-without-the-end`](../../model/MUTATIONS) (Newest) and [`cancel-mark-not-redone`](../../model/MUTATIONS) (Newest).
+
 ## The change of the table
 
 `model/Table.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the change of
@@ -1416,8 +1469,8 @@ the table: the steps of `model/Sync.tla` as they are, and a suspend, also one wh
 a reload, which takes over the bitmap the old table failed to write
 ([D27](DECISIONS.md#d27-a-reload-takes-the-bitmap-the-old-table-failed-to-write)), or a removal and a table created later.
 It keeps the invariants of [the order of the sync](#the-order-of-the-sync) through all of them. Broken by
-[`table-bitmap-not-taken-over`](../../model/MUTATIONS) (NoSilent), [`table-bitmap-not-written`](../../model/MUTATIONS) (TrailAfterData),
-[`table-log-not-read`](../../model/MUTATIONS) (ClearAfterParity) and [`table-resumed-without-a-flush`](../../model/MUTATIONS) (TrailAfterData). Given holds of a live
+[`table-bitmap-not-taken-over`](../../model/MUTATIONS) (NoSilent), [`table-bitmap-not-written`](../../model/MUTATIONS) (FlushKept)
+and [`table-log-not-read`](../../model/MUTATIONS) (ClearAfterParity). Given holds of a live
 table only, as a suspended one has no CRC in RAM: `TGiven`.
 A table flushes the device at its resume before it reads anything, or, with that flush refused, is shut until the next resume
 ([D50](DECISIONS.md#d50-a-table-flushes-the-lower-device-before-it-reads-anything)). In the driver: `src/sync.c`: `cache_open`;
@@ -1430,13 +1483,16 @@ Opens(r) ==
 ```
 
 ```tla
-PinMarks(r) == [r EXCEPT !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince,
-                         !.parity = ram.parity, !.own = @ \/ ram.since # {} \/ ram.zero # {} \/ ram.psince]
+PinMarks(r) == [r EXCEPT !.L = Left(@), !.T = Left(@), !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince,
+                         !.parity = ram.parity, !.first = ram.first \cap r.bit,
+                         !.ep = [c \in Chunks |-> Max(ram.ep[c], @[c])], !.eg = [c \in Chunks |-> Max(ram.eg[c], @[c])], !.own = @ \/ ram.since # {} \/ ram.zero # {} \/ ram.psince]
 ```
 
 A suspend whose sync failed keeps the pin marks, though it drops the CRCs; the same table resumed holds them, and a reload hands
 them to the new table as the bitmap ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)), which holds them as its own, also if its resume is refused: a member written back
-since the last flush stays fresh, and the next sync writes its trailing copy. A removal loses them, which the model counts as
+since the last flush stays fresh, and the next sync publishes its generation. The entry of a member first written back that is
+below that generation was dropped by the refused flush, and accepts nothing (`Left`, 106); the same table resumed takes the CRC from the
+data it kept. A removal loses them, which the model counts as
 an entry lost with the table. Keeps NoSilent where a refused flush of the suspend dropped a write, with no crash. Broken by
 [`table-suspend-forgets-the-pin-marks`](../../model/MUTATIONS) (NoSilent), [`table-suspend-forgets-the-written-back`](../../model/MUTATIONS) (NoSilent),
 [`table-suspend-forgets-the-failed`](../../model/MUTATIONS) (TGiven), [`table-pin-marks-not-handed-over`](../../model/MUTATIONS) (NoSilent) and
@@ -1453,7 +1509,7 @@ bitmap was taken over: it is there for the entries of a discard to be zeroed fir
 Clean == table = "suspended" /\ n.failures = 0 =>
     /\ Dirty = {} /\ ~ram.dirty /\ ram.pent = None /\ ram.defer = None
     /\ dev.W = [c \in Chunks |-> c \in ram.bit] /\ (dev.G => ram.stuck)
-    /\ n.crashes = 0 /\ n.restarts = 0 => \A c \in ram.bit : dev.L[c] = dev.T[c]
+    /\ n.crashes = 0 /\ n.restarts = 0 => \A c \in ram.bit : Cardinality(CrcsOf(c)) = 1
 ```
 
 Clean: after a suspend with nothing refused, all the next table needs is durable on the device, and no member is left

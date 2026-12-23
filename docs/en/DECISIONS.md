@@ -67,6 +67,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D58](#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end) | 2026-12-22 | A cancel of D57 is two writes with FUA in turn, the mark T then End, each waited for; a resume that reads T in the other group writes both again | Checked by the model checker; not in the code |
 | [D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks) | 2026-12-22 | A generation in every sector of each copy of a block of entries, telling the copy too; their table published with the bitmap of written chunks in every sync that wrote entries; a copy below the table, or not its own, is stale and accepts nothing | Checked by the model checker in the slice; not in the code |
 | [D60](#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees) | 2026-12-22 | Three levels of reliability, strict, balanced by default and optimize, choosing which defences are on, never the format; no level gives wrong data without an error with one fault and crashes; a defence that costs only at a resume is on at every level | Not in the models nor in the code: a step before the first baseline |
+| [D61](#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) | 2026-12-22 | Both copies of a block of entries are written at once before the data, each with the new CRC and the one in force before it; the table of generations takes the one before out of force (in the models only) |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -2337,7 +2338,9 @@ unreadable (37), a write back with one copy of its CRC on the device (46), two c
 dropped by a refused last flush (51), and a refused flush that drops data, with a crash (60). The rules of a resume weighed
 on the way, the bits rebuilt from the entries, were refuted by an outside review: one lost write and a copy torn by the next
 change of its block leave the same image of the device where the contract wants the data in one behaviour and zeros in the
-other (80, 81), so a sync has to learn that its writes of the bitmap landed before the ack.
+other (80, 81), so no rule by which a resume chooses from the image can serve, and a sync has to learn that its writes of the
+bitmap landed before the ack. That holds for a resume that writes the block of the bitmap and the zeroed entries in one batch,
+as that of the day did; whether another order of its writes would do was not shown (noted on 2026-12-23).
 
 **Options**, each in the slice of one chunk with one fault and crashes (K10i, `plan/steps/K10i-sync-and-format.md`):
 
@@ -2356,7 +2359,9 @@ other (80, 81), so a sync has to learn that its writes of the bitmap landed befo
   then taken (variant 2): both pass every case of that review, with a control for each part. Variant 2 has a flush and a write
   less a sync and nothing to do at a resume, but a copy that stays unreadable keeps the table from opening.
 
-**Chosen**, on 2026-12-21, the user's choice: B6 with variant 1.
+**Chosen**, on 2026-12-21, the user's choice: B6 with variant 1. Replaced since, in the models: the read backs by
+[D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups); the trailing
+copies in the sync, in point 1, and point 2 by [D61](#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it), which writes both copies before the data.
 
 1. A sync: a flush; the trailing copies of the chunks written back since the last flush and the first copies of the changed
    blocks of the bitmap of written chunks, in one batch; a flush; each first copy read back and, if it differs, written
@@ -2656,7 +2661,8 @@ in each block, with its copy in a table published by the rule of
 [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups), version
 mirroring, a stale block taken as lost.
 
-**Chosen**, at night on 2026-12-22, by the plan the user agreed (item 2), in the slice only:
+**Chosen**, at night on 2026-12-22, by the plan the user agreed (item 2), in the slice only; since [D61](#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) in every model that has
+the entries, with one generation for the two copies, written at once, in place of the two below:
 
 1. Each copy of a block of entries has its generation, raised by every write of that copy: the leading one at a
    write back and when its entries are zeroed, the trailing one in a sync, at a settle, zeroed beside the leading one at a first
@@ -2756,12 +2762,12 @@ C4 RAM or writes in the background:
 
 | Defence | Guards | Costs | strict | balanced | optimize |
 | --- | --- | --- | --- | --- | --- |
-| The barrier, the settle, the flush of a resume (D50), the leading copy before the data | P0 | — | on | on | on |
-| The trailing copies before the ack (D54, point 1) | P1 (36) | C3, writes in the batch before the ack | on | on | on |
+| The barrier, the settle, the flush of a resume (D50), a CRC on the device before the data | P0 | — | on | on | on |
+| Both copies of the CRC before the data, with the CRC before in force beside it (D61) | P1 (36, 83, 92 to 94, 99, 102) | C3, the second write with FUA at each rewrite; C0, 16 or 24 bits an entry | on | on | on |
 | The publication of the bitmap of written chunks (D57) | P1 (37, 80, 81) | C0, C2 | on | on | on |
 | The writes of a resume (D57, point 3), the cancel (D58), a block of the log with a copy invalid set whole (D55, point 2) | P1, P3 | C1 | on | on | on |
 | A generation in every sector of a block of entries (D59, point 1) | P3 (76), P1 (99) | C0 | on | on | on |
-| The table of generations published in every sync that wrote entries (D59, point 2) | P3 (76) | C3, C4 | on | on | only with a change of a bit |
+| The table of generations published in every sync that wrote entries (D59, point 2; D61 takes the CRC before out of force by it) | P1, P3 (76) | C3, C4 | on | on | on |
 | A write back waits for both copies of its bit in the log (D55, point 1) | P2 (52) | C2, C3 under fsync | on | on | to settle |
 | Kept entries (D56) | P2 (53, 74) | C4 | on | on | to settle |
 | The publication split under two flushes | P4 (96) | C3, a flush in a sync that publishes | on | off | off |
@@ -2769,8 +2775,10 @@ C4 RAM or writes in the background:
 | A resume that settles nothing before a second flush (97) | P4 | C1 | on | on | on |
 | Deferred parity, D | the strict protection, m − D | saves writes | 0 | 0 | to settle |
 
-Left out until decided: a read that waits for a due settle (94, with the contract), the zeroing of the trailing copy at a first
-write back (D54, point 2, which guards nothing in the slice since D59), the rate of the scrub (K11).
+A read that waits for a due settle (94) is on at every level, a part of D61. The table of generations was to be published at
+`optimize` only with a change of a bit; since D61 takes the CRC before out of force by it, it is published at every level in every
+sync that wrote entries (the user's choice of 2026-12-23), so `optimize` costs more than in the first draft. Left out until
+decided: the rate of the scrub (K11).
 
 **Open**: whether `optimize` leaves off D55 point 1 and D56, and its D with how a level and `defer_parity` given at once
 combine, the user's word: to be seen; the table is settled again at the end of K10i. How a level is given, an argument of the
@@ -2779,3 +2787,55 @@ table and a message as `defer_parity`, is decided with the driver.
 **Not in the models nor in the driver yet**: the step before the first baseline
 ([plan](../../plan/steps/K10j-reliability-levels.md)) settles the table, gives the levels to the models as constants and puts
 them into the driver.
+
+## D61. Both copies of the CRC before the data, with the CRC before beside it
+
+**Why a choice was needed.** With the leading copy before the data and the trailing one in the sync, between the two only
+one copy accepts the new data and only the other the old. One lost write of a copy and a crash then leave data a flush
+acknowledged with no CRC (83, 92, 93), a fault D49 has to cover.
+
+**Chosen** on 2026-12-22, the user's choice, in the models only:
+
+1. *A rewrite* writes both copies of the block of entries at once with FUA, the pair, the same in both, then the data. An entry
+   has the new CRC, the shortened CRC in force before it, a mark, and the generation of the block, one for the pair.
+2. *The CRC before is in force* while the generation of the entry is above that of the table of
+   [D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks), or while
+   the mark says so: the block written for another chunk before this one is settled. Every sync that wrote entries publishes
+   the table before the ack, which takes it out of force; so the table is needed at every level of D60.
+3. *At a resume* the newer copy not below the table decides alone. The table keeps its generation for the block until the
+   pair is written again; the next generation is above every one the copies or the table show.
+4. *A first write back*, its bit clear, sends the pair and the data in one batch with no FUA. After a refused flush the next
+   sync writes the pair again too. The next table gets the generation to publish with the pin marks: an entry of
+   such a chunk below it is stale, as the pair was dropped and it may be of the data before a discard (106).
+5. *A chunk with two CRCs in force* is settled before a read of it returns, before a stripe operation takes it and before a
+   write back goes over it (109): the data
+   read or rebuilt is written again in place with FUA, as it may be in the cache of the drive only, then the pair with its CRC
+   alone (94, 97, 102). A table read only or shut writes nothing and keeps in RAM which version it gave. The next table lets a
+   read pass by that version only, but keeps both CRCs of the entry in the block, which it writes for the neighbours too; a write
+   over such a chunk takes the CRC its data passes as the one before (111).
+6. *A sync of a barrier* leaves a chunk whose parity is only in RAM as the last publication had it: fresh, its generation and,
+   at its first write back, its bit not published (103).
+7. *The parity of a stripe operation* goes after the pair of its chunk is durable (104).
+8. *The resync after a discard* waits until the clear of the bit is durable; a flush from above does not wait for that
+   resync, a suspend does (91 in part).
+9. *Old data that fails its CRC* is rebuilt and written in place with FUA before a write back goes over it (91 in part).
+10. *A write back that failed* does not publish its generation, until the block is written again with the mark.
+11. *A clear of a bit read at a resume* counts as not durable until the first sync, as the flush of the resume may lie, so the
+    first write to a chunk after a resume waits for one sync (109).
+
+**It replaces** point 1 of D54 for the trailing copies, which no sync writes any more, and point 2 of D54; and in D59 the two
+generations of a block, one for the pair now. Point 4 of D42 stays: eased, it gives the old data after the new (105).
+
+**What it closes**: 83, 92, 93, 94, 97, 102, 103 and 104; 99 for the copies of the entries, as a copy on the place of the other
+is the same. In the model of the copies the known faults of a refused or unread copy close too, with no rule for them.
+**What it does not**: 91 where the drive still gives the lost data from its cache as the rewrite begins, a read error, never
+silent; 96 and 98, the lying flush.
+
+**Cost.** The writes before the ack of a rewrite are as many as before, and so are the waits. No room with a CRC of 48 bits and
+24 of the one before; with 64 and 16, 4.17% for the CRCs instead of 3.57%. The table halves: 18 KiB a group of 1 GiB, 18 MiB of
+RAM per TiB. A settle after a crash is three writes instead of one. The risk it takes: both copies of a block are in flight at
+once. Not measured on an HDD.
+
+**Where it is checked**: `ChunkSlice.tla`, `Copies.tla`, `Sync.tla`, `Table.tla`. `Parity.tla` has no lost write and no order of
+the copies, so it shows none of points 5 to 8 and stays as the driver is. **Not in the driver nor in the format yet**:
+`CopiesDriver.tla` keeps the copies as the driver writes them today, for its traces, until it follows.

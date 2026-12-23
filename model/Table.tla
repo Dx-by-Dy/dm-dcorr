@@ -46,8 +46,8 @@ Ended == Idle /\ ~ram.taken
 (* back failed and which entries wait to be zeroed, stay with the table     *)
 (* after a sync that failed, as the bits, the mark of the stripe, the       *)
 (* parity entry, the parity of new data and the entries that failed do      *)
-(* (D52); so does what the parity written since the last flush has in its   *)
-(* leading copy, which the device holds whatever the flush dropped.         *)
+(* (D52); so does what the parity written since the last flush has for its  *)
+(* new CRC, which the device holds whatever the flush dropped.         *)
 Suspended ==
     /\ table = "ending" /\ Ended
     /\ ram' = [ram EXCEPT !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
@@ -65,12 +65,20 @@ SuspendShut ==
 (* Each of the three below flushes the device first, see Opens. *)
 RefusesNext == table = "suspended" /\ Refuses /\ Same
 
+(* The entry of a member first written back went with no FUA, so a refused  *)
+(* flush may have dropped it, and what is below may be of the data before a *)
+(* discard (106): below the generation to publish it accepts nothing. The   *)
+(* same table has the data still, kept (D56), and takes the CRC from it.     *)
+Gone(c) == c \in ram.first /\ Reads("E")[c].g < ram.ep[c]
+Left(crcs) == [c \in Chunks |-> IF Gone(c) THEN Empty ELSE crcs[c]]
+Mine(crcs) == [c \in Chunks |-> IF Gone(c) /\ ram.kept[c] # None THEN ram.kept[c] ELSE Left(crcs)[c]]
+
 (* The same table again: the CRCs are read again, the rest is in RAM, the   *)
 (* pin marks with it, so a member written back since the last flush is      *)
-(* still fresh, and its trailing copy is written by the next sync.          *)
+(* still fresh, and its CRC before goes out of force by the next sync.      *)
 ResumeSame ==
     /\ table = "suspended" /\ "resume" \in Changes
-    /\ Opens([ram EXCEPT !.L = Reads("L"), !.T = Reads("T")])
+    /\ Opens([ram EXCEPT !.L = Mine(NewCrcs(ram.tbl)), !.T = Mine(OldCrcs(ram.tbl))])
     /\ table' = "live"
     /\ UNCHANGED <<hist, changes>>
 
@@ -79,23 +87,24 @@ ResumeSame ==
 (* what was first written or discarded since the last good sync. No power   *)
 (* is lost, see RamLost.                                                    *)
 Forgets(S, L, T, bit) ==
-    [c \in Chunks |-> IF c \in S THEN RamLost(hist[c], Gives(L, T, bit, c)) ELSE hist[c]]
+    [c \in Chunks |-> IF c \in S THEN RamLost(hist[c], Gives(L, T, bit, c), GivesBelow(L, T, bit, c)) ELSE hist[c]]
 
 (* Another table in its place: it takes the bitmap of the old one if that   *)
 (* has a block to write, with its clears not durable, and else reads it;    *)
 (* the log it always reads, and marks the stripe by it. It takes the pin    *)
 (* marks of the old one too (D52), empty but after a sync that failed, and  *)
 (* holds them as its own, which a resume refused does not make it forget;   *)
-(* so what it gives a read of a member fresh by them only the leading copy  *)
-(* decides.                                                                 *)
-PinMarks(r) == [r EXCEPT !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince,
-                         !.parity = ram.parity, !.own = @ \/ ram.since # {} \/ ram.zero # {} \/ ram.psince]
+(* so what it gives a read of a member fresh by them only the new CRC       *)
+(* decides. With them go the generations to publish.                        *)
+PinMarks(r) == [r EXCEPT !.L = Left(@), !.T = Left(@), !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince,
+                         !.parity = ram.parity, !.first = ram.first \cap r.bit,
+                         !.ep = [c \in Chunks |-> Max(ram.ep[c], @[c])], !.eg = [c \in Chunks |-> Max(ram.eg[c], @[c])], !.own = @ \/ ram.since # {} \/ ram.zero # {} \/ ram.psince]
 Reload ==
     /\ table = "suspended" /\ "reload" \in Changes
     /\ LET bit == IF ram.dirty THEN ram.bit ELSE ReadBits IN
        /\ Opens(PinMarks(
             IF ram.dirty THEN [Opened EXCEPT !.bit = bit, !.dirty = TRUE, !.clears = TRUE, !.own = TRUE] ELSE Opened))
-       /\ hist' = Forgets(Dirty, Reads("L"), [c \in Chunks |-> IF Fresh(c) THEN Empty ELSE Reads("T")[c]], bit)
+       /\ hist' = Forgets(Dirty, Left(Opened.L), [c \in Chunks |-> IF Fresh(c) THEN Empty ELSE Opened.T[c]], bit)
     /\ table' = "live"
     /\ UNCHANGED changes
 
@@ -106,7 +115,7 @@ Reload ==
 Remove ==
     /\ table = "suspended" /\ "remove" \in Changes
     /\ Opens(Opened)
-    /\ hist' = Forgets(IF ram.dirty THEN Chunks ELSE Dirty \cup ram.since \cup ram.zero, Reads("L"), Reads("T"), ReadBits)
+    /\ hist' = Forgets(IF ram.dirty THEN Chunks ELSE Dirty \cup ram.since \cup ram.zero, Opened.L, Opened.T, ReadBits)
     /\ table' = "live"
     /\ UNCHANGED changes
 
@@ -117,7 +126,7 @@ Above ==
     \/ FlushAbove
     \/ \E c \in Chunks : ReadAbove(c) \/ RebuildAbove(c) \/ Discard(c) \/ (\E v \in Values : WriteAbove(c, v))
 Worker ==
-    \/ \E c \in Chunks : Settle(c) \/ WriteBack(c)
+    \/ \E c \in Chunks : Settle(c) \/ Repair(c) \/ WriteBack(c)
     \/ SetLog \/ ParityWrite \/ Resync \/ CatchUp
     \/ SyncStart \/ SyncRedo \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
 
@@ -138,9 +147,9 @@ TGiven == table = "live" => Given
 (* After a suspend whose sync was not refused nothing is left to the next   *)
 (* table but what is on the device: all is written back, the bitmap and the *)
 (* log are on the medium, only a stripe that cannot be recomputed keeps its *)
-(* bit, and the copies of a CRC agree, but where a crash left them apart.   *)
+(* bit, and one CRC is in force, but where a crash left two.                *)
 Clean == table = "suspended" /\ n.failures = 0 =>
     /\ Dirty = {} /\ ~ram.dirty /\ ram.pent = None /\ ram.defer = None
     /\ dev.W = [c \in Chunks |-> c \in ram.bit] /\ (dev.G => ram.stuck)
-    /\ n.crashes = 0 /\ n.restarts = 0 => \A c \in ram.bit : dev.L[c] = dev.T[c]
+    /\ n.crashes = 0 /\ n.restarts = 0 => \A c \in ram.bit : Cardinality(CrcsOf(c)) = 1
 =============================================================================

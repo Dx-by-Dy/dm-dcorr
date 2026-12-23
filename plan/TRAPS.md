@@ -49,7 +49,11 @@ Moved here word for word from the plan kept in one file until 2026-12-20; what i
   use `dm_target_offset`.
 - **In kernel v7.2 `include/linux/raid/pq.h` exports only `raid6_gen_syndrome`, `raid6_xor_syndrome`,
   `raid6_can_xor_syndrome`, `raid6_recov_2data`, `raid6_recov_datap`**: no tables of GF(2^8); XOR is `xor_gen` in
-  `include/linux/raid/xor.h`. PDFs fetched by the web tool come back as raw bytes: `mutool draw -F txt` reads them.
+  `include/linux/raid/xor.h`.
+- **PDFs fetched by the web tool come back as raw bytes.** Download the file to a new directory in `/tmp` and read it with
+  `pdftotext -layout file.pdf -`; pages with formulas and figures with the Read tool and its `pages`, which needs `pdftoppm`; a scan
+  with no text with `pdftoppm` and `tesseract`. All three are on the host since 2026-12-23 (`poppler-utils`, `tesseract`); elsewhere
+  `mutool draw -F txt` reads the text.
 - **`dm_resume` and `dm_postsuspend` are taken**: `device-mapper.h` declares `dm_resume`, so the hooks are
   `dm_target_resume` and `dm_target_postsuspend`.
 - **Since kernel 6.x DM decides on flushes from `flush_supported` alone**: `dm_table_supports_flush` takes
@@ -114,6 +118,11 @@ Moved here word for word from the plan kept in one file until 2026-12-20; what i
   unused end with any c takes 7 MiB.
 - **R = 116 is shorter than the limit of a street**: tests of long streets use groups of 64 MiB (R = 488)
   (`long_logged`, `FaultyStack(..., group_sectors)`).
+- **`tools/tlc.py --memory` is a budget of tlx 0.3.0, not a limit** (2026-12-23): with `--memory 8g` it held 27 GB when the kernel killed it,
+  on `CopiesNew.cfg` with 43 million states on the queue; `CopiesRestart.cfg`, with more states and a shorter queue, ended well. A verdict
+  "error" with no counterexample may be that: look for `Out of memory` in `journalctl -k`. Run a large configuration alone, inside
+  `systemd-run --user --scope -p MemoryMax=22G -p MemorySwapMax=0`, so that it dies by itself and takes nothing else with it. TLC keeps
+  its states on the disk: `--checker tlc --memory 12g` checked 384 million of them in 98 min.
 
 **How to check things**
 

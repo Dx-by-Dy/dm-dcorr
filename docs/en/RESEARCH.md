@@ -706,9 +706,10 @@ The review of the order of the sync and of the rules of the resume (findings 80 
   written, the last whole copy must never be lost, and nothing read back proves a write, then the first write of a chunk
   needs three ordered points of durability: the data, the first copy, the second copy, then the ack. FUA on the second
   copies can replace the third flush, still three waits in a row.
-- **No rule of a resume can serve alone.** Two behaviours of one lost write each leave the same image of the device where the
-  contract wants the data in one and zeros in the other (finding 81). What tells them apart has to be learnt before the ack:
-  that a write landed, or more kept.
+- **No rule by which a resume chooses can serve alone.** Two behaviours of one lost write each leave the same image of the
+  device where the contract wants the data in one and zeros in the other (finding 81). What tells them apart has to be learnt
+  before the ack: that a write landed, or more kept. The second behaviour needs a resume that writes the block of the bitmap and
+  the zeroed entries in one batch, so it says nothing of a resume that writes them in another order (noted on 2026-12-23).
 - **A read back as the witness.** A copy read again after its flush and compared with what was written makes a lost write a
   failure the program sees, and so lets the chain be cut otherwise: the copies of the bitmap written in turn, only the one
   not in use, read back and then taken, give two flushes before the ack. Whether such a read reaches the medium, not the

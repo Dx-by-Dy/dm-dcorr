@@ -124,6 +124,21 @@ Moved here word for word from the plan kept in one file until 2026-12-20; what i
   `systemd-run --user --scope -p MemoryMax=22G -p MemorySwapMax=0`, so that it dies by itself and takes nothing else with it. TLC keeps
   its states on the disk: `--checker tlc --memory 12g` checked 384 million of them in 98 min.
 
+- **An invariant left out of a configuration hides what it would find** (116, 2026-12-23): the copies of D61 never checked `Kept` where a refused flush drops
+  both copies, as a limit of D56 breaks it at a reload. Where a limit breaks an invariant, ask it of what the limit does not touch (`KeptOld`), not of nothing.
+- **A run that grows without end may be the rule, not the machine** (117, 2026-12-23): a mutation of the bitmaps passed 130 million states where the model
+  has half a million, and was stopped by the limit of memory. The rule it met had a loop with no bound, which the faults of a model, a few at most, had hidden: no
+  invariant asks that a sync ends. Look at which rule goes round before giving the run more room.
+- **A limit of memory for each run, not for all of them together**: one that grows then takes no other with it (the same run took two lanes along).
+- **A mutation says nothing on a configuration that breaks the same invariant without it** (118, 2026-12-23): `SyncCacheLostTwice.cfg` was made for a mutation, which was
+  "caught" at once, and the fault of its own was seen only when the configuration was run alone. A new configuration first passes, then its mutation is run; and what is
+  said to be checked is what has ended, not what is in the queue.
+- **A new name in a module may be taken in one that extends it** (2026-12-23): `Fresh` of the slice was a constant of `SliceImage.tla`, whose four
+  configurations did not parse any more, and nobody saw it, as they were in no queue. Run every configuration of the directory after a change, not those that
+  come to mind.
+- **The words of a mutation are found once in the module**: a guard repeated in a second step makes them two. Give the guard a name, and mind the indent of the
+  text put in: a disjunct that becomes a conjunct breaks the module elsewhere, and is "caught" for nothing.
+
 **How to check things**
 
 - To repeat a test, do not call `deploy/vm.sh test` in a loop: each call is a full reinit (`make clean`, a build,

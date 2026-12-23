@@ -126,14 +126,14 @@ Above ==
     \/ FlushAbove
     \/ \E c \in Chunks : ReadAbove(c) \/ RebuildAbove(c) \/ Discard(c) \/ (\E v \in Values : WriteAbove(c, v))
 Worker ==
-    \/ \E c \in Chunks : Settle(c) \/ Repair(c) \/ WriteBack(c)
-    \/ SetLog \/ ParityWrite \/ Resync \/ CatchUp
+    \/ \E c \in Chunks : Settle(c) \/ Repair(c) \/ WriteBack(c) \/ InPlaceRefused(c) \/ SettleRefused(c)
+    \/ SetLog \/ SetLogRefused \/ OtherRefused \/ ParityWrite \/ Resync \/ CatchUp
     \/ SyncStart \/ SyncRedo \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
 
 TNext ==
     \/ table = "live" /\ (Above \/ TakeFlush \/ Resume \/ ResumeRefused \/ Reopen) /\ Same
     \/ (table = "live" \/ (table = "ending" /\ ~Ended)) /\ Worker /\ Same
-    \/ Destage /\ Same
+    \/ (Destage \/ CacheLost) /\ Same
     \/ (Crash \/ IF table # "live" /\ Ended THEN HostRestartWith({vol}) ELSE HostRestart)
        /\ table' = "live" /\ UNCHANGED changes
     \/ Suspend \/ SuspendShut \/ RefusesNext \/ Suspended \/ ResumeSame \/ Reload \/ Remove

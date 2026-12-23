@@ -774,7 +774,7 @@ back of D54 was for.
 
 | Mechanism | With an honest drive | With a drive that lies about its flushes |
 | --- | --- | --- |
-| A read back after a flush (D54) | Sees a write lost before the cache of the drive, or dropped by a refused flush | Sees nothing: answered from the cache |
+| A read back after a flush (D54) | Sees a write lost before the cache of the drive, or dropped by a refused flush, or with the whole cache as the drive restarted (115) | Sees nothing: answered from the cache |
 | Kept entries written again after a refused flush (D56) | What a refused flush drops | Nothing: such a drive refuses nothing |
 | The CRC of data in the metadata | A lost write of data, found at a read and rebuilt | The same, while the metadata and the parity are durable |
 | A lost write of metadata | Not found: a valid older block | Not found |
@@ -785,6 +785,27 @@ So the read back of D54 and the one proposed for 83 can only see a write lost be
 apart, since D56 writes again what a refused flush drops; and a second witness written apart, as versions, is the one way of
 the sources that answers a lost write of metadata. Where it would live and whether it closes 76, 83 and 91 to 93 with crashes
 is for the model, as point 1 of [What follows for K10i](#what-follows-for-k10i) above already says.
+
+### What Linux does with FUA and with a drive that restarts, 2026-12-23
+
+Read in the source of Linux 6.18 for K10i (112 to 115), not run.
+
+- **A write with FUA to a drive that has none is the write and a flush after it** ([`blk-flush.c`][blk-flush]). SATA drives are taken
+  to have none unless the module parameter `libata.fua` is set ([`libata-core.c`][libata-fua]); NVMe drives with a volatile cache are
+  taken to have it. A device of dm or md says it has FUA whatever is below ([`dm-table.c`][dm-fua], [`md.c`][md-fua]), so what lies
+  over LVM cannot ask.
+- **One such flush may stand for several writes, and refused it fails them all**, and only them: a write without FUA that had ended
+  before hears nothing, though its data may be dropped. The flush waits for the writes with FUA under way, 5 s at most, and each
+  hardware queue has its own, so of two sent at once each may have a flush of its own.
+- **A drive that restarted by itself is not told to those who write.** The SCSI layer, USB drives with it, takes the sense "power on or
+  reset" for "a power glitch, or a bus reset" and sends the command again ([`scsi_lib.c`][scsi-ua]); it logs it, sends an event to
+  user space, and counts it per device ([`scsi_error.c`][scsi-por]). For SATA, a flush that failed with the link is sent again after
+  the reset, and its success is taken to mean that the cache is on the platter ([`libata-eh.c`][ata-flush]). What a reset of the
+  controller of an NVMe drive leaves of its cache was not looked up.
+- **A flush of another user of the drive**, a file system on another partition, may be the one refused: its error goes to that user alone.
+
+So a driver may see a cache lost only by reading: after a flush the read of a block written before it comes from the medium if the
+cache was lost, and from the cache if the drive lied.
 
 ### Faults are what is counted
 
@@ -949,5 +970,12 @@ OpenZFS][zfs-sum], [`mkfs.btrfs`][btrfs-mkfs], [ReFS integrity streams][refs], [
 [fua-read-patch]: https://patchwork.kernel.org/project/linux-block/patch/20250311201518.3573009-14-kent.overstreet@linux.dev
 [fua-read-reply]: https://patchwork.kernel.org/comment/26289691
 [fua-libata]: https://lore.kernel.org/all/Y7QnXs7ztFdTfChd@x1-carbon/T/
+[blk-flush]: https://github.com/torvalds/linux/blob/v6.18/block/blk-flush.c#L10-L52
+[libata-fua]: https://github.com/torvalds/linux/blob/v6.18/drivers/ata/libata-core.c#L123-L125
+[dm-fua]: https://github.com/torvalds/linux/blob/v6.18/drivers/md/dm-table.c#L2076-L2077
+[md-fua]: https://github.com/torvalds/linux/blob/v6.18/drivers/md/md.c#L6110
+[scsi-ua]: https://github.com/torvalds/linux/blob/v6.18/drivers/scsi/scsi_lib.c#L809-L824
+[scsi-por]: https://github.com/torvalds/linux/blob/v6.18/drivers/scsi/scsi_error.c#L489-L560
+[ata-flush]: https://github.com/torvalds/linux/blob/v6.18/drivers/ata/libata-eh.c#L3536-L3580
 [openzfs-checksums]: https://openzfs.github.io/openzfs-docs/Basic%20Concepts/Checksums.html
 [btrfs-trouble]: https://btrfs.readthedocs.io/en/latest/trouble-index.html

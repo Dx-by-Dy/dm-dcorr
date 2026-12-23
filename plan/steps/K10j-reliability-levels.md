@@ -16,6 +16,10 @@ On 2026-12-22, the user's answers to the draft of the table of D60:
 5. Every level checked: the slice whole for each, the farm for each; not a fearful cost of the development, the user's word.
 6. The table of generations of D59 published at every level in every sync that wrote entries, at `optimize` too, where the draft had it only
    with a change of a bit: D61 takes the CRC before out of force by it (the user, 2026-12-23).
+7. At `strict` only (the user, 2026-12-23): what was written since the last good flush read back after the first flush of a sync, against a cache lost with
+   nothing told ([D63](../../docs/en/DECISIONS.md#d63-the-publication-read-back-after-its-flush-before-the-ack), point 2); and the pair written in turn, a flush for each copy, against a lie of the flush
+   of an emulated FUA (114), unless [the matrix](K10i-fault-matrix.md) finds a way with no flush more. Both run in copies of the slice. The publication is
+   read back at every level.
 
 The work, its plan presented first:
 

@@ -24,14 +24,14 @@ EXTENDS ChunkSlice
 CONSTANTS
     Old,        \* the value the data of X holds in the image
     New,        \* the value one copy of its CRC accepts instead
-    Fresh,      \* that copy: "L", the leading one, or "T", the trailing one
+    NewAt,      \* that copy: "L", the leading one, or "T", the trailing one
     Par,        \* the value of X the parity encodes
     WGen        \* the generation of both copies of the block of the bitmap of written chunks
 
 Image ==
     [data |-> Old,
-     L |-> IF Fresh = "L" THEN New ELSE Old,
-     T |-> IF Fresh = "T" THEN New ELSE Old,
+     L |-> IF NewAt = "L" THEN New ELSE Old,
+     T |-> IF NewAt = "T" THEN New ELSE Old,
      par |-> Par,
      G1 |-> Block(1, TRUE), G2 |-> Block(1, TRUE)]
 (* The copies of the bitmap of written chunks in the group of WGen; the     *)

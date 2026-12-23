@@ -63,11 +63,14 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) | 2026-12-21 | The order of the sync: the trailing copies and both copies of the bitmap of written chunks before the ack, each copy read back after its flush; a resume takes the bit from the copies alone and writes the copy chosen over the other before it serves | Checked by the model checker; not in the code |
 | [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block) | 2026-12-21 | The log: a write back waits for both copies of its bit, a second copy refused writes the block again; a block of the log with a copy invalid is taken with every bit set and a generation above any, from the clock | Checked by the model checker; not in the code |
 | [D56](#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them) | 2026-12-21 | Kept entries: the data and the parity written back stay in RAM until a flush covers them, are written again by the next sync after a refused flush, and are let go after three refused in a row | Checked by the model checker; not in the code |
-| [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups) | 2026-12-22 | The bitmap of written chunks published: a new generation into three places of the other of two groups, the group before left as it is; a resume takes the largest generation read, writes it over the places of its group that do not read as it and cancels the unread places of the other; no read back | Checked by the model checker; not in the code |
+| [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups) | 2026-12-22 | The bitmap of written chunks published: a new generation into three places of the other of two groups, the group before left as it is; a resume takes the largest generation read, writes it over the places of its group that do not read as it and cancels the unread places of the other; no read back, but for one place since D63 | Checked by the model checker; not in the code |
 | [D58](#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end) | 2026-12-22 | A cancel of D57 is two writes with FUA in turn, the mark T then End, each waited for; a resume that reads T in the other group writes both again | Checked by the model checker; not in the code |
 | [D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks) | 2026-12-22 | A generation in every sector of each copy of a block of entries, telling the copy too; their table published with the bitmap of written chunks in every sync that wrote entries; a copy below the table, or not its own, is stale and accepts nothing | Checked by the model checker in the slice; not in the code |
 | [D60](#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees) | 2026-12-22 | Three levels of reliability, strict, balanced by default and optimize, choosing which defences are on, never the format; no level gives wrong data without an error with one fault and crashes; a defence that costs only at a resume is on at every level | Not in the models nor in the code: a step before the first baseline |
 | [D61](#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) | 2026-12-22 | Both copies of a block of entries are written at once before the data, each with the new CRC and the one in force before it; the table of generations takes the one before out of force (in the models only) |
+| [D62](#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again) | 2026-12-23 | Any write with FUA that fails counts as a refused flush: the kept entries are written again, the other copy of a pair alone, and a block of entries last written with no FUA before its generation is published | Checked by the model checker; not in the code |
+| [D63](#d63-the-publication-read-back-after-its-flush-before-the-ack) | 2026-12-23 | One place of each block published is read back after the flush, before the ack, at every level, as the drive may have lost its cache with nothing told; not there, the block is published again once, then the sync fails; at `strict` also what was written since the last good flush | Point 1 checked by the model checker, point 2 in a copy of the slice; not in the code |
+| [D64](#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header) | 2026-12-23 | The bits of the chunks and the generations of their blocks of entries are in one block of the header, for the same whole regions, so that no crash parts them; its layout byte by byte; the generations of 4 bytes compared by their difference | Checked by the model checker but for the widths; not in the code nor in the format |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -2399,6 +2402,7 @@ bit clear that a block with no valid copy would read as written, where a copy re
   a read. The rest of the order holds: the trailing copies and both copies before the ack, a first write back zeroing the
   trailing copy. What replaces the read backs is to be one way for the bitmap and the entries alike (83, 91 to 94, 76), asked
   of the outside reviewer; the read backs are not in the driver, and whether any goes in is decided with that way.
+  Since 2026-12-23 one read back is there again, for a fault they were not taken for, a cache lost with nothing told ([D63](#d63-the-publication-read-back-after-its-flush-before-the-ack)).
   For the bitmap of written chunks the reviewer's rule of publication took their place on the same day,
   [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups): points 1 and 4
   of this decision hold in the models for the trailing copies only.
@@ -2523,7 +2527,7 @@ covers them.
 1. An entry of data or of parity written back since the last good flush stays in the cache, clean, a kept entry, until a flush
    that succeeds covers it. A write from above over a kept entry goes into an entry of its own, as a flush from above may
    cover what the kept one holds; a read takes a kept entry as any other; a discard drops it.
-2. After a refused flush the next sync first writes every kept entry again, the same data and the same parity, no parity
+2. After a refused flush, or a write with FUA that fails (since 2026-12-23, [D62](#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again)), the next sync first writes every kept entry again, the same data and the same parity, no parity
    computed anew (a write back would read the old data the drive may hold and make a wrong delta), and only then flushes.
 3. Kept entries filling the cache make the worker sync by itself, as a crowded flush does. Refused three times in a row, as
    the flushes of a resume ([D50](#d50-a-table-flushes-the-lower-device-before-it-reads-anything)), the kept entries are let go,
@@ -2580,7 +2584,8 @@ fits the blocks of the bitmaps, which have a generation and are few, one for 127
    published whole, in the batch of the trailing copies, then a flush, then the ack; the other group is left as it is. The new
    generation is above any the device may hold and of the other parity than the one last published whole, so after a
    refused write or flush the next publication goes into the same group again and the last whole one stays untouched. No
-   read back and no second copy: one flush less before the ack than D54.
+   read back and no second copy: one flush less before the ack than D54. Since 2026-12-23 one place of each block is read back
+   after the flush, against a cache lost with nothing told ([D63](#d63-the-publication-read-back-after-its-flush-before-the-ack)).
 3. A resume takes the block of the largest generation among the copies read, even of one. If its group is not whole or a copy
    did not read, before the table serves it writes that block, with its generation, into every place of its group that does
    not read as it, an unread one too, as it may hide a refused publication of a larger generation, leaving those that match;
@@ -2697,11 +2702,14 @@ taken by the leading copy alone where the trailing one is stale, D42 point 4 eas
 83 does not close with it alone; left out. 91 to 94 and the faults of the lying
 flush: there the data is lost, or the table learns a leading copy only at the next sync.
 
+**Since 2026-12-23** a block of entries last written with no FUA, which a refused flush may have dropped, is written again before
+its generation is published ([D62](#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again), point 3): published first, it left every entry of the block stale after a crash (116).
+
 **What it makes guard nothing in the slice.** Point 2 of D54, a first write back zeroing the trailing copy beside the
 leading one, as a trailing copy left by a sync a crash cut may accept data a read gave as zeros: such a copy now reads stale,
 and the mutation that drops the zeroing (`first-write-back-keeps-the-trail`) is caught by no configuration of the slice, so it
 was dropped; whether the driver keeps that write with FUA is decided with the driver. And the mark of the block of the bitmap
-at a first write back (`bit-not-written`), as the slice carries the table in that block: in the format they are two blocks.
+at a first write back (`bit-not-written`), as the slice carries the table in that block, and the format too since [D64](#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header).
 
 **Cost**, counted again on 2026-12-22 after the night by the layout of `src/dcorr-format.h` (the night's count had the room
 of the header and the size of the table wrong):
@@ -2712,7 +2720,8 @@ of the header and the size of the table wrong):
   a torn write (101).
 - *The table*: two generations for each block of entries, of its leading and of its trailing copy (`lg`, `tg` in the slice), 4
   bytes each: 36 KiB for a group of 1 GiB, 10 blocks of the table of 28 regions each, about 108 MiB of slots, each block in six
-  places by the rule of D57, so 60 blocks of 4 KiB in the header. The header of 1 MiB, 256 blocks, holds 19 today, 51 with
+  places by the rule of D57, so 60 blocks of 4 KiB in the header; one generation for both copies since [D61](#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it), and since [D64](#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header) in one block with
+  the bits. The header of 1 MiB, 256 blocks, holds 19 today, 51 with
   D57, 111 with D59 at 1 GiB; at 4 GiB 195 with D57 and 417 with D59, which does not fit.
 - *RAM*: the whole table, as the bitmap of written chunks is, since a publication writes a block of the table whole and the
   metadata cache holds 32 areas only: 36 MiB per TiB, a little more than the bitmap, so about 130 MiB for a drive of 4 TB.
@@ -2768,6 +2777,10 @@ C4 RAM or writes in the background:
 | The writes of a resume (D57, point 3), the cancel (D58), a block of the log with a copy invalid set whole (D55, point 2) | P1, P3 | C1 | on | on | on |
 | A generation in every sector of a block of entries (D59, point 1) | P3 (76), P1 (99) | C0 | on | on | on |
 | The table of generations published in every sync that wrote entries (D59, point 2; D61 takes the CRC before out of force by it) | P1, P3 (76) | C3, C4 | on | on | on |
+| One place of each block published read back before the ack (D63, point 1) | P1 (115) | C3, a read of 4 KiB for each block published | on | on | on |
+| A write with FUA that fails counts as a refused flush (D62) | P1 (112, 113, 116) | C1 | on | on | on |
+| What was written since the last good flush read back after the first flush of a sync (D63, point 2) | P2 (115) | C3, as much read as written | on | off | off |
+| The pair written in turn, a flush for each copy | P4 (114) | C3, a flush a street rewritten, on a drive with no FUA | on, if the matrix finds nothing cheaper | off | off |
 | A write back waits for both copies of its bit in the log (D55, point 1) | P2 (52) | C2, C3 under fsync | on | on | to settle |
 | Kept entries (D56) | P2 (53, 74) | C4 | on | on | to settle |
 | The publication split under two flushes | P4 (96) | C3, a flush in a sync that publishes | on | off | off |
@@ -2797,7 +2810,8 @@ acknowledged with no CRC (83, 92, 93), a fault D49 has to cover.
 **Chosen** on 2026-12-22, the user's choice, in the models only:
 
 1. *A rewrite* writes both copies of the block of entries at once with FUA, the pair, the same in both, then the data. An entry
-   has the new CRC, the shortened CRC in force before it, a mark, and the generation of the block, one for the pair.
+   has the new CRC, the shortened CRC in force before it, a mark, and the generation of the block, one for the pair. With one
+   copy refused the other is written again alone before it counts ([D62](#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again), point 2; 113).
 2. *The CRC before is in force* while the generation of the entry is above that of the table of
    [D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks), or while
    the mark says so: the block written for another chunk before this one is settled. Every sync that wrote entries publishes
@@ -2805,7 +2819,8 @@ acknowledged with no CRC (83, 92, 93), a fault D49 has to cover.
 3. *At a resume* the newer copy not below the table decides alone. The table keeps its generation for the block until the
    pair is written again; the next generation is above every one the copies or the table show.
 4. *A first write back*, its bit clear, sends the pair and the data in one batch with no FUA. After a refused flush the next
-   sync writes the pair again too. The next table gets the generation to publish with the pin marks: an entry of
+   sync writes the pair again too, and since 2026-12-23 any block of entries last written with no FUA ([D62](#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again), point 3; 116).
+   The next table gets the generation to publish with the pin marks: an entry of
    such a chunk below it is stale, as the pair was dropped and it may be of the data before a discard (106).
 5. *A chunk with two CRCs in force* is settled before a read of it returns, before a stripe operation takes it and before a
    write back goes over it (109): the data
@@ -2839,3 +2854,147 @@ once. Not measured on an HDD.
 **Where it is checked**: `ChunkSlice.tla`, `Copies.tla`, `Sync.tla`, `Table.tla`. `Parity.tla` has no lost write and no order of
 the copies, so it shows none of points 5 to 8 and stays as the driver is. **Not in the driver nor in the format yet**:
 `CopiesDriver.tla` keeps the copies as the driver writes them today, for its traces, until it follows.
+
+## D62. A write with FUA that fails counts as a refused flush, and a block it may have dropped is written again
+
+**Why a choice was needed.** A drive with no FUA, as any on SATA by default, has a write with FUA carried out by Linux as the write and a
+flush of the whole cache ([RESEARCH.md](RESEARCH.md#what-linux-does-with-fua-and-with-a-drive-that-restarts-2026-12-23)). That flush refused, the write
+fails, and the drive may drop writes of other chunks that had ended well; only a refused flush of its own had the driver write the
+[D56](#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them) kept entries again, so the next sync acknowledged data that was nowhere (112). Of a pair ([D61](#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it)) the flush refused for
+one copy may drop the other, said to be written (113). And a refused flush of any kind may drop a block of entries last written with no FUA, whose
+generation the next sync then published before the block was written again, so that every chunk of it read stale after a crash (116).
+
+**Options.** To ask the lower device whether it has FUA and apply the rule only where it has none: a device of dm or md says it has one
+whatever is below it, so what stands over LVM cannot know. To flush after every failed write with FUA: that flush succeeds, as nothing is left. To
+take the failure for a refused flush wherever it comes.
+
+**Chosen**, on 2026-12-23, the user's choice, in the models only:
+
+1. Any write with FUA that fails, of whatever and on whatever drive, counts as a refused flush: the next sync writes the kept entries again
+   before its first flush.
+2. Of a pair with a copy refused the other does not count by what was said of it: it is written again alone, and the write back goes on if
+   that ends well, so that a copy that never takes a write does not stop those of the chunk. Else the write back is given up as a failed one:
+   the stripe marked, both CRCs in force, the chunk not fresh, the generation of that pair not published.
+3. RAM remembers of a block of entries that it was last written with no FUA, for a first write back or to zero entries, until a flush covers it.
+   After a refused flush such a block is written again by the next sync before its generation is published, and the next table is told so.
+
+**What it closes**, in the models: 112 in the slice, the sync, the copies and the change of the table (`SliceFuaRefusedOld.cfg`,
+`SliceFuaRefusedNew.cfg`, `SyncFuaRefused.cfg`, `SyncFuaRefusedNew.cfg`, `TableFuaRefused.cfg`), 113 and 116 in the copies (`CopiesFuaRefusedNew.cfg`,
+`CopiesFuaRefusedOld.cfg`, `CopiesZeroRefused.cfg`, `CopiesReload.cfg`).
+
+**What it does not close.** That flush lying (114), and a cache lost with nothing told ([D63](#d63-the-publication-read-back-after-its-flush-before-the-ack)).
+
+**Cost.** Nothing until a write or a flush fails; then the kept entries, which RAM holds already, written once more. One bit in RAM a block of entries.
+
+**Not in the driver yet**: it goes with D56, D59 and D61.
+
+## D63. The publication read back after its flush, before the ack
+
+**Why a choice was needed.** A drive may lose its cache while the table runs, by its power, its firmware or a cable, or drop it as it refuses a
+flush to another user of it; the next flush succeeds, as nothing is left, and Linux tells nobody who wrote (115). Between the publication of
+[D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups) and its flush that gives, after a crash, zeros or the old data for what a flush acknowledged, without an error: one fault, below the
+floor of [D60](#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees).
+
+**Options.** The publication split under two flushes, as for 96: a flush more in nearly every sync. A canary, one sector read back for a whole batch:
+the drive may have written it to the medium alone, so it lowers the odds and closes nothing. What was written read back.
+
+**Chosen**, on 2026-12-23, the user's choice:
+
+1. At every level a sync reads back one place of each block it published, after the flush and before the ack. A place that does not read, or is
+   not the block written, gives way to the next of its group, as one is enough: a resume takes the block of the largest generation, even of one
+   place. With none the block is published again, once; with none again the sync fails as by a refused flush, so that no flush from above waits
+   for ever (117). In the models only.
+2. At the level `strict` it also reads back what was written since the last good flush, after its first flush, and writes all of it again if any is
+   not there. In the models with the levels ([plan](../../plan/steps/K10j-reliability-levels.md)).
+
+The read backs of [D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) were dropped as blind: a drive that lies about a flush, or lost one write, answers them from its cache. This fault is another:
+the cache is gone, so the read comes from the medium and gives what was there before.
+
+**What it closes**, in the models: the wrong data of 115 (`SliceCacheLostOld.cfg`, `SliceCacheLostNew.cfg`, `SyncCacheLost.cfg`), the cache lost twice too
+(`SliceCacheLostTwice.cfg`, `SyncCacheLostTwice.cfg`, `BitmapsCacheLost.cfg`), after a discard with [D64](#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header) (118). Point 2 closes the rest, in a copy of the slice. That a place may not read
+at the read back is not in the models: it counts as one that does not show the block, which they have (reasoned).
+
+**What it does not close.** Without point 2 data a sync acknowledges may be lost with the cache before its first flush, a read of it failing
+(`KnownCacheLost.cfg`, `KnownSyncCacheLost.cfg`), a limit below `strict`. A lying flush (96, 98, 114). The cache lost with one place of the three on the medium already, which then does not read at a resume, two faults of two
+causes: zeros for data acknowledged (run in a copy of the slice). To read back all three places would close it, three reads for one; it goes with the
+pairs of [the matrix](../../plan/steps/K10i-fault-matrix.md).
+
+**Cost.** Point 1: a read of 4 KiB for each block published, at once; one costs about 3% of a write and a flush on the drives of the host
+([measured](RESEARCH.md#a-read-back-after-a-flush-measured-2026-12-21)). A sync publishes a block for each 77 MiB of
+slots it wrote to ([D64](#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header)), so writes far apart have many; not measured yet, it goes with the price of D61. Point 2: as much read as was written.
+
+**Not in the driver yet.**
+
+## D64. The bits of the chunks and the generations of their entries in one block of the header
+
+**Why a choice was needed.** A sync publishes the bitmap of written chunks ([D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups)) and the table of the generations of the blocks of entries ([D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks)) in one
+batch. As D59 had the format they were two blocks, so a crash amid the batch could keep the bits and drop the table. After a discard, with the cache of the drive lost
+twice or with two flushes that lie, that gave the data of before the discard, silent (118): two faults of one cause, which point 2 of [D49](#d49-how-many-faults-at-once-the-driver-stands) does not allow. The slice had
+both in one block, and could not show it; the model of the sync had them apart.
+
+**Options.** The zeroed entries read back after the last flush of a sync: that closes the cache lost twice, not the two lies, as the cache answers the read, and a TRIM of
+100 GiB would read 1.8 GiB more. The table published under a flush of its own before the bits: a flush more in each sync that sets a bit. One block for both.
+
+**Chosen**, on 2026-12-23, the user's choice, in the models only: one block of 4 KiB of the header has, for the same whole regions, the bits of their slots and the
+generations of their blocks of entries. It is published, read back and cancelled as one ([D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups), [D63](#d63-the-publication-read-back-after-its-flush-before-the-ack), [D58](#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end)). Torn, its CRC fails, and another of its places is
+taken.
+
+**The layout**, little endian, for a group of 1 GiB: 256 regions of 987 slots, each with 18 blocks of entries of 56 slots.
+
+| Offset | Bytes | What |
+| --- | --- | --- |
+| 0x000 | 8 | The CRC, as today: `crc64_be` over the salt of the device, then over the block with this field zeroed |
+| 0x008 | 8 | The generation of the publication; odd in the places 0 to 2, even in 3 to 5 |
+| 0x010 | 8 | The group |
+| 0x018 | 4 | The number of the block in the group, i: it has the regions 20 i to 20 i + 19 |
+| 0x01c | 2 | The role: this kind of block, beside those of the bitmap of dirty stripes |
+| 0x01e | 1 | The place, 0 to 5 |
+| 0x01f | 1 | The mark: 0 for a block, 1 and 2 for the two writes of a cancel, T and End |
+| 0x020 + 196 r | 72 | Of the region r of the block: the generation of each of its 18 blocks of entries, 4 bytes each |
+| 0x068 + 196 r | 124 | Its bits, one a slot, the lowest of a byte first; the last 5 are zero |
+| 0xf70 | 144 | Zeros |
+
+*An example*: block 1 of group 3, published with the generation 1042 into the place 3. In region 20 the slots 0 to 63 are written but for 60, discarded, whose entry a
+later sync zeroed; in region 21 only the last 35.
+
+```
+0x000  ed 5e 9a 36 05 d4 90 d9  the CRC, with the salt 00 01 ... 0f
+0x008  12 04 00 00 00 00 00 00  generation 1042
+0x010  03 00 00 00 00 00 00 00  group 3
+0x018  01 00 00 00              block 1: the regions 20 to 39
+0x01c  04 00                    the role
+0x01e  03                       place 3
+0x01f  00                       a block, no mark of a cancel
+       region 20
+0x020  09 00 00 00              entries block 0, slots 0 to 55: generation 9
+0x024  03 00 00 00              entries block 1, slots 56 to 111: generation 3
+0x028  00 ... 00                entries blocks 2 to 17, never written: 64 bytes
+0x068  ff ff ff ff ff ff ff     slots 0 to 55: all written
+0x06f  ef                       slots 56 to 63: 60 is not
+0x070  00 ... 00                slots 64 to 986: none, 116 bytes
+       region 21
+0x0e4  00 ... 00                entries blocks 0 to 16: 68 bytes
+0x128  01 00 00 00              entries block 17, slots 952 to 986: generation 1
+0x12c  00 ... 00                slots 0 to 951: none, 119 bytes
+0x1a3  ff ff ff ff 07           slots 952 to 986: all written
+0x1a8  ...                      the regions 22 to 39
+0xf70  00 ... 00                nothing, 144 bytes
+```
+
+A resume reads of slot 60 zeros, by its bit, whatever its entry says. Of slot 61 it takes the CRCs from entries block 1 if the sector they are in says generation 3 or a newer
+one; an older one is of a write lost since, and accepts nothing.
+
+**The generation of a block of entries is 4 bytes, compared by its difference from the table's**, modulo 2^32: older if that is negative as a number of 32 bits. Compared as
+numbers, as D59 had it, they would go wrong when the count goes round, after 2^32 writes of one block of entries: 50 days of a thousand writes a second to one run of 224 KiB (119).
+By the difference only the distance counts, a few dozen writes between two syncs; a sector could look newer wrongly only after 2^31 writes in a row that missed it. With 8 bytes
+there would be nothing to compare so, but 18 blocks a group for 13.
+
+**Cost.** The room is the same: 13 blocks a group of 1 GiB, 78 in their six places, against 8 for the bits and 5 for the table, 78 too. A sync publishes one block for each 77 MiB of slots
+it wrote to: up to 2.6 times as many as of the table alone, at 216 MiB each, after rewrites far apart; one for two after first writes close together. At 4 GiB the header of 1 MiB does not
+hold them, 318 blocks, nor did it the two kinds, 306.
+
+**What it closes**, in the models: 118 (`SyncCacheLostTwice.cfg`, `SyncLieTwice.cfg`). Broken by [`bits-and-table-in-two-blocks`](../../model/MUTATIONS) (NoSilent). The model of the copies still
+chooses the bits and the table apart after a crash, more than the device can do, so what holds there holds. The widths and the difference are in no model: their
+generations have no end.
+
+**Not in the driver, nor in the format yet**: with 34 and 40.

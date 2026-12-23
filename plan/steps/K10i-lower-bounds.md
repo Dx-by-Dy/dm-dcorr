@@ -294,3 +294,6 @@ the data A, both copies of its CRC, its bit set, the table of before, the bit of
 publication under one flush no format and no rule closes the half of 96 with a discard**; the second flush of `strict`, or something durable with FUA
 before the ack, is needed. For the other half, a first write back, no such pair was found: there the pair of CRCs and the data are durable by the
 first flush, and the image still tells of them.
+
+**Added on 2026-12-23, in the day.** For the half of 96 with a first write back there is a pair too: the write alone, and the write with a discard after it, each acknowledged under
+the lie. The model checker gave both, with one image ([the step](K10i-sync-and-format.md#96-with-a-first-write-back-no-way-without-a-flush-more-2026-12-23)).

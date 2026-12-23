@@ -1236,13 +1236,15 @@ and on the HDD of the host, as the measurements of 2026-12-21.
 - A rewrite of 4 KiB: the data alone; one copy with FUA, then the data (as the driver today); both copies with FUA at once, then the
   data (D61). Alone and with several in flight; the medians and the 99th percentile.
 - The copies near each other and far apart, as the format places them: two seeks on an HDD.
+- The read back of D63 (added on 2026-12-23): one place of each block published, at once, after the flush; with one block, with 16 and with 256, as a sync
+  after writes far apart publishes one for each 77 MiB of slots it wrote to (D64); the three writes of each in the batch before.
 - With the FUA emulated each copy costs a flush of the whole drive. So also: both copies with no FUA and one flush after them, in place of
   two FUAs; and one flush for many write backs at once.
 - A control: the same with no FUA and no flush must be much faster, else the drive or the file system hides the cost.
 - Nothing else heavy runs on the host meanwhile: after the runs of the checker.
 - If it is too dear, the protocol is thought over again before the matrix.
 
-**4. 96, its half with a first write back, closed with no flush more?** (from the night, agreed on 2026-12-23) The flush before the ack lies, a
+**4. 96, its half with a first write back, closed with no flush more?** (from the night, agreed on 2026-12-23; tried the same day: [no](#96-with-a-first-write-back-no-way-without-a-flush-more-2026-12-23)) The flush before the ack lies, a
 crash drops the publication, and zeros are read for data a flush acknowledged (`KnownLieSilentNew.cfg`). By then the data and the pair of CRCs are
 durable by the first flush, and their generation is above the table, so the image still tells of them. The rule to try: a resume takes such a
 chunk as written, in place of giving zeros.
@@ -1281,3 +1283,110 @@ mutation; the counts of FINDINGS; the invariants PROTOCOL explains; the decision
 Controls: a copy of the tree broken in one place at a time, ten ways, each check by one at least: each named, and the tree itself gives the three
 problems of `docs/ru` alone. It compares no numbers: that DEPLOY still had 155 mutations was seen by hand, see
 [T7](T7-site.md#the-numbers-of-the-models-kept-by-the-tool-the-user-2026-12-23-not-urgent).
+
+## The two faults added: an emulated FUA, a cache lost, 2026-12-23
+
+Items 1 and 2 of [before the matrix](#before-the-matrix-the-fua-of-a-drive-that-has-none-and-the-price-of-d61-the-user-2026-12-22), in the slice, the sync, the
+copies and the change of the table.
+
+**How they are in the models.** No constant more: a configuration has them by names in `Failing`, `Lies` and `Lying`, so those of before kept
+their states.
+
+- The flush of an emulated FUA, by the place written: the pair, the data in place, the log, a cancel; and of another chunk, stripe or block
+  (`other`), of which only what the drive drops is seen. Good, it makes all that ended before durable; lying, it leaves the write in the cache;
+  refused, it fails the write and may drop any of the cache.
+- The cache lost: all of it gone at once, what had gone to the medium before being the step there was already (`Destage`). In the slice also between
+  a write with FUA and its flush, which then succeeds with nothing left ("gone"): no configuration has it yet, as 115 comes first; the ways to
+  close 115 were run with it.
+- `Bitmaps.tla` has the cache lost, as it has the publication, not the emulated FUA: beside a write of the log or a cancel nothing of its block is in the cache,
+  and the slice has both.
+
+**What was read first**, in Linux 6.18: [RESEARCH.md](../../docs/en/RESEARCH.md#what-linux-does-with-fua-and-with-a-drive-that-restarts-2026-12-23). Two things there changed the
+rule as the plan had it: a device of LVM or md always says it has FUA, so the driver cannot ask; and each of the two copies of a pair may have a
+flush of its own.
+
+**What came of it**, findings 112 to 116:
+
+| Finding | One fault | What it does | State in the models |
+| --- | --- | --- | --- |
+| 112 | the flush of an emulated FUA refused, of any chunk | data a later flush acknowledges is nowhere, a read fails, no crash | closed: any write with FUA that fails counts as a refused flush |
+| 113 | the same, of one copy of a pair | the other copy, said to be written, is gone too: a read fails after a crash | closed: that copy is written again alone before it counts |
+| 114 | that flush lies after the pair | a read of data acknowledged fails after a crash | a limit below `strict` |
+| 115 | the cache lost with nothing told | before the first flush of a sync a read fails, no crash; before the publication's zeros or old data, silent, after a crash | the wrong data closed, the read error a limit below `strict` |
+| 116 | an ordinary refused flush, D59 and D61 as committed | a chunk nobody touched reads no more after a crash, as its neighbour's block was dropped and its generation published | closed: a block last written with no FUA is written again first |
+
+116 is no fault of the two: the copies had it since D61, and no configuration that drops both copies checked `Kept`. The first form of its fix had a
+hole of the same kind, found by reading the diff: the next table after a refused suspend was not told that the block has to be written again. `Kept`
+cannot be asked there, as what was written since the last flush goes with the table (D56, a limit), so `KeptOld` asks it of the chunks nobody wrote
+(`CopiesReload.cfg`).
+
+**The ways to close 114 and 115**, each in a copy of the slice (`~/.cache/dcorr-tla/variants-114-115`), two writes or discards and a crash, the first for the
+pair alone, the last two with all five invariants:
+
+| Way | Closes | Price |
+| --- | --- | --- |
+| The pair in turn, each copy with a flush of its own | 114, one lie, not two in a row | a flush of the whole drive more for each street rewritten, on a drive with no FUA |
+| One place of the publication read back after its flush, before the ack | the silent half of 115 | a read of 4 KiB for each block a sync publishes, one about 3% of a write and a flush ([measured](../../docs/en/RESEARCH.md#a-read-back-after-a-flush-measured-2026-12-21)) |
+| And what was written since the last good flush read back after the first flush of the sync | 115 whole | a read of as much as was written; small for a sync after a few writes, dear for a stream |
+| All three at once, with the cache lost before the flush of an emulated FUA too | 114 and 115 | their sum |
+
+A canary, one sector read back for all of a batch, closes nothing in a model, as the drive may have written it to the medium alone; it lowers the
+odds. Linux tells of a restart of the drive in the log, by an event to user space and, for SCSI and USB, by a counter in the kernel: of use to the
+program beside the driver of [K10j](K10j-reliability-levels.md), not to a sync.
+
+**Decided by the user, 2026-12-23:**
+
+1. The rules of 112, 113 and 116: [D62](../../docs/en/DECISIONS.md#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again).
+2. 115: the publication read back at every level, what was written since the last good flush at `strict` only:
+   [D63](../../docs/en/DECISIONS.md#d63-the-publication-read-back-after-its-flush-before-the-ack). The first is in the slice, the bitmaps and the sync since; the second comes with the levels,
+   so `KnownCacheLost.cfg` and `KnownSyncCacheLost.cfg` stay. The price of a read back goes into item 3, measured with that of D61.
+   Its first form had no end (117): "not there, published again" goes on for ever over a place that never shows the block. A mutation showed it, whose run
+   did not end at 131 million states. Now another place of the group is asked, the block is published again once, and then the sync fails as by a refused flush;
+   checked with the cache lost twice.
+3. 114: the pair in turn at `strict` only, a limit below it. To be asked in [the matrix](K10i-fault-matrix.md) first: whether it takes a flush more at all.
+
+**Found in checking it: the cache lost twice, 118.** After a discard, one block for the bits and another for the table of generations:
+
+1. the sync of the discard is acknowledged; the cache is lost with the zeroed entries in it, so the medium keeps the CRC of before the discard;
+2. the first write after the discard, its pair and its data, with no FUA, are lost with the cache too;
+3. the sync of that write publishes the bit and the table in one batch, and a crash keeps the block of the bits and drops that of the table.
+
+The CRC of before the discard is in force again and accepts the data of before it, where zeros were acknowledged: the old data, silent. Two lying flushes do the same, the last of the
+first sync and the first of the second. Two faults of one cause, which point 2 of D49 does not allow. The slice cannot show it, as it keeps the bit and the table in one block. The mutation of 117 hid it for a while: its configuration broke the
+same invariant by itself, so the mutation was "caught" for nothing.
+
+| Way, each in a copy of the model of the sync | The cache lost twice | Two lies | Price |
+| --- | --- | --- | --- |
+| The bits and the generations of the same chunks in one block | closed, 2,057,480 states | closed, 896,891 | no write and no flush more at a discard; the same room, 13 blocks a group of 1 GiB against 8 of bits and 5 of the table; a sync after rewrites far apart publishes up to 2.6 times as many blocks, one for 77 MiB of slots against 216; one after first writes close together one block for two, far apart as many |
+| The zeroed entries read back after the last flush | closed, 3,327,276 | not, as the cache answers the read | a read of 4 KiB for each block of entries zeroed: 1.8 GiB for a TRIM of 100 GiB |
+
+**Decided by the user on 2026-12-23: the first**, [D64](../../docs/en/DECISIONS.md#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header), with the block written out byte by byte at the user's word. It only takes
+behaviours away from the model, a crash or the drive no longer parting the two. Writing the bytes out showed 119: the generations of 4 bytes had no rule for the
+end of their count.
+
+**What was run, 2026-12-23**, on the models as they are committed, counted by what has a result in the record of the checks, not by what failed:
+
+- 168 of the 178 configurations of the slice, the copies, the bitmaps, the sync and the change of the table, whole but for the two simulated
+  (200,000 behaviours each): every one with the result it should have, the 16 known faults among them. The counts are in [DEPLOY.md](../../docs/en/DEPLOY.md#checking-the-model).
+- Not run again: `SliceAckedLostOld.cfg`, `SliceDiscardLost.cfg`, `SliceDroppedTwoCrashes.cfg`, `SliceFaults.cfg`, `SliceRestart.cfg`,
+  `SliceTornCrashesNew.cfg`, `SliceTornCrashesOld.cfg`, `SliceTornEntriesOne.cfg`, `CopiesMisdirectedData.cfg` and `CopiesNew.cfg`. In the last two
+  nothing is refused, and every other configuration of the copies of which that is true gave the count of states of before D62. Of the slice every
+  other one of before D62 and D63 gave the same count, those with the same faults and fewer writes or crashes among them. No mutation rests on one of
+  the ten.
+- The 179 mutations of `model/MUTATIONS`, each caught, each on a configuration that passes without it.
+- The 97 traces of `model/traces`: 86 as they say, the other 11, those of the bitmaps, refused as before, till the driver takes D54.
+- Not run: `model/Parity.tla` and its contract, whose code did not change; the farm, as the driver did not change.
+
+## 96 with a first write back: no way without a flush more, 2026-12-23
+
+Item 4 of [before the matrix](#before-the-matrix-the-fua-of-a-drive-that-has-none-and-the-price-of-d61-the-user-2026-12-22), tried in a copy of the slice
+(`~/.cache/dcorr-tla/variants-96`). **It fails, and so does any other rule.**
+
+- *The rule*, a resume that takes a chunk with its bit clear for written where its pair is above the table and its data passes, gave the data of a chunk after its
+  discard was acknowledged, where today a resume rightly gives zeros.
+- *Why no rule does*: two histories leave one image, the log, the generations and the parity included. A chunk is written for the first time, the first flush is
+  good, the one before the ack lies, the write is acknowledged, a crash drops the publication: the read must give the data. The same with a discard after the write
+  back, and the flush from above after it: the read must give zeros. Each has one lie and one crash. Asked of the slice as it is, as two invariants that say an image with
+  its one obligation is not reached: both are broken, with the parity deferred and without.
+- So the other half of 96, with a chunk written before, for which the night had a pair by hand, and this one stand alike: with the whole publication under one flush nothing closes them,
+  and the second flush of `strict` stays, or something durable by a write of its own before the ack, which is a flush too on a drive with no FUA.

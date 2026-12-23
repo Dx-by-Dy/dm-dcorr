@@ -200,8 +200,8 @@ in a run, **From reading** means it was only found in the code.
   that fails rebuilt in place before a write back. A way for what is left is to be looked for.
 - **A flush that lies, one fault of its batch, gives zeros or old data for data a flush acknowledged.** Found on 2026-12-22
   by the slice and the model of the sync, with a flush that says it succeeded and made nothing durable, its writes left in the
-  cache of the drive till it destages them, the next good flush or a crash; a write with FUA stays honest there (a drive
-  without FUA has it emulated by Linux with a flush, which a lying drive would not honour either: not in the models yet, planned before the matrix of faults). One lie
+  cache of the drive till it destages them, the next good flush or a crash; a write with FUA stays honest there (that of a drive
+  without FUA, emulated by Linux with a flush: the next item). One lie
   and one crash, against point 1 of [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands); not run in the VM.
   The last flush before the ack lying: the publication of the bitmap of written chunks, all three places, is dropped with
   the table of the generations, zeros for data acknowledged at a first write back, the old data after a discard acknowledged (96,
@@ -219,7 +219,25 @@ in a run, **From reading** means it was only found in the code.
   batch would pass the model of the lie as well, at the same cost, and are not taken, by the user's word of 2026-12-22: a drive
   that ignored a flush may well ignore the next one, so more flushes raise the reliability on paper, not in practice. The split
   stands on the same ground, one lie and not two in a row, which is to be weighed with it. 98 would take a flush between the parity and the clear in every sync, or the clear left to the next sync. By [D60](DECISIONS.md#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees)
-  the split and the flush of 98 are for the level `strict` only, 96 a limit at the others. Generations in the entries do not close 96: the lie drops the publication, the table and the trailing copies together.
+  the split and the flush of 98 are for the level `strict` only, 96 a limit at the others. No rule of a resume closes it with the publication under one flush: a first write, and the same with a discard after it, each acknowledged under the lie, leave one image of the device where the first asks for the data and the second for zeros (run on 2026-12-23). Generations in the entries do not close 96: the lie drops the publication, the table and the trailing copies together.
+- **A drive with no FUA, and one that loses its cache with nothing told.** Found on 2026-12-23 by the slice, the sync and the
+  copies, not run in the VM. Most drives of home users have no FUA, or Linux does not use it: a write with FUA is then the write and
+  a flush of the whole cache; and a drive may restart by itself, or drop its cache at a flush of another user of it, with the next
+  flush good (what Linux does then is in [RESEARCH.md](RESEARCH.md#what-linux-does-with-fua-and-with-a-drive-that-restarts-2026-12-23)).
+  - That flush refused may drop writes of other chunks that had ended well (112), or the other copy of the pair (113), and any refused
+    flush a block of entries whose generation is published next (116). Closed in the models by [D62](DECISIONS.md#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again), to go into the driver with
+    [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them), [D59](DECISIONS.md#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks) and [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it).
+  - The cache lost before the flush of the publication gave zeros or old data without an error after a crash (115): closed in the models by
+    [D63](DECISIONS.md#d63-the-publication-read-back-after-its-flush-before-the-ack), one place of each block published read back before the ack; not in the driver.
+  - The cache lost before the first flush of a sync loses data the sync acknowledges, a read of it failing (115,
+    `model/cfg/slice/KnownCacheLost.cfg`, `model/cfg/sync/KnownSyncCacheLost.cfg`): a limit below the level `strict`, which reads back what was
+    written since the last good flush too (D63, point 2; run in a copy of the slice).
+  - The cache lost twice, or two flushes that lie, gave the data of before a discard, silent (118): closed in the models by [D64](DECISIONS.md#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header), the bits and the table of
+    generations in one block of the header, with its layout; to go into the format with 34 and 40. The generations there have 4 bytes and are to be compared by
+    their difference (119), which no model has.
+  - That flush lying after the pair fails a read after a crash (114, `model/cfg/slice/KnownFuaLiePair.cfg`), never wrong data: a limit below
+    `strict`, which writes the pair in turn, each copy with a flush of its own (run in a copy of the slice). Whether it can be had with no
+    flush more is asked in the matrix of faults of the models.
 - **A lost write of the metadata, the bitmaps and the entries.** The research of 2026-12-22, from sources only ([What can be
   checked of a drive whose acknowledgements are not
   trusted](RESEARCH.md#what-can-be-checked-of-a-drive-whose-acknowledgements-are-not-trusted-2026-12-22)): nothing can be

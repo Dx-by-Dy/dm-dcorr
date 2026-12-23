@@ -660,7 +660,7 @@ PairWs == [x \in {"L"} |-> E(ram.job.val, ram.job.prev, FALSE, ram.eg + 1)]
 The pair written for another chunk of the block carries the entry of a chunk not settled without the mark that both its CRCs
 count: the next publication takes the one the data passes out of force.
 <<<
-OfNeighbor == Pair(E(ram.l, ram.t, Unsettled, ram.eg + 1))
+OfNeighbor == Pair(E(ram.l, ram.t, Unsettled \/ (ram.since /\ ram.unsure), ram.eg + 1))
 ===
 OfNeighbor == Pair(E(ram.l, ram.t, FALSE, ram.eg + 1))
 >>>
@@ -700,17 +700,17 @@ A stripe operation writes the parity beside the pair of its chunk, not after it 
 ## resync-before-the-clear SliceStrandedCrash.cfg NotStranded
 The resync of a stripe with a chunk discarded writes the parity of zeros before the clear of the bit is durable (91).
 <<<
-    /\ Idle /\ Writable /\ ram.marked /\ ~ram.stuck /\ ~SettleDue /\ ~ram.clears
+Resyncs == Idle /\ Writable /\ ram.marked /\ ~ram.stuck /\ ~SettleDue /\ ~ram.clears
 ===
-    /\ Idle /\ Writable /\ ram.marked /\ ~ram.stuck /\ ~SettleDue
+Resyncs == Idle /\ Writable /\ ram.marked /\ ~ram.stuck /\ ~SettleDue
 >>>
 
 ## old-data-not-rebuilt-first SliceStrandedCrash.cfg AckedUnlessBlind
 Old data that fails its CRC marks the stripe, and the write back goes over it by a stripe operation, not rebuilt in place first (91).
 <<<
-    /\ Idle /\ Writable /\ ram.cache # None /\ Rebuilds /\ ~Unsettled
+Repairs == Idle /\ Writable /\ ram.cache # None /\ Rebuilds /\ ~Unsettled
 ===
-    /\ FALSE
+Repairs == FALSE
 >>>
 <<<
     /\ ~(ram.w.bit /\ Rebuilds)
@@ -740,7 +740,7 @@ Of two copies of a block of a bitmap the leading one is taken, whatever their ge
 ## marked-takes-the-crc-before SliceTornRefusedOld.cfg CopiesSound
 The rebuild in a stripe marked for its resync takes a value either CRC in force accepts, point 4 of D42 eased (105).
 <<<
-Taken == IF ram.marked THEN Solved = ram.l /\ ram.l # Empty /\ (Solved = ram.t \/ ram.since) ELSE Passes(Solved)
+Taken == IF ram.marked THEN Solved = ram.l /\ ram.l # Empty /\ (Solved = ram.t \/ Fresh) ELSE Passes(Solved)
 ===
 Taken == Passes(Solved)
 >>>
@@ -756,9 +756,9 @@ Clearable == ram.g.bit /\ ~ram.marked /\ ram.new = None
 ## block-without-the-mark CopiesTwo.cfg Kept
 The block written for another chunk carries a chunk with two CRCs in force without the mark that both count.
 <<<
-r.new[c] # r.old[c] /\ c \notin (r.since \ r.failed) \cup Under, r.gen + 1)]
+r.new[c] # r.old[c] /\ c \notin (r.since \ r.failed) \cup Under, gen)]
 ===
-FALSE, r.gen + 1)]
+FALSE, gen)]
 >>>
 
 ## failed-write-back-published CopiesFails.cfg Kept
@@ -803,9 +803,10 @@ Ready(c) == c \notin ram.since /\ ~SettleDue(c)
 ## data-after-a-refused-pair CopiesRefusedBoth.cfg Kept
 The data of a write back is sent though the writes of both copies of its block failed.
 <<<
-IF NoneTaken(e) THEN Fails(Sent(ram, e), Under) ELSE [Sent(ram, e) EXCEPT !.job.step = "data"]
+IF NoneTaken(e) THEN Fails(Sent(ram, ram.job.fua, e), Under)
+                   ELSE [Sent(ram, ram.job.fua, e) EXCEPT !.job.step = "data"]
 ===
-[Sent(ram, e) EXCEPT !.job.step = "data"]
+[Sent(ram, ram.job.fua, e) EXCEPT !.job.step = "data"]
 >>>
 
 ## copies-pin-marks-not-handed-over CopiesLastFlush.cfg CopiesSound
@@ -877,19 +878,24 @@ The first copy of the bitmap of written chunks is written before the flush that 
 ## ack-after-a-refused-flush BitmapsWrittenFails.cfg WrittenSound
 The flushes from above are acknowledged though the flush after the publication of the bitmap of written chunks was refused.
 <<<
-    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen] /\ UNCHANGED hist
+       \/ IsThere /\ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen, !.again = FALSE] /\ UNCHANGED hist
        \/ FlushFails("flush") /\ GivesUp
 ===
-    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen] /\ UNCHANGED hist
+       \/ IsThere /\ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen, !.again = FALSE] /\ UNCHANGED hist
        \/ FlushFails("flush") /\ hist' = Answer(TRUE) /\ ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.pend = FALSE]
 >>>
 
 ## generation-not-raised BitmapsWritten.cfg WrittenSound
-A sync publishes a block with the generation it had.
+A sync publishes a block with the generation it had, and the read back, of what was written, finds it there.
 <<<
                 ws == [i \in Group(g) |-> Block(g, ram.bits)] IN
 ===
                 ws == [i \in Group(g) |-> Block(ram.gen, ram.bits)] IN
+>>>
+<<<
+IsThere == \E i \in Group(ram.gen) : Held(i) = Block(ram.gen, ram.bits)
+===
+IsThere == TRUE
 >>>
 
 ## write-before-the-log BitmapsLog.cfg LogSound
@@ -1073,10 +1079,10 @@ A sync does not flush the data written back before it completes the flushes from
 ## sync-without-the-second-flush SyncNew.cfg FlushKept
 The flushes from above are completed before a flush has made the bitmap of written chunks and the table durable.
 <<<
-    /\ \/ /\ FlushOk("flush2")
+       \/ /\ IsThere /\ FlushOk("flush2")
           /\ ram' = [Released(ram) EXCEPT
 ===
-    /\ \/ /\ UNCHANGED <<dev, vol, n>>
+       \/ /\ UNCHANGED <<dev, vol, n>>
           /\ ram' = [ram EXCEPT
 >>>
 
@@ -1156,9 +1162,9 @@ A flush from above is acknowledged though a write back of its pass failed.
 ## sync-given-up-acknowledged SyncFails.cfg FlushKept
 The entries a pass gives up after a refused flush do not count as failed.
 <<<
-                              !.failed = @ \cup ram.due, !.due = {}]
+                              !.failed = @ \cup ram.due, !.due = {}, !.again = FALSE]
 ===
-                              !.due = {}]
+                              !.due = {}, !.again = FALSE]
 >>>
 
 ## sync-failed-write-back-published SyncFails.cfg OutAfterData
@@ -1306,9 +1312,9 @@ ParityGood == (ram.parity = None \/ Par = ram.parity \/ ram.psince) /\ \A d \in 
 ## slice-fresh-rebuilt-by-either-copy SliceDroppedRebuild.cfg NoSilent
 A rebuild of X takes a value the trailing copy accepts while X is fresh, in a stripe not marked (finding 60).
 <<<
-(Solved = ram.t \/ ram.since) ELSE Passes(Solved)
+(Solved = ram.t \/ Fresh) ELSE Passes(Solved)
 ===
-(Solved = ram.t \/ ram.since) ELSE Solved \in {ram.l, ram.t} \ {Empty}
+(Solved = ram.t \/ Fresh) ELSE Solved \in {ram.l, ram.t} \ {Empty}
 >>>
 
 ## sync-discard-drops-the-parity-entry SyncLostMember.cfg AckedGiven
@@ -1398,9 +1404,9 @@ a value the trailing copy alone accepts (finding 62, D53).
 ## slice-read-only-settles SliceTables.cfg ReadOnlyKept
 A table read only settles a chunk after a read, as `cache_settle_reads` does (finding 62).
 <<<
-    /\ Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
+Settles == Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
 ===
-    /\ Idle /\ SettleDue /\ ~ram.shut
+Settles == Idle /\ SettleDue /\ ~ram.shut
 >>>
 
 ## slice-read-only-rebuilds-in-place SliceReadOnly.cfg ReadOnlyKept
@@ -1559,4 +1565,144 @@ with two CRCs in force loses the one its data passes, and a plain crash fails a 
                              !.ep = c.eg, !.tbl = c.eg, !.clears = ~ro]
 ===
                              !.ep = Top(e), !.tbl = c.eg, !.clears = ~ro]
+>>>
+
+## refused-fua-not-a-flush SliceFuaRefusedOld.cfg LogSound
+The flush of an emulated FUA refused fails the write it was for and nothing else: the kept entries, which it may have dropped, are not
+written again (112). The parity dropped under a clear of the log comes a step before the data acknowledged (AckedAvailable).
+<<<
+AfterFua(r) == Refused(r)
+===
+AfterFua(r) == r
+>>>
+
+## refused-pair-fresh SliceFuaRefusedOld.cfg AckedAvailable
+A chunk whose pair was refused passes as a fresh one, by its new CRC alone, though its data was never sent.
+<<<
+!.since = TRUE, !.unsure = TRUE]
+===
+!.since = TRUE]
+>>>
+
+## refused-pair-published SliceFuaRefusedOld.cfg AckedAvailable
+The generation of a pair that was refused is published by the next sync, which takes the CRC before out of force.
+<<<
+    /\ ram' = [Marked(AfterFua(ram)) EXCEPT !.pc = "idle", !.job = None, !.eg = @ + 1, !.l = ram.job.val, !.t = ram.job.prev,
+===
+    /\ ram' = [Marked(AfterFua(Written(ram))) EXCEPT !.pc = "idle", !.job = None, !.l = ram.job.val, !.t = ram.job.prev,
+>>>
+
+## refused-log-taken-fua SliceFuaRefusedOld.cfg LogSound
+The first copy of the log refused, the block counts as written, and the write to the stripe goes on.
+<<<
+!.g = Bit(@.gen + 1, TRUE, @.first, TRUE)]
+===
+!.g = Bit(@.gen + 1, TRUE, @.first, FALSE)]
+>>>
+
+## sync-refused-fua-not-a-flush SyncFuaRefused.cfg FlushKept
+As refused-fua-not-a-flush, in the stripe: a write of one member or of another stripe refused, and what it dropped of another member
+is acknowledged (112).
+<<<
+AfterFua(r) == Refused(r)
+===
+AfterFua(r) == r
+>>>
+
+## copies-refused-fua-not-a-flush CopiesFuaRefusedNew.cfg Kept
+As refused-fua-not-a-flush, in the block: the pair of a first write back, sent with no FUA, is not written again (112).
+<<<
+AfterFua(r) == Refused(r)
+===
+AfterFua(r) == r
+>>>
+
+## pair-taken-by-one-copy CopiesFuaRefusedNew.cfg Kept
+One copy of the pair said to be written is enough to go on, though the flush refused for the other may have dropped it (113).
+<<<
+ram' = [r EXCEPT !.job.step = "again"]
+===
+ram' = [r EXCEPT !.job.step = "data"]
+>>>
+
+## dropped-block-published CopiesZeroRefused.cfg Kept
+After a refused flush only the pairs of first write backs are written again, not a block whose entries were zeroed: its generation
+is published though the drive may have dropped it, and its neighbours read stale (116).
+<<<
+Refused(r) == [r EXCEPT !.redo = @ \/ r.loose]
+===
+Refused(r) == [r EXCEPT !.redo = r.first # {}]
+>>>
+
+## loose-not-handed-over CopiesReload.cfg KeptOld
+A suspend whose flush was refused does not tell the next table that the block went last with no FUA: its generation is published
+though the drive may have dropped it, and a chunk nobody wrote reads stale (116).
+<<<
+!.gave = ram.gave, !.loose = ram.loose,
+===
+!.gave = ram.gave,
+>>>
+
+## publication-not-read-back SliceCacheLostNew.cfg WrittenSound
+The publication is taken for durable after its flush, not read back: the device had lost its cache, and the flush succeeded with
+nothing left (115).
+<<<
+IsThere == \E x \in Group(ram.w.gen) : View(x) = TBlock(ram.w.gen, PubBit(ram), PubEg(ram))
+===
+IsThere == TRUE
+>>>
+
+## sync-publication-not-read-back SyncCacheLost.cfg NoSilent
+The same in the sync of a stripe (115).
+<<<
+IsThere == Over(vol.W, dev.W) = PubW /\ Over(vol.X, dev.X) = PubX
+===
+IsThere == TRUE
+>>>
+
+## bitmap-not-read-back BitmapsCacheLost.cfg WrittenSound
+The same of the block of the bitmap with its places (115).
+<<<
+IsThere == \E i \in Group(ram.gen) : Held(i) = Block(ram.gen, ram.bits)
+===
+IsThere == TRUE
+>>>
+
+## publication-lost-twice-acknowledged SliceCacheLostTwice.cfg WrittenSound
+No place shows the block after it was published again, and the sync goes on as if one did: the device had lost its cache twice (117).
+<<<
+       \/ /\ ~IsThere /\ ram.again /\ Flush("flush2")
+          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE, !.sent = {}, !.again = FALSE]
+          /\ hist' = Failed(hist)
+       \/ /\ IsThere /\ Flush("flush2")
+===
+       \/ /\ IsThere \/ ram.again
+          /\ Flush("flush2")
+>>>
+
+## sync-publication-lost-twice-acknowledged SyncCacheLostTwice.cfg NoSilent
+The same in the sync of a stripe (117).
+<<<
+       \/ ~IsThere /\ ram.again /\ FlushOk("flush2") /\ GivesUp /\ hist' = Answer(FALSE)
+       \/ /\ IsThere /\ FlushOk("flush2")
+===
+       \/ /\ IsThere \/ ram.again
+          /\ FlushOk("flush2")
+>>>
+
+## bitmap-lost-twice-acknowledged BitmapsCacheLost.cfg WrittenSound
+The same of the block of the bitmap with its places (117).
+<<<
+       \/ ~IsThere /\ ram.again /\ FlushOk /\ GivesUp
+       \/ IsThere /\ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen, !.again = FALSE] /\ UNCHANGED hist
+===
+       \/ (IsThere \/ ram.again) /\ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen, !.again = FALSE] /\ UNCHANGED hist
+>>>
+
+## bits-and-table-in-two-blocks SyncCacheLostTwice.cfg NoSilent
+The bits of the chunks and the generations of their entries are two blocks of the header, and a crash keeps the first and drops the second (118).
+<<<
+X |-> IF w THEN Over(vol.X, dev.X) ELSE dev.X, par |->
+===
+X |-> dev.X, par |->
 >>>

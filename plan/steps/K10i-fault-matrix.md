@@ -28,7 +28,9 @@ passed without losing what they were to lose (107).
 - **A weaker protection is an outcome of its own**, not a pass (the user, 2026-12-22): else a case as 98 is not seen.
 - **Pairs of different causes are counted too**, though D49 does not ask for them (the user, 2026-12-22: it depends on the fault, but
   rather yes, at least to know of them). They are shown, not taken for errors by themselves; which of them is to be closed is decided
-  fault by fault. Pairs of one cause are judged by point 2 of D49.
+  fault by fault. Pairs of one cause are judged by point 2 of D49. One is known already (2026-12-23, run in a copy of the slice): the cache lost with
+  one place of three of a publication on the medium, which then does not read at a resume, gives zeros for data acknowledged
+  ([D63](../../docs/en/DECISIONS.md#d63-the-publication-read-back-after-its-flush-before-the-ack)); all three places read back would close it, three reads for one.
 
 **What makes it worth believing:**
 
@@ -193,13 +195,21 @@ what is not closed; this says what no rule can close, and where we pay more than
 2. *Is each link of the order needed?* A link is taken out and the same search made. A pair found: with this content on the drive and these
    faults the link is needed, whatever the resume does. None: it may go by detection, and a flush with it. With every link of the longest
    chain proven, Mirsky's theorem gives the fewest rounds of flushes, and not only for the order we happened to choose.
+
+   The first link to ask it of (the user, 2026-12-23): **the flush between the two copies of a pair**, by which `strict` closes 114, the lie of the flush of
+   an emulated FUA. Is there no way without that flush more? One to try first, reasoned and not run: the parity of a rewrite held back until the first
+   flush of the sync is good, which makes the pair good too, then written with the publication, before the flush of the ack. If the pair is dropped
+   the old parity then still gives the old data under the old CRC, with no flush more. It says nothing where the parity was deferred, as there is no parity of
+   the old data to hold.
+
 3. *Is the format the limit?* The pair says what a third witness would have to tell apart: the bits it costs, or that it has to live off
    the drive, as when the whole drive goes back to an older state of its own.
 
 A pair is a proof whatever the bounds of the model, provided the model allows nothing the drive or the driver could not do. No pair
 within the bounds proves nothing. A positive control: finding 81, whose two histories are known, has to come out of the search, with the
 order of the sync and the resume of that day: its second history needs a resume that writes the block of the bitmap and the zeroed entries in
-one batch, so the pair proves nothing of a resume with another order of its writes (the text of 81 narrowed on 2026-12-23).
+one batch, so the pair proves nothing of a resume with another order of its writes (the text of 81 narrowed on 2026-12-23). A second one, on the protocol as it is: 96 with
+a first write back, whose two histories the slice gave on 2026-12-23 ([the step](K10i-sync-and-format.md#96-with-a-first-write-back-no-way-without-a-flush-more-2026-12-23)).
 By reasoning, not by search: the parity a small write has to change (the least of an MDS code), and what `m` parities can correct with
 the places known and not known (the Singleton bound).
 

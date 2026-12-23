@@ -16,7 +16,9 @@
 (* - the bitmap of written chunks, with the table: after a crash a bit and *)
 (*   the generation are as the last sync made them durable, or as a sync   *)
 (*   under way was writing them (bits, tbl); after a restart of the host   *)
-(*   they are as the device holds them, its cache included (held, tblh);   *)
+(*   they are as the device holds them, its cache included (held, tblh).   *)
+(*   The bits and the table are chosen apart, which one block for both does *)
+(*   not do (D64): more than the device can do, so what holds here holds;   *)
 (* - the log: a stripe is marked at a resume unless a sync has found it    *)
 (*   with nothing to wait for since the last write to it (clean);          *)
 (* - the parity: in a stripe not marked it gives the last value written    *)
@@ -52,7 +54,8 @@ CONSTANTS
     Written,        \* those chunks
     Losing,         \* the writes the device may lose: of "data", "L", "T"
     Failing,        \* the requests that may fail: of "data", "L", "T", "flush", "last", the last flush of a
-                    \* sync, and "open", the flush of a resume
+                    \* sync, "open", the flush of a resume, and the flush of an emulated FUA: "fua", after a write of
+                    \* this block or of its data, and "other", after one elsewhere
     Dropping,       \* what a flush that fails may drop, some of one write or all: of "data", "L", "T"
     Unreading,      \* the copies of the block that may stop reading, and read again later: of "L", "T"
     Damaging,       \* what damage may hit: of "data", "L", "T"
@@ -127,34 +130,38 @@ Load(r) ==
               !.old = [c \in Chunks |-> IF out = Copy THEN None ELSE old(c)],
               !.bad = out \cup {x \in Copy : \E c \in Chunks : View(x, c) = Bad}, !.gen = Largest(r)]
 
-(* pc: what the sync is at; "down" after a crash, "off" after a restart of   *)
-(* the host, "next" for a table that takes over the bitmap of another. gen:  *)
-(* the generation of the block last written; pub: the one a publication      *)
-(* gives the table; tbl: the one the table has. bad: the copies that did     *)
-(* not read or whose last write failed. since: the chunks written back since *)
-(* the last flush that a publication followed; failed: of them those whose   *)
-(* write back failed, so either CRC may be that of their data; first: of     *)
-(* them those first written back, whose pair went with no FUA, and redo: a   *)
-(* flush was refused since, which may have dropped it. zero: the chunks      *)
-(* whose entries a sync has to zero. hold: this sync leaves the block as     *)
-(* the last publication had it. bit: the chunks whose bit is set. clears: a  *)
-(* clear of the bitmap is not durable yet. marked: the stripes that wait for *)
-(* their resync. cache: the data to write back. disc: the discards that      *)
-(* wait. job: the write back or the settle under way. serving: the sync      *)
-(* completes the flush from above. shut: the flushes of the resume were      *)
-(* refused, so nothing is written until the next one; while the table is not *)
-(* up, that one of them was. took: the bitmap of a table shut is the one it   *)
-(* took over with clears not durable, not one it read.                       *)
+(* pc: what the sync is at; "down" after a crash, "off" after a restart of  *)
+(* the host, "next" for a table that takes over the bitmap of another. gen: *)
+(* the generation of the block last written; pub: the one a publication     *)
+(* gives the table; tbl: the one the table has. bad: the copies that did    *)
+(* not read or whose last write failed. since: the chunks written back      *)
+(* since the last flush that a publication followed; failed: of them those  *)
+(* whose write back failed, so either CRC may be that of their data; first: *)
+(* of them those first written back, whose pair went with no FUA. loose:    *)
+(* the block was last written with no FUA, for a first write back or to     *)
+(* zero entries, and no flush has covered it; redo: a flush was refused     *)
+(* since, which may have dropped it, and with it the generation of every    *)
+(* chunk of the block, so it is written again before a publication gives    *)
+(* that one (116). zero: the chunks whose entries a sync has to zero. hold: *)
+(* this sync leaves the block as the last publication had it. bit: the      *)
+(* chunks whose bit is set. clears: a clear of the bitmap is not durable    *)
+(* yet. marked: the stripes that wait for their resync. cache: the data to  *)
+(* write back. disc: the discards that wait. job: the write back or the     *)
+(* settle under way. serving: the sync completes the flush from above.      *)
+(* shut: the flushes of the resume were refused, so nothing is written      *)
+(* until the next one; while the table is not up, that one of them was.     *)
+(* took: the bitmap of a table shut is the one it took over with clears not *)
+(* durable, not one it read.                                                *)
 Start(bit, marked, clears, table) ==
     [pc |-> "idle", new |-> NoBlock, old |-> NoBlock, gen |-> 0, pub |-> table, tbl |-> table, bad |-> {},
-     since |-> {}, failed |-> {}, first |-> {}, redo |-> FALSE, zero |-> {}, hold |-> FALSE, gave |-> NoBlock,
+     since |-> {}, failed |-> {}, first |-> {}, loose |-> FALSE, redo |-> FALSE, zero |-> {}, hold |-> FALSE, gave |-> NoBlock,
      bit |-> bit, clears |-> clears, marked |-> marked, cache |-> NoBlock, disc |-> {}, job |-> None,
      serving |-> FALSE, shut |-> FALSE, took |-> FALSE]
 (* What the next table takes over with the bitmap: the pin marks (D52), the *)
 (* generation to publish, and what a table shut gave a read.                *)
 Taking(r) ==
     [r EXCEPT !.since = ram.since, !.failed = ram.failed, !.first = ram.first, !.redo = ram.redo, !.zero = ram.zero,
-              !.gave = ram.gave, !.pub = IF ram.pub > @ THEN ram.pub ELSE @]
+              !.gave = ram.gave, !.loose = ram.loose, !.pub = IF ram.pub > @ THEN ram.pub ELSE @]
 
 Init ==
     LET value == [c \in Chunks |-> IF c \in Written THEN Old ELSE Zero]
@@ -227,22 +234,34 @@ Misdirected ==
 (* what it gave before: zeros for a chunk whose bit was clear, which is     *)
 (* durable while its first data is in the cache. h: the history to go on    *)
 (* from.                                                                    *)
-Drops(gone, h) ==
-    /\ vol' = [x \in DOMAIN vol |-> [c \in Chunks |-> IF c \in gone[x] THEN None ELSE vol[x][c]]]
-    /\ hist' = [c \in Chunks |-> IF c \in gone["data"]
+Drops(held, gone, h) ==
+    /\ vol' = [x \in DOMAIN vol |-> [c \in Chunks |-> IF c \in gone[x] THEN None ELSE held[x][c]]]
+    /\ hist' = [c \in Chunks |-> IF c \in gone["data"] /\ vol["data"][c] # None
                                  THEN WriteLost(h[c], IF env.bits[c] = {FALSE} THEN Zero ELSE dev["data"][c])
                                  ELSE h[c]]
-FlushFails(which, h) ==
+(* held: the cache as the flush finds it.                                   *)
+FailsWith(which, held, h) ==
     /\ "fails" \in Ends(which)
     /\ n' = Count(n, "fails")
     /\ UNCHANGED dev
-    /\ LET In(x) == {c \in Chunks : vol[x][c] # None} IN
-       \/ vol' = vol /\ hist' = h
-       \/ \E x \in Dropping : \E S \in (SUBSET In(x)) \ {{}} : Drops([y \in DOMAIN vol |-> IF y = x THEN S ELSE {}], h)
-       \/ Drops([y \in DOMAIN vol |-> IF y \in Dropping THEN In(y) ELSE {}], h)
-(* A refused flush has the pairs that went with no FUA written again by the *)
-(* next sync, as it may have dropped them.                                  *)
-Refused(r) == [r EXCEPT !.redo = ram.first # {}]
+    /\ LET In(x) == {c \in Chunks : held[x][c] # None} IN
+       \/ vol' = held /\ hist' = h
+       \/ \E x \in Dropping : \E S \in (SUBSET In(x)) \ {{}} : Drops(held, [y \in DOMAIN vol |-> IF y = x THEN S ELSE {}], h)
+       \/ Drops(held, [y \in DOMAIN vol |-> IF y \in Dropping THEN In(y) ELSE {}], h)
+FlushFails(which, h) == FailsWith(which, vol, h)
+(* A refused flush has the block written again by the next sync, if it went  *)
+(* with no FUA, as it may have dropped it.                                  *)
+Refused(r) == [r EXCEPT !.redo = @ \/ r.loose]
+(* A drive with no FUA has it emulated, by a flush after the write, which    *)
+(* may be refused: the write fails, though it may be in the cache still, and *)
+(* the device may drop writes that ended well before. The driver cannot ask  *)
+(* whether it is, as a device stacked on the drive says it has FUA, so it    *)
+(* takes any write with FUA that fails for a refused flush, whatever it was   *)
+(* for (112). Of the pair the copy said to be written does not count then, as *)
+(* its own flush may have come after the one refused, which had dropped it    *)
+(* (113): it is written again alone, and counts if that ends well, so that a  *)
+(* copy that never takes a write does not stop those of the chunk.            *)
+AfterFua(r) == Refused(r)
 
 -----------------------------------------------------------------------------
 (* What RAM says of a chunk. *)
@@ -281,8 +300,9 @@ Rebuilt(c) == {v \in Solves(c) : Takes(v, c)}
 (* fresh or under this write back, whose old one a publication is to take   *)
 (* out of force. It repairs a copy that did not read. Each of the two       *)
 (* writes ends for itself; one of them taken is enough to go on.            *)
-Image(r) ==
-    [c \in Chunks |-> E(r.new[c], r.old[c], r.new[c] # r.old[c] /\ c \notin (r.since \ r.failed) \cup Under, r.gen + 1)]
+BlockOf(r, gen) ==
+    [c \in Chunks |-> E(r.new[c], r.old[c], r.new[c] # r.old[c] /\ c \notin (r.since \ r.failed) \cup Under, gen)]
+Image(r) == BlockOf(r, r.gen + 1)
 PairEnds ==
     {e \in [Copy -> {"ok", "lost", "fails"}] :
         /\ \A x \in Copy : e[x] \in Ends(x)
@@ -299,7 +319,12 @@ SendPair(block, fua, e) ==
         /\ n' = [n EXCEPT !.losses = @ + Cardinality({x \in Copy : e[x] = "lost"}),
                           !.failures = @ + Cardinality({x \in Copy : e[x] = "fails"}),
                           !.cached = [x \in DOMAIN @ |-> IF x = "data" THEN @[x] ELSE IF e[x] = "lost" THEN block ELSE NoBlock]]
-Sent(r, e) == [r EXCEPT !.gen = @ + 1, !.bad = {x \in Copy : e[x] = "fails"}]
+(* Nothing looks at loose where no flush may be refused.                    *)
+Refusable == Failing \cap {"flush", "last", "open", "fua", "other"} # {}
+Sent(r, fua, e) == [r EXCEPT !.gen = @ + 1, !.bad = {x \in Copy : e[x] = "fails"},
+                              !.loose = IF NoneTaken(e) THEN @ ELSE ~fua /\ Refusable]
+BothFail == [x \in Copy |-> "fails"]
+WithPair(block) == [vol EXCEPT !["L"] = block, !["T"] = block]
 (* Once what the block was written for has ended well a publication may     *)
 (* have its generation.                                                     *)
 Ripe(r) == [r EXCEPT !.pub = r.gen]
@@ -357,6 +382,18 @@ RebuildAbove(c) ==
          /\ IF ram.shut THEN UNCHANGED <<dev, vol, n>> ELSE \E end \in Ends("data") : InPlace(c, v, end)
     /\ UNCHANGED <<out, env>>
 
+InPlaceRefused(c) ==
+    /\ Works /\ c \in ram.bit /\ ~Passes(c) /\ ~Two(c)
+    /\ \E v \in Rebuilt(c) : FailsWith("fua", [vol EXCEPT !["data"][c] = v],
+                                       IF ram.cache[c] = None THEN [hist EXCEPT ![c] = Returned(@, v)] ELSE hist)
+    /\ ram' = AfterFua(ram)
+    /\ UNCHANGED <<out, env>>
+OtherRefused ==
+    /\ Works /\ vol # NoVol
+    /\ FailsWith("other", vol, hist)
+    /\ ram' = AfterFua(ram)
+    /\ UNCHANGED <<out, env>>
+
 -----------------------------------------------------------------------------
 (* The area and its neighbours. *)
 
@@ -394,11 +431,20 @@ SettlePair ==
     /\ At({"settle"})
     /\ \E e \in PairEnds :
          /\ SendPair(Image(ram), TRUE, e)
-         /\ LET r == [Sent(ram, e) EXCEPT !.job = None,
+         /\ LET r == [Sent(ram, TRUE, e) EXCEPT !.job = None,
                                           !.gave = [c \in Chunks |-> IF c \notin Under THEN @[c]
                                                                      ELSE IF NoneTaken(e) THEN ram.new[c] ELSE None]] IN
             ram' = IF NoneTaken(e) THEN r ELSE Ripe(r)
     /\ UNCHANGED <<env, hist>>
+SettleRefused(c) ==
+    \/ /\ Works /\ Known /\ SettleDue(c)
+       /\ \E v \in IF Passes(c) THEN {View("data", c)} ELSE Rebuilt(c) : FailsWith("fua", [vol EXCEPT !["data"][c] = v], hist)
+       /\ ram' = AfterFua(ram)
+       /\ UNCHANGED <<out, env>>
+    \/ /\ At({"settle"}) /\ c \in Under
+       /\ FailsWith("fua", WithPair(Image(ram)), hist)
+       /\ ram' = AfterFua([Sent(ram, TRUE, BothFail) EXCEPT !.job = None, !.gave[c] = ram.new[c]])
+       /\ UNCHANGED <<out, env>>
 
 (* A write back of some chunks, a street, the one write back of the block   *)
 (* at a time: none of them written since the last flush or with entries to  *)
@@ -437,8 +483,23 @@ PairWrite ==
     /\ At({"pair"})
     /\ \E e \in PairEnds :
          /\ SendPair(Image(ram), ram.job.fua, e)
-         /\ ram' = IF NoneTaken(e) THEN Fails(Sent(ram, e), Under) ELSE [Sent(ram, e) EXCEPT !.job.step = "data"]
+         /\ ram' = IF NoneTaken(e) THEN Fails(Sent(ram, ram.job.fua, e), Under)
+                   ELSE [Sent(ram, ram.job.fua, e) EXCEPT !.job.step = "data"]
     /\ UNCHANGED <<env, hist>>
+
+PairRefused ==
+    /\ At({"pair"}) /\ ram.job.fua
+    /\ FailsWith("fua", WithPair(Image(ram)), hist)
+    /\ LET r == AfterFua(Sent(ram, TRUE, BothFail)) IN ram' = Fails(r, Under) \/ ram' = [r EXCEPT !.job.step = "again"]
+    /\ UNCHANGED <<out, env>>
+PairAgain ==
+    /\ At({"again"})
+    /\ \E x \in Copy :
+         /\ dev' = [dev EXCEPT ![x] = BlockOf(ram, ram.gen)]
+         /\ vol' = [vol EXCEPT ![x] = NoBlock]
+         /\ out' = out \ {x}
+         /\ ram' = [ram EXCEPT !.job.step = "data", !.bad = Copy \ {x}, !.loose = FALSE]
+    /\ UNCHANGED <<env, n, hist>>
 
 (* What a read gave before the write back: zeros, whatever lies below, for  *)
 (* a chunk whose bit was clear.                                             *)
@@ -498,8 +559,8 @@ SyncRedo ==
     /\ ram.pc = "redo"
     /\ \E e \in PairEnds :
          /\ SendPair(Image(ram), FALSE, e)
-         /\ IF NoneTaken(e) THEN ram' = [Sent(ram, e) EXCEPT !.pc = "idle", !.serving = FALSE] /\ hist' = Answer(FALSE)
-            ELSE ram' = [Ripe(Sent(ram, e)) EXCEPT !.pc = "flush", !.redo = FALSE] /\ UNCHANGED hist
+         /\ IF NoneTaken(e) THEN ram' = [Sent(ram, FALSE, e) EXCEPT !.pc = "idle", !.serving = FALSE] /\ hist' = Answer(FALSE)
+            ELSE ram' = [Ripe(Sent(ram, FALSE, e)) EXCEPT !.pc = "flush", !.redo = FALSE] /\ UNCHANGED hist
     /\ UNCHANGED env
 
 (* What the publication gives: of a sync that holds the block, as the       *)
@@ -511,7 +572,7 @@ SyncFlush ==
     /\ ram.pc = "flush"
     /\ \/ /\ FlushOk
           /\ \E h \in {FALSE} \cup (IF ram.since # {} /\ ~ram.serving THEN {TRUE} ELSE {}) :
-               /\ ram' = [ram EXCEPT !.pc = "bits", !.hold = h]
+               /\ ram' = [ram EXCEPT !.pc = "bits", !.hold = h, !.loose = FALSE]
                /\ env' = [env EXCEPT !.bits = [c \in Chunks |-> {c \in env.held, c \in PubBits(h)}],
                                      !.tbl = {env.tblh, PubTable(h)}]
           /\ UNCHANGED hist
@@ -549,7 +610,7 @@ SyncZero ==
                                  !.old = [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE @[c]]] IN
             \E e \in PairEnds :
               /\ SendPair(Image(r), FALSE, e)
-              /\ ram' = [IF NoneTaken(e) THEN Sent(r, e) ELSE Ripe(Sent(r, e)) EXCEPT !.pc = "last"]
+              /\ ram' = [IF NoneTaken(e) THEN Sent(r, FALSE, e) ELSE Ripe(Sent(r, FALSE, e)) EXCEPT !.pc = "last"]
        ELSE ram' = [ram EXCEPT !.pc = "last"] /\ UNCHANGED <<dev, vol, out, n>>
     /\ env' = [env EXCEPT !.clean = @ \cup {c \in Chunks \ ram.since : c \notin ram.marked /\ ram.cache[c] = None}]
     /\ UNCHANGED hist
@@ -558,7 +619,7 @@ SyncZero ==
 SyncLast ==
     /\ ram.pc = "last"
     /\ \/ /\ FlushOk /\ hist' = Ended(hist)
-          /\ ram' = [ram EXCEPT !.pc = "idle", !.since = @ \ ram.zero, !.failed = @ \ ram.zero, !.zero = {}]
+          /\ ram' = [ram EXCEPT !.pc = "idle", !.since = @ \ ram.zero, !.failed = @ \ ram.zero, !.zero = {}, !.loose = FALSE]
        \/ FlushFails("last", Ended(hist)) /\ ram' = [Refused(ram) EXCEPT !.pc = "idle"]
     /\ UNCHANGED <<out, env>>
 
@@ -585,7 +646,8 @@ Reads(x) ==
 Crash ==
     /\ Up /\ n.crashes < MaxCrashes
     /\ LET pair == At({"pair", "settle"}) /\ ram.job.fua
-           sent(x, c) == IF x \in Copy /\ pair THEN Image(ram)[c] ELSE vol[x][c] IN
+           sent(x, c) == IF x \in Copy /\ pair THEN Image(ram)[c]
+                         ELSE IF x \in Copy /\ At({"again"}) THEN BlockOf(ram, ram.gen)[c] ELSE vol[x][c] IN
        \E kept \in [DOMAIN dev -> SUBSET Chunks] :
          /\ \A x \in DOMAIN dev : \A c \in kept[x] : sent(x, c) # None
          /\ dev' = [x \in DOMAIN dev |-> [c \in Chunks |-> IF c \in kept[x] THEN sent(x, c) ELSE dev[x][c]]]
@@ -603,10 +665,10 @@ Crash ==
 HostRestart ==
     /\ Up /\ n.restarts < MaxRestarts
     /\ \E unsent \in SUBSET (IF ram.pc = "last" THEN Copy ELSE {}),
-          taken \in SUBSET (IF At({"pair", "settle"}) \/ ram.pc = "redo" THEN Copy ELSE {}),
+          taken \in SUBSET (IF At({"pair", "settle", "again"}) \/ ram.pc = "redo" THEN Copy ELSE {}),
           data \in SUBSET (IF At({"data"}) THEN Under ELSE {}) :
          vol' = [x \in DOMAIN vol |->
-                    IF x \in taken THEN Image(ram) ELSE IF x \in unsent THEN NoBlock
+                    IF x \in taken THEN (IF At({"again"}) THEN BlockOf(ram, ram.gen) ELSE Image(ram)) ELSE IF x \in unsent THEN NoBlock
                     ELSE IF x = "data" THEN [c \in Chunks |-> IF c \in data THEN ram.cache[c] ELSE vol[x][c]] ELSE vol[x]]
     /\ ram' = [Start({}, {}, FALSE, 0) EXCEPT !.pc = "off"]
     /\ n' = [n EXCEPT !.restarts = @ + 1]
@@ -622,7 +684,7 @@ HostRestart ==
 (* the flush may lie (97).                                                   *)
 Opened(bit, table, shut) ==
     /\ ram' = [Load(Taking(Start(bit, Chunks \ env.clean, TRUE, table))) EXCEPT
-                  !.shut = shut, !.took = shut /\ ram.pc = "next" /\ ram.clears]
+                  !.shut = shut, !.took = shut /\ ram.pc = "next" /\ ram.clears, !.loose = shut /\ @]
     /\ hist' = IF ram.pc # "off" THEN hist
                ELSE [c \in Chunks |-> RamLost(hist[c], IF c \notin bit THEN Zero ELSE Reading(ram', c),
                                               IF c \notin bit THEN None ELSE ReadingBelow(ram', c))]
@@ -669,12 +731,12 @@ Reopen ==
 Next ==
     \/ \E c \in Chunks : \/ \E v \in Values : WriteAbove(c, v)
                          \/ DiscardAbove(c) \/ ReadAbove(c) \/ RebuildAbove(c) \/ Resync(c) \/ Discard(c)
-                         \/ SettleData(c) \/ Repair(c)
+                         \/ SettleData(c) \/ Repair(c) \/ InPlaceRefused(c) \/ SettleRefused(c)
                          \/ \E x \in Damaging : Damage(x, c)
     \/ \E S \in (SUBSET Chunks) \ {{}} : StartWriteBack(S)
     \/ \E x \in Copy : Reads(x)
     \/ \E x \in Unreading : StopsReading(x)
-    \/ FlushAbove \/ LoadAgain \/ SettlePair \/ PairWrite \/ DataWrite
+    \/ FlushAbove \/ LoadAgain \/ SettlePair \/ PairWrite \/ PairRefused \/ PairAgain \/ OtherRefused \/ DataWrite
     \/ SyncStart \/ SyncRedo \/ SyncFlush \/ SyncBits \/ SyncZero \/ SyncLast
     \/ Destage \/ Misdirected \/ Crash \/ HostRestart \/ Resume \/ ResumeRefused \/ ResumeShut \/ Reload \/ Reopen
     \/ UNCHANGED vars
@@ -701,6 +763,11 @@ CopiesSound ==
 Held(c) == {v \in Versions : \A t \in env.tbl : v \in InForce(Decides(c, Copy, t), t)}
 Whole == n.damage = 0 /\ (n.losses = 0 \/ (n.losses = 1 /\ "data" \notin Losing))
 Kept == Whole => \A c \in Chunks : OnDevice(c) => View("data", c) \in Held(c) \cup Crcs(ram, c)
+
+(* The same of a chunk whose data is still that of the start, also where a   *)
+(* suspend failed and another table took over, which lets go of what was      *)
+(* written since the last good flush (D56, a limit), so that Kept fails.      *)
+KeptOld == Whole => \A c \in Written : OnDevice(c) /\ View("data", c) = Old => Old \in Held(c) \cup Crcs(ram, c)
 
 (* And its read does not fail while a copy on the device accepts its data,  *)
 (* once the worker has tried again a read that came during a sync.          *)

@@ -1077,7 +1077,8 @@ E(v, o, u, g) == [v |-> v, o |-> o, u |-> u, g |-> g, h |-> g]
 \* ...
 SettleDue == Unsettled /\ (DataPasses \/ Rebuilds)
 \* ...
-    /\ Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
+Settles == Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
+\* ...
     /\ \E lost \in Lost([data |-> SettleVal]) : Send([data |-> SettleVal], {"data"}, lost)
 \* ...
 Pair(e) == [x \in Entries |-> e]
@@ -1112,6 +1113,40 @@ publishes for it the least of those of a copy (`ep`), so that a crash alone fail
 generation in the header only, and [`table-of-the-largest-sector`](../../model/MUTATIONS) (Available).
 
 ```tla
+Emulated == (Failing \cup Lies) \cap {"pair", "data", "log", "cancel", "other"} # {}
+\* ...
+Refused(r) == [r EXCEPT !.redo = r.kept # None \/ r.pkept # None]
+\* ...
+AfterFua(r) == Refused(r)
+```
+
+The FUA of a drive that has none, since 2026-12-23: a write and a flush of the whole cache, which may be refused or lie
+([RESEARCH.md](RESEARCH.md#what-linux-does-with-fua-and-with-a-drive-that-restarts-2026-12-23)). Refused, it fails the write and may drop writes of others that
+had ended well, so any write with FUA that fails counts as a refused flush, whatever it was for: the next sync writes the kept
+entries again (`SliceFuaRefusedOld.cfg`, `SliceFuaRefusedNew.cfg`, `SliceFuaCancel.cfg`, 112). Broken by
+[`refused-fua-not-a-flush`](../../model/MUTATIONS) (LogSound), and a step later AckedAvailable. A rewrite whose pair was refused is given up till after a sync, its
+stripe marked, its chunk with two CRCs in force and not fresh, and the generation of that pair not published. Broken by
+[`refused-pair-fresh`](../../model/MUTATIONS) (AckedAvailable), [`refused-pair-published`](../../model/MUTATIONS) (AckedAvailable) and, for the log,
+[`refused-log-taken-fua`](../../model/MUTATIONS) (LogSound). A lie of that flush is made good by the flush of the next write with FUA
+(`SliceFuaLie.cfg`), but after the pair, where data without FUA comes next (`KnownFuaLiePair.cfg`, 114; no wrong data,
+`SliceFuaLiePair.cfg`). By [D62](DECISIONS.md#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again).
+
+```tla
+IsThere == \E x \in Group(ram.w.gen) : View(x) = TBlock(ram.w.gen, PubBit(ram), PubEg(ram))
+```
+
+The cache lost while the table runs, `CacheLost`, with the next flush good: one place of the publication is read back after its flush, before
+the ack, the next of its group if that one does not show the block, and the block published again if none does ([D63](DECISIONS.md#d63-the-publication-read-back-after-its-flush-before-the-ack)), so no wrong data comes of it (`SliceCacheLostOld.cfg`, `SliceCacheLostNew.cfg`, 115).
+Broken by [`publication-not-read-back`](../../model/MUTATIONS) (WrittenSound), in the bitmaps by [`bitmap-not-read-back`](../../model/MUTATIONS) (WrittenSound,
+`BitmapsCacheLost.cfg`) and in the sync by [`sync-publication-not-read-back`](../../model/MUTATIONS) (NoSilent, `SyncCacheLost.cfg`). Published again and not there again, the sync fails as by a
+refused flush, so that no flush from above waits for ever (117; `SliceCacheLostTwice.cfg`, `SyncCacheLostTwice.cfg`): broken by
+[`publication-lost-twice-acknowledged`](../../model/MUTATIONS) (WrittenSound), [`bitmap-lost-twice-acknowledged`](../../model/MUTATIONS) (WrittenSound) and
+[`sync-publication-lost-twice-acknowledged`](../../model/MUTATIONS) (NoSilent). The bits and the table
+are one block of the header ([D64](DECISIONS.md#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header)): as two, which a crash may part, the cache lost twice, or two flushes that lie, gave the data of before a discard (118; `SyncLieTwice.cfg`), as
+[`bits-and-table-in-two-blocks`](../../model/MUTATIONS) (NoSilent) does. Before the first flush of a sync the
+cache lost still loses data the sync acknowledges, a read failing (`KnownCacheLost.cfg`), a limit below the level `strict`.
+
+```tla
 CopiesSound ==
     Below => /\ DataPasses => View("data") \in Allowed(hist)
              /\ ram.pent = None /\ Taken => Solved \in Allowed(hist)
@@ -1132,7 +1167,7 @@ WrittenSound: a bit clear in the bitmap of written chunks only where the contrac
 `bit-not-written`, the first write back not marking the block of that bitmap to be written, was dropped with
 [D59](DECISIONS.md#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks):
 the slice carries the table of the generations in that block and publishes it at every sync that wrote entries, which a first
-write back always is, so the block goes whatever its mark; in the format they are two blocks, and the rule stays.
+write back always is, so the block goes whatever its mark; the format has them in one block too since [D64](DECISIONS.md#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header).
 
 ```tla
 LogSound ==
@@ -1159,7 +1194,7 @@ ReadOnlyKept: a table read only leaves the device as it is ([D53](DECISIONS.md#d
 \* ...
     /\ IF ram.shut \/ ram.ro THEN UNCHANGED <<dev, vol, n>> /\ ram' = Given(Solved)
 \* ...
-    /\ Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
+Settles == Idle /\ SettleDue /\ ~ram.shut /\ ~ram.ro
 ```
 
 A table read only marks the stripe by the log in RAM, though it cannot resync it, so that a rebuild there takes the rule of a
@@ -1207,9 +1242,21 @@ would take, once both copies read, has it, or RAM does. Broken by [`block-withou
 neighbour while this chunk has two CRCs in force; [`one-copy-of-the-pair`](../../model/MUTATIONS) (Kept);
 [`data-after-a-refused-pair`](../../model/MUTATIONS) (Kept); [`failed-write-back-published`](../../model/MUTATIONS) (Kept); [`no-barrier-after-a-clear`](../../model/MUTATIONS) (Kept); and
 [`given-value-in-the-block`](../../model/MUTATIONS) (Kept): what a table shut gave a read rules that read alone, and the block, written for the
-neighbours too, keeps both CRCs of the entry (111). It leaves out the data a refused flush drops, which the driver keeps in RAM
+neighbours too, keeps both CRCs of the entry (111). After a refused flush a block last written with no FUA is written again
+before its generation is published, whatever it was written for, as its neighbours would read stale (`CopiesZeroRefused.cfg`, 116):
+[`dropped-block-published`](../../model/MUTATIONS) (Kept). The next table is told that it has to be (`CopiesReload.cfg`):
+[`loose-not-handed-over`](../../model/MUTATIONS) (KeptOld). The same after a write with FUA that failed, elsewhere too (`CopiesFuaRefusedNew.cfg`,
+`CopiesFuaRefusedOld.cfg`, 112): [`copies-refused-fua-not-a-flush`](../../model/MUTATIONS) (Kept); and of a pair with a copy refused the other
+counts only once written again alone (113): [`pair-taken-by-one-copy`](../../model/MUTATIONS) (Kept). It leaves out the data a refused flush drops, which the driver keeps in RAM
 ([D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them)) and this model
 does not.
+
+```tla
+KeptOld == Whole => \A c \in Written : OnDevice(c) /\ View("data", c) = Old => Old \in Held(c) \cup Crcs(ram, c)
+```
+
+KeptOld: the same of a chunk whose data nobody has written since the start, also where a suspend failed and another table took over,
+which lets go of what was written since the last good flush, a limit of D56 that breaks Kept.
 
 ```tla
 Served == Whole /\ n.unread = 0 /\ Idle => \A c \in Chunks : OnDevice(c) /\ View("data", c) \in Held(c) => Passes(c)
@@ -1303,7 +1350,8 @@ FlushKept == \A c \in Chunks : Durable(c) \in hist[c].can
 FlushKept: what is durable is never older than what an acknowledged flush from above covered. Broken by
 [`sync-failed-acknowledged`](../../model/MUTATIONS) (FlushKept) and [`sync-given-up-acknowledged`](../../model/MUTATIONS) (FlushKept); the
 kept entries of [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them), with a refused flush that drops the data, by [`sync-kept-data-not-written-again`](../../model/MUTATIONS) (FlushKept) and
-[`sync-kept-taken-by-a-write`](../../model/MUTATIONS) (FlushKept).
+[`sync-kept-taken-by-a-write`](../../model/MUTATIONS) (FlushKept), and where a write with FUA fails, of the stripe or of another
+(`SyncFuaRefused.cfg`, 112), by [`sync-refused-fua-not-a-flush`](../../model/MUTATIONS) (FlushKept).
 
 ```tla
 CrcsOf(c) == InForce(dev.E[c], dev.X[c])

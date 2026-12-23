@@ -40,7 +40,8 @@ CONSTANTS
     Bits,           \* the chunks, or the stripes, of the block
     Seed,           \* those whose bit is set at the start: of chunks, written; of stripes, none
     Failing,        \* the requests that may fail: of "first", "second", the copies in the order written, "flush" and
-                    \* "open", the flush of a resume
+                    \* "open", the flush of a resume; and "cache", which is none: the device loses its cache while the
+                    \* table runs, and tells nobody
     Drops,          \* whether a flush that fails may drop copies of the block from the cache of the device
     Copies,         \* of the bitmap of written chunks, the copies of the block in each of its two groups
     Losing,         \* the copies whose writes the device may lose: of the log 1, the leading, and 2, the trailing; of
@@ -97,12 +98,13 @@ NoVol == [i \in Copy |-> None]
 (* half: of the log, the bits not yet written in both copies, which no write *)
 (* back to their stripes may pass (D55). Of the bitmap of written chunks,   *)
 (* wgood: the generation last published whole; wtop: the largest one the    *)
-(* device may hold; wout: the copies that did not read at the resume.       *)
+(* device may hold; wout: the copies that did not read at the resume;       *)
+(* again: it was published again in this sync, as no place showed it.       *)
 Start(gen, bits, first, dirty, ro) ==
     [pc |-> "idle", gen |-> gen, bits |-> bits, first |-> first, dirty |-> dirty, pend |-> FALSE, second |-> None,
      half |-> IF Kind = "log" /\ dirty THEN bits ELSE {},
      ro |-> ro, cache |-> {}, zero |-> {}, marked |-> IF Kind = "log" THEN bits ELSE {}, serving |-> FALSE,
-     shut |-> FALSE, sec |-> None, wgood |-> gen, wtop |-> gen, wout |-> {}, wmarks |-> {}]
+     shut |-> FALSE, sec |-> None, wgood |-> gen, wtop |-> gen, wout |-> {}, wmarks |-> {}, again |-> FALSE]
 
 (* low, of a chunk: what its data and its entries give a read, durable (d)   *)
 (* and in the cache of the device (v): Data, or None for a read that fails.  *)
@@ -205,6 +207,16 @@ FlushFails(which) ==
          vol' = [i \in Copy |-> IF i \in dropped THEN None ELSE vol[i]]
     /\ n' = [n EXCEPT !.failures = @ + 1]
     /\ UNCHANGED <<dev, low>>
+
+(* The device loses its cache while the table runs, and tells nobody: the   *)
+(* next flush succeeds, as nothing is left (115). Of this block; the data    *)
+(* and the entries of its chunks are their neighbours' to keep. One fault,   *)
+(* counted with the refusals.                                                *)
+CacheLost ==
+    /\ Up /\ "cache" \in Failing /\ n.failures < MaxFailures /\ \E i \in Copy : vol[i] # None /\ ~InFlight(i)
+    /\ vol' = [i \in Copy |-> IF InFlight(i) THEN vol[i] ELSE None]
+    /\ n' = [n EXCEPT !.failures = @ + 1, !.cached = NoVol]
+    /\ UNCHANGED <<dev, low, ram, hist>>
 
 -----------------------------------------------------------------------------
 (* From above. In a range read only, or a table shut, a write or a discard *)
@@ -325,7 +337,7 @@ SyncStart ==
     /\ ram' = [ram EXCEPT !.pc = "flush1", !.serving = ~NoFlush /\ Drained]
     /\ UNCHANGED <<dev, vol, low, n, hist>>
 
-GivesUp == ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.pend = FALSE] /\ hist' = Answer(FALSE)
+GivesUp == ram' = [ram EXCEPT !.pc = "idle", !.serving = FALSE, !.pend = FALSE, !.again = FALSE] /\ hist' = Answer(FALSE)
 
 SyncFlush1 ==
     /\ ram.pc = "flush1"
@@ -353,9 +365,18 @@ SyncBits ==
        ELSE ram' = [ram EXCEPT !.pc = "ack"] /\ UNCHANGED <<vol, n, hist>>
     /\ UNCHANGED <<dev, low>>
 
+(* One place of the group is read back after the flush, before the ack, as  *)
+(* the device may have lost its cache since the write (115). One that does  *)
+(* not read, or does not show the block, gives way to the next, as one is   *)
+(* enough for a resume. With none the block is published again, once; with  *)
+(* none again the sync fails as by a refused flush, so that no flush from   *)
+(* above waits for ever (117).                                              *)
+IsThere == \E i \in Group(ram.gen) : Held(i) = Block(ram.gen, ram.bits)
 SyncFlush2 ==
     /\ ram.pc = "flush2"
-    /\ \/ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen] /\ UNCHANGED hist
+    /\ \/ ~IsThere /\ ~ram.again /\ FlushOk /\ ram' = [ram EXCEPT !.pc = "bits", !.again = TRUE] /\ UNCHANGED hist
+       \/ ~IsThere /\ ram.again /\ FlushOk /\ GivesUp
+       \/ IsThere /\ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen, !.again = FALSE] /\ UNCHANGED hist
        \/ FlushFails("flush") /\ GivesUp
 
 SyncAck ==
@@ -542,7 +563,7 @@ Next ==
     \/ \E S \in (SUBSET Bits) \ {{}} : LogSet(S)
     \/ FlushAbove \/ LogSetDone \/ LogSecondDone
     \/ SyncStart \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRestWritten \/ SyncRestLog \/ SyncFlush3
-    \/ Destage \/ LetGoLost \/ Misdirected \/ Crash \/ HostRestart \/ Resume \/ ResumeFix \/ ResumeRefused \/ ResumeShut \/ Reopen
+    \/ Destage \/ LetGoLost \/ Misdirected \/ CacheLost \/ Crash \/ HostRestart \/ Resume \/ ResumeFix \/ ResumeRefused \/ ResumeShut \/ Reopen
     \/ UNCHANGED vars
 
 -----------------------------------------------------------------------------

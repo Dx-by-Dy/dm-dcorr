@@ -481,12 +481,15 @@ def queue(jobs, one, limit=None, workers=None, memory=None):
     """Run each job through one(job, workers, heap, most, took), as many at once as the host has room for, and give
     (job, verdict, output, seconds, took, workers) of each as it ends. What others use of the host is not free."""
     all_cores = max(1, os.cpu_count() - SPARE[0])
-    all_memory = max(1 << 30, host()[1] - SPARE[1])
     if limit:
         # What a run on three cores takes in so short a time: of the memory 20 MB a core-second at most, as measured.
         jobs = [job._replace(cpu=min(job.cpu, 3 * limit), need=min(job.need, (1 << 30) + 3 * limit * (20 << 20)))
                 for job in jobs]
-    waiting, live = {job.name: job._replace(need=min(memory or job.need, all_memory)) for job in jobs}, {}
+    waiting, live = {job.name: job._replace(need=memory or job.need) for job in jobs}, {}
+
+    def asked():
+        return [job._replace(need=min(job.need, all_memory)) for job in waiting.values()]
+
     # What others use of the cores is measured first, over a second, then as the runs go on.
     busy = host()[0]
     time.sleep(1)
@@ -506,8 +509,10 @@ def queue(jobs, one, limit=None, workers=None, memory=None):
                 before = before or (now, busy, mine)
                 runs = [Run(job.name, w, job.need, ends(job.cpu / w, start, now)) for job, w, start, _ in live.values()]
                 cores = all_cores - sum(run.workers for run in runs) - max(0, round(others) - SPARE[0])
+                # All the memory there is for this queue, with what its own runs hold: others take it and give it back.
+                all_memory = max(1 << 30, free - SPARE[1] + sum(took.get("held", 0) for *_, took in live.values()))
                 free -= SPARE[1] + sum(max(0, job.need - took.get("held", 0)) for job, _, _, took in live.values())
-                chosen = plan(waiting.values(), runs, cores, free, all_cores, all_memory, now, limit, workers)
+                chosen = plan(asked(), runs, cores, free, all_cores, all_memory, now, limit, workers)
                 if live or chosen:
                     idle = now
                 elif free > 1 << 30:
@@ -527,7 +532,7 @@ def queue(jobs, one, limit=None, workers=None, memory=None):
                     live[pool.submit(one, job, w, heap, job.need, took)] = (job, w, now, took)
                 if now - told > 60:
                     told = now
-                    after = time_left(waiting.values(), runs, all_cores, all_memory, now, limit, workers)
+                    after = time_left(asked(), runs, all_cores, all_memory, now, limit, workers)
                     used = sum(w for _, w, *_ in live.values())
                     held = sum(took.get("held", 0) for *_, took in live.values()) >> 30
                     print(f"    {time.strftime('%T')}: {len(live)} running on {used} cores and {held} GB, "
@@ -541,10 +546,11 @@ def queue(jobs, one, limit=None, workers=None, memory=None):
                     job, w, start, took = live.pop(future)
                     before = None
                     verdict, out = future.result()
-                    if verdict == "memory" and job.need < all_memory and not memory:
+                    # Not again for a little more, which others may take and give back many times.
+                    if verdict == "memory" and 5 * job.need <= 4 * all_memory and not memory:
                         print(f"{job.name}: over the {job.need / (1 << 30):.1f} GB it was given, again with twice that",
                               flush=True)
-                        waiting[job.name] = job._replace(need=min(all_memory, 2 * job.need))
+                        waiting[job.name] = job._replace(need=2 * job.need)
                         continue
                     yield job, verdict, out, time.monotonic() - start, took, w
         except BaseException:

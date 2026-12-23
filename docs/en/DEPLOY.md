@@ -330,6 +330,9 @@ tools/tlc.py --checker tlc M1.cfg         # by TLC
 tools/tlc.py --memory 24g Lived.cfg       # with more memory for the checker than its default
 tools/tlc.py --mutations                  # the checker must fail on each mutation of model/MUTATIONS
 tools/tlc.py --mutations two-log-writes   # one of them
+tools/tlc.py --limit 60 sync              # a minute for each, several at once: a quick look after a change of a model
+tools/tlc.py --left                       # whole, but only what has no result yet on the files as they are
+tools/tlc.py --status                     # what has a result on them and what has none; nothing is run
 tools/tlc.py --traces                     # the traces of model/traces: ok-* pass, bad-* fail where they say
 tools/tlc.py --trace run.ndjson           # a trace of the driver is a behaviour of the model, each stripe apart
 ```
@@ -669,6 +672,17 @@ Each of the 179 mutations of `model/MUTATIONS` gives the violation it expects, i
 all of them with tlx, most on one worker beside other checks (3994 s added up on 2026-12-23, with D64); 15 take more than a minute, the longest six. Two of the sync, `sync-no-barrier` and `sync-without-the-second-flush`,
 break two invariants at one depth: with more than one worker tlx may name `CrcKept` first, and `tools/tlc.py` then says MISSED; with
 `--workers 1` it names the one expected.
+
+After a change of a model a quick look comes first, since 2026-12-23. `--limit SECONDS` stops each configuration, or each mutation with
+`--mutations`, after so long, one run for three cores at once (`--jobs`), each with its share of the cores and of the free memory, over
+which it is stopped alone. A search breadth first finds the shortest way to what breaks: of the 179 mutations 153 were caught that day
+within half a minute and 164 within one, the known faults within 40 s. The five models of K10h take about half an hour so, and more than
+five hours whole, by the times of that day. What has not broken by then has not passed: the tool says how far it came, and its exit code is 2, as for a
+run stopped over its memory; the other 15 mutations take up to six minutes. So before a commit the rest is run whole, with `--left`.
+
+A result is kept in `~/.cache/dcorr-tla/results.ndjson` by what it is of: the code of the configuration and of the modules it checks, as a
+mutation changes them, without the comments; a change of that code has none. `--status` names what has no whole result, and the mutations
+whose configuration has not passed by itself: one that breaks without the mutation catches it for nothing (118).
 
 A change of the protocol changes the model first, then its decision, as D37, D39 or D44, then the code; a new rule gets
 a mutation in `model/MUTATIONS` that breaks it, and the checker must find it.

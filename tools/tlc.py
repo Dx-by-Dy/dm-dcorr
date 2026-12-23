@@ -7,6 +7,14 @@
     tools/tlc.py --trace FILE...       check that each trace of the driver is a behaviour of the model;
                                        exit 1 when the model refuses one, 2 when one could not be checked
     tools/tlc.py --traces [NAME...]    check the traces of model/traces: ok-* pass, bad-* fail where they say
+    tools/tlc.py --status [NAME...]    say which configurations and mutations have a result on the files as they
+                                       are, and which have none; nothing is run
+
+With --limit 60 each configuration, or mutation, is stopped after a minute, several running at once: most of what
+breaks breaks early, so it comes first after a change of a model. What has not broken by then has not passed: it is
+told apart, and the exit code is 2, as for one stopped over its share of the memory. With --left only what has no
+whole result yet is run, so a check whole after the quick one, or after one cut short, does nothing twice. The
+results are kept in ~/.cache/dcorr-tla by the code they are of, without its comments: a change of it has none.
 
 The configurations are in model/cfg, a directory for each model, and are named without it: no two have one name.
 A configuration checks model/Parity.tla, or the module a line of its own names, as
@@ -39,10 +47,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -74,6 +84,19 @@ CHECKER = "tlx"
 
 # The projections of a trace checked at once, set by --jobs: each is a run of the checker of one worker.
 JOBS = os.cpu_count()
+
+# The RAM left to the rest of the host when several configurations are checked at once, in bytes.
+RESERVE = 3 << 30
+
+# The results of the runs, a line of JSON each: of a configuration, or of a mutation of one.
+RESULTS = CACHE / "results.ndjson"
+
+# A run that did not end has one of these for a verdict: it was stopped by --limit, or took more than its share of the
+# memory. It is no result, whatever it had not found.
+UNDONE = ("time", "memory")
+
+# The runs of the checker under way. They are stopped with the tool, as one left alone goes on for hours.
+RUNNING = set()
 
 # What a trace is projected on, set by --on: its stripes, against model/Parity.tla, the blocks of the bitmaps, against
 # model/Bitmaps.tla, and the metadata blocks, against model/Copies.tla. A crash of a stripe
@@ -174,10 +197,90 @@ def modules_under(name):
     return list(dict.fromkeys([name, *(module for x in used for module in modules_under(x))]))
 
 
-def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, interp=False):
+def code_of(text):
+    """A module or a configuration without its comments: blanks take their place, as the layout of TLA+ counts."""
+    out, depth, i = [], 0, 0
+    while i < len(text):
+        if text.startswith("(*", i) or depth and text.startswith("*)", i):
+            depth += 1 if text[i] == "(" else -1
+            out.append("  ")
+            i += 2
+        elif depth:
+            out.append("\n" if text[i] == "\n" else " ")
+            i += 1
+        elif text.startswith("\\*", i):
+            i = text.find("\n", i) if "\n" in text[i:] else len(text)
+        elif text[i] == '"':
+            end = text.index('"', i + 1) + 1
+            out.append(text[i:end])
+            i = end
+        else:
+            out.append(text[i])
+            i += 1
+    return "\n".join(line.rstrip() for line in "".join(out).split("\n") if line.strip())
+
+
+def key_of(cfg, changed=None):
+    """What a result is of: the code of the configuration and of the modules it checks, as a mutation changes them."""
+    spec = module_of(cfg)
+    texts = {f"{name}.tla": (MODEL / f"{name}.tla").read_text() for name in modules_under(spec)} | (changed or {})
+    code = [spec, code_of(config_path(cfg).read_text()), {name: code_of(text) for name, text in sorted(texts.items())}]
+    return hashlib.sha256(json.dumps(code).encode()).hexdigest()
+
+
+def keep_result(key, name, verdict, **more):
+    RESULTS.parent.mkdir(parents=True, exist_ok=True)
+    line = {"key": key, "name": name, "verdict": verdict, "checker": CHECKER, "when": time.strftime("%F %T"), **more}
+    with open(RESULTS, "a") as f:
+        f.write(json.dumps(line) + "\n")
+
+
+def whole(result):
+    return result is not None and result["verdict"] not in (*UNDONE, "error")
+
+
+def results():
+    """The last result of each code, a whole one before one of a run that did not end."""
+    found = {}
+    if RESULTS.exists():
+        for line in RESULTS.read_text().splitlines():
+            result = json.loads(line)
+            if whole(result) or not whole(found.get(result["key"])):
+                found[result["key"]] = result
+    return found
+
+
+def watch(run, limit, most, why):
+    """Stop a run of the checker after limit seconds, or over most bytes of RAM, and put which into why. -maxmem of tlx
+    does not hold it: a model that grew without end took 11 GB with 4 given."""
+    start = time.monotonic()
+    while run.poll() is None:
+        try:
+            rss = int(Path(f"/proc/{run.pid}/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, IndexError):
+            rss = 0
+        if limit and time.monotonic() - start > limit:
+            why.append("time")
+        elif most and rss > most:
+            why.append("memory")
+        if why:
+            run.kill()
+            return
+        time.sleep(0.2)
+
+
+def stop(signum, _):
+    """End with the tool what it runs."""
+    for run in list(RUNNING):
+        run.kill()
+    sys.exit(128 + signum)
+
+
+def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, interp=False, limit=None, most=None):
     """Run the checker on a copy of the model, with files written into it, over its own if they are there,
     on the module spec, that of the configuration by default, its memory bounded by heap if given, tlx
-    interpreting the model rather than compiling it if interp; return (verdict, its output)."""
+    interpreting the model rather than compiling it if interp, stopped after limit seconds or over most bytes
+    of RAM if given; return (verdict, its output)."""
     spec = spec or module_of(cfg)
     # The states of TLC take gigabytes: on the disk, not in /tmp, which may be in RAM.
     (CACHE / "runs").mkdir(parents=True, exist_ok=True)
@@ -205,9 +308,12 @@ def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, i
                     "-config", cfg, f"{spec}.tla"]
         if simulate:
             command[-1:-1] = ["-simulate", f"num={-(-traces // workers)}", "-depth", str(depth)]
-        lines = []
+        lines, why = [], []
         with subprocess.Popen(command, cwd=tmp, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True) as tlc:
+            RUNNING.add(tlc)
+            if limit or most:
+                threading.Thread(target=watch, args=(tlc, limit, most, why), daemon=True).start()
             for line in tlc.stdout:
                 lines.append(line)
                 if line.startswith("Progress"):
@@ -215,6 +321,7 @@ def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, i
                 # A worker that dies of an exception leaves TLC waiting for it forever.
                 if line.startswith("Exception in thread"):
                     tlc.kill()
+        RUNNING.discard(tlc)
     out = "".join(lines)
     # A simulation that finds nothing does not say so: it only ends with code 0.
     if "No error has been found" in out or simulate and tlc.returncode == 0:
@@ -225,8 +332,11 @@ def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, i
         verdict = "deadlock"
     elif re.search(r"Temporal propert(y \w+ was|ies were) violated", out):
         verdict = "temporal"
+    elif why:
+        verdict = why[0]
     else:
-        verdict = "error"
+        # tlx stops by itself once it cannot keep to its memory.
+        verdict = "memory" if re.search(r"The search stopped: out of memory|OutOfMemoryError", out) else "error"
     return verdict, out
 
 
@@ -252,30 +362,93 @@ def tail(out, lines=40):
     return "\n".join(out.splitlines()[-lines:])
 
 
-def check(configs, workers, traces, depth, memory=None):
-    failed = 0
-    for cfg in configs:
-        if simulated(cfg):
-            SIMULATE.add(cfg)
-        start = time.monotonic()
-        verdict, out = run_tlc(cfg, workers, traces, depth, heap=memory)
-        took = time.monotonic() - start
-        if known := known_fault(cfg):
-            found = verdict == known
-            print(f"{cfg}: {'known fault' if found else 'KNOWN FAULT NOT FOUND'}, {verdict}"
-                  f"{'' if found else f' (expected {known})'}, {checker_of(out)}, {took:.0f}s")
-            if not found:
-                failed += 1
-                print(tail(out))
+def undone(verdict, out, limit):
+    """How far a run that did not end came."""
+    depth = re.findall(r"^Progress\((\d+)\)", out, re.M)
+    how = f"not broken in {limit} s" if verdict == "time" else "STOPPED, over its memory"
+    return f"{how}, not whole: {states(out)} distinct states, depth {depth[-1] if depth else '?'}"
+
+
+def shares(jobs, workers, memory):
+    """What each of the runs made at once gets: its workers, the memory the checker is given, and the RAM over which
+    it is stopped, so that one that grows takes no other with it. One alone is held by the checker only."""
+    if jobs == 1:
+        return workers, memory, None
+    if workers == "auto":
+        workers = max(1, os.cpu_count() // jobs)
+    if memory:
+        size = int(memory[:-1]) << {"m": 20, "g": 30}[memory[-1].lower()]
+        return workers, memory, size * 3 // 2
+    free = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) << 10
+    most = max(1 << 30, (free - RESERVE) // jobs)
+    return workers, f"{(most >> 20) * 2 // 3}m", most
+
+
+def at_once(jobs, one, items):
+    """What one gives of each item, jobs at once, as they end."""
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        futures = [pool.submit(one, item) for item in items]
+        try:
+            for future in concurrent.futures.as_completed(futures):
+                yield future.result()
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
+
+def new_first(items, name):
+    """The items with no result of any code first, then by the time the last one took: what is new is what breaks."""
+    took = {result["name"]: result.get("seconds", 0) for result in results().values()}
+    return sorted(items, key=lambda item: took.get(name(item), -1))
+
+
+def told(right, wrong, left, limit):
+    """Say how many came out as they should, and name the others; return the exit code."""
+    print(f"==> {right} as they should, {len(wrong)} not{': ' if wrong else ''}{' '.join(wrong)}; "
+          f"{len(left)} with no whole result{': ' if left else ''}{' '.join(left)}")
+    if left and not wrong:
+        print(f"==> NOT WHOLE: nothing broke{f' in {limit} s' if limit else ''}, which is not to say that they pass")
+    else:
+        print("==> FAILED" if wrong else "==> PASSED")
+    return 1 if wrong else 2 if left else 0
+
+
+def check(configs, workers, traces, depth, memory=None, limit=None, jobs=1):
+    """Check each configuration, jobs at once; return the exit code."""
+    SIMULATE.update(cfg for cfg in configs if simulated(cfg))
+    workers, memory, most = shares(jobs, workers, memory)
+
+    def one(cfg):
+        # Of the files as the run takes them: a model changed while it goes has no result of it.
+        start, key = time.monotonic(), key_of(cfg)
+        verdict, out = run_tlc(cfg, workers, traces, depth, heap=memory, limit=limit, most=most)
+        return cfg, key, verdict, out, time.monotonic() - start
+
+    right, wrong, left = 0, [], []
+    for cfg, key, verdict, out, took in at_once(jobs, one, configs):
+        known, simulation = known_fault(cfg), cfg.startswith("Sim") or cfg in SIMULATE
+        # A simulation asked for a quicker look is no result of a configuration that is checked whole.
+        if not simulation or cfg.startswith("Sim") or simulated(cfg):
+            keep_result(key, cfg, verdict, seconds=round(took), workers=str(workers),
+                        **({"behaviours": traces_of(out)} if simulation else {"states": states(out)}))
+        if verdict in UNDONE:
+            left.append(cfg)
+            print(f"{cfg}: {undone(verdict, out, limit)}, {checker_of(out)}, {took:.0f}s", flush=True)
             continue
-        if cfg.startswith("Sim") or cfg in SIMULATE:
-            print(f"{cfg}: {verdict}, {traces_of(out)} behaviours to depth {depth}, {checker_of(out)}, {took:.0f}s")
+        found = verdict == (known or "passed")
+        if known:
+            print(f"{cfg}: {'known fault' if found else 'KNOWN FAULT NOT FOUND'}, {verdict}"
+                  f"{'' if found else f' (expected {known})'}, {checker_of(out)}, {took:.0f}s", flush=True)
+        elif simulation:
+            print(f"{cfg}: {verdict}, {traces_of(out)} behaviours to depth {depth}, {checker_of(out)}, {took:.0f}s",
+                  flush=True)
         else:
-            print(f"{cfg}: {verdict}, {states(out)} distinct states, {checker_of(out)}, {took:.0f}s")
-        if verdict != "passed":
-            failed += 1
-            print(tail(out))
-    return failed
+            print(f"{cfg}: {verdict}, {states(out)} distinct states, {checker_of(out)}, {took:.0f}s", flush=True)
+        right += found
+        if not found:
+            wrong.append(cfg)
+            print(tail(out), flush=True)
+    return told(right, wrong, left, limit)
 
 
 def read_mutations():
@@ -312,8 +485,9 @@ def mutate(cfg, edits):
     return changed
 
 
-def check_mutations(names, workers):
-    missed = 0
+def check_mutations(names, workers, memory=None, limit=None, jobs=1, left_only=False):
+    """Check that the checker finds what each mutation breaks, jobs at once; return the exit code."""
+    todo, wrong, left, known = [], [], [], results()
     for name, cfg, expected, edits in read_mutations():
         if names and name not in names:
             continue
@@ -321,18 +495,80 @@ def check_mutations(names, workers):
             changed = mutate(cfg, edits)
         except ValueError as e:
             print(f"{name}: {e}")
-            missed += 1
+            wrong.append(name)
             continue
-        start = time.monotonic()
-        verdict, out = run_tlc(cfg, workers, files=changed)
-        took = time.monotonic() - start
+        if not (left_only and whole(known.get(key_of(cfg, changed)))):
+            todo.append((name, cfg, expected, changed))
+    workers, memory, most = shares(jobs, workers, memory)
+
+    def one(mutation):
+        start, key = time.monotonic(), key_of(mutation[1], mutation[3])
+        verdict, out = run_tlc(mutation[1], workers, files=mutation[3], heap=memory, limit=limit, most=most)
+        return mutation, key, verdict, out, time.monotonic() - start
+
+    right = 0
+    for (name, cfg, expected, _), key, verdict, out, took in at_once(jobs, one, new_first(todo, lambda m: m[0])):
+        keep_result(key, name, verdict, seconds=round(took), workers=str(workers), states=states(out))
+        if verdict in UNDONE:
+            left.append(name)
+            print(f"{name}: {undone(verdict, out, limit)} (expected {expected}), {cfg}, {took:.0f}s", flush=True)
+            continue
         caught = verdict == expected
         print(f"{name}: {'caught' if caught else 'MISSED'}, {verdict} "
-              f"(expected {expected}), {cfg}, {took:.0f}s")
+              f"(expected {expected}), {cfg}, {took:.0f}s", flush=True)
+        right += caught
         if not caught:
-            missed += 1
-            print(tail(out))
-    return missed
+            wrong.append(name)
+            print(tail(out), flush=True)
+    say_unproved({cfg for _, cfg, _, _ in todo})
+    return told(right, wrong, left, limit)
+
+
+def say_unproved(configs):
+    """Name the configurations of mutations that have not passed by themselves: one that breaks without the mutation
+    catches it for nothing (118)."""
+    known = results()
+    unproved = sorted(cfg for cfg in configs if (known.get(key_of(cfg)) or {}).get("verdict") != "passed")
+    if unproved:
+        print("==> mutations on configurations with no pass of their own, which say nothing till then: "
+              + " ".join(unproved))
+
+
+def status(names):
+    """Say which configurations and mutations have a whole result on the files as they are; return the exit code."""
+    known, mutations = results(), read_mutations()
+    rest = [name for name in names if name not in {m[0] for m in mutations}]
+    configs = named_configs(rest) if rest or not names else []
+    right, wrong, left = 0, [], []
+    for cfg in configs:
+        result = known.get(key_of(cfg))
+        if not whole(result):
+            left.append(cfg)
+        elif result["verdict"] == (known_fault(cfg) or "passed"):
+            right += 1
+        else:
+            wrong.append(cfg)
+    print(f"configurations: {len(configs)}")
+    code = told(right, wrong, left, None)
+    right, wrong, left, used = 0, [], [], set()
+    chosen = [m for m in mutations if not names or m[0] in names or m[1] in configs]
+    for name, cfg, expected, edits in chosen:
+        used.add(cfg)
+        try:
+            result = known.get(key_of(cfg, mutate(cfg, edits)))
+        except ValueError:
+            wrong.append(name)
+            continue
+        if not whole(result):
+            left.append(name)
+        elif result["verdict"] == expected:
+            right += 1
+        else:
+            wrong.append(name)
+    print(f"mutations: {len(chosen)}")
+    codes = {code, told(right, wrong, left, None)}
+    say_unproved(used)
+    return 1 if 1 in codes else max(codes)
 
 
 # The events of a trace (D40): those of one stripe name its member m, those of the log its block; the
@@ -1158,8 +1394,15 @@ def main():
     parser.add_argument("--checker", choices=("tlx", "tlc"), default="tlx",
                         help="the model checker: tlx, by default, or TLC, the reference")
     parser.add_argument("--workers", default="auto", help="workers of the checker, auto by default")
-    parser.add_argument("--jobs", type=int, default=os.cpu_count(),
-                        help="projections of a trace checked at once, the cores of this host by default")
+    parser.add_argument("--jobs", type=int,
+                        help="projections of a trace checked at once, the cores of this host by default; or "
+                        "configurations or mutations, one by default, a run for three cores with --limit")
+    parser.add_argument("--limit", type=int, metavar="SECONDS",
+                        help="stop each configuration or mutation after so long, for a quick look at all of them")
+    parser.add_argument("--left", action="store_true",
+                        help="check only what has no whole result on the files as they are")
+    parser.add_argument("--status", action="store_true",
+                        help="say what has a whole result on the files as they are and what has none, and run nothing")
     parser.add_argument("--on", choices=PROJECTIONS, action="append",
                         help="check a trace only on its stripes, against the model of parity, on the blocks of its "
                         "bitmaps or on the copies of its metadata, against theirs; all by default")
@@ -1174,7 +1417,11 @@ def main():
     global CHECKER, JOBS, ON
     CHECKER = args.checker
     ON = tuple(args.on or PROJECTIONS)
-    JOBS = max(1, args.jobs)
+    JOBS = max(1, args.jobs or os.cpu_count())
+    jobs = max(1, args.jobs or (os.cpu_count() // 3 if args.limit else 1))
+    signal.signal(signal.SIGTERM, stop)
+    if args.status:
+        sys.exit(status(args.names))
     fetch_tlx() if CHECKER == "tlx" else fetch_jar()
     if args.simulate:
         SIMULATE.update(named_configs(args.names))
@@ -1184,12 +1431,17 @@ def main():
         sys.exit(2 if unchecked else 1 if refused else 0)
     if args.own_traces:
         bad = check_own_traces(args.names)
-    elif args.mutations:
-        bad = check_mutations(args.names, args.workers)
-    else:
-        bad = check(named_configs(args.names), args.workers, args.traces, args.depth, args.memory)
-    print("==> PASSED" if bad == 0 else "==> FAILED")
-    sys.exit(1 if bad else 0)
+        print("==> PASSED" if bad == 0 else "==> FAILED")
+        sys.exit(1 if bad else 0)
+    if args.mutations:
+        sys.exit(check_mutations(args.names, args.workers, args.memory, args.limit, jobs, args.left))
+    configs = named_configs(args.names)
+    if args.left:
+        known = results()
+        configs = [cfg for cfg in configs if not whole(known.get(key_of(cfg)))]
+    if args.limit:
+        configs = new_first(configs, lambda cfg: cfg)
+    sys.exit(check(configs, args.workers, args.traces, args.depth, args.memory, args.limit, jobs))
 
 
 if __name__ == "__main__":

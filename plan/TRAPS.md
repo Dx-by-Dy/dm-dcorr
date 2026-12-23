@@ -136,6 +136,9 @@ Moved here word for word from the plan kept in one file until 2026-12-20; what i
 - **A new name in a module may be taken in one that extends it** (2026-12-23): `Fresh` of the slice was a constant of `SliceImage.tla`, whose four
   configurations did not parse any more, and nobody saw it, as they were in no queue. Run every configuration of the directory after a change, not those that
   come to mind.
+- **A run cut short looks like a clean one** (2026-12-23): a lane of mutations was killed by its limit of memory, ended with the exit code 0 and "0 missed", and
+  nine of its mutations had no result. Count what has a result, not what failed: `tools/tlc.py --status`. And a quick look first, `--limit 60`, the new
+  configurations before all: 118 shows in 17 s.
 - **The words of a mutation are found once in the module**: a guard repeated in a second step makes them two. Give the guard a name, and mind the indent of the
   text put in: a disjunct that becomes a conjunct breaks the module elsewhere, and is "caught" for nothing.
 

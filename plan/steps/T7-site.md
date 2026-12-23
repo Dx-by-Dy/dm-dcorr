@@ -30,6 +30,9 @@ fingerprint of what it was run on: the modules it takes in and the configuration
 the rows whose number is not that of the last verdict, and those whose fingerprint is not that of the model of today. The same for the
 mutations. The site makes the tables from it. To settle: whether the file is kept in git, and where.
 
+Since 2026-12-23 the tool keeps them, a line of JSON each, by that fingerprint, in `~/.cache/dcorr-tla/results.ndjson`, outside git, and the rows of that day were
+made from it. Left: the comparison in `tools/check-docs.py`, and where the file is kept.
+
 ## The models explained (the user, 2026-12-23)
 
 The user: following every change of the models is very hard; T7 has to work out how to explain them in a form one can follow, in more

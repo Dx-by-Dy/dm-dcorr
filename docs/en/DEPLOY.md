@@ -289,7 +289,11 @@ It checks the links and their anchors, that no two headings of a document share 
 pairs of languages, the excerpts of TLA+ (blocks marked `tla`) line for line against `model/`, a line `\* ...` in one skipping lines, the mutations named
 against `model/MUTATIONS` with their invariants, the functions named as `src/FILE`: `function` against their file,
 and that each requirement of [REQUIREMENTS.md](REQUIREMENTS.md) has the state of its row in the table, and, if done,
-a mechanism or a decision and a test. It needs Python 3 and, for the diagrams, Node.js with `npx`. That the documents
+a mechanism or a decision and a test. Of the models it checks that each configuration named in the English documents is
+in `model/cfg/` (but in `DECISIONS.md` and `FINDINGS.md`, which keep the names of the day), that each one there has its
+row in the tables below, a known fault with the invariant it breaks, and that the configuration of each mutation checks
+the invariant it is to break; then that the counts of [FINDINGS.md](FINDINGS.md) agree, and that the invariants of
+[PROTOCOL.md](PROTOCOL.md) and the decisions named exist. It needs Python 3 and, for the diagrams, Node.js with `npx`. That the documents
 say the same as the code and as each other is checked by hand. Of [plan/](../../plan/README.md) it checks only the links and the diagrams, as
 the files there keep the names of the day they were written.
 

@@ -1271,3 +1271,13 @@ the summaries of the papers were not gone through again by their sources.
 
 The first three are in [the plan of the matrix](K10i-fault-matrix.md). Beside them, for [D60](../../docs/en/DECISIONS.md#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees):
 the table of generations is published at `optimize` too, in every sync that wrote entries, as D61 takes the CRC before out of force by it.
+
+## More checks of the documents, 2026-12-23
+
+The user asked what `tools/check-docs.py` checks and what is missing. Six checks more, of what goes out of date unseen as the models change: the
+configurations named in the English documents; the row of each in DEPLOY, a known fault with its invariant; the configuration and the invariant of each
+mutation; the counts of FINDINGS; the invariants PROTOCOL explains; the decisions named. The first found five old names in TODO at once.
+
+Controls: a copy of the tree broken in one place at a time, ten ways, each check by one at least: each named, and the tree itself gives the three
+problems of `docs/ru` alone. It compares no numbers: that DEPLOY still had 155 mutations was seen by hand, see
+[T7](T7-site.md#the-numbers-of-the-models-kept-by-the-tool-the-user-2026-12-23-not-urgent).

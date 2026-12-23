@@ -11,7 +11,14 @@
 - every mutation named as a link to model/MUTATIONS is there, with the invariant named after it in brackets;
 - every function named as `src/FILE`: `function`, ... is defined in that file;
 - every requirement of docs/en/REQUIREMENTS.md has the state of its row in the table, and one done links to a
-  mechanism or a decision, and to a test.
+  mechanism or a decision, and to a test;
+- every configuration of the model (X.cfg) named in the English documents is in model/cfg/, but in DECISIONS.md and
+  FINDINGS.md, which keep the names of the day; each one there has its row in a table of docs/en/DEPLOY.md, a known
+  fault with the invariant it breaks;
+- every mutation of model/MUTATIONS has a configuration that is there and checks the invariant it is to break;
+- the counts of docs/en/FINDINGS.md agree: each finding once under a way and once under where it was, the sums right;
+- every invariant docs/en/PROTOCOL.md explains is defined in model/, and every decision (D1) named in the English
+  documents, src/ and model/ is in docs/en/DECISIONS.md.
 
 Of the files of plan/ only the links and the mermaid blocks are checked: they keep the names of the day they were written.
 
@@ -263,6 +270,130 @@ def check_requirements(root):
     return errors
 
 
+def read(root, path):
+    with open(os.path.join(root, path), encoding="utf-8") as file:
+        return file.read()
+
+
+def english(files):
+    return [path for path in files if path.startswith("docs/en/") or path == "README.md"]
+
+
+def configurations(root):
+    """The text of each configuration of the model, by its name."""
+    result = {}
+    for directory, _, names in os.walk(os.path.join(root, "model", "cfg")):
+        for name in names:
+            if name.endswith(".cfg"):
+                with open(os.path.join(directory, name), encoding="utf-8") as file:
+                    result[name] = file.read()
+    return result
+
+
+def check_configurations(root, files):
+    """The configurations named are there, those there are in the tables of DEPLOY.md, and a known fault breaks the
+    invariant its row says."""
+    errors, there = [], configurations(root)
+    for path in english(files):
+        if path in ("docs/en/DECISIONS.md", "docs/en/FINDINGS.md"):
+            continue
+        for number, line in enumerate(read(root, path).splitlines(), 1):
+            for name in re.findall(r"\b([A-Z]\w*\.cfg)\b", line):
+                if name not in there:
+                    errors.append(f"{path}:{number}: no configuration {name} in model/cfg/")
+    deploy, rows = "docs/en/DEPLOY.md", {}
+    for number, line in enumerate(read(root, deploy).splitlines(), 1):
+        if line.startswith("| `"):
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            for name in re.findall(r"`(\w+\.cfg)`", cells[0]):
+                rows[name] = (number, cells[-1])
+    for name, text in sorted(there.items()):
+        if name not in rows:
+            errors.append(f"{deploy}: no row for {name}")
+        known = re.search(r"^\\\* Known fault: (\w+)", text, re.M)
+        if bool(known) != name.startswith("Known"):
+            errors.append(f"model/cfg: {name}: the name and the line of a known fault disagree")
+        elif known and name in rows and rows[name][1] != known.group(1):
+            errors.append(f"{deploy}:{rows[name][0]}: {name} breaks {known.group(1)}, not {rows[name][1]}")
+    return errors
+
+
+def check_mutation_targets(root):
+    """The configuration of each mutation is there and checks the invariant it is to break."""
+    errors, there = [], configurations(root)
+    for name, cfg, invariant in re.findall(r"^## (\S+) (\S+) (\S+)$", read(root, "model/MUTATIONS"), re.M):
+        if cfg not in there:
+            errors.append(f"model/MUTATIONS: {name}: no configuration {cfg}")
+            continue
+        checked = re.split(r"^INVARIANTS?\b", there[cfg], maxsplit=1, flags=re.M)[1:]
+        if invariant not in ("deadlock", "temporal") and not re.search(rf"\b{invariant}\b", "".join(checked)):
+            errors.append(f"model/MUTATIONS: {name}: {cfg} does not check {invariant}")
+    return errors
+
+
+def expand(text):
+    """The numbers of a list as 1 to 4, 11."""
+    result = []
+    for first, last in re.findall(r"(\d+)(?: to (\d+))?", text):
+        result += range(int(first), int(last or first) + 1)
+    return result
+
+
+def check_findings(root):
+    """The counts of FINDINGS.md: every finding once under a way and once under where it was, the sums right."""
+    path = "docs/en/FINDINGS.md"
+    text = read(root, path)
+    numbers = [int(number) for number in re.findall(r"^\| (\d+) \| \d\d-\d\d \|", text, re.M)]
+    ways = [(name, int(count), int(within), int(out), [] if listed.startswith("None") else expand(listed))
+            for name, count, within, out, listed in
+            re.findall(r"^\| ([^|]+) \| [^|]+ \| (\d+) \| (\d+) \| (\d+) \| ([^|]*) \|$", text, re.M)]
+    places = [(name, int(count), expand(listed))
+              for name, count, listed in re.findall(r"^\| ([^|]+) \| (\d+) \| ([\d, to]+) \|$", text, re.M)]
+    total = re.search(r"^(\d+) findings since", text, re.M)
+    bounds = re.search(r"^(\d+) are within the bounds of the models, (\d+) out", text, re.M)
+    if not (numbers and ways and places and total and bounds):
+        return [f"{path}: the tables of counts are not in the form this check reads"]
+    errors = []
+    if numbers != list(range(1, len(numbers) + 1)):
+        errors.append(f"{path}: the numbers of the findings do not go from 1 in turn")
+    if int(total.group(1)) != len(numbers):
+        errors.append(f"{path}: says {total.group(1)} findings, has {len(numbers)}")
+    if (int(bounds.group(1)), int(bounds.group(2))) != (sum(w[2] for w in ways), sum(w[3] for w in ways)):
+        errors.append(f"{path}: says {bounds.group(1)} within the models and {bounds.group(2)} out, the rows give "
+                      f"{sum(w[2] for w in ways)} and {sum(w[3] for w in ways)}")
+    for name, count, listed in [(w[0], w[1], w[4]) for w in ways] + places:
+        if count != len(listed):
+            errors.append(f"{path}: {name[:60]}: says {count}, lists {len(listed)}")
+    for table, lists in (("the ways", [w[4] for w in ways]), ("where the error was", [p[2] for p in places])):
+        listed = [number for numbers_of in lists for number in numbers_of]
+        missing = sorted(set(numbers) - set(listed))
+        twice = sorted({number for number in listed if listed.count(number) > 1})
+        unknown = sorted(set(listed) - set(numbers))
+        if missing or twice or unknown:
+            errors.append(f"{path}: the table of {table}: missing {missing}, twice {twice}, unknown {unknown}")
+    return errors
+
+
+def check_names(root, files, model):
+    """The invariants PROTOCOL.md explains are in the models, and the decisions named are in DECISIONS.md."""
+    errors = []
+    lines = [line for text in model.values() for line in text]
+    for number, line in enumerate(read(root, "docs/en/PROTOCOL.md").splitlines(), 1):
+        match = re.match(r"([A-Z][a-z]+[A-Z]\w*|Kept|Served|Given|Clean|Available)(?:, [^:]*)?: ", line)
+        if match and not any(re.match(rf"{match.group(1)}\b.*==", text) for text in lines):
+            errors.append(f"docs/en/PROTOCOL.md:{number}: no {match.group(1)} defined in model/")
+    decisions = set(re.findall(r"^## (D\d+)\.", read(root, "docs/en/DECISIONS.md"), re.M))
+    sources = [f"model/{name}" for name in model]
+    for directory, _, names in os.walk(os.path.join(root, "src")):
+        sources += [os.path.relpath(os.path.join(directory, name), root) for name in names if name.endswith((".c", ".h"))]
+    for path in english(files) + sorted(sources):
+        for number, line in enumerate(read(root, path).splitlines(), 1):
+            for name in re.findall(r"\bD\d{1,2}\b", line):
+                if name not in decisions:
+                    errors.append(f"{path}:{number}: no decision {name}")
+    return errors
+
+
 def sections(text, level):
     """The sections of a document at a level of heading, by anchor: (title, text)."""
     result = {}
@@ -436,6 +567,10 @@ def main():
         errors += check_mutations(root, path, prose_text)
         errors += check_functions(root, path, prose_text)
     errors += check_requirements(root)
+    errors += check_configurations(root, files)
+    errors += check_mutation_targets(root)
+    errors += check_findings(root)
+    errors += check_names(root, files, model)
 
     errors += check_test_names(root, [path for path in files if not path.startswith(HISTORY)])
     pair_errors, note = check_pairs(files)

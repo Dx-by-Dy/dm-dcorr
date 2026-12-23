@@ -42,9 +42,21 @@ statement, the cause, what it costs, and a way to fix it if known; it is removed
 
 ## Write back and flushes
 
-- **A write back is two requests in a row.** By decision (D10): the leading metadata blocks of a street are a FUA
-  write, and its data waits for it, so every street costs the latency of two writes and a FUA. Fix: the leading
-  copies of a batch of streets, then a flush, then their data.
+- **A write back is two requests in a row, the first with FUA.** By decision (D10): the leading metadata blocks of a
+  street are a FUA write, and its data waits for it, so every street costs the latency of two writes and a FUA; with
+  [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) both copies go so at once. Fix, asked
+  for by the user on 2026-12-23: the entries of a batch of streets with no FUA, one flush for all of them, then their data.
+  - *Gain*, [measured](RESEARCH.md#the-price-of-d61-and-of-the-read-back-measured-2026-12-23) on an NVMe drive with a FUA of its own: such a
+    write takes 3.0 to 3.8 ms there, a write and a flush of the whole cache 1.0 to 1.5, so two to three times as many write
+    backs of 4 KiB, alone as with 32 under way. With 32 of 256 KiB there is none, and it may be up to 40% slower: the
+    flush writes out their data too. On the HDD, with no FUA, each is a flush already: 7% less time alone, and with 32 under
+    way 21% more write backs of 4 KiB and 17% more of 256 KiB.
+  - *When*: small write backs, or a drive whose FUA is dear. To be learnt by a measurement as the table is loaded, or as it runs,
+    not from the kind of the drive.
+  - *Price*: on a drive with a FUA of its own a flush that lies then leaves the entries in the cache too, so a read of data acknowledged may
+    fail after a crash (114), a limit below the level `strict` that such a drive has not today. Refused, it counts as any
+    refused flush. The models have this order already, as the FUA of a drive that has none
+    ([D62](DECISIONS.md#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again)).
 - **Streets are to be tuned**: the longest street, whether neighbours not yet due by age join, and the scheme
   without the queue of jobs whose metadata blocks overlap (D12).
 - **Jobs of one metadata block go one at a time, so small regions write back slowly.** By decision (D12), each writes

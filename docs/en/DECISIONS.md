@@ -2729,7 +2729,8 @@ of the header and the size of the table wrong):
   mostly one, in the batch before the ack, no flush more; but that is every sync after a write back, not only one that changes
   a bit. On an NVMe tens of microseconds in the batch; on an HDD a pass of the head to the header of the group before the ack,
   one if the three places are in one header and up to three if they are apart (where the six places lie is not decided), of
-  the order of a flush, 8.9 ms on the HDD of the host, an estimate, not measured.
+  the order of a flush, 8.9 ms on the HDD of the host, an estimate; [measured](RESEARCH.md#the-price-of-d61-and-of-the-read-back-measured-2026-12-23) on 2026-12-23: 9.5 ms
+  in one header, 21 in those of three groups.
 - *Resume*: the header of each group is read in one request, 444 KiB at 1 GiB against 204 with D57 and 76 today; on an HDD
   about 1 ms more a group, some 4 to 5 s for 4 TB, an estimate.
 - *Checking*: the slice holds three to five times the states it did, 46 minutes whole against 15, 60 with the configurations
@@ -2780,7 +2781,7 @@ C4 RAM or writes in the background:
 | One place of each block published read back before the ack (D63, point 1) | P1 (115) | C3, a read of 4 KiB for each block published | on | on | on |
 | A write with FUA that fails counts as a refused flush (D62) | P1 (112, 113, 116) | C1 | on | on | on |
 | What was written since the last good flush read back after the first flush of a sync (D63, point 2) | P2 (115) | C3, as much read as written | on | off | off |
-| The pair written in turn, a flush for each copy | P4 (114) | C3, a flush a street rewritten, on a drive with no FUA | on, if the matrix finds nothing cheaper | off | off |
+| The pair written in turn, a flush for each copy | P4 (114) | C3, a flush a street rewritten, on a drive with no FUA, 38% more time for one on the HDD of the host and none with 32 at once; on its NVMe drive, which has a FUA and needs it not, twice the time ([measured](RESEARCH.md#the-price-of-d61-and-of-the-read-back-measured-2026-12-23)) | on, if the matrix finds nothing cheaper | off | off |
 | A write back waits for both copies of its bit in the log (D55, point 1) | P2 (52) | C2, C3 under fsync | on | on | to settle |
 | Kept entries (D56) | P2 (53, 74) | C4 | on | on | to settle |
 | The publication split under two flushes | P4 (96) | C3, a flush in a sync that publishes | on | off | off |
@@ -2849,7 +2850,9 @@ silent; 96 and 98, the lying flush.
 **Cost.** The writes before the ack of a rewrite are as many as before, and so are the waits. No room with a CRC of 48 bits and
 24 of the one before; with 64 and 16, 4.17% for the CRCs instead of 3.57%. The table halves: 18 KiB a group of 1 GiB, 18 MiB of
 RAM per TiB. A settle after a crash is three writes instead of one. The risk it takes: both copies of a block are in flight at
-once. Not measured on an HDD.
+once. On the NVMe drive of the host the two at once take no longer than one; on its HDD 6 ms more alone, and twice as long with 32 write backs at once
+([measured](RESEARCH.md#the-price-of-d61-and-of-the-read-back-measured-2026-12-23)). There today's second copy goes after the ack, so to its end a sync takes a fifth longer than now alone, and as long with 32. Accepted by the user on
+2026-12-23.
 
 **Where it is checked**: `ChunkSlice.tla`, `Copies.tla`, `Sync.tla`, `Table.tla`. `Parity.tla` has no lost write and no order of
 the copies, so it shows none of points 5 to 8 and stays as the driver is. **Not in the driver nor in the format yet**:
@@ -2921,7 +2924,9 @@ pairs of [the matrix](../../plan/steps/K10i-fault-matrix.md).
 
 **Cost.** Point 1: a read of 4 KiB for each block published, at once; one costs about 3% of a write and a flush on the drives of the host
 ([measured](RESEARCH.md#a-read-back-after-a-flush-measured-2026-12-21)). A sync publishes a block for each 77 MiB of
-slots it wrote to ([D64](#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header)), so writes far apart have many; not measured yet, it goes with the price of D61. Point 2: as much read as was written.
+slots it wrote to ([D64](#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header)), so writes far apart have many:
+0.06 ms for one block, 0.12 for 16 and 0.86 for 256 on the NVMe drive of the host, 0.32, 1.2 and 17 on its HDD, which is 1% of the time to the ack for one
+and a fifth to a quarter of the publication for 256 ([measured](RESEARCH.md#the-price-of-d61-and-of-the-read-back-measured-2026-12-23)). Point 2: as much read as was written.
 
 **Not in the driver yet.**
 

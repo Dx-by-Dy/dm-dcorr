@@ -1244,6 +1244,20 @@ and on the HDD of the host, as the measurements of 2026-12-21.
 - Nothing else heavy runs on the host meanwhile: after the runs of the checker.
 - If it is too dear, the protocol is thought over again before the matrix.
 
+*What came of it*, 2026-12-23 ([the numbers](../../docs/en/RESEARCH.md#the-price-of-d61-and-of-the-read-back-measured-2026-12-23)):
+
+- *On the NVMe drive* nearly nothing: two copies at once cost no more than one; the ack of a rewrite comes 26 to 38% later, as the publication goes before it, and the
+  sync ends as before; that of a first write comes in less than half the time.
+- *On the HDD* the ack of one rewrite takes 33 ms in place of 17, about 6 of them the second copy and 10 the publication; with 32 at once 486 in place of 311. To its end
+  the sync takes a fifth longer than today's alone, 33 against 28, and as long with 32, 486 against 482, as the driver of today writes its second copies after the ack.
+- *The read back* is 1% of an ack on both. *The pair in turn*, for `strict` alone, takes twice as long on the NVMe drive, where it is of no use.
+- *The three places of a publication* in the headers of three groups cost the HDD 2 to 13 times what they do in one header: a price for the open question where they lie.
+- Not looked for: a write with FUA takes three times as long on the NVMe drive as a write and a flush of the whole cache, so one flush for a batch of pairs in place of
+  their FUAs would be faster for small write backs. By the user's word it is in [the list of optimisations](../../docs/en/TODO_OPTIMIZATION.md#write-back-and-flushes), with its
+  price: 114 on a drive that has not that limit today.
+
+The user, the same day: accepted, the HDD too.
+
 **4. 96, its half with a first write back, closed with no flush more?** (from the night, agreed on 2026-12-23; tried the same day: [no](#96-with-a-first-write-back-no-way-without-a-flush-more-2026-12-23)) The flush before the ack lies, a
 crash drops the publication, and zeros are read for data a flush acknowledged (`KnownLieSilentNew.cfg`). By then the data and the pair of CRCs are
 durable by the first flush, and their generation is above the table, so the image still tells of them. The rule to try: a resume takes such a
@@ -1255,6 +1269,24 @@ chunk as written, in place of giving zeros.
 - If it holds, it goes to the user as a change of D60 and D61. If not, the counterexample is written down, and 96 stays as it is.
 - The other half, with a discard, is not tried: by a pair of histories found by hand and not run (`K10i-lower-bounds.md`), no rule and no format
   closes it with the whole publication under one flush, so the second flush of `strict` stays.
+
+## What is left open before the matrix, 2026-12-23
+
+The user, after the price of D61: what is left of the findings is closed first, then the matrix. By [FINDINGS.md](../../docs/en/FINDINGS.md), without what the models have
+closed and only the driver has yet to take:
+
+| Finding | What happens | What is known of a way |
+| --- | --- | --- |
+| 75, the change of the table | one write or flush refused at the suspend of a reload: the next table gives the old data, or zeros, and its flush succeeds, silent | the chunks that failed handed over, as the bitmap and the pin marks are, or failed by the next table; a choice |
+| 35, the rebuild | a tombstone left from a resync before, the stripe marked again: a rebuild fails that could be made | RAM knows of it where no crash came between; each member with a tombstone tried both ways would do after one too (reasoned, not run) |
+| 91, what is left of it | the lost data still given by the cache of the drive as its rewrite begins, then a crash: a read error | none: the rule that closed it gave old data after new (105). A way, or two histories that show there is none, as for 96 |
+| 34, the format | the CRC is linear | another function, with the widths D61 needs for the CRC and the one before it |
+| 40, the format | the last group may be short, and a burst then takes more than m members of a stripe | no short group, the last full one made longer, up to twice |
+| 39 and 77, with the format | a block of the bitmap with no good place left: its range reads as written, so old data in place of zeros | goes with where the six places lie, whose price on the two drives is measured |
+
+Not among them: 96, 98, 114 and the read error of 115, which the level `strict` closes ([K10j](K10j-reliability-levels.md)); 44, of the tests of the driver; 119, decided in D64.
+
+Proposed, not agreed yet: 75 first, as it is silent and takes one fault; then 35, then 91; then the format in one change, 34, 40 and the six places with 39 and 77.
 
 ## What was decided on 2026-12-23
 

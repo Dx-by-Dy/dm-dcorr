@@ -807,6 +807,69 @@ Read in the source of Linux 6.18 for K10i (112 to 115), not run.
 So a driver may see a cache lost only by reading: after a flush the read of a block written before it comes from the medium if the
 cache was lost, and from the cache if the drive lied.
 
+### The price of D61 and of the read back, measured, 2026-12-23
+
+For item 3 of [the step](../../plan/steps/K10i-sync-and-format.md#before-the-matrix-the-fua-of-a-drive-that-has-none-and-the-price-of-d61-the-user-2026-12-22). A
+program with no driver made the writes of the driver of today and those of [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it),
+[D63](DECISIONS.md#d63-the-publication-read-back-after-its-flush-before-the-ack) and [D64](DECISIONS.md#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header),
+in their order: a file of 4 GiB on XFS, written once before and laid out as four groups of 1 GiB, `O_DIRECT`, asynchronous. A write with FUA is one
+with `RWF_DSYNC`, and the count of flushes of the drive tells how Linux carries it out. Every kind went in every round, each from an empty cache of the drive;
+medians, nothing else at work on the host.
+
+- **NVMe SSD** (990 PRO, LVM), with a FUA of its own: no flush was counted but those of the program. 340 rounds. Two more runs gave 33 of the 38 medians within
+  10%; the other five, small writes and a flush, went from 1.0 to 1.5 ms.
+- **HDD** (ST4000VX015, 5900 rpm), with no FUA: each is a flush of the whole drive, and several at once share one. 37 rounds, one run.
+
+| A write back of 4 KiB, ms | NVMe, 1 | NVMe, 8 at once | NVMe, 32 | HDD, 1 | HDD, 8 at once | HDD, 32 |
+| --- | --- | --- | --- | --- | --- | --- |
+| The data alone, no FUA: the control | 0.016 | 0.042 | 0.10 | 0.34 | 1.81 | 6.34 |
+| One copy with FUA, then the data: the driver today | 3.82 | 3.89 | 2.99 | 9.6 | 50.6 | 162 |
+| Both copies with FUA at once, then the data: D61 | 3.81 | 2.85 | 3.05 | 15.6 | 90.5 | 337 |
+| Both with FUA in turn, then the data: `strict` | 7.34 | 7.46 | 5.50 | 21.4 | 103 | 318 |
+| Both with no FUA, one flush for all under way, then the data | 1.11 | 1.04 | 1.23 | 14.5 | 86.3 | 278 |
+
+| Without a pause, write backs a second | NVMe, 4 KiB, 1 | NVMe, 4 KiB, 32 | NVMe, 256 KiB, 1 | NVMe, 256 KiB, 32 | HDD, 4 KiB, 1 | HDD, 4 KiB, 32 | HDD, 256 KiB, 1 | HDD, 256 KiB, 32 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| The data alone, no FUA: the control | 67,590 | 336,878 | 14,807 | 26,640 | 336 | 335 | 177 | 184 |
+| One copy with FUA, then the data: the driver today | 266 | 11,736 | 270 | 8,427 | 57 | 117 | 48 | 83 |
+| Both copies with FUA at once, then the data: D61 | 265 | 11,516 | 270 | 8,526 | 47 | 70 | 39 | 60 |
+| Both with FUA in turn, then the data: `strict` | 132 | 5,918 | 132 | 4,135 | 40 | 76 | 34 | 65 |
+| Both with no FUA, one flush for all under way, then the data | 799 | 24,544 | 807 | 4,983 | 46 | 85 | 40 | 70 |
+
+| To the ack of a flush from above, ms | NVMe, 1 write | NVMe, 32 | HDD, 1 write | HDD, 32 |
+| --- | --- | --- | --- | --- |
+| A rewrite, today | 4.86 | 3.87 | 16.8 | 311 |
+| A rewrite, D61, D63, D64 | 6.11 | 5.35 | 33.3 | 486 |
+| A rewrite, today, to the end of its sync | 6.19 | 5.03 | 27.7 | 482 |
+| A first write, today | 6.19 | 5.25 | 26.3 | 313 |
+| A first write, D61, D63, D64 | 2.50 | 2.54 | 33.1 | 410 |
+
+| A publication, ms | NVMe, 1 block | NVMe, 16 | NVMe, 256 | HDD, 1 block | HDD, 16 | HDD, 256 |
+| --- | --- | --- | --- | --- | --- | --- |
+| The three places of each block in one header, a flush | 1.11 | 1.04 | 3.04 | 9.5 | 32.9 | 78.2 |
+| One place of each read back | 0.059 | 0.12 | 0.86 | 0.32 | 1.20 | 16.7 |
+| The three places in the headers of three groups, a flush | 1.41 | 1.38 | 3.44 | 21.5 | 166 | 1000 |
+| One place of each read back | 0.058 | 0.12 | 0.76 | 0.34 | 21.0 | 137 |
+
+What it says:
+
+- **Two copies at once cost no more than one on the NVMe drive; on the HDD each is one more place to go to**: 15.6 ms against 9.6 alone and twice as long with 32 at
+  once, 40% fewer write backs of 4 KiB without a pause and 28% fewer of 256 KiB. The driver of today writes its second copy too, but after the ack, and that is not in these
+  two tables.
+- **The ack of a rewrite comes later**: by 26 to 38% on the NVMe drive; on the HDD 33 ms against 17 alone and 486 against 311 with 32 at once. Of the 16 ms alone about 6 are
+  the second copy and 10 the publication with its flush, both of them before the ack now. **To its end the sync takes a fifth longer than today's alone**, 33 ms
+  against 28, and as long with 32 at once, 486 against 482. What either writes of the log is not in it.
+- **The ack of a first write** comes in less than half the time on the NVMe drive, as the pair and the data go at once with no FUA, and 26 to 31% later on the HDD.
+- **The read back is small on both**: 1% of the time to the ack for one block, a fifth to a quarter of the publication for 256.
+- **The three places of a publication** cost much the same on the NVMe drive wherever they are. On the HDD, in the headers of three groups in place of one, they take 21 ms
+  against 9.5 for one block, five times as long for 16 and thirteen for 256. Where they lie is not decided yet (D57): in one header one local damage may take all three.
+- **The pair in turn**, as `strict` writes it for 114, takes up to twice as long on the NVMe drive, for nothing, as its FUA is its own. On the HDD, which needs it, 38% longer
+  alone and no longer with 32 at once, as the write backs share the flushes.
+- **One flush for all write backs under way in place of a FUA for each**: on the NVMe drive a write with FUA is dearer than a write and a flush of the whole cache, 3.0 to 3.8 ms
+  against 1.0 to 1.5, so that gives two to three times as many of 4 KiB; of 32 of 256 KiB as many or fewer, 5.0 and 8.0 thousand a second in two runs, as the flush writes
+  their data out too. On the HDD it saves less, 7% of the time alone and 18% with 32 at once. What the driver could make of it is in
+  [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#write-back-and-flushes).
+
 ### Faults are what is counted
 
 For faults, unlike crashes, there are counts, from distributed systems: f processes that stop need 2f + 1 replicas, f

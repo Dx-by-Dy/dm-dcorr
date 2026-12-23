@@ -122,7 +122,8 @@ Moved here word for word from the plan kept in one file until 2026-12-20; what i
   on `CopiesNew.cfg` with 43 million states on the queue; `CopiesRestart.cfg`, with more states and a shorter queue, ended well. A verdict
   "error" with no counterexample may be that: look for `Out of memory` in `journalctl -k`. Run a large configuration alone, inside
   `systemd-run --user --scope -p MemoryMax=22G -p MemorySwapMax=0`, so that it dies by itself and takes nothing else with it. TLC keeps
-  its states on the disk: `--checker tlc --memory 12g` checked 384 million of them in 98 min.
+  its states on the disk: `--checker tlc --memory 12g` checked 384 million of them in 98 min. Since the queue of 2026-12-23 the tool holds it itself:
+  it measures the memory of each run, tells the checker three quarters of what the run has, and stops it alone over the whole.
 
 - **An invariant left out of a configuration hides what it would find** (116, 2026-12-23): the copies of D61 never checked `Kept` where a refused flush drops
   both copies, as a limit of D56 breaks it at a reload. Where a limit breaks an invariant, ask it of what the limit does not touch (`KeptOld`), not of nothing.

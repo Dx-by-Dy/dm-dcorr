@@ -10,11 +10,15 @@
     tools/tlc.py --status [NAME...]    say which configurations and mutations have a result on the files as they
                                        are, and which have none; nothing is run
 
-With --limit 60 each configuration, or mutation, is stopped after a minute, several running at once: most of what
-breaks breaks early, so it comes first after a change of a model. What has not broken by then has not passed: it is
-told apart, and the exit code is 2, as for one stopped over its share of the memory. With --left only what has no
-whole result yet is run, so a check whole after the quick one, or after one cut short, does nothing twice. The
-results are kept in ~/.cache/dcorr-tla by the code they are of, without its comments: a change of it has none.
+The runs go through one queue, --all for the configurations and the mutations together, planned by what each took of the
+cores and of the memory the last time, which the tool measures: as many at once as the host has room for but what
+--spare leaves free, a core and 3 GB by default. One that needs more memory than it was given goes back with twice that.
+
+With --limit 60 each configuration, or mutation, is stopped after a minute: most of what breaks breaks early, so it
+comes first after a change of a model. What has not broken by then has not passed: it is told apart, and the exit code
+is 2, as for one stopped over its memory. With --left what has come out as it should is not run again, and what broke
+is, so a check whole after the quick one, or after one cut short, does nothing twice. The results are kept in
+~/.cache/dcorr-tla by the code they are of, without its comments: a change of it has none.
 
 The configurations are in model/cfg, a directory for each model, and are named without it: no two have one name.
 A configuration checks model/Parity.tla, or the module a line of its own names, as
@@ -85,8 +89,8 @@ CHECKER = "tlx"
 # The projections of a trace checked at once, set by --jobs: each is a run of the checker of one worker.
 JOBS = os.cpu_count()
 
-# The RAM left to the rest of the host when several configurations are checked at once, in bytes.
-RESERVE = 3 << 30
+# What the queue leaves free of the host, set by --spare: cores, and bytes of RAM.
+SPARE = (1, 3 << 30)
 
 # The results of the runs, a line of JSON each: of a configuration, or of a mutation of one.
 RESULTS = CACHE / "results.ndjson"
@@ -97,6 +101,9 @@ UNDONE = ("time", "memory")
 
 # The runs of the checker under way. They are stopped with the tool, as one left alone goes on for hours.
 RUNNING = set()
+
+# Whether the progress of each run is left out, as several go on at once: the queue tells of all of them.
+QUIET = False
 
 # What a trace is projected on, set by --on: its stripes, against model/Parity.tla, the blocks of the bitmaps, against
 # model/Bitmaps.tla, and the metadata blocks, against model/Copies.tla. A crash of a stripe
@@ -239,31 +246,36 @@ def whole(result):
     return result is not None and result["verdict"] not in (*UNDONE, "error")
 
 
-def results():
-    """The last result of each code, a whole one before one of a run that did not end."""
+def results(by="key"):
+    """The last result of each code, or of each name whatever the code was; a whole one before one of a run that did not
+    end."""
     found = {}
     if RESULTS.exists():
         for line in RESULTS.read_text().splitlines():
             result = json.loads(line)
-            if whole(result) or not whole(found.get(result["key"])):
-                found[result["key"]] = result
+            if whole(result) or not whole(found.get(result[by])):
+                found[result[by]] = result
     return found
 
 
-def watch(run, limit, most, why):
-    """Stop a run of the checker after limit seconds, or over most bytes of RAM, and put which into why. -maxmem of tlx
-    does not hold it: a model that grew without end took 11 GB with 4 given."""
-    start = time.monotonic()
+def watch(run, limit, most, took):
+    """Measure a run of the checker as it goes, into took: the core-seconds and the most bytes of RAM it held. Stop it
+    after limit seconds, or over most bytes, and say which in took["why"]: -maxmem of tlx does not hold it, a model that
+    grew without end took 11 GB with 4 given."""
+    start, tick = time.monotonic(), os.sysconf("SC_CLK_TCK")
     while run.poll() is None:
         try:
-            rss = int(Path(f"/proc/{run.pid}/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+            fields = Path(f"/proc/{run.pid}/stat").read_text().rsplit(")", 1)[1].split()
+            took["cpu"] = round((int(fields[11]) + int(fields[12])) / tick, 1)
+            took["held"] = int(fields[21]) * os.sysconf("SC_PAGE_SIZE")
+            took["rss"] = max(took.get("rss", 0), took["held"])
         except (OSError, IndexError):
-            rss = 0
+            pass
         if limit and time.monotonic() - start > limit:
-            why.append("time")
-        elif most and rss > most:
-            why.append("memory")
-        if why:
+            took["why"] = "time"
+        elif most and took.get("held", 0) > most:
+            took["why"] = "memory"
+        if "why" in took:
             run.kill()
             return
         time.sleep(0.2)
@@ -276,11 +288,12 @@ def stop(signum, _):
     sys.exit(128 + signum)
 
 
-def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, interp=False, limit=None, most=None):
+def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, interp=False, limit=None,
+            most=None, took=None):
     """Run the checker on a copy of the model, with files written into it, over its own if they are there,
     on the module spec, that of the configuration by default, its memory bounded by heap if given, tlx
     interpreting the model rather than compiling it if interp, stopped after limit seconds or over most bytes
-    of RAM if given; return (verdict, its output)."""
+    of RAM if given, what it took measured into took; return (verdict, its output)."""
     spec = spec or module_of(cfg)
     # The states of TLC take gigabytes: on the disk, not in /tmp, which may be in RAM.
     (CACHE / "runs").mkdir(parents=True, exist_ok=True)
@@ -291,7 +304,7 @@ def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, i
             (Path(tmp) / name).write_text(text)
         if not files or cfg not in files:
             shutil.copy(config_path(cfg), tmp)
-        simulate = cfg.startswith("Sim") or cfg in SIMULATE
+        simulate = cfg.startswith("Sim") or cfg in SIMULATE and not files
         if simulate:
             # TLC follows num behaviours in each worker: share them out.
             workers = os.cpu_count() if workers == "auto" else int(workers)
@@ -308,15 +321,14 @@ def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, i
                     "-config", cfg, f"{spec}.tla"]
         if simulate:
             command[-1:-1] = ["-simulate", f"num={-(-traces // workers)}", "-depth", str(depth)]
-        lines, why = [], []
+        lines, took = [], {} if took is None else took
         with subprocess.Popen(command, cwd=tmp, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True) as tlc:
             RUNNING.add(tlc)
-            if limit or most:
-                threading.Thread(target=watch, args=(tlc, limit, most, why), daemon=True).start()
+            threading.Thread(target=watch, args=(tlc, limit, most, took), daemon=True).start()
             for line in tlc.stdout:
                 lines.append(line)
-                if line.startswith("Progress"):
+                if line.startswith("Progress") and not QUIET:
                     print(f"    {cfg}: {line.strip()}", flush=True)
                 # A worker that dies of an exception leaves TLC waiting for it forever.
                 if line.startswith("Exception in thread"):
@@ -332,8 +344,8 @@ def run_tlc(cfg, workers, traces=0, depth=0, files=None, spec=None, heap=None, i
         verdict = "deadlock"
     elif re.search(r"Temporal propert(y \w+ was|ies were) violated", out):
         verdict = "temporal"
-    elif why:
-        verdict = why[0]
+    elif "why" in took:
+        verdict = took["why"]
     else:
         # tlx stops by itself once it cannot keep to its memory.
         verdict = "memory" if re.search(r"The search stopped: out of memory|OutOfMemoryError", out) else "error"
@@ -369,37 +381,177 @@ def undone(verdict, out, limit):
     return f"{how}, not whole: {states(out)} distinct states, depth {depth[-1] if depth else '?'}"
 
 
-def shares(jobs, workers, memory):
-    """What each of the runs made at once gets: its workers, the memory the checker is given, and the RAM over which
-    it is stopped, so that one that grows takes no other with it. One alone is held by the checker only."""
-    if jobs == 1:
-        return workers, memory, None
-    if workers == "auto":
-        workers = max(1, os.cpu_count() // jobs)
-    if memory:
-        size = int(memory[:-1]) << {"m": 20, "g": 30}[memory[-1].lower()]
-        return workers, memory, size * 3 // 2
+Job = collections.namedtuple("Job", "name cfg expected files cpu need")
+Run = collections.namedtuple("Run", "name workers need ends")
+
+
+def plan(waiting, runs, cores, memory, all_cores, all_memory, now=0, limit=None, fixed=None):
+    """Which of the jobs waiting to start now, as (job, workers), with so many cores and bytes free. Those that need
+    over half of the memory go first, then the longest. Each gets a share of the cores as large as its share of the
+    memory, as on fewer it would hold its memory for long while cores stand idle, and no fewer than have it done by
+    the time all of the queue could be. While one waits for room, only those start that will be done by the time there
+    is, on as many cores as that takes, or leave it room beside them. A tenth less memory than a job needs will do, as
+    what is free goes up and down. With a limit each gets the cores that have it done in that time, three at most.
+    fixed: the workers of each, if told."""
+    started, runs, head = [], sorted(runs, key=lambda run: run.ends), None
+
+    work = sum(job.cpu for job in waiting) + sum(run.workers * max(0, run.ends - now) for run in runs)
+
+    def enough(job, memory):
+        return 9 * job.need <= 10 * memory
+
+    def share(job):
+        by_memory, by_time = -(-all_cores * job.need // all_memory), -int(-job.cpu * all_cores // max(1, work))
+        # Half as many again within a limit, as a run on more cores takes more of them for the same.
+        least = min(3, -int(-1.5 * job.cpu // limit)) if limit else 1
+        return fixed or min(all_cores, max(least, by_memory, by_time))
+
+    waiting = sorted(waiting, key=lambda job: (2 * job.need < all_memory, -job.cpu / share(job)))
+    for job in waiting:
+        workers = share(job)
+        if head is not None and not fixed and head > now:
+            # Beside one that waits: as many cores as have it done by then.
+            workers = max(workers, min(cores, -int(-job.cpu // (head - now))))
+        done = now + job.cpu / workers
+        fits = workers <= cores and enough(job, memory)
+        if head is None and not fits:
+            head, spare_cores, spare_memory = now, cores, memory
+            for run in runs:
+                if workers <= spare_cores and enough(job, spare_memory):
+                    break
+                head, spare_cores, spare_memory = run.ends, spare_cores + run.workers, spare_memory + run.need
+            spare_cores, spare_memory = spare_cores - workers, spare_memory - job.need
+            continue
+        if head is not None and fits and done > head:
+            if workers > spare_cores or job.need > spare_memory:
+                continue
+            spare_cores, spare_memory = spare_cores - workers, spare_memory - job.need
+        if fits:
+            job = job._replace(need=min(job.need, memory))
+            started.append((job, workers))
+            cores, memory = cores - workers, memory - job.need
+            if head is None:
+                runs = sorted([*runs, Run(job.name, workers, job.need, done)], key=lambda run: run.ends)
+    return started
+
+
+def ends(took, start, now):
+    """When a run that took so long before will end: one over its time, by a third of what it has taken by now."""
+    return start + took if start + took > now else now + max(1, (now - start) / 3)
+
+
+def time_left(waiting, runs, all_cores, all_memory, now=0, limit=None, fixed=None):
+    """How long the plan takes from now, in seconds, if each run takes what it took before."""
+    begun, waiting, runs = now, {job.name: job for job in waiting}, list(runs)
+    while waiting or runs:
+        cores, memory = (all_cores - sum(run.workers for run in runs), all_memory - sum(run.need for run in runs))
+        for job, workers in plan(waiting.values(), runs, cores, memory, all_cores, all_memory, now, limit, fixed):
+            del waiting[job.name]
+            runs.append(Run(job.name, workers, job.need, now + job.cpu / workers))
+        if not runs:
+            return None
+        now = max(now, min(run.ends for run in runs))
+        runs = [run for run in runs if run.ends > now]
+    return now - begun
+
+
+def cost(name, took):
+    """The core-seconds and the bytes of RAM a run is taken to need: what it took the last time, with a third more RAM;
+    a guess by its states where that was not measured, and where no run of it came to its end."""
+    last = took.get(name)
+    if not whole(last):
+        # One stopped before its end takes more than it took by then.
+        last = last or {}
+        return max(300, 10 * (last.get("cpu") or 0)), max(3 << 30, 3 * (last.get("rss") or 0))
+    workers = int(last["workers"]) if str(last.get("workers", "")).isdigit() else 3
+    found = str(last.get("states", "")).replace(",", "")
+    rss = last.get("rss") or (int(found) * 100 if found.isdigit() else 0) + (1 << 29)
+    return max(5, last.get("cpu") or last.get("seconds", 60) * workers), max(1 << 30, rss * 4 // 3)
+
+
+def host():
+    """The cores of the host at work by now, in jiffies, and the bytes of RAM a program could have."""
+    # Not the last two, the guests of virtual machines, which are in the first two as well.
+    busy = [int(x) for x in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]]
     free = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) << 10
-    most = max(1 << 30, (free - RESERVE) // jobs)
-    return workers, f"{(most >> 20) * 2 // 3}m", most
+    return sum(busy) - busy[3] - busy[4], free
 
 
-def at_once(jobs, one, items):
-    """What one gives of each item, jobs at once, as they end."""
-    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        futures = [pool.submit(one, item) for item in items]
+def queue(jobs, one, limit=None, workers=None, memory=None):
+    """Run each job through one(job, workers, heap, most, took), as many at once as the host has room for, and give
+    (job, verdict, output, seconds, took, workers) of each as it ends. What others use of the host is not free."""
+    all_cores = max(1, os.cpu_count() - SPARE[0])
+    all_memory = max(1 << 30, host()[1] - SPARE[1])
+    if limit:
+        # What a run on three cores takes in so short a time: of the memory 20 MB a core-second at most, as measured.
+        jobs = [job._replace(cpu=min(job.cpu, 3 * limit), need=min(job.need, (1 << 30) + 3 * limit * (20 << 20)))
+                for job in jobs]
+    waiting, live = {job.name: job._replace(need=min(memory or job.need, all_memory)) for job in jobs}, {}
+    # What others use of the cores is measured first, over a second, then as the runs go on.
+    busy = host()[0]
+    time.sleep(1)
+    others, before = (host()[0] - busy) / os.sysconf("SC_CLK_TCK"), None
+    told = idle = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         try:
-            for future in concurrent.futures.as_completed(futures):
-                yield future.result()
+            while waiting or live:
+                now, (busy, free) = time.monotonic(), host()
+                mine = sum(took.get("cpu", 0) for *_, took in live.values())
+                if before and now - before[0] > 1.5:
+                    used = (busy - before[1]) / os.sysconf("SC_CLK_TCK") - max(0, mine - before[2])
+                    used /= now - before[0]
+                    # Cores given back count at once, a load that comes only as it stays.
+                    others = max(0, used if used < others else others * 0.7 + 0.3 * used)
+                    before = (now, busy, mine)
+                before = before or (now, busy, mine)
+                runs = [Run(job.name, w, job.need, ends(job.cpu / w, start, now)) for job, w, start, _ in live.values()]
+                cores = all_cores - sum(run.workers for run in runs) - max(0, round(others) - SPARE[0])
+                free -= SPARE[1] + sum(max(0, job.need - took.get("held", 0)) for job, _, _, took in live.values())
+                chosen = plan(waiting.values(), runs, cores, free, all_cores, all_memory, now, limit, workers)
+                if live or chosen:
+                    idle = now
+                elif free > 1 << 30:
+                    # Nothing runs and nothing fits, as others have the host: the shortest goes on what there is, but
+                    # one that would take hours so waits, up to ten minutes, for more.
+                    short, w = min(waiting.values(), key=lambda job: job.cpu), max(1, cores)
+                    if short.cpu / w < 3600 or now - idle > 600:
+                        chosen = [(short._replace(need=min(short.need, free)), w)]
+                for job, w in chosen:
+                    del waiting[job.name]
+                    free -= job.need
+                    if not waiting and not memory and free > 0:
+                        job = job._replace(need=job.need + free)
+                    took = {}
+                    # The checker is told three quarters, as it goes over what it is told where it cannot write it out.
+                    heap = f"{(job.need >> 20) * 3 // 4}m"
+                    live[pool.submit(one, job, w, heap, job.need, took)] = (job, w, now, took)
+                if now - told > 60:
+                    told = now
+                    after = time_left(waiting.values(), runs, all_cores, all_memory, now, limit, workers)
+                    used = sum(w for _, w, *_ in live.values())
+                    held = sum(took.get("held", 0) for *_, took in live.values()) >> 30
+                    print(f"    {time.strftime('%T')}: {len(live)} running on {used} cores and {held} GB, "
+                          f"{len(waiting)} waiting"
+                          + (f", about {round(after / 60)} min left" if after else ""), flush=True)
+                if not live:
+                    time.sleep(2)
+                    continue
+                done, _ = concurrent.futures.wait(live, 2, concurrent.futures.FIRST_COMPLETED)
+                for future in done:
+                    job, w, start, took = live.pop(future)
+                    before = None
+                    verdict, out = future.result()
+                    if verdict == "memory" and job.need < all_memory and not memory:
+                        print(f"{job.name}: over the {job.need / (1 << 30):.1f} GB it was given, again with twice that",
+                              flush=True)
+                        waiting[job.name] = job._replace(need=min(all_memory, 2 * job.need))
+                        continue
+                    yield job, verdict, out, time.monotonic() - start, took, w
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
+            for run in list(RUNNING):
+                run.kill()
             raise
-
-
-def new_first(items, name):
-    """The items with no result of any code first, then by the time the last one took: what is new is what breaks."""
-    took = {result["name"]: result.get("seconds", 0) for result in results().values()}
-    return sorted(items, key=lambda item: took.get(name(item), -1))
 
 
 def told(right, wrong, left, limit):
@@ -413,41 +565,47 @@ def told(right, wrong, left, limit):
     return 1 if wrong else 2 if left else 0
 
 
-def check(configs, workers, traces, depth, memory=None, limit=None, jobs=1):
-    """Check each configuration, jobs at once; return the exit code."""
-    SIMULATE.update(cfg for cfg in configs if simulated(cfg))
-    workers, memory, most = shares(jobs, workers, memory)
+def check(jobs, wrong, traces, depth, limit=None, workers=None, memory=None):
+    """Run the jobs, configurations and mutations of them, through the queue, wrong being those that cannot be run; say
+    of each how it came out, and return the exit code."""
+    global QUIET
+    QUIET = len(jobs) > 1
+    SIMULATE.update(job.cfg for job in jobs if not job.files and simulated(job.cfg))
 
-    def one(cfg):
+    def one(job, workers, heap, most, took):
         # Of the files as the run takes them: a model changed while it goes has no result of it.
-        start, key = time.monotonic(), key_of(cfg)
-        verdict, out = run_tlc(cfg, workers, traces, depth, heap=memory, limit=limit, most=most)
-        return cfg, key, verdict, out, time.monotonic() - start
+        took["key"] = key_of(job.cfg, job.files)
+        return run_tlc(job.cfg, workers, traces, depth, files=job.files, heap=heap, limit=limit, most=most, took=took)
 
-    right, wrong, left = 0, [], []
-    for cfg, key, verdict, out, took in at_once(jobs, one, configs):
-        known, simulation = known_fault(cfg), cfg.startswith("Sim") or cfg in SIMULATE
+    right, wrong, left = 0, list(wrong), []
+    for job, verdict, out, seconds, took, used in queue(jobs, one, limit, workers, memory):
+        name, cfg, took_text = job.name, job.cfg, f"{checker_of(out)}, {seconds:.0f}s"
+        simulation = not job.files and (cfg.startswith("Sim") or cfg in SIMULATE)
         # A simulation asked for a quicker look is no result of a configuration that is checked whole.
         if not simulation or cfg.startswith("Sim") or simulated(cfg):
-            keep_result(key, cfg, verdict, seconds=round(took), workers=str(workers),
+            keep_result(took["key"], name, verdict, seconds=round(seconds), workers=str(used),
+                        cpu=took.get("cpu"), rss=took.get("rss"),
                         **({"behaviours": traces_of(out)} if simulation else {"states": states(out)}))
         if verdict in UNDONE:
-            left.append(cfg)
-            print(f"{cfg}: {undone(verdict, out, limit)}, {checker_of(out)}, {took:.0f}s", flush=True)
+            left.append(name)
+            print(f"{name}: {undone(verdict, out, limit)}, {took_text}", flush=True)
             continue
-        found = verdict == (known or "passed")
-        if known:
-            print(f"{cfg}: {'known fault' if found else 'KNOWN FAULT NOT FOUND'}, {verdict}"
-                  f"{'' if found else f' (expected {known})'}, {checker_of(out)}, {took:.0f}s", flush=True)
+        found = verdict == job.expected
+        if job.files:
+            print(f"{name}: {'caught' if found else 'MISSED'}, {verdict} (expected {job.expected}), {cfg}, "
+                  f"{seconds:.0f}s", flush=True)
+        elif job.expected != "passed":
+            print(f"{name}: {'known fault' if found else 'KNOWN FAULT NOT FOUND'}, {verdict}"
+                  f"{'' if found else f' (expected {job.expected})'}, {took_text}", flush=True)
         elif simulation:
-            print(f"{cfg}: {verdict}, {traces_of(out)} behaviours to depth {depth}, {checker_of(out)}, {took:.0f}s",
-                  flush=True)
+            print(f"{name}: {verdict}, {traces_of(out)} behaviours to depth {depth}, {took_text}", flush=True)
         else:
-            print(f"{cfg}: {verdict}, {states(out)} distinct states, {checker_of(out)}, {took:.0f}s", flush=True)
+            print(f"{name}: {verdict}, {states(out)} distinct states, {took_text}", flush=True)
         right += found
         if not found:
-            wrong.append(cfg)
+            wrong.append(name)
             print(tail(out), flush=True)
+    say_unproved({job.cfg for job in jobs if job.files})
     return told(right, wrong, left, limit)
 
 
@@ -485,43 +643,25 @@ def mutate(cfg, edits):
     return changed
 
 
-def check_mutations(names, workers, memory=None, limit=None, jobs=1, left_only=False):
-    """Check that the checker finds what each mutation breaks, jobs at once; return the exit code."""
-    todo, wrong, left, known = [], [], [], results()
-    for name, cfg, expected, edits in read_mutations():
-        if names and name not in names:
+def chosen(names, configs=True, mutations=True):
+    """The configurations and the mutations named, all without names, as jobs; and the mutations that do not apply. A
+    name is one of a mutation, or of a configuration or a directory of them, which stands for its mutations too."""
+    known, jobs, wrong = results("name"), [], []
+    every = read_mutations()
+    rest = [name for name in names if name not in {mutation[0] for mutation in every}]
+    of = named_configs(rest) if rest or not names else []
+    if configs:
+        jobs += [Job(cfg, cfg, known_fault(cfg) or "passed", None, *cost(cfg, known)) for cfg in of]
+    for name, cfg, expected, edits in every if mutations else []:
+        if names and name not in names and cfg not in of:
             continue
         try:
-            changed = mutate(cfg, edits)
+            jobs.append(Job(name, cfg, expected, mutate(cfg, edits), *cost(name, known)))
         except ValueError as e:
             print(f"{name}: {e}")
             wrong.append(name)
-            continue
-        if not (left_only and whole(known.get(key_of(cfg, changed)))):
-            todo.append((name, cfg, expected, changed))
-    workers, memory, most = shares(jobs, workers, memory)
-
-    def one(mutation):
-        start, key = time.monotonic(), key_of(mutation[1], mutation[3])
-        verdict, out = run_tlc(mutation[1], workers, files=mutation[3], heap=memory, limit=limit, most=most)
-        return mutation, key, verdict, out, time.monotonic() - start
-
-    right = 0
-    for (name, cfg, expected, _), key, verdict, out, took in at_once(jobs, one, new_first(todo, lambda m: m[0])):
-        keep_result(key, name, verdict, seconds=round(took), workers=str(workers), states=states(out))
-        if verdict in UNDONE:
-            left.append(name)
-            print(f"{name}: {undone(verdict, out, limit)} (expected {expected}), {cfg}, {took:.0f}s", flush=True)
-            continue
-        caught = verdict == expected
-        print(f"{name}: {'caught' if caught else 'MISSED'}, {verdict} "
-              f"(expected {expected}), {cfg}, {took:.0f}s", flush=True)
-        right += caught
-        if not caught:
-            wrong.append(name)
-            print(tail(out), flush=True)
-    say_unproved({cfg for _, cfg, _, _ in todo})
-    return told(right, wrong, left, limit)
+    # Of two that take the same the one never run goes first, as what is new is what breaks.
+    return sorted(jobs, key=lambda job: job.name in known), wrong
 
 
 def say_unproved(configs):
@@ -536,38 +676,21 @@ def say_unproved(configs):
 
 def status(names):
     """Say which configurations and mutations have a whole result on the files as they are; return the exit code."""
-    known, mutations = results(), read_mutations()
-    rest = [name for name in names if name not in {m[0] for m in mutations}]
-    configs = named_configs(rest) if rest or not names else []
-    right, wrong, left = 0, [], []
-    for cfg in configs:
-        result = known.get(key_of(cfg))
-        if not whole(result):
-            left.append(cfg)
-        elif result["verdict"] == (known_fault(cfg) or "passed"):
-            right += 1
-        else:
-            wrong.append(cfg)
-    print(f"configurations: {len(configs)}")
-    code = told(right, wrong, left, None)
-    right, wrong, left, used = 0, [], [], set()
-    chosen = [m for m in mutations if not names or m[0] in names or m[1] in configs]
-    for name, cfg, expected, edits in chosen:
-        used.add(cfg)
-        try:
-            result = known.get(key_of(cfg, mutate(cfg, edits)))
-        except ValueError:
-            wrong.append(name)
-            continue
-        if not whole(result):
-            left.append(name)
-        elif result["verdict"] == expected:
-            right += 1
-        else:
-            wrong.append(name)
-    print(f"mutations: {len(chosen)}")
-    codes = {code, told(right, wrong, left, None)}
-    say_unproved(used)
+    known, codes = results(), set()
+    for what in "configurations", "mutations":
+        jobs, wrong = chosen(names, configs=what == "configurations", mutations=what == "mutations")
+        right, left = 0, []
+        for job in jobs:
+            result = known.get(key_of(job.cfg, job.files))
+            if not whole(result):
+                left.append(job.name)
+            elif result["verdict"] == job.expected:
+                right += 1
+            else:
+                wrong.append(job.name)
+        print(f"{what}: {len(jobs)}")
+        codes.add(told(right, wrong, left, None))
+        say_unproved({job.cfg for job in jobs if job.files})
     return 1 if 1 in codes else max(codes)
 
 
@@ -1381,6 +1504,14 @@ def check_own_traces(names):
     return wrong
 
 
+def size(text):
+    """The bytes of a size as 24g or 500m."""
+    found = re.fullmatch(r"(\d+)([mg])", text.lower())
+    if not found:
+        raise argparse.ArgumentTypeError(f"{text!r} is no size, as 24g or 500m")
+    return int(found[1]) << {"m": 20, "g": 30}[found[2]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mutations", action="store_true",
@@ -1393,32 +1524,39 @@ def main():
                         help="simulate the configurations given, as Sim*.cfg, instead of checking them whole")
     parser.add_argument("--checker", choices=("tlx", "tlc"), default="tlx",
                         help="the model checker: tlx, by default, or TLC, the reference")
-    parser.add_argument("--workers", default="auto", help="workers of the checker, auto by default")
-    parser.add_argument("--jobs", type=int,
-                        help="projections of a trace checked at once, the cores of this host by default; or "
-                        "configurations or mutations, one by default, a run for three cores with --limit")
+    parser.add_argument("--workers", type=int, help="workers of each run of the checker, planned by default")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count(),
+                        help="projections of a trace checked at once, the cores of this host by default")
+    parser.add_argument("--all", action="store_true",
+                        help="check the configurations and the mutations in one queue")
+    parser.add_argument("--spare", metavar="CORES,MEMORY", default="1,3g",
+                        help="what the queue leaves free of this host, 1,3g by default; 0,0g gives it everything")
     parser.add_argument("--limit", type=int, metavar="SECONDS",
                         help="stop each configuration or mutation after so long, for a quick look at all of them")
     parser.add_argument("--left", action="store_true",
-                        help="check only what has no whole result on the files as they are")
+                        help="check only what has not come out as it should yet, on the files as they are")
     parser.add_argument("--status", action="store_true",
                         help="say what has a whole result on the files as they are and what has none, and run nothing")
     parser.add_argument("--on", choices=PROJECTIONS, action="append",
                         help="check a trace only on its stripes, against the model of parity, on the blocks of its "
                         "bitmaps or on the copies of its metadata, against theirs; all by default")
-    parser.add_argument("--memory", help="memory of the checker, as 24g: -maxmem of tlx, half of the RAM by default, "
-                        "or -Xmx of TLC, a quarter")
+    parser.add_argument("--memory", type=size,
+                        help="the most memory of each run of the checker, as 24g, planned by default")
     parser.add_argument("--behaviours", dest="traces", type=int, default=200000,
                         help="behaviours a simulation follows, 200000 by default")
     parser.add_argument("--depth", type=int, default=300,
                         help="the length of a behaviour of a simulation, 300 by default")
     parser.add_argument("names", nargs="*", help="configurations or directories of them, names of mutations, or traces")
     args = parser.parse_args()
-    global CHECKER, JOBS, ON
+    global CHECKER, JOBS, ON, SPARE
     CHECKER = args.checker
     ON = tuple(args.on or PROJECTIONS)
-    JOBS = max(1, args.jobs or os.cpu_count())
-    jobs = max(1, args.jobs or (os.cpu_count() // 3 if args.limit else 1))
+    JOBS = max(1, args.jobs)
+    try:
+        cores, memory = args.spare.split(",")
+        SPARE = int(cores), size(memory)
+    except (ValueError, argparse.ArgumentTypeError):
+        parser.error(f"--spare {args.spare}: not cores and memory, as 1,3g")
     signal.signal(signal.SIGTERM, stop)
     if args.status:
         sys.exit(status(args.names))
@@ -1433,15 +1571,16 @@ def main():
         bad = check_own_traces(args.names)
         print("==> PASSED" if bad == 0 else "==> FAILED")
         sys.exit(1 if bad else 0)
-    if args.mutations:
-        sys.exit(check_mutations(args.names, args.workers, args.memory, args.limit, jobs, args.left))
-    configs = named_configs(args.names)
+    mutations = {name for name, *_ in read_mutations()} & set(args.names)
+    if mutations and not (args.all or args.mutations):
+        parser.error(f"{' '.join(sorted(mutations))}: a mutation, run with --mutations or --all")
+    jobs, wrong = chosen(args.names, configs=args.all or not args.mutations, mutations=args.all or args.mutations)
     if args.left:
-        known = results()
-        configs = [cfg for cfg in configs if not whole(known.get(key_of(cfg)))]
-    if args.limit:
-        configs = new_first(configs, lambda cfg: cfg)
-    sys.exit(check(configs, args.workers, args.traces, args.depth, args.memory, args.limit, jobs))
+        # What broke is run again: left out, it would be passed over as done.
+        known, every = results(), len(jobs)
+        jobs = [job for job in jobs if (known.get(key_of(job.cfg, job.files)) or {}).get("verdict") != job.expected]
+        print(f"==> {every - len(jobs)} of {every} came out as they should before")
+    sys.exit(check(jobs, wrong, args.traces, args.depth, args.limit, args.workers, args.memory))
 
 
 if __name__ == "__main__":

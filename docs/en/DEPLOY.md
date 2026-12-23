@@ -327,11 +327,12 @@ tools/tlc.py M1.cfg                       # one of them
 tools/tlc.py sync                         # those of one model, a directory of model/cfg
 tools/tlc.py --simulate M2d.cfg           # simulated, as Sim.cfg, for a quicker look at a large one
 tools/tlc.py --checker tlc M1.cfg         # by TLC
-tools/tlc.py --memory 24g Lived.cfg       # with more memory for the checker than its default
+tools/tlc.py --memory 24g Lived.cfg       # with the memory of the run set by hand, planned otherwise
 tools/tlc.py --mutations                  # the checker must fail on each mutation of model/MUTATIONS
 tools/tlc.py --mutations two-log-writes   # one of them
-tools/tlc.py --limit 60 sync              # a minute for each, several at once: a quick look after a change of a model
-tools/tlc.py --left                       # whole, but only what has no result yet on the files as they are
+tools/tlc.py --all --limit 60 sync        # its configurations and their mutations, a minute for each: a quick look
+tools/tlc.py --all --left                 # all of it whole, but what came out as it should on the files as they are
+tools/tlc.py --all --left --spare 4,10g   # the same with 4 cores and 10 GB of the host left free; 1,3g by default
 tools/tlc.py --status                     # what has a result on them and what has none; nothing is run
 tools/tlc.py --traces                     # the traces of model/traces: ok-* pass, bad-* fail where they say
 tools/tlc.py --trace run.ndjson           # a trace of the driver is a behaviour of the model, each stripe apart
@@ -498,7 +499,7 @@ The model of the copies of the metadata, `model/Copies.tla`, two chunks in one m
 refused the others have the states of before. The pair of copies written at once, with the mark and the generations, made it many times
 larger than it was. TLC gave the same states on the model of 2026-12-19. On this one it ran `CopiesNew.cfg` alone, for which tlx ran out of
 the 32 GB of RAM of this host: with the two values taken for one another (`Symmetry`, sound as long as `NoTie` holds, checked with it), so
-its count is of about half the states, and with `--checker tlc --memory 12g`:
+its count is of about half the states, and with `--checker tlc --memory 12g` (16g since the queue, which tells the checker three quarters):
 
 
 | Configuration | What | Distinct states | tlx |
@@ -674,11 +675,22 @@ break two invariants at one depth: with more than one worker tlx may name `CrcKe
 `--workers 1` it names the one expected.
 
 After a change of a model a quick look comes first, since 2026-12-23. `--limit SECONDS` stops each configuration, or each mutation with
-`--mutations`, after so long, one run for three cores at once (`--jobs`), each with its share of the cores and of the free memory, over
-which it is stopped alone. A search breadth first finds the shortest way to what breaks: of the 179 mutations 153 were caught that day
-within half a minute and 164 within one, the known faults within 40 s. The five models of K10h take about half an hour so, and more than
-five hours whole, by the times of that day. What has not broken by then has not passed: the tool says how far it came, and its exit code is 2, as for a
-run stopped over its memory; the other 15 mutations take up to six minutes. So before a commit the rest is run whole, with `--left`.
+`--mutations`, or both with `--all`, after so long. A search breadth first finds the shortest way to what breaks: of the 179 mutations 153 were caught that day
+within half a minute and 164 within one, the known faults within 40 s. The five models of K10h with their mutations, 306 runs, took 39
+minutes so through the queue below; whole they take more than five hours, by the times of each. What has not broken by then has not passed:
+the tool says how far it came, and its exit code is 2, as for a run stopped over its memory; the other 15 mutations take up to six minutes.
+So before a commit the rest is run whole, with `--left`: what has come out as it should is not run again, what broke is.
+
+The runs go through one queue, planned by what each took the last time: the core-seconds and the most RAM, which the tool measures of every
+run and keeps with its result, on this host only. Those that need over half of the memory go first, then the longest. Each gets as large a share
+of the cores as it needs of the memory, as a run on fewer would hold its part of it for hours while cores stand idle, and no fewer than have it
+done by the time the whole queue could be. While a large one waits for room, only those start that are done by then or fit beside it. What other
+programs use, and another `tools/tlc.py`, is not free, nor is what `--spare` leaves. A run that needs more RAM than it was given goes back with
+twice that; `--workers` and `--memory` set them by hand. With `--limit` a run gets the cores that have it done in that time, three at most.
+
+Why many at once: on this host, 6 cores of two threads each, one run of 3 million states gives 151 thousand states a second on 3 workers, 252 on 6 and
+296 on 11; three such runs at once on 3 workers each give 348 in all, eleven on one each 404 (`SliceTornLostLeadNew.cfg`,
+2026-12-23); of 8 million, 366 on 11 against 386 for three on 3.
 
 A result is kept in `~/.cache/dcorr-tla/results.ndjson` by what it is of: the code of the configuration and of the modules it checks, as a
 mutation changes them, without the comments; a change of that code has none. `--status` names what has no whole result, and the mutations

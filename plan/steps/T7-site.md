@@ -52,3 +52,16 @@ experts too. What follows is a draft of ours, to be agreed before it is written:
 Its source is the map of the mechanisms, step 9 of [the matrix of faults](K10i-fault-matrix.md): it is made in this form right after the matrix,
 as a reference table for ourselves (the user, 2026-12-23), so T7 only lays it out and adds the layers and the pages of the models. Then an
 outside expert reads it.
+
+## The models before outside experts (the user, 2026-12-24)
+
+How to put the specification before outside experts, for a review after the release. It goes on from the layers above; thoughts of that day, written down at the user's word and not begun:
+
+- *Not the whole at once.* The modules of the protocol have 3,202 lines without comments and blank ones, 5,300 with them: nobody reads that, and "looks sound" is no review. Counted in the same way that day: the system specification of ZooKeeper 1,994, the consensus of CCF 1,002, that of etcd 530, the first one of Raft 293; by what was published, DynamoDB 939, and about 1,800 for the
+  cache coherence of the Alpha. Ours is a sum of several models of one protocol, seen from different sides; the largest module has 784.
+- *What is promised, and against which faults, comes first*, on a page or two: what a read may give after a crash, what a drive may do, what is not stood, what `strict` changes. `model/Contract.tla`, 28 lines of code, is its formal half. The best criticism is expected here: who knows drives and file systems finds an error in what we take for granted of a drive sooner than in a step of a model.
+- *Then the way of one write*, in prose with a diagram, each rule with its reason and what breaks without it; then `model/ChunkSlice.tla` as the main model, one chunk through the whole protocol, and the others as single places of it enlarged, with a map from a rule to its lines, its mutation and its findings.
+- *To break it themselves.* One command of minutes with small configurations, another of hours with all; and one that takes a rule out and shows the history that follows, step by step. That convinces more than any text.
+- *The weak places told by us*: what the models leave out, what is reasoned and not run, up to how many writes, crashes and faults they were checked, every finding, those of the models among them; and what ties the models to the code, the traces of the driver. That is asked first.
+- *Three or four questions, not "look at it all"*, and other ones to other people. To those of the kernel and of file systems: is what we take for granted of a flush, of FUA and of a lost cache right? To those of TLA+: does a step know more than the driver can? Nine errors of 2026-12-24, 145 to 153, six of them of the models, came mostly from such questions, asked of each other.
+- *Before that the models are cleaned*, as they are written for ourselves: the history of the decisions out of the comments, what the driver no longer does out, the parts that two models tell twice drawn apart, the lines shorter.

@@ -9,6 +9,15 @@ driver takes the new protocol.
 2026-12-22, the user: the order is the findings closed in the models, then this matrix, then the driver, once there is some
 confidence in the models.
 
+**Before it: the faults by the path of a request** (the user, 2026-12-25). The list of faults below is what came to mind and what the papers tell. First a table that gives it a ground: each element a request goes through, how it may fail, and what the driver sees of that.
+
+- The elements: the memory of the driver, the block layer, the controller, the cable, the firmware and the cache of the drive, the write to the medium, the medium, the power. No model of the signal: it would end in the same classes, and how often each comes is known from the field only.
+- Each spoils a request in a few ways: drops it, does it twice, late, or in part, changes its data, its address or what it asks, answers for another one, answers wrongly, does not answer. Some two hundred cases, gone through by a small program; no TLA.
+- What comes of each is put beside the faults the models and the emulated drive have. Not there today, by a first pass in the head, so to be checked: a write done in part and acknowledged with no crash (in the models only for the metadata, at a crash); a write repeated after a timeout that comes late, over a newer one a flush has acknowledged; the answers of two requests
+  exchanged, one lost with no word and the other refused though done (in the models each by itself); a bad contact, tens of requests spoiled at once; a place spoiled as it was written (164).
+- *What it gives beside the list*: one cause often makes two or three faults at once. These are the pairs that point 2 of [D49](../../docs/en/DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands) asks for, "of one cause"; the matrix has every pair today and cannot tell which of them go together.
+- The list serves the models, the emulated drive and [the bench of faults](B2-fault-bench.md) alike.
+
 **Why.** The configurations are written by hand, each for a case somebody thought of. 102, 103 and 109 were within the models,
 and no configuration asked for them; 91 hid 103, as a run stops at its first counterexample; and since D61 `SliceTwoLost*.cfg`
 passed without losing what they were to lose (107).
@@ -26,6 +35,13 @@ passed without losing what they were to lose (107).
   data without an error. Beside it stands what [D49](../../docs/en/DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands)
   asks. Where they differ it is a finding, or a limit with its number.
 - **A weaker protection is an outcome of its own**, not a pass (the user, 2026-12-22): else a case as 98 is not seen.
+- **Two contracts to judge a pair by** (2026-12-25, the other session, for a restart of the host). `RamLost` of `Contract.tla` promises the value the device holds as soon as the table is up, the user's choice of 2026-12-17: the stricter, for the models. What the layer above can see is less, as nobody knows that value before a read:
+
+  ```tla
+  Unseen(h) == [h EXCEPT !.last = None, !.powered = @ \/ h.last # None, !.lost = None, !.open = FALSE, !.flush = None]
+  ```
+
+  in place of `RamLost(hist, given, below)` where a table opens. A pair that breaks by the first and holds by the second is a limit nobody can meet (76, and 169 without its rule); one that breaks by both is wrong data (167 without its rule).
 - **Pairs of different causes are counted too**, though D49 does not ask for them (the user, 2026-12-22: it depends on the fault, but
   rather yes, at least to know of them). They are shown, not taken for errors by themselves; which of them is to be closed is decided
   fault by fault. Pairs of one cause are judged by point 2 of D49. One is known already (2026-12-23, run in a copy of the slice): the cache lost with
@@ -35,10 +51,12 @@ passed without losing what they were to lose (107).
 **What makes it worth believing:**
 
 - each cell checks that its fault was reached, else it says nothing (107);
+- a cell that breaks is either a limit, by then [taken anew](K10i-limits.md) and named in it, or a finding;
+- each answer is kept by the key of its text, as `tools/tlc.py` keeps them, and asked again once the text has changed: of the pairs of D49 877 were found to be of an earlier text only once the table was written (2026-12-26);
 - each outcome is checked by itself, and a known finding is left out by name, so that one does not hide another (91 and 103);
 - controls: mutations of the model must change the outcome of the cells they should.
 
-**The mechanisms nobody needs any more** (the user, 2026-12-22). A decision may have closed one finding, and a later one closed it again,
+**The mechanisms nobody needs any more** (the user, 2026-12-22; with the price of each step, the same table is what [`optimize`](K10j-reliability-levels.md) is chosen by). A decision may have closed one finding, and a later one closed it again,
 so that the first guards nothing. The matrix shows it: each mechanism is taken out of the model, and the matrix is run without it.
 
 - The list is made from the decisions, point by point, not from `model/MUTATIONS`, which has only what somebody thought to break.
@@ -201,6 +219,8 @@ what is not closed; this says what no rule can close, and where we pay more than
    flush of the sync is good, which makes the pair good too, then written with the publication, before the flush of the ack. If the pair is dropped
    the old parity then still gives the old data under the old CRC, with no flush more. It says nothing where the parity was deferred, as there is no parity of
    the old data to hold.
+   *Tried for a rewrite at m ≥ 2 on 2026-12-24, in the models*: it can be had by that way, [R4](K10i-sync-and-format.md#r4-a-rewrite-in-one-batch-2026-12-24), five waits in place of seven, but a crash may then leave data with no CRC, and it hangs on the parities and on all that tells of them; it was dropped the same day
+   for [D68](../../docs/en/DECISIONS.md#d68-every-pair-goes-before-any-data-all-under-one-flush), each pair before its data, with six waits at `strict`, the flush between the two copies among them. The proof that none of the six can go is still to be made here.
 
 3. *Is the format the limit?* The pair says what a third witness would have to tell apart: the bits it costs, or that it has to live off
    the drive, as when the whole drive goes back to an older state of its own.
@@ -269,6 +289,16 @@ two writes or simulated, and is marked so. It proves the protocol, not the drive
 11. After the driver: the same cells on the emulated drive, compared with the models
    ([faults in the recovery and under load](K10i-enumeration-more.md)).
 
+## With a larger host (the user, 2026-12-25)
+
+If there is one by then, the order of the steps stays and their depth changes. Till then the generator and the single faults; the parts before the matrix rest on decisions and not on the count.
+
+- *The matrix whole*, with no cell cut to five minutes, and the mechanisms taken out one after another with the pairs too, not with the single faults alone.
+- *Larger bounds*: three chunks of a stripe where there are two, two writes in a pair, two parities everywhere, two chunks in the copies by search and not at random; and what is simulated today, seven configurations of the parity and two of the slice, whole.
+- *What was narrowed to end at all on the two hosts*, 2026-12-25 and 26, back to either of two values at each write: `SyncRestart.cfg` (past 324 million states), `SyncOrder.cfg` (past 105 million, with more on its queue than that one had then), `TableBatchRefusedTwice.cfg` with its two refused flushes anywhere and not in the suspend alone (past 343 million), and those of three writes, `SyncBatchThreeWrites.cfg`, `SyncGivenThreeWrites.cfg`, `SyncThreeWritesLost.cfg` and `SyncGivenThreeWritesDamage.cfg`. The last one is not whole even so: 220 million states, not broken, with 56 million on its queue and growing, so more than a billion.
+- *What it does not give*: a write or a fault more makes the states several times as many, so ten times the host is one or two such steps, not a proof for every size.
+- The speed of the driver is still measured on a host as its users have ([B1](B1-baseline.md)).
+
 ## Open questions
 
 - Which pairs of different causes are to be closed: asked once their outcomes are known.
@@ -277,4 +307,10 @@ two writes or simulated, and is marked so. It proves the protocol, not the drive
 
 ## Expected
 
-About a hundred cells of single faults and some hundreds of pairs, a guess; the time of a cell is not measured yet.
+The guess of 2026-12-22 was about a hundred cells of single faults and some hundreds of pairs. Counted anew on 2026-12-25 by the pairs asked for D49 ([the table](../../docs/en/DECISIONS.md#the-pairs-of-faults-asked-2026-12-25)), at the same grain: a kind of fault, whose place the model chooses, and not a configuration for each place.
+
+- *What a cell takes*, one worker, 2,724 configurations: 2,082 went whole in 25 s in the middle, 37 on average, 340,000 states; 168 broke, in 15; 474, one in six, had not broken in 158 s on average, at 1.7 million states in the middle, and need longer.
+- *What is there already*: 2,370 configurations of pairs, one write and one crash, asked for wrong data alone. Single faults are asked every question by the 503 of the tree, with two and three writes.
+- *What the matrix adds*, an estimate: some 2,000 configurations, 4,400 in all, as the kinds go from 16 to about 20 (a place spoiled, a write altered on its way, a read altered, a write that comes late; pairs from 136 to 210), and two parities come in the sync, the slice and the change of the table; and to all of them the outcomes nobody asked a pair for, a read that fails and a protection weaker, with the check that both faults were reached.
+  With a third more for those run again without a known finding some 5,700 runs: about 130 hours of one worker with 5 minutes at most for each, about 540 with half an hour for those that need it, so 7 to 30 hours on the two machines (20 threads).
+- *The mechanisms taken out one after another* are more: the decisions the models carry have 106 points, by the single faults alone some 21,000 short runs, 175 hours of one worker, 10 on the two machines; the pairs only for what the single faults do not miss.

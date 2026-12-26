@@ -47,11 +47,11 @@ Ended == Idle /\ ~ram.taken
 (* back failed and which entries wait to be zeroed, stay with the table     *)
 (* after a sync that failed, as the bits, the mark of the stripe, the       *)
 (* parity entry, the parity of new data and the entries that failed do      *)
-(* (D52); so does what the parity written since the last flush has for its  *)
-(* new CRC, which the device holds whatever the flush dropped.         *)
+(* (D52); so do the CRCs of the parities, the new one and the one before,   *)
+(* and the generations of their entries.                                     *)
 Suspended ==
     /\ table = "ending" /\ Ended
-    /\ ram' = [ram EXCEPT !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+    /\ ram' = [ram EXCEPT !.L = All(Empty), !.T = All(Empty),
                           !.ending = FALSE]
     /\ table' = "suspended"
     /\ UNCHANGED <<dev, vol, n, hist, changes>>
@@ -72,20 +72,28 @@ RefusesNext == table = "suspended" /\ Refuses /\ Same
 (* written is durable.                                                      *)
 Owes == ram.dirty \/ Dirty # {} \/ Kept \/ ram.since # {} \/ ram.zero # {} \/ ram.psince
 
-(* The entry of a member first written back went with no FUA, so a refused  *)
-(* flush may have dropped it, and what is below may be of the data before a *)
-(* discard (106): below the generation to publish it accepts nothing. The   *)
-(* data is there still, kept (D56), and the CRC is taken from it, by the    *)
-(* same table and by the one that takes it over (D65).                      *)
-Gone(c) == c \in ram.first /\ Reads("E")[c].g < ram.ep[c]
+(* The entry of a member that went with no FUA and was not read back since,  *)
+(* of one first written back in a stripe not at rest or of one zeroed, a     *)
+(* refused flush may have dropped, and what is below may be of the data      *)
+(* before a discard (106): older than what RAM wrote last it accepts nothing. *)
+(* The data is there still, kept (D56), and the CRC is taken from it, by the *)
+(* same table and by the one that takes it over (D65).                       *)
+Gone(c) == c \in ram.loose /\ Of("E", c).g < ram.eg[c]
 Crcs(read) == [c \in Chunks |-> IF ~Gone(c) THEN read[c] ELSE IF ram.kept[c] # None THEN ram.kept[c] ELSE Empty]
 
 (* The same table again: the CRCs are read again, the rest is in RAM, the   *)
 (* pin marks with it, so a member written back since the last flush is      *)
-(* still fresh, and its CRC before goes out of force by the next sync.      *)
+(* still fresh, and its CRC before goes out of force by the next sync. The  *)
+(* CRCs of the parities are read again too, but where RAM knows them: one    *)
+(* written since, or whose generation the table has not yet (150).           *)
+(* A stripe given up is tried again, as by the next table: a member that     *)
+(* failed both its CRCs may be rebuilt by those read now (159).              *)
+InRam == ram.psince \/ ram.ahead \/ ram.fp # ram.ft
 ResumeSame ==
     /\ table = "suspended" /\ "resume" \in Changes
-    /\ Opens([ram EXCEPT !.L = Crcs(NewCrcs(ram.tbl)), !.T = Crcs(OldCrcs(ram.tbl))])
+    /\ Opens([ram EXCEPT !.L = Crcs(NewCrcs(ram.tbl)), !.T = Crcs(OldCrcs(ram.tbl)), !.stuck = FALSE,
+                          !.parity = [i \in Rows |-> IF InRam \/ ~ram.pbit[i] THEN @[i] ELSE NewOf(Of("F", i), ram.ft[i])],
+                          !.before = [i \in Rows |-> IF InRam \/ ~ram.pbit[i] THEN @[i] ELSE OldOf(Of("F", i), ram.ft[i])]])
     /\ table' = "live"
     /\ UNCHANGED <<hist, changes>>
 
@@ -99,10 +107,15 @@ ResumeSame ==
 (* again (D56). It holds them as its own, which a resume refused does not   *)
 (* make it forget. The parity in RAM, of the stripe or of new data, it does *)
 (* not take: it reads the log, whose bit was durable before the first write *)
-(* to the stripe, marks the stripe by it, and computes its parity anew.     *)
+(* to the stripe, marks the stripe by it, and computes its parity anew; so   *)
+(* it does with a parity whose entry went ahead of it (D68), and that entry  *)
+(* needs no other write, as its generation was never to be published. The    *)
+(* bits of the parity slots are of the bitmap, so it takes them (143).        *)
 TakesOver(r) ==
-    [r EXCEPT !.L = Crcs(@), !.T = Crcs(@),
-              !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince, !.parity = ram.parity,
+    [r EXCEPT !.L = Crcs(@), !.T = Crcs(@), !.loose = ram.loose, !.pbit = ram.pbit,
+              !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince,
+              !.parity = IF ram.psince THEN ram.parity ELSE @, !.before = IF ram.psince THEN ram.before ELSE @,
+              !.fg = [i \in Rows |-> Max(ram.fg[i], @[i])], !.fp = IF ram.psince THEN ram.fp ELSE @,
               !.first = ram.first \cap r.bit,
               !.ep = [c \in Chunks |-> Max(ram.ep[c], @[c])], !.eg = [c \in Chunks |-> Max(ram.eg[c], @[c])],
               !.cache = ram.cache, !.failed = ram.failed, !.kept = ram.kept, !.pkept = ram.pkept, !.redo = ram.redo,
@@ -150,16 +163,18 @@ Remove ==
 (* those of the worker also while a suspend waits for them.                 *)
 Above ==
     \/ FlushAbove
-    \/ \E c \in Chunks : ReadAbove(c) \/ RebuildAbove(c) \/ Discard(c) \/ (\E v \in Values : WriteAbove(c, v))
+    \/ \E c \in Chunks : ReadAbove(c) \/ RebuildAbove(c) \/ Discard(c) \/ (\E v \in Values(c) : WriteAbove(c, v))
 Worker ==
-    \/ \E c \in Chunks : Settle(c) \/ Repair(c) \/ WriteBack(c) \/ InPlaceRefused(c) \/ SettleRefused(c)
-    \/ SetLog \/ SetLogRefused \/ OtherRefused \/ ParityWrite \/ Resync \/ CatchUp
-    \/ SyncStart \/ SyncRedo \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3
+    \/ \E c \in Chunks : Settle(c) \/ Repair(c) \/ Mend(c) \/ WriteBack(c) \/ InPlaceRefused(c) \/ SettleRefused(c)
+    \/ SetLog \/ SetLogRefused \/ OtherRefused \/ ParityWrite \/ (\E S \in (SUBSET Chunks) \ {{}} : WriteBatch(S)) \/ ParityRefused \/ Resync \/ CatchUp
+    \/ SyncStart \/ SyncRedo \/ SyncFlush1 \/ SyncBits \/ SyncFlush2 \/ SyncAck \/ SyncRest \/ SyncFlush3 \/ NeighborF
+(* Those of the device, which goes on whatever becomes of the table.        *)
+Device == Destage \/ CacheLost \/ Misdirected \/ DamageParity \/ \E c \in Chunks : Damage(c)
 
 TNext ==
     \/ table = "live" /\ (Above \/ TakeFlush \/ FlushPassed \/ Resume \/ ResumeRefused \/ Reopen) /\ Same
     \/ (table = "live" \/ (table = "ending" /\ ~Ended)) /\ Worker /\ Same
-    \/ (Destage \/ CacheLost) /\ Same
+    \/ Device /\ Same
     \/ (Crash \/ IF table # "live" /\ Ended THEN HostRestartWith({vol}) ELSE HostRestart)
        /\ table' = "live" /\ UNCHANGED changes
     \/ Suspend \/ SuspendShut \/ RefusesNext \/ Suspended \/ ResumeSame \/ Reload \/ ReloadReadOnly \/ Remove
@@ -169,6 +184,10 @@ TNext ==
 (* Besides the invariants of Sync.tla, of a live table. While it is         *)
 (* suspended RAM has no CRC, and no read comes.                             *)
 TGiven == table = "live" => Given
+TParityRight == table = "live" => ParityRight
+TMembersBelow == table = "live" => MembersBelow
+TParitiesBelow == table = "live" => ParitiesBelow
+TStuckForCause == table = "live" => StuckForCause
 
 (* The same where a refused flush may have dropped what was written back: a *)
 (* read takes the kept entry (D56), also of the table before (D65).         *)

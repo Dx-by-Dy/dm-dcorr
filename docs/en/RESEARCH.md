@@ -870,6 +870,88 @@ What it says:
   their data out too. On the HDD it saves less, 7% of the time alone and 18% with 32 at once. What the driver could make of it is in
   [TODO_OPTIMIZATION.md](TODO_OPTIMIZATION.md#write-back-and-flushes).
 
+### The price of a rewrite in one batch, measured, 2026-12-24
+
+For [R4](../../plan/steps/K10i-sync-and-format.md#r4-a-rewrite-in-one-batch-2026-12-24), dropped the same day, and for [D68](DECISIONS.md#d68-every-pair-goes-before-any-data-all-under-one-flush), taken in its place, further down. A program with no
+driver again, on the drives and by the rules of [the measurement before](#the-price-of-d61-and-of-the-read-back-measured-2026-12-23), but with the parities, which that one left out: 30 + 2 columns, D = 0,
+the old data and both old parities read first, the pairs of the chunk and of its parities, the publication in three places and one of them read back. Rewrites of 4 KiB at random and one flush from above, to its ack;
+the log is left out, as it is the same in every order. NVMe: two runs of 1042 and 971 rounds, within 6% of each other, the first given. HDD: one run of 17 rounds, 5 with 512, so a difference under a tenth says
+little there.
+
+| To the ack, ms | NVMe, 1 | NVMe, 32 | NVMe, 512 | HDD, 1 | HDD, 32 | HDD, 512 |
+| --- | --- | --- | --- | --- | --- | --- |
+| D61 | 14.4 | 15.4 | 127 | 126 | 2044 | 28,970 |
+| One batch, the parities after a flush: R4, the first half | 7.2 | 9.1 | 32.3 | 105 | 1890 | 25,500 |
+| The parities beside the publication: R4, both halves | 5.1 | 7.2 | 33.2 | 115 | 1875 | 29,430 |
+
+At the level `strict`, with everything written read back (D63, point 2) and the publication split under two flushes in both; two more runs on the NVMe drive, of 468 and 373 rounds, each order in every round. The drive took about 1.4 ms for a
+flush in the first and 2.4 in the second, for all orders alike, so both are given:
+
+| To the ack, ms | 1 | 32 | 512 |
+| --- | --- | --- | --- |
+| D61 as below `strict`, for comparison | 10.0, 15.0 | 11.6, 17.6 | 47, 142 |
+| D61 with each pair in turn, seven waits | 18.9, 27.5 | 19.0, 33.4 | 121, 265 |
+| R4 with its batch in two parts, five waits | 6.8, 12.9 | 8.4, 15.7 | 40, 48 |
+
+What it says:
+
+- **On the NVMe drive the first half of R4 halves the time to the ack** of one rewrite, 7.2 ms against 14.4, takes 41% off it with 32 and three quarters with 512, 15,900 rewrites a second against 4050. The writes with FUA were two
+  thirds of the time of one, 9.5 ms of the 14.4, and nine tenths with 512; each flush is 2.1 ms.
+- **On the HDD it takes 17% off one rewrite, 8% off 32 and 12% off 512.** There the time goes into the places the head visits, and those are the same in both orders; what is saved is flushes, 3 for 6 with one
+  rewrite.
+- **The second half takes a further 30% off one rewrite on the NVMe drive and 21% off 32, and nothing off 512**, where to read the parities back costs what the flush saved. On the HDD it gave nothing: 115 ms against 105, 1875 against
+  1890, 29 s against 25.
+- **To read back the blocks of entries** took 0.11 ms for one rewrite on the NVMe drive, 0.40 for 32 and 4.9 for 512, a sixth of the time there at most; on the HDD 0.45 ms, 96 ms and 2.6 s, a
+  tenth at most.
+- **At `strict` the batch in two parts takes a fifth to a half of the time of the pairs in turn**, and less than D61 takes below that level today. The HDD was not measured for it.
+
+**Every pair before any data**, the order of [D68](DECISIONS.md#d68-every-pair-goes-before-any-data-all-under-one-flush): measured the same day at noon by the same program with that order in it, the NVMe drive alone, two runs of 55 s in turn, 282 to 537 rounds with
+one rewrite and 32, 71 to 135 with 512, each order in every round. In one form the pairs of the chunk and of its parities go under one flush and one copy of each is read back; in the other each has a FUA, all of a write back at once. Both runs are given, as the drive took longer for a flush in some of them:
+
+| To the ack, ms | 1 | 32 | 512 |
+| --- | --- | --- | --- |
+| Two parities: D61 | 14.9, 15.0 | 20.9, 20.5 | 148, 150 |
+| R4, the first half | 7.7, 7.7 | 9.7, 9.8 | 42.4, 38.9 |
+| Every pair first, one flush | 7.8, 7.7 | 9.8, 9.8 | 41.9, 39.0 |
+| Every pair first, a FUA for each | 10.1, 10.2 | 15.4, 15.3 | 113, 117 |
+| One parity: D61 | 10.1, 14.9 | 11.4, 20.4 | 53, 125 |
+| Every pair first, one flush | 4.2, 7.7 | 5.1, 9.1 | 19.8, 25.1 |
+| Every pair first, a FUA for each | 6.6, 10.0 | 8.7, 15.7 | 35, 105 |
+
+With one flush it takes the time of R4, to a hundredth or two, and half the time of D61 with one parity too, which R4 did not cover below `strict`. With a FUA for each pair, and nothing of D61 given up but a wait, it takes a third off one rewrite and a quarter off 32. The HDD was not measured for it.
+
+**At the level `strict`, and on the HDD**: measured in the night of 2026-12-25 by the same program with the two orders of that level, D61 with each copy of a pair in turn and D68 with two flushes wherever it has one. The NVMe drive with nothing else running, two runs of 55 s, 213 to 283 rounds with one rewrite and 32, 54 to 71 with 512.
+The HDD once, beside checkers that write to the other drive: 9 rounds with two parities and 16 with one, 3 and 4 with 512, so a difference under a tenth says nothing there.
+
+| To the ack, ms | NVMe, 1 | NVMe, 32 | NVMe, 512 | HDD, 1 | HDD, 32 | HDD, 512 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Two parities: D61, below `strict` | 14.9, 14.9 | 20.7, 20.8 | 143, 148 | 132 | 2,001 | 29,692 |
+| `strict`, D61 in turn | 27.3, 27.3 | 34.9, 35.0 | 264, 272 | 132 | 3,271 | 40,220 |
+| `strict`, D68 | 15.3, 15.2 | 18.0, 18.1 | 50.9, 53.6 | 131 | 2,577 | 31,357 |
+| One parity: D61, below `strict` | 14.5, 15.0 | 16.3, 20.3 | 132, 127 | 88 | 1,348 | 18,592 |
+| `strict`, D61 in turn | 26.6, 27.5 | 29.6, 34.5 | 229, 252 | 106 | 2,223 | 26,319 |
+| `strict`, D68 | 14.7, 15.2 | 16.8, 17.4 | 38.3, 41.9 | 95 | 1,831 | 20,642 |
+
+- **On the NVMe drive D68 makes `strict` as cheap for one rewrite as D61 is below it**, and takes 1.8 times less than D61 at `strict`, five to six times less with 512.
+- **On the HDD it takes a fifth off `strict`** with 32 and with 512, and still 5 to 36% more than D61 below that level: there the head decides, and `strict` sends the copies of a pair, and the places of a publication, in two goes. For one rewrite these few rounds tell no difference.
+
+And below `strict` on the HDD, the same night, by the program of the table before that one, once: 9 rounds with two parities and 21 with one, 3 and 6 with 512.
+
+| To the ack on the HDD, ms | 1 | 32 | 512 |
+| --- | --- | --- | --- |
+| Two parities: D61 | 104 | 2,067 | 30,175 |
+| Every pair first, one flush (D68) | 114 | 1,873 | 25,585 |
+| Every pair first, a FUA for each | 104 | 2,001 | 29,611 |
+| One parity: D61 | 89 | 1,417 | 19,382 |
+| Every pair first, one flush (D68) | 78 | 1,292 | 16,636 |
+| Every pair first, a FUA for each | 78 | 1,399 | 19,228 |
+
+- **Below `strict` D68 takes 9 to 15% off 32 rewrites and 512 on the HDD**, with one parity 13% off one; with two the few rounds of one rewrite say nothing. The head visits the same places in either order: what is saved is flushes, 3 in place of 6, and 5 to 7 in place of some 200 to 270 with 512, as a FUA for each pair is a flush of its own there.
+
+**The floor: the data alone with a flush**, no pair, no parity and no publication, for the same rewrites. On the NVMe drive 2.5 ms for one, 2.6 for 32 and 3.7 for 512, by a short run of 3 rounds beside checkers, so rough. On the HDD about 11 ms, 0.16 s and 3 s: not measured by itself but taken from the phase in which D68 with one parity writes its parities and flushes, as
+many writes of 4 KiB at random. So D68 with two parities takes 3 times the floor for one rewrite and 11 times for 512 on the NVMe drive, and 8 to 12 times on the HDD. One small rewrite goes to twelve places in place of one: the old data and both old parities read, the three written, and both copies of the entry of each. The first six are what any two parities cost at a small write, the other six are the format.
+Long writes in a row have little of it: 1.13 times their data in bytes at 30 + 2 ([TODO_OPTIMIZATION](TODO_OPTIMIZATION.md)), as the stripe is written whole and a block of entries serves 56 chunks.
+
 ### Faults are what is counted
 
 For faults, unlike crashes, there are counts, from distributed systems: f processes that stop need 2f + 1 replicas, f

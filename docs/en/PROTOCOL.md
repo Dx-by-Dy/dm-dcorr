@@ -1059,10 +1059,11 @@ AckedUnlessBlind == n.blind \/ AckedAvailable
 \* ...
 Stranded ==
     /\ Idle /\ ram.pent = None /\ n.acked /\ OneFault /\ Below /\ ram.kept = None
-    /\ ram.l = ram.t /\ ~DataPasses /\ Solved # ram.l
+    /\ ram.l = ram.t /\ ~DataPasses /\ ram.l \notin Solves
 NotStranded == ~Stranded
 ```
 
+Both ask only once a flush from above has covered a write of the run, so not of the data there before it, after a discard of it (135): `model/SliceGiven.tla`, over this model, asks that too, since 2026-12-24, by OneGiven and OneGivenBut91.
 AckedUnlessBlind: the same but for what is left of 91, a rewrite begun while the drive still gave from its cache the data of a
 write it had lost (`n.blind`, a ghost), so that nothing showed the loss. NotStranded: a chunk with one CRC in force is never left
 with neither its data nor its parity passing it, as then no rule of a read helps, only the order of the writes. Broken by
@@ -1088,14 +1089,42 @@ Pair(e) == [x \in Entries |-> e]
 
 The entries since [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it), in the models since 2026-12-22 and not in the driver: both copies of an entry are written at once, the
 pair, before the data, and are the same: the new CRC `v`, the CRC in force before it `o`, a mark `u` and the generation `g`. A
-rewrite sends them with FUA; a first write back, its bit clear, with its data and no FUA. The CRC before stays in force while `g`
+rewrite sends them with FUA, or, in a stripe at rest, with none and a flush (D68, below); a first write back elsewhere, its bit clear, with its data and no FUA. The CRC before stays in force while `g`
 is above the table of the generations or `u` is set. A chunk with two in force is settled first, before a read of it returns,
 before a resync and before a write back over it: the data that tells which one is right is written again in place with FUA, then
 the pair with its CRC alone. So a read waits for it: [`read-before-the-settle`](../../model/MUTATIONS) (NoSilent), and a CRC before that never goes
 out of force gives the old data back: [`crc-before-never-out-of-force`](../../model/MUTATIONS) (NoSilent). Each part of the pair has its own:
-[`data-before-the-pair`](../../model/MUTATIONS) (Available), [`pair-without-the-crc-before`](../../model/MUTATIONS) (Available),
+[`pair-without-fua`](../../model/MUTATIONS) (Available), the pair of a stripe not at rest sent with its data, [`pair-without-the-crc-before`](../../model/MUTATIONS) (Available),
 [`both-crcs-not-marked`](../../model/MUTATIONS) (Available), the block written for a neighbour without the mark, and
 [`one-copy-before-the-data`](../../model/MUTATIONS) (AckedAvailable), the order before D61.
+
+The pair in a stripe at rest, since [D68](DECISIONS.md#d68-every-pair-goes-before-any-data-all-under-one-flush), 2026-12-24, in the models and not in the driver:
+
+```tla
+AtRest ==
+    /\ ram.job.kind = "rmw" /\ ram.pent = None /\ ~ram.psince /\ \A x \in Pars : View(x) = ram.job.old
+\* ...
+Shown == IF Leading THEN View("L") = PairWs["L"] ELSE IF Split THEN View("T") = PairWs["T"] ELSE \E x \in Entries : View(x) = PairWs[x]
+```
+
+Nothing of the stripe has been written since the last sync, no parity waits, and the parities are read and good. Then the pair goes with no FUA, as those of many chunks and of their parities go at once, and a flush for all of them; one copy is read back (`Shown`), as the drive may have lost its cache (121), and
+goes again once where neither shows it; and only then the data. So a crash alone leaves no data without a CRC: Available, above, holds here as with FUA. Broken by [`data-before-the-pair`](../../model/MUTATIONS) (Available), no flush between the two. That the parities are read and pass their CRCs first is for their content, which the slice does not
+have: see ParityOfData in [the sync](#every-pair-before-any-data).
+
+At the level `strict` (`Split`) each copy of the pair has a flush of its own, the parity of any write back but a deferred one waits for a flush over its data, and the publication goes in two halves:
+
+```tla
+LiedAvailable == n.losses = 0 /\ n.unread = 0 /\ n.damage = 0 /\ Below => DataPasses
+```
+
+LiedAvailable: no data is without a CRC there after a flush that lies either, any one of a write back, of a sync or of a resume (`SliceGivenSplitAnyLie.cfg`). Broken by [`split-without-its-flush`](../../model/MUTATIONS) (LiedAvailable), both copies under one flush. The parity with the data under one flush breaks NotStranded, [`split-parity-not-held`](../../model/MUTATIONS) (NotStranded);
+the publication under one, NoSilent, [`split-publication-in-one`](../../model/MUTATIONS) (NoSilent): a first write acknowledged reads as zeros after a crash (96). Two of the three places go before the first flush: with one there, its write lost and the second flush lying leave nothing (168, `SliceSplitLieLostPlace.cfg`), [`split-one-place-first`](../../model/MUTATIONS) (WrittenSound). And each copy of the pair is read back after its own flush (169, `SliceSplitLostCopyCacheLost.cfg`): [`split-one-copy-read-back`](../../model/MUTATIONS) (CopiesSound) reads one after both, as below `strict`. The data and the parities are read back there too after the first flush of a sync (point 2 of [D63](DECISIONS.md#d63-the-publication-read-back-after-its-flush-before-the-ack), 165; `SliceGivenSplitCacheLost.cfg`), broken by [`strict-does-not-read-the-data-back`](../../model/MUTATIONS) (OneGivenBut91).
+
+```tla
+AstrayGiven == Idle /\ ram.pent = None /\ n.losses <= 1 /\ Below /\ ram.kept = None => DataPasses \/ Rebuilds
+```
+
+AstrayGiven, since 2026-12-25: with two parities a write that goes astray onto one of them takes two places, and the other parity gives the data (163, `SliceGivenBatchMisdirected.cfg`): [`bad-parity-drops-the-change`](../../model/MUTATIONS) (AstrayGiven) drops the change for the good one too.
 
 The generations of the entries, since
 [D59](DECISIONS.md#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks),
@@ -1103,7 +1132,7 @@ The generations of the entries, since
 block of the bitmap of written chunks carries their table (`TBlock`), published in every sync that wrote entries
 (`edirty`); a resume takes a copy below the table, or not its own, for stale, accepting nothing, and the newer of the others
 decides alone. Two writes of one write back
-lost then give no wrong data (`SliceTwoLostNew.cfg`, `SliceTwoLostOld.cfg`, 76). The generation is in every sector of a block
+lost then give no wrong data (`SliceTwoLostNew.cfg`, `SliceTwoLostOld.cfg`, 76), but where the host restarts before the publication and nobody reads the chunk before the next flush (`KnownTwoLostRestart.cfg`, a limit). The generation is in every sector of a block
 of entries, and `g` above is that of the sector of X: a crash may tear a write of a copy by sectors (`TornEntries`, `Torn`,
 `NeighborEntries`), and a header current over an old sector would accept the old data (`SliceTornEntriesNew.cfg`,
 `SliceTornEntriesOld.cfg`, 101). RAM writes the pair next above every generation the sectors of either copy show (`eg`) and
@@ -1115,7 +1144,7 @@ generation in the header only, and [`table-of-the-largest-sector`](../../model/M
 ```tla
 Emulated == (Failing \cup Lies) \cap {"pair", "data", "log", "cancel", "other"} # {}
 \* ...
-Refused(r) == [r EXCEPT !.redo = r.kept # None \/ r.pkept # None]
+Refused(r) == [r EXCEPT !.redo = r.kept # None \/ r.pkept # None \/ r.loose, !.missed = FALSE]
 \* ...
 AfterFua(r) == Refused(r)
 ```
@@ -1124,10 +1153,13 @@ The FUA of a drive that has none, since 2026-12-23: a write and a flush of the w
 ([RESEARCH.md](RESEARCH.md#what-linux-does-with-fua-and-with-a-drive-that-restarts-2026-12-23)). Refused, it fails the write and may drop writes of others that
 had ended well, so any write with FUA that fails counts as a refused flush, whatever it was for: the next sync writes the kept
 entries again (`SliceFuaRefusedOld.cfg`, `SliceFuaRefusedNew.cfg`, `SliceFuaCancel.cfg`, 112). Broken by
-[`refused-fua-not-a-flush`](../../model/MUTATIONS) (LogSound), and a step later AckedAvailable. A rewrite whose pair was refused is given up till after a sync, its
-stripe marked, its chunk with two CRCs in force and not fresh, and the generation of that pair not published. Broken by
-[`refused-pair-fresh`](../../model/MUTATIONS) (AckedAvailable), [`refused-pair-published`](../../model/MUTATIONS) (AckedAvailable) and, for the log,
-[`refused-log-taken-fua`](../../model/MUTATIONS) (LogSound). A lie of that flush is made good by the flush of the next write with FUA
+[`refused-fua-not-a-flush`](../../model/MUTATIONS) (AckedAvailable). A rewrite whose pair was refused is given up till after a sync, its
+stripe marked, its chunk with two CRCs in force and not fresh, and the generation of that pair not published: the next sync writes the
+block again first, with a new generation and the mark that both CRCs of this chunk count, and publishes that one. It does the same where
+the write back of a neighbour in the block failed (`NeighborFails`, `SliceNeighborRefused.cfg`), as the entries of the others written since
+would keep both CRCs in force on the device after RAM has settled them (`SettledBelow`, 152). Broken by
+[`refused-pair-fresh`](../../model/MUTATIONS) (AckedAvailable), [`refused-block-without-the-mark`](../../model/MUTATIONS) (OneGiven),
+[`failed-block-not-written-again`](../../model/MUTATIONS) (NoSilent; `SliceNeighborRefusedLost.cfg`) and, for the log, [`refused-log-taken-fua`](../../model/MUTATIONS) (LogSound). A lie of that flush is made good by the flush of the next write with FUA
 (`SliceFuaLie.cfg`), but after the pair, where data without FUA comes next (`KnownFuaLiePair.cfg`, 114; no wrong data,
 `SliceFuaLiePair.cfg`). By [D62](DECISIONS.md#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again).
 
@@ -1137,19 +1169,21 @@ IsThere == \E x \in Group(ram.w.gen) : View(x) = TBlock(ram.w.gen, PubBit(ram), 
 
 The cache lost while the table runs, `CacheLost`, with the next flush good: one place of the publication is read back after its flush, before
 the ack, the next of its group if that one does not show the block, and the block published again if none does ([D63](DECISIONS.md#d63-the-publication-read-back-after-its-flush-before-the-ack)), so no wrong data comes of it (`SliceCacheLostOld.cfg`, `SliceCacheLostNew.cfg`, 115).
+A resume reads back one of the places it has written, before the table serves (`FixShown`, point 3 of D63, 167): the place it took the block from may be a write the drive has lost, and with the cache gone nothing is left of the publication (`SliceMendCacheLostNew.cfg`, `SliceMendCacheLostOld.cfg`).
+Broken by [`resume-publication-not-read-back`](../../model/MUTATIONS) (WrittenSound), by [`resume-reads-back-a-place-it-has-not-written`](../../model/MUTATIONS) (WrittenSound, `SliceMendCacheLostUnread.cfg`), as a place that was good before says nothing of those written, and in the bitmaps by [`bitmap-resume-not-read-back`](../../model/MUTATIONS) (WrittenSound, `BitmapsRestartCacheLost.cfg`) and, not there twice and served all the same, by [`bitmap-resume-lost-twice-serves`](../../model/MUTATIONS) (WrittenSound, `BitmapsRestartCacheLostAgain.cfg`). A block counts at a resume only at a place of the group its generation tells (170, `BitmapsStrayPublication.cfg`): [`bitmap-stray-block-counts`](../../model/MUTATIONS) (WrittenSound) takes one gone astray, of a publication that never was whole. The log needs no such read: a stripe is written to only once both copies of its bit have gone with FUA, so one of them is on the medium, and nothing waits for what a resume writes of it.
 Broken by [`publication-not-read-back`](../../model/MUTATIONS) (WrittenSound), in the bitmaps by [`bitmap-not-read-back`](../../model/MUTATIONS) (WrittenSound,
 `BitmapsCacheLost.cfg`) and in the sync by [`sync-publication-not-read-back`](../../model/MUTATIONS) (NoSilent, `SyncCacheLost.cfg`). Published again and not there again, the sync fails as by a
 refused flush, so that no flush from above waits for ever (117; `SliceCacheLostTwice.cfg`, `SyncCacheLostTwice.cfg`): broken by
 [`publication-lost-twice-acknowledged`](../../model/MUTATIONS) (WrittenSound), [`bitmap-lost-twice-acknowledged`](../../model/MUTATIONS) (WrittenSound) and
 [`sync-publication-lost-twice-acknowledged`](../../model/MUTATIONS) (NoSilent). The bits and the table
 are one block of the header ([D64](DECISIONS.md#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header)): as two, which a crash may part, the cache lost twice, or two flushes that lie, gave the data of before a discard (118; `SyncLieTwice.cfg`), as
-[`bits-and-table-in-two-blocks`](../../model/MUTATIONS) (NoSilent) does. Before the first flush of a sync the
+[`bits-and-table-in-two-blocks`](../../model/MUTATIONS) (NoSilent) does, by two flushes that lie; the cache lost twice no longer shows it, as the entries zeroed are read back too since D68. Before the first flush of a sync the
 cache lost still loses data the sync acknowledges, a read failing (`KnownCacheLost.cfg`), a limit below the level `strict`.
 
 ```tla
 CopiesSound ==
     Below => /\ DataPasses => View("data") \in Allowed(hist)
-             /\ ram.pent = None /\ Taken => Solved \in Allowed(hist)
+             /\ ram.pent = None => Takes \subseteq Allowed(hist)
 ```
 
 CopiesSound: of the versions of the chunk the device can still give, in its place or by its parity, a read takes only
@@ -1163,7 +1197,7 @@ WrittenSound == Up /\ ram.cache = None /\ ~ram.w.bit => Zero \in Allowed(hist)
 ```
 
 WrittenSound: a bit clear in the bitmap of written chunks only where the contract allows zeros. Broken by
-[`publish-in-place`](../../model/MUTATIONS) (WrittenSound) and [`mend-not-flushed`](../../model/MUTATIONS) (WrittenSound).
+[`publish-in-place`](../../model/MUTATIONS) (WrittenSound), [`mend-not-flushed`](../../model/MUTATIONS) (WrittenSound) and [`resume-publication-not-read-back`](../../model/MUTATIONS) (WrittenSound).
 `bit-not-written`, the first write back not marking the block of that bitmap to be written, was dropped with
 [D59](DECISIONS.md#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks):
 the slice carries the table of the generations in that block and publishes it at every sync that wrote entries, which a first
@@ -1171,8 +1205,8 @@ write back always is, so the block goes whatever its mark; the format has them i
 
 ```tla
 LogSound ==
-    Up /\ ~ram.g.bit /\ ram.pent = None /\ View("data") # Bad /\ View("par") # Bad =>
-        View("par") = IF ram.w.bit THEN View("data") ELSE Zero
+    Up /\ ~ram.g.bit /\ ram.pent = None /\ View("data") # Bad =>
+        \A x \in Pars : View(x) \in {Bad, IF ram.w.bit THEN View("data") ELSE Zero}
 ```
 
 LogSound: a stripe with its bit clear in the log has the parity of its data, unless the data or the parity is damaged.
@@ -1210,7 +1244,7 @@ driver: [`test_read_only.py`](../../tests/test_read_only.py).
 two chunks of one metadata block, its two copies, the area in RAM, the write back, the settle and the
 sync that publishes the generation of the block ([D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it), in the models only). The bitmaps, the log, the parity and the order of the sync are their interface
 guarantees. Besides [NoSilent](#nosilent) it keeps the invariants below, each within the faults its configurations
-allow. It has no known fault since D61, in [DEPLOY](DEPLOY.md#checking-the-model).
+allow. The bits and the table are one publication here since 2026-12-24, as they are one block of the header ([D64](DECISIONS.md#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header)). Its two known faults, one flush that lies over a pair, are in [DEPLOY](DEPLOY.md#checking-the-model).
 
 ```tla
 CopiesSound ==
@@ -1222,8 +1256,12 @@ CopiesSound ==
 CopiesSound, as in the slice: of the versions of a chunk the device can still give, a read takes only one the contract
 allows, though the parity of a stripe marked may give any value here. Broken by [`marked-chunk-by-the-crc-before`](../../model/MUTATIONS) (CopiesSound),
 [`dropped-pair-not-told`](../../model/MUTATIONS) (CopiesSound), the pair of a first write back dropped by a refused flush and an older entry read in
-its place (106), and by the pin marks lost, as the chunk is then no longer fresh and the CRC before accepts the data a lost
+its place (106, `CopiesDroppedPair.cfg`), and by the pin marks lost, as the chunk is then no longer fresh and the CRC before accepts the data a lost
 write left: [`pins-lost-after-a-failed-flush`](../../model/MUTATIONS) (CopiesSound) and [`pinned-area-dropped`](../../model/MUTATIONS) (CopiesSound).
+
+A copy says which version is in force only if it cannot be the older one. In a stripe marked, where the parity may be of the data before, a rebuild takes nothing by one copy alone: [`copies-older-copy-alone-in-a-stripe-marked`](../../model/MUTATIONS) (CopiesSound, `CopiesOlderAlone.cfg`); a copy that did not read, or an entry damaged in one, counts as missing for that: [`copies-unread-copy-not-counted-bad`](../../model/MUTATIONS) (CopiesSound), [`copies-damaged-entry-not-counted-bad`](../../model/MUTATIONS) (CopiesSound). The next generation is counted on from a copy that does not read too, by the bound its bitmap gives (D55): [`copies-generation-of-an-unread-copy-not-counted`](../../model/MUTATIONS) (CopiesSound).
+The CRC before of a rewrite is that of data one of the two in force accepts, not of whatever lies there: [`copies-crc-before-of-any-data`](../../model/MUTATIONS) (CopiesSound); and the entry of the chunk written back does not carry the mark by which both its CRCs would stay in force: [`copies-chunk-written-carries-the-mark`](../../model/MUTATIONS) (CopiesSound).
+What a table shut gave a read holds until the chunk is written again (94), [`copies-shut-table-forgets-what-it-gave`](../../model/MUTATIONS) (CopiesSound), and no longer, [`copies-given-value-stays-for-the-next-write`](../../model/MUTATIONS) (CopiesSound); and no sync completes a flush from above before such a chunk is settled (157): [`copies-flush-before-the-settle-of-a-value-given`](../../model/MUTATIONS) (CopiesSound, `CopiesShutLostCrash.cfg`). Nor one that could not write a block it owes: [`copies-acknowledged-with-the-block-not-written`](../../model/MUTATIONS) (CopiesSound), [`copies-block-missed-twice-acknowledged`](../../model/MUTATIONS) (NoSilent, `CopiesCacheTwiceNew.cfg`).
 
 ```tla
 InForce(e, table) == {e.v} \cup (IF e.g > table \/ e.u THEN {e.o} ELSE {})
@@ -1232,7 +1270,7 @@ Decides(c, S, table) ==
     LET es == {e \in {View(x, c) : x \in S} \ {Bad} : e.g >= table} IN
     IF es = {} THEN One(Empty, 0) ELSE CHOOSE e \in es : \A d \in es : e.g >= d.g
 \* ...
-Held(c) == {v \in Versions : \A t \in env.tbl : v \in InForce(Decides(c, Copy, t), t)}
+Held(c) == {v \in Versions : \A p \in env.pubs : v \in InForce(Decides(c, Copy, p.tbl), p.tbl)}
 Whole == n.damage = 0 /\ (n.losses = 0 \/ (n.losses = 1 /\ "data" \notin Losing))
 Kept == Whole => \A c \in Chunks : OnDevice(c) => View("data", c) \in Held(c) \cup Crcs(ram, c)
 ```
@@ -1246,8 +1284,10 @@ neighbours too, keeps both CRCs of the entry (111). After a refused flush a bloc
 before its generation is published, whatever it was written for, as its neighbours would read stale (`CopiesZeroRefused.cfg`, 116):
 [`dropped-block-published`](../../model/MUTATIONS) (Kept). The next table is told that it has to be (`CopiesReload.cfg`):
 [`loose-not-handed-over`](../../model/MUTATIONS) (KeptOld). The same after a write with FUA that failed, elsewhere too (`CopiesFuaRefusedNew.cfg`,
-`CopiesFuaRefusedOld.cfg`, 112): [`copies-refused-fua-not-a-flush`](../../model/MUTATIONS) (Kept); and of a pair with a copy refused the other
-counts only once written again alone (113): [`pair-taken-by-one-copy`](../../model/MUTATIONS) (Kept). It leaves out the data a refused flush drops, which the driver keeps in RAM
+`CopiesFuaRefusedOld.cfg`, 112): [`copies-refused-fua-not-a-flush`](../../model/MUTATIONS) (Kept), with the read back of D68 taken out too, which finds such a pair gone as well; and of a pair with a copy refused the other
+counts only once written again alone (113): [`pair-taken-by-one-copy`](../../model/MUTATIONS) (Kept).
+A generation is published only once a copy that was written has it, also of a settle and of the entries zeroed: [`copies-settle-taken-by-neither-published`](../../model/MUTATIONS) (Kept), [`copies-zeroed-block-taken-by-neither-published`](../../model/MUTATIONS) (Kept), [`copies-owed-block-taken-for-written`](../../model/MUTATIONS) (Kept). A block is written only as it is known: [`copies-unread-block-taken-for-empty`](../../model/MUTATIONS) (Kept), [`copies-written-back-with-the-block-unread`](../../model/MUTATIONS) (Kept); the zeros go to the entries of the chunks discarded alone: [`copies-neighbours-zeroed`](../../model/MUTATIONS) (Kept).
+A chunk is not written back twice with no flush between: [`copies-written-back-twice-before-a-flush`](../../model/MUTATIONS) (Kept); and with two CRCs left in force that no settle could take, the CRC before is that of the data there: [`copies-crc-before-of-a-value-given`](../../model/MUTATIONS) (Kept). It leaves out the data a refused flush drops, which the driver keeps in RAM
 ([D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them)) and this model
 does not.
 
@@ -1257,7 +1297,7 @@ KeptOld == Whole => \A c \in Written : OnDevice(c) /\ View("data", c) = Old => O
 
 KeptOld: the same of a chunk whose data nobody has written since the start, also where a suspend failed and another table took over. That one takes the kept entries too
 ([D65](DECISIONS.md#d65-a-reload-takes-over-the-entries-its-suspend-failed-to-write)), but this model has none, so here it lets go of what was written since the last good flush, which breaks Kept: more
-than the driver may do, so what holds here holds.
+than the driver may do, so what holds here holds. A block owed after a refused flush stays so until a flush covers it, over a change of the table too: [`copies-refused-flush-forgotten`](../../model/MUTATIONS) (KeptOld), [`copies-owed-block-not-waited-for`](../../model/MUTATIONS) (KeptOld), [`copies-owed-block-not-handed-over`](../../model/MUTATIONS) (KeptOld); and the table after a shut one takes over its bitmap: [`copies-shut-table-taken-for-new`](../../model/MUTATIONS) (KeptOld).
 
 ```tla
 Served == Whole /\ n.unread = 0 /\ Idle => \A c \in Chunks : OnDevice(c) /\ View("data", c) \in Held(c) => Passes(c)
@@ -1265,6 +1305,57 @@ Served == Whole /\ n.unread = 0 /\ Idle => \A c \in Chunks : OnDevice(c) /\ View
 
 Served: with every copy readable too, a read does not fail while a copy on the device accepts the data, once the worker
 has tried it again. No mutation breaks it alone.
+
+```tla
+SettledBelow ==
+    Whole /\ n.unread = 0 /\ Idle /\ ram.job = None /\ ~ram.shut /\ ~ram.redo =>
+        \A c \in ram.bit \ ram.since : ram.new[c] = ram.old[c] /\ ram.new[c] # None /\ ram.gave[c] = None =>
+            \A p \in env.pubs : InForce(Decides(c, Copy, p.tbl), p.tbl) \subseteq {ram.new[c]}
+```
+
+SettledBelow, as MembersBelow of [the sync](#every-pair-before-any-data): where RAM has one CRC of a chunk and owes the block no write, no other is in force on the device. So the next sync writes a block again before anything else whose write back failed (152), [`copies-failed-block-not-written-again`](../../model/MUTATIONS) (SettledBelow, `CopiesBesideRefused.cfg`); a block that neither copy took with its zeroed entries stays owed after the last flush (158), [`copies-owed-block-forgotten-by-the-last-flush`](../../model/MUTATIONS) (SettledBelow); and a table shut writes nothing (D50), [`copies-shut-table-writes`](../../model/MUTATIONS) (SettledBelow).
+
+What is written to chunks at rest goes by [D68](DECISIONS.md#d68-every-pair-goes-before-any-data-all-under-one-flush): both copies of the block with no FUA, a flush, one copy read back, and only then the data.
+
+```tla
+AtRest(S) == ~ByFua /\ S \cap ram.marked = {} /\ \A c \in S \cap ram.bit : Passes(c)
+\* ...
+IsBlock == ~ram.loose \/ \E x \in Copy \ out : \A c \in Chunks : View(x, c) # Bad /\ View(x, c).g = ram.gen
+\* ...
+                    ELSE IF ~Half /\ LastThere THEN [ram EXCEPT !.job.step = "data", !.loose = FALSE, !.missed = FALSE]
+                    ELSE IF ~ram.missed THEN [ram EXCEPT !.job.step = "lead", !.missed = TRUE]
+                    ELSE Fails(Refused(ram), Under)
+```
+
+With no flush between them a crash keeps the data and drops the pair: [`copies-data-before-the-flush`](../../model/MUTATIONS) (Kept). In a stripe marked the pair goes with FUA as in D61 (`fua`), and at rest too where `ByFua` says so; without it the same comes of it: [`copies-marked-pair-without-fua`](../../model/MUTATIONS) (Kept, `CopiesPairMarked.cfg`), [`copies-pair-without-fua`](../../model/MUTATIONS) (Kept). A block that neither copy shows after its flush goes again, once, then the write back is given up; the flush taken at its word leaves the whole block stale after one loss of the cache,
+its other chunks too (121): [`copies-pair-not-read-back`](../../model/MUTATIONS) (KeptAtRest). At the level `strict` each copy is read back after its own flush, one refused or unread left out (169, `CopiesSplitCacheLostRestart.cfg`): [`copies-split-one-copy-read-back`](../../model/MUTATIONS) (CopiesSound). In a stripe marked a first write back still goes with no FUA and no flush of its own, and its block is read back after the first flush of the sync, before the table takes its generation (point 5): [`block-not-read-back`](../../model/MUTATIONS) (KeptAtRest). The entries of chunks discarded are zeroed so in every stripe,
+at the end of a sync, and read back after its last flush; not there, the next sync writes the block again before its first one. Where the write of one copy is refused the write back goes on with the other, and the next write of the block mends the first (`CopiesRefusedCopy.cfg`, `CopiesRefusedBoth.cfg`, `CopiesSplitRefusedCopy.cfg`).
+
+```tla
+KeptAtRest ==
+    Whole => \A c \in Written : OnDevice(c) /\ hist[c].can = {Old} /\ View("data", c) = Old => Old \in Held(c) \cup Crcs(ram, c)
+```
+
+KeptAtRest: Kept of a chunk nobody has written, whatever befalls a write of its neighbour. Kept is what a loss of the cache may break, as the data of the neighbour is lost with it (115). A block that went with no FUA is read back before its generation is published (121), also one with zeroed entries, and one that is not there twice fails the write back or the sync (117): [`copies-published-without-reading-back`](../../model/MUTATIONS) (KeptAtRest, `CopiesCacheMarked.cfg`), [`copies-zeroed-not-read-back`](../../model/MUTATIONS) (KeptAtRest), [`copies-pair-missed-twice-goes-on`](../../model/MUTATIONS) (KeptAtRest).
+
+At the level `strict` each copy of the pair has its flush (`Split`), and the parity of any write back waits for one after the data, so that two flushes stand between the data and the table that puts the CRC before out of force: any one flush may lie (`CopiesSplitBatchLie.cfg`, `CopiesSplitLie*.cfg`). Broken by
+[`copies-split-without-its-flush`](../../model/MUTATIONS) (Kept), the two copies under one flush; [`copies-split-parity-does-not-wait`](../../model/MUTATIONS) (Kept), one flush alone after the data; and [`copies-published-while-the-parity-waits`](../../model/MUTATIONS) (Kept), the sync that covers the data publishing its
+generation at once. Below that level one flush that lies over the pair leaves a chunk with no CRC (114, `KnownCopiesLieLead.cfg`), and one over a first write back in a stripe marked makes the entries of its neighbours stale (121, `KnownCopiesLieFirst.cfg`); neither gives wrong data (`CopiesBatchLieLead.cfg`, `CopiesLieCrashes.cfg`). At `strict` a pair neither copy of which was taken sends no data, [`copies-split-taken-by-neither-copy`](../../model/MUTATIONS) (Kept); a flush refused between the two copies uses the generation up, [`copies-split-generation-used-twice`](../../model/MUTATIONS) (NoTie), as two blocks of one generation that differ cannot be told apart; and a flush from above waits for the parity as the publication does, [`copies-served-while-the-parity-waits`](../../model/MUTATIONS) (NoSilent).
+
+```tla
+PublishedGiven ==
+    ram.pc = "bits" /\ ~ram.shut =>
+        \A c \in env.held.bit \cap Coming(ram.hold).bit :
+            \A l \in {dev["L"][c], vol["L"][c]} \ {None}, t \in {dev["T"][c], vol["T"][c]} \ {None}, d \in {dev["data"][c], vol["data"][c]} \ {None} :
+                GivenBy(l, t, d, c, env.held) => GivenBy(l, t, d, c, Coming(ram.hold))
+\* ...
+KeptAcked ==
+    Whole => \A c \in Chunks : OnDevice(c) /\ hist[c].can = {View("data", c)} => View("data", c) \in Held(c) \cup Crcs(ram, c)
+```
+
+`model/CopiesAsk.tla` asks two questions more, in seven configurations of their own, `CopiesAsk*.cfg`, so that no control breaks one of them first. PublishedGiven, as that of the sync: a publication takes no chunk away that what is durable gives, [`copies-publication-takes-away`](../../model/MUTATIONS) (PublishedGiven). KeptAcked: KeptAtRest of any chunk with one value the contract allows, as after a flush from above was acknowledged, [`copies-pinned-area-read-again`](../../model/MUTATIONS) (KeptAcked), an area with chunks written since the last flush read again from the device with its marks kept.
+
+Whether the copies come to rest is asked in `model/CopiesLive.tla` (`ComesToRest`, `CopiesRests*.cfg`): once nothing more comes from above, every generation is published, no block waits to be written again and every stripe is resynced. A block that only waits to be written again makes a sync due (156): [`copies-owed-block-makes-no-sync-due`](../../model/MUTATIONS) (temporal, `CopiesRestsFua.cfg`).
 
 The flush of a resume (D50) is held by the slice and the sync: here its want shows nowhere, as the parity of this model cannot
 tell a chunk that nothing gives any more.
@@ -1322,7 +1413,7 @@ CopyLeft: crashes alone never leave a block without a valid copy. Broken by
 [`resume-without-a-flush-log`](../../model/MUTATIONS) (CopyLeft) and [`log-copies-at-once`](../../model/MUTATIONS) (CopyLeft).
 
 ```tla
-Newest == Up /\ ~ram.ro /\ ~ram.shut /\ ~ram.dirty => \A i \in Copy : Valid(dev[i]) => dev[i].gen <= ram.gen
+Newest == Up /\ ~ram.ro /\ ~ram.shut /\ ~ram.dirty => \A i \in Copy : Valid(dev[i]) /\ (Kind = "written" => i \in Group(dev[i].gen)) => dev[i].gen <= ram.gen
 ```
 
 Newest: once the block in RAM has been written, no valid copy on the device, neither torn nor a mark of a cancel (D58), has a
@@ -1333,7 +1424,7 @@ generation 0, as the driver does today (52), which `BitmapsLogUnread.cfg` finds.
 ## The order of the sync
 
 `model/Sync.tla` ([D48](DECISIONS.md#d48-the-models-one-contract-on-top-a-model-per-mechanism-slices-across-them)) is the model of the sync:
-one stripe of two data members and a parity, the passes of the worker for a flush from above, with syncs of barriers and of
+one stripe of two data members and a parity, or two since D68, the passes of the worker for a flush from above, with syncs of barriers and of
 crowded areas amid them, and the order in which the writes of every mechanism become durable. The bitmaps and the copies of the
 metadata are their interface guarantees; the parity is known by the members it encodes, so that a wrong one shows, and a
 rebuild gives what the XOR of a parity and the other members gives, so that a wrong value of it shows too, by
@@ -1356,6 +1447,7 @@ kept entries of [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-writ
 
 ```tla
 CrcsOf(c) == InForce(dev.E[c], dev.X[c])
+\* ...
 OutAfterData == \A c \in Chunks : dev.W[c] /\ Cardinality(CrcsOf(c)) = 1 => dev.data[c] \in CrcsOf(c)
 CrcKept == \A c \in Chunks : dev.W[c] => dev.data[c] \in CrcsOf(c)
 ```
@@ -1363,30 +1455,33 @@ CrcKept == \A c \in Chunks : dev.W[c] => dev.data[c] \in CrcsOf(c)
 OutAfterData: the CRC before goes out of force only once the data the new one accepts is durable, so where one is left alone it
 accepts what is below; until D61 this was TrailAfterData, of the trailing copy. Broken by
 [`sync-without-the-first-flush`](../../model/MUTATIONS) (OutAfterData), [`sync-without-the-crc-before`](../../model/MUTATIONS) (OutAfterData),
-[`sync-failed-write-back-published`](../../model/MUTATIONS) (OutAfterData), [`sync-no-barrier`](../../model/MUTATIONS) (OutAfterData) and
-[`sync-no-barrier-after-a-clear`](../../model/MUTATIONS) (OutAfterData). CrcKept: under a bit set one of the CRCs in force accepts the data below.
+[`sync-pair-without-fua`](../../model/MUTATIONS) (OutAfterData), the pair of a stripe not at rest sent with its data,
+[`sync-failed-write-back-published`](../../model/MUTATIONS) (OutAfterData), the same in a write back with every pair first, [`sync-failed-in-a-batch-published`](../../model/MUTATIONS) (OutAfterData), [`sync-no-barrier`](../../model/MUTATIONS) (CrcKept) and
+[`sync-no-barrier-after-a-clear`](../../model/MUTATIONS) (OutAfterData), [`sync-settle-writes-no-data`](../../model/MUTATIONS) (OutAfterData),
+a settle that writes the pair with its CRC alone but not the data again, and [`sync-generation-forgotten-at-a-resume`](../../model/MUTATIONS) (OutAfterData). CrcKept: under a bit set one of the CRCs in force accepts the data below.
 Broken by [`sync-entries-with-the-bits`](../../model/MUTATIONS) (CrcKept). The second flush, before the ack, keeps FlushKept:
 [`sync-without-the-second-flush`](../../model/MUTATIONS) (FlushKept).
 
 ```tla
-ClearAfterParity == ~dev.G => \A c \in Chunks : dev.par[c] = Durable(c)
+ClearAfterParity == ~dev.G => \A c \in Chunks, i \in Rows : dev.par[i][c] = Durable(c)
 ```
 
 ClearAfterParity: a stripe whose bit is clear in the log has the parity of its data, so not one with a member deferred.
 Broken by [`sync-log-before-the-parity`](../../model/MUTATIONS) (ClearAfterParity), [`sync-log-of-a-marked-stripe`](../../model/MUTATIONS) (ClearAfterParity)
 and [`sync-log-of-a-deferred-stripe`](../../model/MUTATIONS) (ClearAfterParity); with a refused flush that drops the parity,
 by [`sync-kept-not-written-again`](../../model/MUTATIONS) (ClearAfterParity), [`sync-kept-parity-not-written-again`](../../model/MUTATIONS) (ClearAfterParity) and
-[`sync-let-go-unmarked`](../../model/MUTATIONS) (ClearAfterParity) ([D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them)).
+[`sync-let-go-unmarked`](../../model/MUTATIONS) (ClearAfterParity) ([D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them));
+and after a restart of the host whose flush at the resume lied, as the cache of the drive alone may hold the bit that was read, by [`sync-log-read-from-the-cache-trusted`](../../model/MUTATIONS) (ClearAfterParity).
 
 ```tla
-NotSettled(d) == SettleDue(d) \/ d \in ram.unsure
+NotSettled(d) == SettleDue(d) \/ d \in ram.unsure \/ Mends(d)
 Unsettled(c) == \E d \in Chunks \ {c} : NotSettled(d)
 ```
 
 It needs too that no parity is computed from data the drive may still drop. A write refused may be in the cache of the drive all the same, with no kept entry of it, so a stripe operation
 that reads the members, the resync among them, waits for a sync while a write back of one has failed since the last one, and then for its settle
 ([D66](DECISIONS.md#d66-a-stripe-operation-waits-for-a-sync-after-a-write-back-that-failed), 120). Broken by [`sync-resync-after-a-failed-write-back`](../../model/MUTATIONS) (ClearAfterParity) and
-[`sync-operation-after-a-failed-write-back`](../../model/MUTATIONS) (ClearAfterParity).
+[`sync-operation-after-a-failed-write-back`](../../model/MUTATIONS) (ClearAfterParity); a member with two CRCs in force that it takes before the settle, by [`sync-operation-reads-an-unsettled-member`](../../model/MUTATIONS) (ParityRight). A parity whose own write was refused marks its stripe: [`sync-refused-parity-not-marked`](../../model/MUTATIONS) (ClearAfterParity).
 
 ```tla
 Given == Idle /\ ram.pent = None /\ ~n.exposed => \A c \in Chunks : Below(c) => Passes(c) \/ Rebuilds(c)
@@ -1401,9 +1496,11 @@ member whose last value a flush acknowledged. Given holds too with a lost write 
 deferred, by the flush of the resume: [`resume-without-a-flush-sync`](../../model/MUTATIONS) (Given); and with that flush lying, as a clear read at a
 resume does not count as durable until the first sync and a write back waits for the settle:
 [`sync-clear-read-trusted`](../../model/MUTATIONS) (Given) and [`sync-write-back-before-the-settle`](../../model/MUTATIONS) (Given). Neither asks it of a member hit by a fault while another was deferred, beyond
-the protection of m - D, none here (`n.exposed`). Broken by [`sync-discard-drops-the-parity-entry`](../../model/MUTATIONS) (AckedGiven) and
+the protection of m - D, none here (`n.exposed`). A deferred member that fails its CRC is taken from the parity of new data, as the one on the device encodes its old data: [`sync-deferred-member-from-the-parity-on-the-device`](../../model/MUTATIONS) (Given). AckedGiven is broken by [`sync-discard-drops-the-parity-entry`](../../model/MUTATIONS) (AckedGiven) and
 [`sync-mark-drops-the-parity-of-new-data`](../../model/MUTATIONS) (AckedGiven); `KnownLetGo.cfg`, the kept entries let go after
 refused flushes, breaks the second, a limit of [D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them).
+
+A table shut writes nothing, so it settles nothing, and keeps in RAM which version of a member with two CRCs in force it gave (94): [`sync-shut-table-forgets-what-it-gave`](../../model/MUTATIONS) (NoSilent).
 
 ```tla
 StatusKept == ~ram.misled
@@ -1418,14 +1515,15 @@ what was there before, which no value read tells. Broken by [`sync-status-not-to
 
 A pass for a flush from above remembers that an entry failed to write back, whatever comes over the entry before the pass
 ends: a write from above makes the entry dirty and no longer failed, but the flush still completes with an error. Keeps
-FlushKept. Broken by [`sync-rewrite-hides-the-failure`](../../model/MUTATIONS) (FlushKept). In the driver: `src/writeback.c`:
+FlushKept. Broken by [`sync-rewrite-hides-the-failure`](../../model/MUTATIONS) (FlushKept), and for a member the pass gave up after a refused
+flush by [`sync-given-up-hidden-by-a-rewrite`](../../model/MUTATIONS) (FlushKept; `SyncOverGivenUp.cfg`, 122). In the driver: `src/writeback.c`:
 `cache_finish_entry`, `cache_worker` (`cache->erred`); `src/sync.c`: `cache_complete_flushes`. Tests of the driver:
 [`test_flush_errors.py`](../../tests/test_flush_errors.py).
 
 A flush of the lower device that succeeds with nothing made durable, `Lying`, is one fault of its whole batch since
 2026-12-22: its writes stay in the cache of the device, for the next good flush or a crash. The driver does not stand one
 as the first flush of a sync or the one before the ack, so those are known faults (`KnownSyncLieData.cfg`,
-`KnownSyncLieSilent.cfg`); as that of a resume after a restart of the host it breaks nothing since D61 (`SyncLieOpen.cfg`), nor as
+`KnownSyncLieSilent.cfg`), but at the level `strict`, where it takes both flushes of one publication (`KnownSyncSplitLieTwice.cfg`); as that of a resume after a restart of the host it breaks nothing since D61 (`SyncLieOpen.cfg`), nor as
 the last flush (`SyncLieLast.cfg`): see [D49](DECISIONS.md#d49-how-many-faults-at-once-the-driver-stands) and the same in the slice.
 
 A write the device lost may land on another place when its cache lets it go, `Misdirect`, since 2026-12-22: on the data of
@@ -1461,7 +1559,7 @@ Discard(c) ==
 
 A discard of a member written marks its stripe, and the mark drops the deltas of its parity entries, the only place the new
 data of a member whose write the drive lost may still be: so it waits until they are written back ([D51](DECISIONS.md#d51-a-fresh-chunk-is-accepted-by-its-leading-copy-only)). The parity of new
-data of a member deferred stays until the resync. Keeps AckedGiven. Broken by [`sync-discard-drops-the-parity-entry`](../../model/MUTATIONS) (AckedGiven),
+data of a member deferred stays until the resync. In a stripe left by a crash a discard waits for no resync, as a rebuild there tries the member discarded too (144), see [every pair before any data](#every-pair-before-any-data). Keeps AckedGiven. Broken by [`sync-discard-drops-the-parity-entry`](../../model/MUTATIONS) (AckedGiven),
 and the parity of new data by [`sync-mark-drops-the-parity-of-new-data`](../../model/MUTATIONS) (AckedGiven). In the driver:
 `src/cache.c`: `cache_discard_parity`. Tests of the driver: [`test_fresh.py`](../../tests/test_fresh.py):
 `test_a_lost_write_beside_a_discard_of_another_member`, `test_a_lost_deferred_write_beside_a_discard_of_another_member`.
@@ -1509,7 +1607,7 @@ were dropped. In their place the bitmap of written chunks is published by
 since 2026-12-22: six places a block in two groups of three, a sync writing the block with a new generation into the group that
 does not hold the one last published whole (`Publish`), the same group again after a refusal (`NewGen`), then a flush, then the
 ack; a resume takes the largest generation read, writes it over the places of its group that do not read as it and cancels the
-places of the other group that did not read (`Mend`), then a flush, before it serves. In the slice it keeps NoSilent with one
+places of the other group that did not read (`Mend`), then a flush and one place read back, before it serves. In the slice it keeps NoSilent with one
 lost write, a copy torn or unread, or a refused flush, and any two crashes, and with two copies unread at one resume. Broken by
 [`table-not-published`](../../model/MUTATIONS) (NoSilent),
 [`publish-in-place`](../../model/MUTATIONS) (WrittenSound), [`resume-takes-any-copy`](../../model/MUTATIONS) (CopiesSound),
@@ -1520,6 +1618,131 @@ model of the bitmaps by [`refused-into-the-other-group`](../../model/MUTATIONS) 
 that did not read, or shows the mark T, gets T, then End, each waited for (`Cancels`), so a copy unread and one write of its
 cancel lost leave no larger generation (`BitmapsWrittenUnreadLost.cfg`, a known fault until then). Broken by
 [`cancel-without-the-end`](../../model/MUTATIONS) (Newest) and [`cancel-mark-not-redone`](../../model/MUTATIONS) (Newest).
+
+### Every pair before any data
+
+Since [D68](DECISIONS.md#d68-every-pair-goes-before-any-data-all-under-one-flush), 2026-12-24, in the models and not in the driver, for a stripe at rest, with one parity or two (`Rows`), each with its entry:
+
+```tla
+AtRest == ~ram.marked /\ ram.since = {} /\ ram.defer = None /\ ram.pent = None /\ ~ram.psince /\ \A i \in Rows : ParityGood(i)
+```
+
+In a stripe marked the parities on the device may be of the data before the crash, and with a member deferred they encode its old data, so new ones computed from them would be of nothing: [`sync-marked-taken-for-at-rest`](../../model/MUTATIONS) (ParityOfData) and [`sync-deferred-taken-for-at-rest`](../../model/MUTATIONS) (ParityOfData), see below. What is written to a stripe at rest, one member or more, first writes among them, goes in one step of the model (`WriteBatch`): the pairs of the members and of the parities, a flush, one copy of each block read back, then the data; the parities wait in RAM as those of any write back do, their entries ahead of them. So the CRC of a member is on the device before
+its data, and OutAfterData and CrcKept, above, hold after any crash, with two parities as with one. [`sync-pairs-not-read-back`](../../model/MUTATIONS) (OutAfterData) leaves the read back out: the drive had lost its cache before the flush (121). At the level `strict` the first flush of a sync has the data and the parities read back too (point 2 of [D63](DECISIONS.md#d63-the-publication-read-back-after-its-flush-before-the-ack)), [`sync-strict-does-not-read-the-data-back`](../../model/MUTATIONS) (PublishedGiven). [`sync-cuts-a-write-back`](../../model/MUTATIONS) (OutAfterData) lets a sync in between the pairs and the data: it publishes their generation, and the CRC of the data
+that is there goes out of force.
+
+```tla
+ParityKept == ram.pc = "down" => \A i \in Rows : ~dev.PB[i] \/ dev.par[i] \in InForce(dev.F[i], dev.XF[i])
+```
+
+ParityKept: with no fault, no crash leaves a parity with no CRC in force that accepts it, the first or, asked since the evening of 2026-12-24, a later one. RAM notes the CRC before that it wrote, as the block may be written again for another stripe before a flush covers the parity, [`sync-crc-before-of-a-parity-not-noted`](../../model/MUTATIONS) (ParityKept), and that generation waits while a parity entry of the stripe does, [`sync-parity-published-while-its-entry-waits`](../../model/MUTATIONS) (ParityKept). In a stripe not at rest its pair goes before it with FUA: [`sync-parity-pair-without-fua`](../../model/MUTATIONS) (ParityKept). A pair of a parity written over one that no flush has covered breaks it, [`sync-second-write-back-over-loose-parities`](../../model/MUTATIONS) (ParityKept), as a crash may drop the parity its CRC before is of; a block the drive let go for another stripe is read back before it counts as durable, [`sync-block-of-another-stripe-not-read-back`](../../model/MUTATIONS) (ParityKept); and so does a generation published while the parities are in RAM only,
+[`sync-parities-in-ram-keep-one-crc`](../../model/MUTATIONS) (ParityKept). [`sync-batch-generation-published-early`](../../model/MUTATIONS) (PublishedGiven, and AckedGivenBut91 a crash later) is the same with a write of a member lost, which the parities on the device then no longer give. Where another member is written before the parities are, their entries go again, with the CRC of the parity on the device as the one before, not that of one never written, as that parity is read first (`There`, below).
+A sync amid a pass leaves the generation of a member whose parity is in RAM only as it was too (`Holds`, 103): [`sync-member-published-while-its-parity-waits`](../../model/MUTATIONS) (GivenBut91), with its write lost; and that of every member written since the last sync while a parity entry of the stripe waits, also of one whose own parity is written, as the parity on the device is of the stripe no more (154): [`sync-member-published-while-another-parity-waits`](../../model/MUTATIONS) (GivenBut91). The bit of a first write waits with it, [`sync-first-write-published-while-a-parity-waits`](../../model/MUTATIONS) (GivenBut91), and a rebuild then tries a member discarded by its data below too, not as zeros alone (D67): [`sync-discarded-member-taken-for-zeros`](../../model/MUTATIONS) (GivenBut91).
+
+```tla
+MembersBelow ==
+    Rests => \A c \in ram.bit \ ram.since : ram.L[c] = ram.T[c] /\ ram.L[c] # Empty /\ vol.E[c] = None => CrcsOf(c) \subseteq {ram.L[c]}
+ParitiesBelow ==
+    Rests /\ ~ram.psince /\ ~ram.ahead /\ ram.pent = None => \A i \in Rows :
+        ram.pbit[i] /\ ram.fg[i] = ram.ft[i] /\ ram.parity[i] = ram.before[i] /\ ram.parity[i] \notin {None, Empty} /\ vol.F[i] = None /\ vol.XF[i] = None =>
+            InForce(dev.F[i], dev.XF[i]) \subseteq {ram.parity[i]}
+```
+
+MembersBelow and ParitiesBelow: what RAM holds for settled is so on the device. Where it has one CRC of a member, or of a parity, and owes no write, no other is in force there, so no later table and no crash brings back data, or a parity, that RAM has let go of (150, 152). A write refused may have reached the medium all the same: [`sync-refused-in-a-batch-taken-for-fresh`](../../model/MUTATIONS) (MembersBelow).
+
+```tla
+PublishedGiven ==
+    ram.pc = "flush2" /\ ~ram.shut =>
+        \A c \in Chunks : dev.W[c] /\ PubW[c] /\ ImageGives(c, dev.W, dev.X, dev.XF, dev.PB) =>
+            \A f \in {dev.XF, ram.fq}, b \in {dev.PB, ram.pq} : ImageGives(c, PubW, PubX, f, b)
+```
+
+PublishedGiven: a publication takes nothing away. A member that what is durable gives before it, by its data or by the parities, as many members as unknowns as there are parities good, is given after it too, whichever of the blocks published a crash keeps (`ImageGives`). So a CRC goes out of force only once the data it is of is needed no more: 103 and 154 as one question, which needs no crash to break: [`sync-publication-takes-a-member-away`](../../model/MUTATIONS) (PublishedGiven). It sees too what no other question does, a chunk whose old data only a parity entry in RAM can give, while its new data waits in the cache: such an entry is written before a write back goes over the damaged data (162), [`sync-old-data-bad-drops-the-parity-in-ram`](../../model/MUTATIONS) (PublishedGiven).
+Every configuration of the sync and of the change of the table asks it since 2026-12-24 where no flush lies, at the level `strict` also where one does. Not asked where a limit lies: a deferred member whose write is lost or whose data is damaged ([D39](DECISIONS.md#d39-deferred-parity), point 4), and kept entries let go after refused flushes ([D56](DECISIONS.md#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them)).
+
+```tla
+StuckForCause == Idle /\ ~ram.shut /\ ram.stuck => \E c \in ram.bit : Member(c) = None \/ SettleDue(c) \/ c \in ram.unsure
+```
+
+StuckForCause: a stripe is given up, its bit left in the log for good, only while a member of it cannot be had, by its data nor by a rebuild, or is not settled yet (159, point 7 of [D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log)). Broken by [`sync-given-up-not-tried-after-the-redo`](../../model/MUTATIONS) (StuckForCause), [`sync-given-up-not-tried-after-the-parity`](../../model/MUTATIONS) (StuckForCause), [`sync-given-up-not-tried-once-marked-again`](../../model/MUTATIONS) (StuckForCause), [`sync-given-up-with-a-member-deferred`](../../model/MUTATIONS) (StuckForCause),
+[`sync-catch-up-gives-the-stripe-up`](../../model/MUTATIONS) (StuckForCause) and [`sync-refused-pairs-taken-for-written`](../../model/MUTATIONS) (StuckForCause); in the change of the table by [`table-resume-leaves-a-stripe-given-up`](../../model/MUTATIONS) (TStuckForCause).
+
+```tla
+Quiet ==
+    /\ Idle /\ Dirty \subseteq ram.failed /\ ram.pent = None /\ ram.defer = None /\ ram.since = {} /\ ram.zero = {} /\ ~ram.redo
+    /\ ram.marked => ram.stuck
+    /\ ram.log => ram.marked \/ Dirty # {}
+```
+
+```tla
+ComesToRest == []<>(~Up \/ ram.shut \/ Quiet)
+```
+
+ComesToRest, in `model/SyncLive.tla`: once nothing more comes from above, all is written back, no parity waits, nothing is held back and the bit of the stripe is clear, with one fault of each kind and a crash too. A rule that makes a write back wait, a sync hold a generation back or a bit stay breaks no invariant if it waits for ever, so no other question sees it. The driver must see to it that the worker leaves none of its steps undone for ever, and that another stripe of a block of entries of parities does
+not hold it back at every sync. Broken by [`sync-published-generation-forgotten`](../../model/MUTATIONS) (temporal) and [`sync-damaged-parity-stops-a-whole-one`](../../model/MUTATIONS) (temporal). `SuspendEnds`, in `model/TableLive.tla`, asks the same of a suspend, also with requests refused: [`suspend-waits-for-a-catch-up-for-ever`](../../model/MUTATIONS) (temporal). AckedGivenBut91: AckedGiven but for what is left of 91.
+
+```tla
+NoFalseError ==
+    n.failures = 0 /\ n.lies = 0 /\ n.losses = 0 /\ n.damage = 0 =>
+        /\ ~ram.erred /\ ~ram.broken /\ ~ram.missed /\ ~ram.redo /\ ~ram.again /\ ~ram.stuck /\ ~ram.shut
+        /\ ram.failed = {} /\ ram.unsure = {}
+```
+
+```tla
+AtPeace == ram.pc = "idle" /\ ~ram.shut /\ vol = NoVol /\ n.cached.par = Each(None) /\ n.cached.data = All(None)
+KnownParity == AtPeace => \A i \in Rows : ram.pbit[i] /\ ParityGood(i) /\ dev.PB[i] => dev.par[i] \in InForce(dev.F[i], dev.XF[i])
+KnownMember == AtPeace => \A c \in ram.bit : Passes(c) /\ dev.W[c] => dev.data[c] \in InForce(dev.E[c], dev.X[c])
+```
+
+KnownParity and KnownMember, in `model/SyncKnown.tla` over this model, since 2026-12-25: what RAM takes for good is good by what is durable, at rest, with nothing in the cache of the drive and no lost write still given by it. Else a chunk or a parity is given now and lost with the next crash, and no question of the table that runs sees it: so a control of 138 had passed whole (`SyncTrust*.cfg`; every configuration of the sync once, for 40 s each, none broken).
+Broken by [`sync-ram-trusts-a-parity-with-no-crc`](../../model/MUTATIONS) (KnownParity) and [`sync-ram-keeps-the-crc-before`](../../model/MUTATIONS) (KnownMember).
+
+NoFalseError, in `model/SyncLive.tla` too: with no fault nothing is noted as failed, through crashes and restarts too, so no flush from above ends with an error, after which a file system goes read only, and no stripe is given up. An error breaks no promise, so no other question sees a needless one. The publication read back is compared with what was published, not with what RAM has now, where the bit of a first write is held back (103): [`sync-publication-compared-with-the-bits-in-ram`](../../model/MUTATIONS) (NoFalseError).
+
+```tla
+GivenOrKept ==
+    Idle /\ ram.pent = None /\ ~n.exposed =>
+        \A c \in Chunks : Below(c) => ram.kept[c] # None \/ Passes(c) \/ Rebuilds(c)
+```
+
+AckedGiven and AckedGivenBut91 ask only of a member with one value the contract allows, and one whose rewrite a crash has cut has two, the old and the new: a loss there they do not see (135). So `model/SyncGiven.tla`, over the model of the sync,
+asks it of every member, since 2026-12-24: GivenOrKept, the old value or the new is given, by a kept entry too, after a refused write or flush; GivenBut91, the same but for 91, after a write of the data lost.
+
+```tla
+ParityOfData == \A i \in Rows : ram.parity[i] \notin {None, Empty} => \A c \in Chunks : ram.parity[i][c] # Garbage
+```
+
+ParityOfData: RAM never has the CRC of a parity computed from a wrong one, which is why the parities are read and verified before their pairs go. Broken by [`sync-batch-over-unread-parity`](../../model/MUTATIONS) (ParityOfData). And `ParityRight`: in a stripe that waits for nothing it is the parity of the data RAM has the CRCs of.
+Every configuration of the sync and of the change of the table that is no known fault asks both, since 2026-12-24. Once a flush has covered a parity RAM has its new CRC alone, also while the generation of its block is held back (150): [`sync-held-parity-by-the-crc-before`](../../model/MUTATIONS) (ParityRight), and the same table resumed does not read it again, [`table-held-parity-read-again`](../../model/MUTATIONS) (ParityOfData).
+
+```tla
+There(i) == IF Par(i) \in ParityCrcs(i) THEN Par(i) ELSE ram.parity[i]
+NewF(i) == P(NewPar(i), There(i), ram.fg[i] + 1)
+```
+
+The CRC before in the pair of a parity is that of the parity on the device. After a crash, a restart of the host or a refused write RAM has two CRCs of it, and the newer may be of one that never came there, so the parity is read first, by a resync too (151): [`sync-pair-over-a-parity-that-never-came`](../../model/MUTATIONS) (ParityKept).
+
+What follows is of every order, that of D61 too. A crash may keep the parities of a write back and drop its data, or the other way round. So a rebuild in a stripe marked tries every other member as an unknown, as far as there are parities: one that passes its CRC, [`sync-member-written-taken-for-known`](../../model/MUTATIONS) (AckedGivenBut91), and one whose bit is clear,
+as its first write may be in the parities (144), [`sync-clear-bit-taken-for-known`](../../model/MUTATIONS) (GivenBut91). And a stripe operation writes a member it has rebuilt in place first (`Mends`): [`sync-member-not-mended-first`](../../model/MUTATIONS) (ClearAfterParity).
+
+The entries of the parities of 56 stripes lie in one block with one generation, and it is written for another stripe at any time (`Shared`, `NeighborF`):
+
+```tla
+BothInForce(i) == ~ram.psince /\ ram.parity[i] # ram.before[i] /\ (ram.ahead \/ ram.marked \/ ram.pent # None)
+```
+
+While this holds, the CRC before of the parity stays in force, by the mark of [D61](DECISIONS.md#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) in the format: after a crash it may be the one that accepts the parity on the device, and that parity all that gives a member whose write the drive has lost (138). Broken by
+[`sync-stripe-waiting-keeps-one-crc`](../../model/MUTATIONS) (ParityKept). While a parity of another stripe is in RAM only a sync leaves the generation of the block as it was (`ram.fq`), and the bit of this stripe in the log (`Clearable`, 98): with nothing else to publish that sync has no second flush, and where the first one lied the new parity is in the cache of the drive alone, [`sync-log-cleared-while-the-generation-waits`](../../model/MUTATIONS) (ClearAfterParity).
+The block written for another stripe with no FUA is read back before its generation is published, [`sync-parity-block-not-read-back`](../../model/MUTATIONS) (ParityKept), and goes again after a refused flush, [`sync-parity-block-not-written-again`](../../model/MUTATIONS) (ParityKept): the drive may have lost it, and the entries of all 56 parities would be stale (121, 112). The bits of the parity slots do not wait (143):
+
+```tla
+             pq == IF ram.again \/ ram.half THEN ram.pq ELSE ram.pbit IN
+```
+
+Held back, they would be clear on the device after an ack, and the next table would take the parities for zeros: [`sync-parity-bits-held-back`](../../model/MUTATIONS) (AckedGivenBut91).
+A change goes on every parity whose old value is good, each with its pair, and only then is the stripe marked for one that is bad (163, point 6 of [D37](DECISIONS.md#d37-the-protocol-of-parity-and-of-the-log)): a write gone astray onto a parity takes two places, and the other parity gives the member as long as it follows the stripe, [`sync-bad-parity-drops-the-change-of-a-good-one`](../../model/MUTATIONS) (GivenBut91).
+
+At the level `strict` it takes two flushes that lie to leave the pairs in the cache, the parity of any write back but a deferred one waits for a flush after its data, [`sync-split-parity-does-not-wait`](../../model/MUTATIONS) (OutAfterData), and the publication goes in two halves, [`sync-split-publication-in-one`](../../model/MUTATIONS) (CrcKept).
 
 ## The change of the table
 
@@ -1558,8 +1781,10 @@ Crcs(read) == [c \in Chunks |-> IF ~Gone(c) THEN read[c] ELSE IF ram.kept[c] # N
 
 ```tla
 TakesOver(r) ==
-    [r EXCEPT !.L = Crcs(@), !.T = Crcs(@),
-              !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince, !.parity = ram.parity,
+    [r EXCEPT !.L = Crcs(@), !.T = Crcs(@), !.loose = ram.loose, !.pbit = ram.pbit,
+              !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince,
+              !.parity = IF ram.psince THEN ram.parity ELSE @, !.before = IF ram.psince THEN ram.before ELSE @,
+              !.fg = [i \in Rows |-> Max(ram.fg[i], @[i])], !.fp = IF ram.psince THEN ram.fp ELSE @,
               !.first = ram.first \cap r.bit,
               !.ep = [c \in Chunks |-> Max(ram.ep[c], @[c])], !.eg = [c \in Chunks |-> Max(ram.eg[c], @[c])],
               !.cache = ram.cache, !.failed = ram.failed, !.kept = ram.kept, !.pkept = ram.pkept, !.redo = ram.redo,
@@ -1572,8 +1797,9 @@ What the old table owes, `Owes`, is what a suspend that failed left only in its 
 reload is no other than the same table resumed. The pin marks a suspend whose sync failed keeps, though it drops the CRCs ([D52](DECISIONS.md#d52-the-pin-marks-stay-until-the-last-flush-of-a-sync-succeeds)): a
 member written back since the last flush stays fresh, and the next sync publishes its generation. The entries that failed to write back, still failed: a read gets their data, and the
 next flush from above or suspend tries them again. The kept entries, with `redo`, by which the next sync writes them again before its first flush. The next table holds it all as its own,
-also if its resume is refused. The entry of a member first written back that is below its generation was dropped by the refused flush: its CRC comes from the data kept (`Crcs`, 106).
-The parity in RAM is not handed over, as the log marks the stripe. Broken by [`table-failed-not-handed-over`](../../model/MUTATIONS) (NoSilent, finding 75),
+also if its resume is refused. The entry of a member that went with no FUA and was not read back since, first written back in a stripe not at rest or zeroed, was dropped by the refused flush where it is below its generation: its CRC comes from the data kept
+(`Crcs`, 106).
+The parity in RAM is not handed over, as the log marks the stripe; the bits of the parity slots are, with the bitmap (143). Broken by [`table-failed-not-handed-over`](../../model/MUTATIONS) (NoSilent, finding 75),
 [`table-kept-not-handed-over`](../../model/MUTATIONS) (TServed), [`table-refusal-not-handed-over`](../../model/MUTATIONS) (OutAfterData) and
 [`table-crc-not-of-the-kept-entry`](../../model/MUTATIONS) (CrcKept).
 
@@ -1598,7 +1824,7 @@ above fails while it owes anything, and else goes to the device as it is. Broken
 A removal loses all of it, which the kernel log tells and the model counts as lost, a limit: without that count
 [`table-removal-keeps-the-history`](../../model/MUTATIONS) breaks NoSilent.
 
-The pin marks are broken by [`table-suspend-forgets-the-pin-marks`](../../model/MUTATIONS) (NoSilent), [`table-suspend-forgets-the-written-back`](../../model/MUTATIONS) (NoSilent),
+The pin marks are broken by [`table-suspend-forgets-the-pin-marks`](../../model/MUTATIONS) (PublishedGiven, and NoSilent a crash later), [`table-suspend-forgets-the-written-back`](../../model/MUTATIONS) (NoSilent),
 [`table-suspend-forgets-the-failed`](../../model/MUTATIONS) (OutAfterData, with three refusals) and [`table-pin-marks-not-handed-over`](../../model/MUTATIONS) (NoSilent); in the model of the copies by
 [`copies-pin-marks-not-handed-over`](../../model/MUTATIONS) and [`copies-pin-marks-not-held`](../../model/MUTATIONS) (CopiesSound). The mark of the parity and those of the entries to zero have no positive
 control, see D52. In the driver: `src/cache.c`: `cache_suspend`; `src/metadata_trail.c`: `metadata_keep_marks`,
@@ -1617,4 +1843,4 @@ Clean == table = "suspended" /\ n.failures = 0 =>
 
 Clean: after a suspend with nothing refused, all the next table needs is durable on the device, it has nothing to take over, and no member is left
 deferred, as a suspend catches every stripe up. Broken by [`table-suspend-without-a-sync`](../../model/MUTATIONS) (Clean) and
-[`sync-suspend-without-the-catch-up`](../../model/MUTATIONS) (Clean).
+[`sync-suspend-without-the-catch-up`](../../model/MUTATIONS) (Clean) and [`suspend-leaves-a-stripe-uncaught`](../../model/MUTATIONS) (Clean).

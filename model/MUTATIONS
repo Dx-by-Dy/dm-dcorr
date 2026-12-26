@@ -584,11 +584,11 @@ The flushes from above are acknowledged though the flush of the lower device or 
 >>>
 
 ## data-before-the-pair SliceOld.cfg Available
-The data of a write back is sent before the two copies of its CRC are durable, the pair with no FUA at a rewrite too.
+The data of a write back is sent before the two copies of its CRC are durable, with no flush after the pair.
 <<<
-    /\ \E lost \in Lost(PairWs) : Send(PairWs, IF ram.w.bit THEN Entries ELSE {}, lost)
+/\ Flush(IF ram.pc = "lead" THEN "lead" ELSE "trail")
 ===
-    /\ \E lost \in Lost(PairWs) : Send(PairWs, {}, lost)
+/\ UNCHANGED <<dev, vol, n>>
 >>>
 
 ## no-barrier SliceOld.cfg Available
@@ -649,8 +649,8 @@ next read gives the old data after the new (94).
 ## bits-before-data SliceNew.cfg Available
 The bitmap of written chunks is written before the flush that makes its data durable.
 <<<
-    /\ \/ /\ Flush("flush1")
-          /\ ram' = [Released(ram) EXCEPT !.pc = "bits", !.psince = FALSE]
+    /\ \/ /\ IsPair /\ Flush("flush1")
+          /\ ram' = [Released(ram) EXCEPT !.pc = "bits", !.psince = FALSE, !.loose = FALSE, !.held = FALSE, !.missed = FALSE]
 ===
     /\ \/ /\ UNCHANGED <<dev, vol, n>>
           /\ ram' = [ram EXCEPT !.pc = "bits"]
@@ -667,26 +667,685 @@ PairWs == Pair(One(ram.job.val, ram.eg + 1))
 ## one-copy-before-the-data SliceAckedLostLead.cfg AckedAvailable
 Only the leading copy is written before the data, as before D61: its write lost, and nothing accepts the new data after a crash (92).
 <<<
-PairWs == Pair(E(ram.job.val, ram.job.prev, FALSE, ram.eg + 1))
+Part(IF Split THEN {"L"} ELSE Entries)
 ===
-PairWs == [x \in {"L"} |-> E(ram.job.val, ram.job.prev, FALSE, ram.eg + 1)]
+Part({"L"})
 >>>
 
 ## both-crcs-not-marked SliceOld.cfg Available
 The pair written for another chunk of the block carries the entry of a chunk not settled without the mark that both its CRCs
 count: the next publication takes the one the data passes out of force.
 <<<
-OfNeighbor == Pair(E(ram.l, ram.t, Unsettled \/ (ram.since /\ ram.unsure), ram.eg + 1))
+OfNeighbor == Pair(OfX(ram.eg + 1))
 ===
 OfNeighbor == Pair(E(ram.l, ram.t, FALSE, ram.eg + 1))
 >>>
 
-## first-pair-not-written-again SliceTornRefusedNew.cfg Available
-After a refused flush the next sync writes the data of a first write back again, not its pair, which went with no FUA too.
+## block-not-read-back CopiesCacheLost.cfg KeptAtRest
+A block of entries that went with no FUA is not read back before the table takes its generation: the device has lost its cache with
+nothing told, and every entry of the block is stale, those of chunks nobody wrote among them (121).
 <<<
-                     \cup (IF ram.first /\ ram.since THEN Entries ELSE {})
+IsBlock == ~ram.loose \/ \E x \in Copy \ out : \A c \in Chunks : View(x, c) # Bad /\ View(x, c).g = ram.gen
 ===
-                     \cup {}
+IsBlock == TRUE
+>>>
+
+## sync-batch-over-unread-parity SyncGivenDamageParity.cfg ParityOfData
+A write back goes over parities that were not read and verified first: the new one is computed from a parity of nothing, and its CRC accepts it (34).
+<<<
+/\ ram.pent = None /\ ~ram.psince /\ \A i \in Rows : ParityGood(i)
+===
+/\ ram.pent = None /\ ~ram.psince
+>>>
+
+## sync-member-not-mended-first SyncBatchLieParity.cfg ClearAfterParity
+A stripe operation takes the data of a member that fails its CRC from the parities and leaves it bad on the device: the stripe then leaves the log
+with parities that are not those of its data (D42, point 4).
+<<<
+NotSettled(d) == SettleDue(d) \/ d \in ram.unsure \/ Mends(d)
+===
+NotSettled(d) == SettleDue(d) \/ d \in ram.unsure
+>>>
+
+## sync-refused-parity-not-marked SyncBatchParityRefused.cfg ClearAfterParity
+A parity whose write the device refused leaves its stripe unmarked, so the bit of the stripe leaves the log over the parity of before.
+<<<
+ram' = [Marks(ram) EXCEPT !.parity = [i \in Rows |-> NewPar(i)]
+===
+ram' = [ram EXCEPT !.pent = None, !.ahead = FALSE, !.psince = TRUE, !.parity = [i \in Rows |-> NewPar(i)]
+>>>
+
+## sync-split-publication-in-one SyncSplitLieFirst.cfg CrcKept
+At the level strict the publication goes under one flush, as below it: that one lies, and a crash drops the bit of a chunk acknowledged (96).
+<<<
+Half == IF Split /\ ~ram.half THEN "split" ELSE "flush2"
+===
+Half == "flush2"
+>>>
+
+## sync-batch-generation-published-early SyncBatchLostData.cfg PublishedGiven
+The generation of the entries of the parities is published while the parities wait: the CRC that accepts them goes out of force, and after
+a crash they give a member whose write was lost no more.
+<<<
+!.fg = [i \in Rows |-> @[i] + 1], !.looseF = FALSE, !.loose = @ \ S,
+===
+!.fg = [i \in Rows |-> @[i] + 1], !.fp = [i \in Rows |-> ram.fg[i] + 1], !.looseF = FALSE, !.loose = @ \ S,
+>>>
+
+## sync-member-written-taken-for-known SyncBatchLostData.cfg AckedGivenBut91
+A rebuild in a stripe marked takes every member that passes its CRC for known, also one a crash caught written with the parities behind.
+<<<
+tried == IF ram.marked THEN SUBSET (Chunks \ lost) ELSE {{}} IN
+===
+tried == {{}} IN
+>>>
+
+## sync-clear-bit-taken-for-known SyncGivenNewLost.cfg GivenBut91
+A rebuild in a stripe marked tries only members with their bit set as unknowns: not one whose first write a crash has cut (144).
+<<<
+tried == IF ram.marked THEN SUBSET (Chunks \ lost) ELSE {{}} IN
+===
+tried == IF ram.marked THEN SUBSET (ram.bit \ lost) ELSE {{}} IN
+>>>
+
+## sync-pairs-not-read-back SyncPairsLost.cfg OutAfterData
+The pairs of a write back are not read back after their flush: the device had lost its cache before it, and new data goes over the CRC before (121).
+<<<
+ReadsBack == TRUE
+===
+ReadsBack == FALSE
+>>>
+
+## sync-cuts-a-write-back SyncBatchOrder.cfg OutAfterData
+A sync comes between the pairs of a write back and its data, and publishes their generation: the CRC of the data on the device goes out of force.
+<<<
+/\ dev' = IF how = "flushed" THEN Paired(Landed, S) ELSE dev
+===
+/\ dev' = IF how = "flushed" THEN [Paired(Landed, S) EXCEPT !.X = [c \in Chunks |-> IF c \in S THEN ram.eg[c] + 1 ELSE @[c]]] ELSE dev
+>>>
+
+## sync-parity-bits-held-back SyncParityBitLost.cfg AckedGivenBut91
+The bits of the parity slots stay as they were with the generation of their block, held back for another stripe, and the flush is
+acknowledged: after a crash the parities count as zeros (143).
+<<<
+pq == IF ram.again \/ ram.half THEN ram.pq ELSE ram.pbit IN
+===
+pq == IF ram.again \/ ram.half THEN ram.pq ELSE IF held THEN ram.pt ELSE ram.pbit IN
+>>>
+
+## sync-log-cleared-while-the-generation-waits SyncOneSharedLie.cfg ClearAfterParity
+The bit of a stripe leaves the log in a sync that held back the generation of the block of its parities for another stripe, so that had nothing to
+publish and no second flush: the first one lied, and the parity that a resync wrote is still in the cache alone (98, 146).
+<<<
+Clearable == ram.log /\ ~ram.marked /\ ram.pent = None /\ ram.defer = None /\ Dirty = {} /\ ram.fp = ram.ft
+===
+Clearable == ram.log /\ ~ram.marked /\ ram.pent = None /\ ram.defer = None /\ Dirty = {}
+>>>
+
+## sync-held-parity-by-the-crc-before SyncSharedLostParity.cfg ParityRight
+A sync that held back the generation of the block of the parities for another stripe leaves both CRCs of ours in RAM, though a flush has covered
+the new parity: the drive has lost that write, the old parity passes, and the next one is computed from it (150).
+<<<
+                                          !.before = [i \in Rows |-> IF i \in ram.pkept THEN ram.parity[i] ELSE @[i]]]
+===
+                                          !.before = @]
+>>>
+
+## sync-pair-over-a-parity-that-never-came SyncParityKeptRestart.cfg ParityKept
+After a restart of the host the resync writes the pair of a parity with the newer of its two CRCs in RAM as the one before, though that parity may
+never have come to the device: a crash then leaves the parity there with none (151).
+<<<
+There(i) == IF Par(i) \in ParityCrcs(i) THEN Par(i) ELSE ram.parity[i]
+===
+There(i) == ram.parity[i]
+>>>
+
+## sync-ram-trusts-a-parity-with-no-crc SyncTrustShared.cfg KnownParity
+The same as the next, asked of RAM at once and not of the crash after: it goes on taking the parity for good by a CRC that is in force nowhere on the device (138).
+<<<
+/\ (ram.ahead \/ ram.marked \/ ram.pent # None)
+===
+/\ ram.ahead
+>>>
+
+## sync-ram-keeps-the-crc-before SyncTrustLost.cfg KnownMember
+A publication takes the CRC before of a member out of force on the device, and RAM goes on accepting by it: the old data, under a write the device has lost, is taken for
+good until the next table, which fails it.
+<<<
+                                           !.T = [c \in Chunks |-> IF c \in Done THEN ram.L[c] ELSE @[c]],
+===
+                                           !.T = @,
+>>>
+
+## sync-stripe-waiting-keeps-one-crc SyncOneSharedCrashes.cfg ParityKept
+The block of the entries of the parities is written for another stripe with one CRC in force for a stripe that waits for its resync: the parity
+on the device, which may be all that gives a member whose write the device lost, has none after the next crash (138).
+<<<
+/\ (ram.ahead \/ ram.marked \/ ram.pent # None)
+===
+/\ ram.ahead
+>>>
+
+## sync-parities-in-ram-keep-one-crc SyncSharedKept.cfg ParityKept
+The block of the entries of the parities is written for another stripe, and its generation published, while the parities of ours are in RAM only:
+those on the device have no CRC in force any more (138).
+<<<
+/\ (ram.ahead \/ ram.marked \/ ram.pent # None)
+===
+/\ ram.marked
+>>>
+
+## sync-parity-block-not-read-back SyncSharedRestCache.cfg ParityKept
+The block of the entries of the parities, written for another stripe with no FUA, is not read back before the table takes its generation: the device
+has lost its cache with nothing told, and the entries of all 56 parities are stale (121).
+<<<
+IsPair == /\ \A c \in ram.loose : Of("E", c).g >= ram.eg[c]
+          /\ ram.looseF => \A i \in Rows : Of("F", i).g >= ram.fg[i]
+===
+IsPair == /\ \A c \in ram.loose : Of("E", c).g >= ram.eg[c]
+>>>
+
+## sync-parity-block-not-written-again SyncSharedRestRefused.cfg ParityKept
+That block is not written again after a refused flush, which may have dropped it, nor read back (112).
+<<<
+IsPair == /\ \A c \in ram.loose : Of("E", c).g >= ram.eg[c]
+          /\ ram.looseF => \A i \in Rows : Of("F", i).g >= ram.fg[i]
+===
+IsPair == /\ \A c \in ram.loose : Of("E", c).g >= ram.eg[c]
+>>>
+<<<
+IF ram.looseF THEN P(ram.parity[i], ram.before[i], ram.fg[i]) ELSE @[i]]
+===
+@[i]]
+>>>
+
+## sync-member-published-while-its-parity-waits SyncGivenLostData.cfg GivenBut91
+A sync amid a pass publishes the generation of a member whose parity is in RAM only: the CRC before goes out of force, the write of the data was
+lost, and the parities on the device give the old data to no CRC (103).
+<<<
+Holds == IF ram.serving \/ ram.pent = None THEN {}
+===
+Holds == IF TRUE THEN {}
+>>>
+
+## sync-member-published-while-another-parity-waits SyncOneLostSince.cfg GivenBut91
+A sync amid a pass holds back only the members whose own parity is in RAM only, and publishes the generation of one whose parity is written, though
+another of its stripe was written since: the write of its data was lost, and after a crash the parity on the device gives it no more (154).
+<<<
+Holds == IF ram.serving \/ ram.pent = None THEN {} ELSE ram.since \ (ram.unsure \cup ram.zero)
+===
+Holds == IF ram.serving \/ ram.pent = None THEN {} ELSE (ram.since \cap ram.pent.of) \ (ram.unsure \cup ram.zero)
+>>>
+
+## sync-publication-takes-a-member-away SyncOnePublished.cfg PublishedGiven
+The same as above, seen without a crash: the data of the member published is lost, its CRC before goes, and what is durable does not give the new value.
+<<<
+Holds == IF ram.serving \/ ram.pent = None THEN {} ELSE ram.since \ (ram.unsure \cup ram.zero)
+===
+Holds == IF ram.serving \/ ram.pent = None THEN {} ELSE (ram.since \cap ram.pent.of) \ (ram.unsure \cup ram.zero)
+>>>
+
+## suspend-waits-for-a-catch-up-for-ever TableEnds.cfg temporal
+The catch-up of a stripe does not go while a suspend waits for it: the deferred member is never given back, and the suspend never ends. In place of a catch-up that goes again and again, never caught: its generation grows
+without end, so no state comes twice and the search has no end.
+<<<
+    /\ Works /\ ram.defer # None /\ ~ram.marked /\ ram.pent = None /\ ~Unsettled(ram.defer)
+    /\ LET whole == [d \in Chunks |-> IF d = ram.defer THEN ram.nent ELSE Member(d)] IN
+===
+    /\ Works /\ ~ram.ending /\ ram.defer # None /\ ~ram.marked /\ ram.pent = None /\ ~Unsettled(ram.defer)
+    /\ LET whole == [d \in Chunks |-> IF d = ram.defer THEN ram.nent ELSE Member(d)] IN
+>>>
+
+## sync-crc-before-of-a-parity-not-noted SyncOneSharedCrashes.cfg ParityKept
+RAM does not note which CRC it wrote as the one before into the entry of a parity: its block written for another stripe before a flush has covered that parity has an
+older one there, and a crash that drops the parity leaves the one below with none.
+<<<
+                            !.before = IF now THEN [i \in Rows |-> IF i \in bad THEN @[i] ELSE There(i)] ELSE @,
+===
+                            !.before = @,
+>>>
+
+## sync-parity-published-while-its-entry-waits SyncOneSharedCrashes.cfg ParityKept
+The block of the entries of the parities, written for another stripe, is published while a parity entry of this one waits in RAM: the newest CRC there is of a parity
+never written, and the one of the parity on the device goes out of force.
+<<<
+BothInForce(i) == ~ram.psince /\ ram.parity[i] # ram.before[i] /\ (ram.ahead \/ ram.marked \/ ram.pent # None)
+===
+BothInForce(i) == ~ram.psince /\ ram.parity[i] # ram.before[i] /\ (ram.ahead \/ ram.marked)
+>>>
+
+## sync-block-of-another-stripe-not-read-back SyncSharedRestCache.cfg ParityKept
+The block of the entries of the parities written for another stripe with no FUA is not read back after the flush: the device lost its cache before, the table makes
+every entry of the block stale, and the parity at rest has no CRC in force (121).
+<<<
+                               !.looseF = ~fua]
+===
+                               !.looseF = @]
+>>>
+
+## sync-refused-in-a-batch-taken-for-fresh SyncOneRefusedAgain.cfg MembersBelow
+The write of the data of a member refused in a write back at rest is taken for written: after the next sync RAM has its new CRC alone, though the data before is
+below.
+<<<
+/\ ram' = [Marks(Wrote(Knows(S), S \ {f})) EXCEPT !.unsure = @ \cup {f}, !.failed = @ \cup {f}, !.erred = TRUE]
+===
+/\ ram' = [Marks(Wrote(Knows(S), S \ {f})) EXCEPT !.failed = @ \cup {f}, !.erred = TRUE]
+>>>
+
+## sync-discarded-member-taken-for-zeros SyncOneLostSinceNew.cfg GivenBut91
+A rebuild takes a member whose bit is clear for zeros alone, though before the resync of its discard the parity still has its data (D67).
+<<<
+known(below) == [d \in Chunks |-> IF d \in ram.bit \cup below THEN Data(d) ELSE Zero]
+===
+known(below) == [d \in Chunks |-> IF d \in ram.bit THEN Data(d) ELSE Zero]
+>>>
+
+## sync-first-write-published-while-a-parity-waits SyncOneLostSinceNew.cfg GivenBut91
+A sync of a barrier publishes the bit of a member first written while a parity entry of the stripe waits in RAM: its data was lost, and it read as zeros before
+(103).
+<<<
+!.first = IF c \in ram.bit THEN @ ELSE @ \cup {c},
+===
+!.first = @,
+>>>
+
+## sync-refused-pairs-taken-for-written SyncOneRefused.cfg StuckForCause
+The flush over the pairs of a write back is refused, and its members are taken for written, though no data went: RAM has a CRC of data that never came, no
+member of them passes, and the resync gives the stripe up.
+<<<
+          /\ ram' = [Marks(AfterFua(Knows(S))) EXCEPT !.unsure = @ \cup S, !.failed = @ \cup S, !.erred = TRUE]
+===
+          /\ ram' = [Marks(AfterFua(Knows(S))) EXCEPT !.failed = @ \cup S, !.erred = TRUE]
+>>>
+
+## sync-shut-table-forgets-what-it-gave SyncOneShutLost.cfg NoSilent
+A table shut gives a read the new data of a member with two CRCs in force, from the cache of the drive, and does not note it: the drive lets that write go, and the
+next read gives the old data (94).
+<<<
+Took(c, v) == IF Two(c) THEN [ram EXCEPT !.L[c] = v, !.T[c] = v] ELSE ram
+===
+Took(c, v) == ram
+>>>
+
+## sync-deferred-member-from-the-parity-on-the-device SyncDeferDamageGiven.cfg Given
+A deferred member that fails its CRC is solved from the parity on the device, which still encodes its old data, not taken from the parity of new data (D42, point 3).
+<<<
+    IF ram.defer = c THEN {ram.nent}
+    ELSE LET
+===
+    LET
+>>>
+
+## sync-log-read-from-the-cache-trusted SyncOneLieOpen.cfg ClearAfterParity
+A table that opens after a restart of the host takes the bit of the stripe in the log for durable, though the cache of the drive alone may hold it and the flush of
+the resume lied: a write follows, a crash drops the bit, and the stripe is clean in the log with a parity behind its data.
+<<<
+        !.relog = vol.G # None, !.clears = TRUE,
+===
+        !.clears = TRUE,
+>>>
+
+## table-resume-leaves-a-stripe-given-up TableDropped.cfg TStuckForCause
+The resume of a suspended table reads the CRCs anew, by which a member that failed them may be rebuilt, and does not try again a stripe given up before the suspend: it
+goes on without parity until it is written again (159).
+<<<
+!.T = Crcs(OldCrcs(ram.tbl)), !.stuck = FALSE,
+===
+!.T = Crcs(OldCrcs(ram.tbl)),
+>>>
+
+## suspend-leaves-a-stripe-uncaught TableClean.cfg Clean
+The last sync of a suspend does not wait for the catch-up of a stripe with a member deferred: the parity of new data goes with the RAM of the table.
+<<<
+ /\ (ram.ending => ram.defer = None)
+===
+
+>>>
+
+## sync-given-up-not-tried-after-the-redo SyncOneKeptOperation.cfg StuckForCause
+A refused flush has dropped the data of a member, which RAM has kept, and the stripe is given up; the next sync writes that data again, and nothing tries the stripe
+again: every member of it reads and it has no parity until it is written or the table resumes (159).
+<<<
+!.redo = FALSE, !.stuck = @ /\ ram.kept = All(None) /\ ram.pkept = {}]
+===
+!.redo = FALSE]
+>>>
+
+## sync-given-up-not-tried-after-the-parity SyncOneGivenUpParity.cfg StuckForCause
+A refused flush has dropped the parity alone, and the stripe is given up, as a member is damaged; the next sync writes the kept parity again, which gives that member,
+and nothing tries the stripe again (159).
+<<<
+!.redo = FALSE, !.stuck = @ /\ ram.kept = All(None) /\ ram.pkept = {}]
+===
+!.redo = FALSE, !.stuck = @ /\ ram.kept = All(None)]
+>>>
+
+## sync-given-up-not-tried-once-marked-again SyncOneGivenUpRefused.cfg StuckForCause
+A write back refused marks a stripe given up again and leaves it so, though the drive had taken the data, and the settle then writes it in place: every member of it
+reads and it has no parity until it is written or the table resumes (159).
+<<<
+Marks(r) == [r EXCEPT !.marked = TRUE, !.stuck = FALSE, !.pent = None,
+===
+Marks(r) == [r EXCEPT !.marked = TRUE, !.pent = None,
+>>>
+
+## sync-old-data-bad-drops-the-parity-in-ram SyncOneDamageGivenNew.cfg PublishedGiven
+A write back whose old data fails its CRC does not wait for the parity entry of its stripe that is in RAM only: the stripe is marked and that parity dropped, which was
+all that gave the old data, as the one on the device is of the stripe before the other member was written (162).
+<<<
+    /\ c \in ram.bit /\ ~Passes(c) => ram.pent = None
+    /\ \E way
+===
+    /\ \E way
+>>>
+
+## sync-bad-parity-drops-the-change-of-a-good-one SyncGivenMisdirectedParity.cfg GivenBut91
+One parity that fails its CRC drops the change of the stripe for the other too: that one stays as the stripe was before, and a member whose write went astray onto the
+bad one is given by nothing any more (163).
+<<<
+       IF bad = Rows
+===
+       IF bad # {}
+>>>
+
+## sync-strict-does-not-read-the-data-back SyncSplitOneCacheLostTwo.cfg PublishedGiven
+At the level strict a sync reads back the pairs after its first flush, but neither the data nor the parities: the drive had lost its cache with the data of two members,
+the flush succeeds as nothing is left, and what is acknowledged then one parity cannot give (point 2 of D63, 165).
+<<<
+          /\ Split => /\ \A c \in Chunks : ram.kept[c] # None => Data(c) = ram.kept[c]
+                      /\ \A i \in ram.pkept : Par(i) = ram.parity[i]
+===
+
+>>>
+
+## sync-given-up-with-a-member-deferred SyncOneGivenUp.cfg StuckForCause
+The resync gives the stripe up while the parity of new data makes a deferred member, discarded since, an unknown beside the damaged one, though the parity on the
+device rebuilds that one with the discarded one as zeros (159).
+<<<
+!.stuck = ram.defer = None, !.defer = None, !.nent = None]
+===
+!.stuck = TRUE, !.defer = None, !.nent = None]
+>>>
+
+## sync-catch-up-gives-the-stripe-up SyncOneGivenUp.cfg StuckForCause
+The catch-up gives the stripe up by itself, with no resync that tries it without the parity of new data (159).
+<<<
+              THEN Marks(ram)
+===
+              THEN [Marks(ram) EXCEPT !.stuck = TRUE, !.defer = None, !.nent = None]
+>>>
+
+## sync-settle-writes-no-data SyncSplitOneLieOpen.cfg OutAfterData
+The settle of a member with two CRCs in force writes its pair with the CRC of what it read alone, but not the data again: that may be in the cache of the drive only,
+and a crash leaves the data before under a pair that takes it no more (point 5 of D61).
+<<<
+            /\ dev' = [dev EXCEPT !.data[c] = IF end = "lost" THEN @ ELSE v, !.E[c] = P(v, v, ram.eg[c] + 1)]
+            /\ vol' = [vol EXCEPT !.data[c] = IF end = "lost" THEN @ ELSE None, !.E[c] = None]
+===
+            /\ dev' = [dev EXCEPT !.E[c] = P(v, v, ram.eg[c] + 1)]
+            /\ vol' = [vol EXCEPT !.E[c] = None]
+>>>
+
+## sync-operation-reads-an-unsettled-member SyncLostRestart.cfg ParityRight
+A stripe operation takes a member with two CRCs in force as it reads, before its settle: the parity encodes what the cache of the drive alone may hold (point 5 of D61).
+<<<
+NotSettled(d) == SettleDue(d) \/ d \in ram.unsure \/ Mends(d)
+===
+NotSettled(d) == d \in ram.unsure \/ Mends(d)
+>>>
+
+## sync-generation-forgotten-at-a-resume SyncOneDeferNew.cfg OutAfterData
+A resume counts the generations of the entries from nothing, not on from the entry and the table of generations: the next write takes a generation below the published
+one, and both its CRCs are out of force (point 1 of D61).
+<<<
+        !.eg = [c \in Chunks |-> Max(Reads("E")[c].g, x[c])],
+===
+
+>>>
+
+## sync-publication-compared-with-the-bits-in-ram SyncRests.cfg NoFalseError
+The publication read back is compared with the bits of the chunks as RAM has them, not as they were published, where the bit of a first write is held back (103): with
+no fault the sync takes it for lost, publishes it again and fails the flush from above.
+<<<
+IsThere == Over(vol.W, dev.W) = PubW /\
+===
+IsThere == Over(vol.W, dev.W) = [c \in Chunks |-> c \in ram.bit] /\
+>>>
+
+## sync-published-generation-forgotten SyncRests.cfg temporal
+A sync that has published the generation of the parities does not note it: every sync after it publishes it again, and the bit of the stripe never leaves
+the log.
+<<<
+!.again = FALSE, !.ft = ram.fq, !.fq = Each(0)
+===
+!.again = FALSE, !.fq = Each(0)
+>>>
+
+## sync-damaged-parity-stops-a-whole-one SyncRestsDamage.cfg temporal
+A parity computed whole is refused where the old one is damaged, as one computed from a delta is: the stripe is marked and recomputed again and again, and the
+damaged parity stays.
+<<<
+BadRows == IF ram.pent.whole THEN {} ELSE {i \in Rows : ~ParityGood(i)}
+===
+BadRows == {i \in Rows : ~ParityGood(i)}
+>>>
+
+## sync-pair-without-fua SyncOrder.cfg OutAfterData
+The pair of a rewrite in a stripe not at rest, marked or with a member written since the last flush, goes with its data and no FUA: a crash
+keeps the data and drops the pair.
+<<<
+              /\ dev' = IF c \in ram.bit THEN [dev EXCEPT !.E[c] = e] ELSE dev
+              /\ LET sent == [vol EXCEPT !.E[c] = IF c \in ram.bit THEN None ELSE e] IN
+===
+              /\ dev' = dev
+              /\ LET sent == [vol EXCEPT !.E[c] = e] IN
+>>>
+
+## sync-parity-pair-without-fua SyncParityKept.cfg ParityKept
+The pairs of the parities of a stripe not at rest go with their parities and no FUA: a crash keeps a parity and drops its pair.
+<<<
+              /\ dev' = IF now THEN [dev EXCEPT !.F = [i \in Rows |-> IF i \in bad THEN @[i] ELSE NewF(i)]] ELSE dev
+              /\ vol' = [vol EXCEPT !.par = [i \in Rows |-> IF i \in lost \cup bad THEN @[i] ELSE NewPar(i)],
+                                    !.F = IF now THEN [i \in Rows |-> IF i \in bad THEN @[i] ELSE None] ELSE @]
+===
+              /\ dev' = dev
+              /\ vol' = [vol EXCEPT !.par = [i \in Rows |-> IF i \in lost \cup bad THEN @[i] ELSE NewPar(i)],
+                                    !.F = IF now THEN [i \in Rows |-> IF i \in bad THEN @[i] ELSE NewF(i)] ELSE @]
+>>>
+
+## sync-marked-taken-for-at-rest SyncGivenLostData.cfg ParityOfData
+A stripe that waits for its resync is taken for one at rest: its parities may be of the data before the crash, and the new ones are computed
+from them.
+<<<
+AtRest == ~ram.marked /\ ram.since = {}
+===
+AtRest == ram.since = {}
+>>>
+
+## sync-deferred-taken-for-at-rest SyncGivenDefer.cfg ParityOfData
+A stripe with a member deferred is taken for one at rest: the parities on the device encode the old data of that member, and the new ones are
+computed from them.
+<<<
+/\ ram.since = {} /\ ram.defer = None /\ ram.pent = None
+===
+/\ ram.since = {} /\ ram.pent = None
+>>>
+
+## sync-second-write-back-over-loose-parities SyncParityKept.cfg ParityKept
+A write back goes over parities that no flush has covered: a crash drops them, and their entries accept neither what is below nor more.
+<<<
+/\ ram.since = {} /\ ram.defer = None /\ ram.pent = None /\ ~ram.psince /\ \A i
+===
+/\ ram.defer = None /\ ram.pent = None /\ \A i
+>>>
+
+## failed-block-not-written-again SliceNeighborRefusedLost.cfg NoSilent
+The write back of a neighbour fails after its pair, and the next sync does not write their block again: X is settled in RAM alone, its entry stays
+above the table with both CRCs in force, the drive has lost the write of its data, and the old data is given after a restart, with no error (152).
+<<<
+    /\ ram' = [ram EXCEPT !.pc = IF ram.redo \/ ram.owed THEN "redo" ELSE "flush1", !.serving = hist.flush # None /\ Drained]
+===
+    /\ ram' = [ram EXCEPT !.pc = IF ram.redo THEN "redo" ELSE "flush1", !.owed = FALSE, !.serving = hist.flush # None /\ Drained]
+>>>
+
+## pair-without-fua SliceOld.cfg Available
+The pair of a rewrite in a stripe not at rest goes with no FUA, and the data at once after it: a crash keeps the data and drops the pair.
+<<<
+Send(PairWs, IF ram.w.bit THEN Entries ELSE {}, lost)
+===
+Send(PairWs, {}, lost)
+>>>
+
+## split-parity-not-held SliceSplitLie.cfg NotStranded
+At the level strict the parity goes with the data, before a flush has covered that: the first flush of the sync lies, and one flush alone is over both.
+<<<
+!.l = ram.job.val, !.t = ram.job.prev, !.held = Split,
+
+===
+!.l = ram.job.val, !.t = ram.job.prev, !.held = FALSE,
+
+>>>
+
+## split-one-copy-read-back SliceSplitLostCopyCacheLost.cfg CopiesSound
+At the level strict the two copies of a pair go in turn, each with its flush, and one of them is read back after both, as below it: the first is gone with the cache, the
+write of the second lost by the drive, which still gives it, so the pair is nowhere and passes (169).
+<<<
+Shown == IF Leading THEN View("L") = PairWs["L"] ELSE IF Split THEN View("T") = PairWs["T"] ELSE \E x \in Entries : View(x) = PairWs[x]
+===
+Shown == Leading \/ \E x \in Entries : View(x) = PairWs[x]
+>>>
+
+## split-one-place-first SliceSplitLieLostPlace.cfg WrittenSound
+At the level strict one place of a publication goes before the first of its two flushes and two after it: the write of that one is lost, the second flush lies, and a
+crash leaves none of the three (168).
+<<<
+FirstOf(gen) == Group(gen) \ {W(IF gen % 2 = 1 THEN Copies ELSE 2 * Copies)}
+===
+FirstOf(gen) == {W(IF gen % 2 = 1 THEN 1 ELSE Copies + 1)}
+>>>
+
+## split-publication-in-one SliceSplitLieAckNew.cfg NoSilent
+At the level strict the publication goes under one flush, as below it: that one lies, and a crash drops the bit of a chunk whose first write was
+acknowledged: a read gives zeros with no error (96).
+<<<
+Half == Split /\ ~ram.half
+===
+Half == FALSE
+>>>
+<<<
+FirstHalf(r) == LET all == Publish(r) IN IF Split THEN [x \in FirstOf(NewGen(r)) |-> all[x]] ELSE all
+===
+FirstHalf(r) == Publish(r)
+>>>
+
+## split-without-its-flush SliceGivenSplitLie.cfg LiedAvailable
+At the level strict the two copies of the pair go under one flush, and that one lies: a crash keeps the data and drops the pair.
+<<<
+/\ Flush(IF ram.pc = "lead" THEN "lead" ELSE "trail")
+===
+/\ IF ram.pc = "lead" /\ Split THEN UNCHANGED <<dev, vol, n>> ELSE Flush("lead")
+>>>
+
+## copies-split-parity-does-not-wait CopiesSplitBatchLie.cfg Kept
+At the level strict the parity of a write back does not wait for a flush after its data, so that one flush alone stands between the data and
+the table: it lies, and a crash leaves the old data under a table that has the new CRC alone.
+<<<
+         /\ LET waits == IF Split THEN S ELSE {} IN
+===
+         /\ LET waits == {} IN
+>>>
+
+## copies-split-without-its-flush CopiesSplitBatchLie.cfg Kept
+At the level strict the two copies of the pair with no flush between them: the one after both lies, the data goes, and a crash keeps it and
+drops the pair.
+<<<
+    /\ \/ /\ OkOrLies(IF At({"flush"}) THEN "lead" ELSE "trail") /\ UNCHANGED hist
+===
+    /\ \/ /\ (IF Half THEN UNCHANGED <<dev, vol, n>> ELSE OkOrLies(IF At({"flush"}) THEN "lead" ELSE "trail")) /\ UNCHANGED hist
+>>>
+
+## copies-pair-without-fua CopiesFuaRefusedOld.cfg Kept
+The pair of a rewrite that has no flush of its own, in a stripe marked or with FUA at rest too (ByFua), goes with no FUA: a crash keeps the
+data and drops the pair.
+<<<
+fua |-> ~AtRest(S) /\ S \cap ram.bit # {}],
+===
+fua |-> FALSE],
+>>>
+
+## copies-marked-pair-without-fua CopiesPairMarked.cfg Kept
+The same in a stripe marked alone, which a crash has left: the second crash keeps the data and drops the pair.
+<<<
+fua |-> ~AtRest(S) /\ S \cap ram.bit # {}],
+===
+fua |-> FALSE],
+>>>
+
+## copies-data-before-the-flush CopiesBatchOld.cfg Kept
+The data of a write back goes with the pair, no flush between them: a crash keeps the data and drops the pair.
+<<<
+ELSE [Sent(ram, FALSE, e) EXCEPT !.job.step = "flush"]
+===
+ELSE [Sent(ram, FALSE, e) EXCEPT !.job.step = "data"]
+>>>
+
+## copies-split-one-copy-read-back CopiesSplitCacheLostRestart.cfg CopiesSound
+At the level strict one copy of the pair is read back after both flushes, as below it: the leading one is gone with the cache before its flush, the trailing one lost by
+the device, which still gives it, so the pair is nowhere and passes (169).
+<<<
+          /\ ram' = IF Half /\ LeadThere THEN [ram EXCEPT !.job.step = "trail"]
+===
+          /\ ram' = IF Half THEN [ram EXCEPT !.job.step = "trail"]
+>>>
+<<<
+LastThere == IF Split /\ ram.loose /\ "T" \notin ram.bad \cup out THEN ShownAs("T", ram.gen) ELSE IsBlock
+===
+LastThere == IsBlock
+>>>
+
+## copies-pair-not-read-back CopiesBatchCacheLost.cfg KeptAtRest
+The flush over the pair is taken at its word, with no copy read back: the device has lost its cache before it, the data goes, and the table
+makes stale the entries of the whole block, those of chunks nobody wrote among them (121).
+<<<
+                    ELSE IF ~Half /\ LastThere THEN [ram EXCEPT !.job.step = "data", !.loose = FALSE, !.missed = FALSE]
+===
+                    ELSE IF ~Half THEN [ram EXCEPT !.job.step = "data", !.loose = FALSE, !.missed = FALSE]
+>>>
+
+## copies-published-while-the-parity-waits CopiesSplitBatchLie.cfg Kept
+At the level strict the sync that covers the data publishes its generation at once, the parity still to come: that flush lies, and a crash
+leaves the old data under a table that has the new CRC alone.
+<<<
+          /\ \E h \in IF ram.wait # {} THEN {TRUE} ELSE
+===
+          /\ \E h \in IF ram.wait # {} THEN {FALSE} ELSE
+>>>
+
+## sync-split-parity-does-not-wait SyncSplitLie.cfg OutAfterData
+At the level strict the parity goes with the data, before a flush has covered that: the first flush lies, and one flush alone is over both.
+<<<
+!.ahead = FALSE, !.wait = Split /\ way # "defer",
+===
+!.ahead = FALSE, !.wait = FALSE,
+>>>
+<<<
+!.ahead = TRUE, !.wait = Split,
+===
+!.ahead = TRUE, !.wait = FALSE,
+>>>
+
+## first-pair-not-written-again SliceTornRefusedNew.cfg Available
+After a refused flush the next sync writes the data of a first write back again, not its pair, which went with no FUA too,
+and reads no copy of the pair back, which would tell.
+<<<
+           block == ram.owed \/ (all /\ ram.loose)
+===
+           block == ram.owed
+>>>
+<<<
+IsPair == /\ ~ram.loose \/ \E x \in Entries : View(x).g = ram.eg /\ View(x).h = ram.eg
+===
+IsPair == /\ TRUE
 >>>
 
 ## settle-trusts-the-cache SliceStrandedRestart.cfg NotStranded
@@ -738,7 +1397,7 @@ Repairs == FALSE
 A discard has the entries of its chunk zeroed with the publication of the bitmap, before the clear is durable (trace IV of
 the review).
 <<<
-       THEN /\ \E lost \in Lost(Publish(ram)) : Send(Publish(ram), {}, lost)
+       THEN /\ \E lost \in Lost(FirstHalf(ram)) : Send(FirstHalf(ram), {}, lost)
 ===
        THEN /\ LET ws == [x \in DOMAIN Publish(ram) \cup (IF ram.zero THEN Entries ELSE {}) |->
                             IF x \in Entries THEN One(Empty, ram.eg + 1) ELSE Publish(ram)[x]] IN
@@ -756,9 +1415,9 @@ Of two copies of a block of a bitmap the leading one is taken, whatever their ge
 ## marked-takes-the-crc-before SliceTornRefusedOld.cfg CopiesSound
 The rebuild in a stripe marked for its resync takes a value either CRC in force accepts, point 4 of D42 eased (105).
 <<<
-Taken == IF ram.marked THEN Solved = ram.l /\ ram.l # Empty /\ (Solved = ram.t \/ Fresh) ELSE Passes(Solved)
+Takes == {v \in Solves : IF ram.marked THEN v = ram.l /\ ram.l # Empty /\ (v = ram.t \/ Fresh) ELSE Passes(v)}
 ===
-Taken == Passes(Solved)
+Takes == {v \in Solves : Passes(v)}
 >>>
 
 ## log-cleared-early SliceOld.cfg LogSound
@@ -780,7 +1439,7 @@ FALSE, gen)]
 ## failed-write-back-published CopiesFails.cfg Kept
 A write back that failed has its generation published by the next sync, so the CRC of the data that may be left goes out of force.
 <<<
-Fails(r, S) == [r EXCEPT !.job = None,
+Fails(r, S) == [r EXCEPT !.redo = TRUE, !.job = None,
 ===
 Fails(r, S) == [r EXCEPT !.pub = r.gen, !.job = None,
 >>>
@@ -833,7 +1492,7 @@ Follows(clears) == [Taking(Start(ram.bit, {}, clears, ram.tbl)) EXCEPT
 Follows(clears) == [Start(ram.bit, {}, clears, ram.tbl) EXCEPT
 >>>
 
-## dropped-pair-not-told CopiesRefused.cfg CopiesSound
+## dropped-pair-not-told CopiesDroppedPair.cfg CopiesSound
 The next table takes for a chunk first written back an entry below the generation it is to publish: a refused flush dropped the
 pair, and the entry is of the data before a discard (106).
 <<<
@@ -859,7 +1518,7 @@ In a stripe marked for its resync a rebuilt value is taken if either CRC in forc
     THEN Accepts(v, c)
 >>>
 
-## given-value-in-the-block CopiesOpening.cfg Kept
+## given-value-in-the-block CopiesOpeningOne.cfg Kept
 A table that opens after one shut holds the CRC of what that one gave a read for the only one, so a write of the block for a
 neighbour takes the CRC of what the device holds out of it (111).
 <<<
@@ -1047,9 +1706,9 @@ A block of the log with a copy not read is taken from the other as it is, not wi
 ## sync-kept-not-written-again SyncDroppedParity.cfg ClearAfterParity
 A flush refused does not have the kept entries written again by the next sync (D56).
 <<<
-Refused(r) == [r EXCEPT !.redo = Kept]
+Refused(r) == [r EXCEPT !.redo = Kept, !.missed = FALSE]
 ===
-Refused(r) == [r EXCEPT !.redo = FALSE]
+Refused(r) == [r EXCEPT !.redo = FALSE, !.missed = FALSE]
 >>>
 
 ## sync-kept-data-not-written-again SyncDroppedData.cfg FlushKept
@@ -1063,7 +1722,7 @@ The next sync after a flush refused writes the kept parity again, not the kept d
 ## sync-kept-parity-not-written-again SyncDroppedParity.cfg ClearAfterParity
 The next sync after a flush refused writes the kept data again, not the kept parity (D56).
 <<<
-                                !.par = IF ram.pkept THEN ram.parity ELSE @]
+                                !.par = [i \in Rows |-> IF i \in ram.pkept THEN ram.parity[i] ELSE @[i]]]
 ===
                                 !.par = @]
 >>>
@@ -1079,7 +1738,7 @@ A write from above over a kept entry takes it, and what it kept is gone before a
 ## sync-let-go-unmarked SyncLetGoParity.cfg ClearAfterParity
 Kept entries let go after refused flushes leave the stripe unmarked, so the next sync clears its bit (D56).
 <<<
-       \/ LetGo /\ ram' = [Marks(Released(ram)) EXCEPT !.pc = "flush1", !.redo = FALSE, !.stuck = FALSE] /\ UNCHANGED <<vol, n>>
+       \/ LetGo /\ ram' = [Marks(Released(ram)) EXCEPT !.pc = "flush1", !.redo = FALSE] /\ UNCHANGED <<vol, n>>
 ===
        \/ LetGo /\ ram' = [Released(ram) EXCEPT !.pc = "flush1", !.redo = FALSE] /\ UNCHANGED <<vol, n>>
 >>>
@@ -1087,15 +1746,18 @@ Kept entries let go after refused flushes leave the stripe unmarked, so the next
 ## sync-without-the-first-flush SyncOrder.cfg OutAfterData
 A sync does not flush the data written back before it completes the flushes from above.
 <<<
-    /\ \/ FlushOk("flush1") /\ ram' = [Released(ram) EXCEPT !.pc = "bits"] /\ UNCHANGED hist
+    /\ \/ /\ IsPair /\ FlushOk("flush1") /\ UNCHANGED hist
+          /\ ram' = [Released(ram) EXCEPT !.pc = "bits", !.wait = FALSE, !.loose = {}, !.looseF = FALSE, !.missed = FALSE,
+                                          !.before = [i \in Rows |-> IF i \in ram.pkept THEN ram.parity[i] ELSE @[i]]]
 ===
-    /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "bits"] /\ UNCHANGED hist
+    /\ \/ /\ UNCHANGED <<dev, vol, n, hist>>
+          /\ ram' = [ram EXCEPT !.pc = "bits"]
 >>>
 
 ## sync-without-the-second-flush SyncNew.cfg FlushKept
 The flushes from above are completed before a flush has made the bitmap of written chunks and the table durable.
 <<<
-       \/ /\ IsThere /\ FlushOk("flush2")
+       \/ /\ Half = "flush2" /\ IsThere /\ FlushOk(Half)
           /\ ram' = [Released(ram) EXCEPT
 ===
        \/ /\ UNCHANGED <<dev, vol, n>>
@@ -1105,14 +1767,12 @@ The flushes from above are completed before a flush has made the bitmap of writt
 ## sync-without-the-crc-before SyncOrder.cfg OutAfterData
 A write back writes its entry with the new CRC alone, before its data is durable.
 <<<
-           e == P(v, Prev(c), ram.eg[c] + 1)
-
+EntryOf(c) == P(ram.cache[c], Prev(c), ram.eg[c] + 1)
 ===
-           e == P(v, v, ram.eg[c] + 1)
-
+EntryOf(c) == P(ram.cache[c], ram.cache[c], ram.eg[c] + 1)
 >>>
 
-## sync-no-barrier SyncOrder.cfg OutAfterData
+## sync-no-barrier SyncOrder.cfg CrcKept
 A chunk written back since the last flush is written back again without a sync.
 <<<
 Ready(c) == c \notin ram.since \cup ram.zero /\ (c \in ram.bit \/ ~ram.clears) /\ ~SettleDue(c)
@@ -1132,10 +1792,10 @@ Ready(c) == c \notin ram.since /\ ~SettleDue(c)
 ## sync-entries-with-the-bits SyncOrder.cfg CrcKept
 The entries of the chunks discarded are zeroed beside the clear of their bits, not after it is durable.
 <<<
-       THEN vol' = [vol EXCEPT !.W = PubW, !.X = PubX] /\
+/\ vol' = [vol EXCEPT !.W = PubW, !.X = PubX, !.XF = fq, !.PB = pq]
 ===
-       THEN vol' = [vol EXCEPT !.W = PubW, !.X = PubX,
-                               !.E = [c \in Chunks |-> IF c \in ram.zero THEN P(Empty, Empty, ram.eg[c] + 1) ELSE @[c]]] /\
+/\ vol' = [vol EXCEPT !.W = PubW, !.X = PubX, !.XF = fq, !.PB = pq,
+                                   !.E = [c \in Chunks |-> IF c \in ram.zero THEN P(Empty, Empty, ram.eg[c] + 1) ELSE @[c]]]
 >>>
 
 ## sync-log-before-the-parity SyncOrder.cfg ClearAfterParity
@@ -1178,17 +1838,34 @@ A flush from above is acknowledged though a write back of its pass failed.
 ## sync-given-up-acknowledged SyncFails.cfg FlushKept
 The entries a pass gives up after a refused flush do not count as failed.
 <<<
-                              !.failed = @ \cup ram.due, !.due = {}, !.again = FALSE]
+                              !.failed = @ \cup ram.due, !.erred = @ \/ ram.due # {}, !.due = {}, !.again = FALSE, !.fq = Each(0)]
 ===
-                              !.due = {}, !.again = FALSE]
+                              !.due = {}, !.again = FALSE, !.fq = Each(0)]
+>>>
+
+## sync-given-up-hidden-by-a-rewrite SyncOverGivenUp.cfg FlushKept
+The pass does not remember that it gave entries up after a refused flush: a write from above takes one off the failed ones, and the
+flush is acknowledged (finding 122).
+<<<
+!.failed = @ \cup ram.due, !.erred = @ \/ ram.due # {}, !.due = {}, !.again = FALSE, !.fq = Each(0)]
+===
+!.failed = @ \cup ram.due, !.due = {}, !.again = FALSE, !.fq = Each(0)]
 >>>
 
 ## sync-failed-write-back-published SyncFails.cfg OutAfterData
 A sync publishes the generation of a member whose write back failed: the CRC of the data that may be left goes out of force.
 <<<
-THEN [Marks(ram) EXCEPT !.L[c] = v, !.T[c] = Prev(c), !.eg[c] = e.g,
+THEN [Marks(ram) EXCEPT !.L[c] = v, !.T[c] = Prev(c), !.eg[c] = e.g, !.loose = loose,
 ===
-THEN [Marks(ram) EXCEPT !.L[c] = v, !.T[c] = Prev(c), !.eg[c] = e.g, !.ep[c] = e.g,
+THEN [Marks(ram) EXCEPT !.L[c] = v, !.T[c] = Prev(c), !.eg[c] = e.g, !.ep[c] = e.g, !.loose = loose,
+>>>
+
+## sync-failed-in-a-batch-published SyncBatchFails.cfg OutAfterData
+The same of a member whose data was refused in a write back with every pair first.
+<<<
+!.unsure = @ \cup {f}, !.failed = @ \cup {f}, !.erred = TRUE]
+===
+!.ep[f] = ram.eg[f] + 1, !.unsure = @ \cup {f}, !.failed = @ \cup {f}, !.erred = TRUE]
 >>>
 
 ## table-bitmap-not-taken-over TableFails.cfg NoSilent
@@ -1232,21 +1909,22 @@ Ended == Idle /\ ~ram.taken
 Ended == Idle /\ ram.due = {}
 >>>
 
-## table-suspend-forgets-the-pin-marks TableForgotten.cfg NoSilent
-A suspend whose sync failed forgets the pin marks with the areas, as metadata_unpin_all does (finding 66).
+## table-suspend-forgets-the-pin-marks TableForgotten.cfg PublishedGiven
+A suspend whose sync failed forgets the pin marks with the areas, as metadata_unpin_all does (finding 66): the next publication takes away what the one before gave, and after a crash
+it is wrong data with no error (NoSilent, a few steps on).
 <<<
-    /\ ram' = [ram EXCEPT !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+    /\ ram' = [ram EXCEPT !.L = All(Empty), !.T = All(Empty),
 ===
-    /\ ram' = [ram EXCEPT !.since = {}, !.unsure = {}, !.zero = {}, !.psince = FALSE, !.parity = None,
+    /\ ram' = [ram EXCEPT !.since = {}, !.unsure = {}, !.zero = {}, !.psince = FALSE, !.parity = Each(None),
                           !.L = All(Empty), !.T = All(Empty),
 >>>
 
 ## table-suspend-forgets-the-written-back TableForgotten.cfg NoSilent
 A suspend whose sync failed keeps the pin marks but which members were written back since the last flush.
 <<<
-    /\ ram' = [ram EXCEPT !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+    /\ ram' = [ram EXCEPT !.L = All(Empty), !.T = All(Empty),
 ===
-    /\ ram' = [ram EXCEPT !.since = {}, !.unsure = {}, !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+    /\ ram' = [ram EXCEPT !.since = {}, !.unsure = {}, !.L = All(Empty), !.T = All(Empty),
 >>>
 
 ## table-suspend-forgets-the-failed TableThreeRefused.cfg OutAfterData
@@ -1254,18 +1932,22 @@ A suspend whose sync failed keeps the pin marks but which write backs failed: a 
 taken for fresh, and as the next table writes it back, its new CRC goes out as the one before, though its old data is below.
 Since D66 it takes three refusals, the write and both syncs of the suspend: with one of them good the mark goes before it ends.
 <<<
-    /\ ram' = [ram EXCEPT !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+    /\ ram' = [ram EXCEPT !.L = All(Empty), !.T = All(Empty),
 ===
-    /\ ram' = [ram EXCEPT !.unsure = {}, !.parity = IF ram.psince THEN @ ELSE None, !.L = All(Empty), !.T = All(Empty),
+    /\ ram' = [ram EXCEPT !.unsure = {}, !.L = All(Empty), !.T = All(Empty),
 >>>
 
 ## table-pin-marks-not-handed-over TableForgotten.cfg NoSilent
 A new table after a suspend whose sync failed does not take the pin marks of the old one.
 <<<
-              !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince, !.parity = ram.parity,
+    [r EXCEPT !.L = Crcs(@), !.T = Crcs(@), !.loose = ram.loose, !.pbit = ram.pbit,
+              !.since = ram.since, !.unsure = ram.unsure, !.zero = ram.zero, !.psince = ram.psince,
+              !.parity = IF ram.psince THEN ram.parity ELSE @, !.before = IF ram.psince THEN ram.before ELSE @,
+              !.fg = [i \in Rows |-> Max(ram.fg[i], @[i])], !.fp = IF ram.psince THEN ram.fp ELSE @,
               !.first = ram.first \cap r.bit,
               !.ep = [c \in Chunks |-> Max(ram.ep[c], @[c])], !.eg = [c \in Chunks |-> Max(ram.eg[c], @[c])],
 ===
+    [r EXCEPT !.L = Crcs(@), !.T = Crcs(@), !.pbit = ram.pbit,
 >>>
 
 ## table-failed-not-handed-over TableReadOnly.cfg NoSilent
@@ -1275,6 +1957,15 @@ data before, or zeros, reads without an error, and the next flush from above suc
               !.cache = ram.cache, !.failed = ram.failed, !.kept = ram.kept, !.pkept = ram.pkept, !.redo = ram.redo,
 ===
               !.kept = ram.kept, !.pkept = ram.pkept, !.redo = ram.redo,
+>>>
+
+## table-held-parity-read-again TableSharedLostParity.cfg ParityOfData
+The same table resumed reads the CRCs of a parity again whose generation the last sync held back: both are in force there, and RAM no longer knows
+which one it wrote (150).
+<<<
+InRam == ram.psince \/ ram.ahead \/ ram.fp # ram.ft
+===
+InRam == ram.psince \/ ram.ahead
 >>>
 
 ## table-kept-not-handed-over TableReadOnly.cfg TServed
@@ -1298,9 +1989,9 @@ again, and lets them go once its flush succeeds, and the CRC before goes out of 
 The entry of a chunk first written back that the refused flush dropped is read again at the resume and accepts nothing, though
 its data is kept: written again without its CRC.
 <<<
-ELSE IF ram.kept[c] # None THEN ram.kept[c] ELSE Empty]
+Crcs(read) == [c \in Chunks |-> IF ~Gone(c) THEN read[c] ELSE IF ram.kept[c] # None THEN ram.kept[c] ELSE Empty]
 ===
-ELSE Empty]
+Crcs(read) == [c \in Chunks |-> IF ~Gone(c) THEN read[c] ELSE Empty]
 >>>
 
 ## table-read-only-takes-nothing TableReadOnly.cfg NoSilent
@@ -1374,13 +2065,13 @@ Passes(c) == Data(c) \in {ram.L[c], ram.T[c]} \ {Empty}
 >>>
 
 ## sync-fresh-rebuilt-by-either-copy SyncDropped.cfg NoSilent
-A rebuild takes a parity written since the last sync by its trailing copy too, and in a stripe not marked a value that the
+A rebuild takes a parity written since the last sync by its CRC before too, and in a stripe not marked a value that the
 trailing copy of a fresh chunk accepts: the parity a refused flush dropped gives the old data of a member damaged after a
 read gave the new (finding 60). Either half alone is caught by the other.
 <<<
-ParityGood == (ram.parity = None \/ Par = ram.parity) /\ \A d \in Chunks : Par[d] # Garbage
+ParityCrcs(i) == (IF ram.psince THEN {ram.parity[i]} ELSE {ram.parity[i], ram.before[i]}) \ {Empty}
 ===
-ParityGood == (ram.parity = None \/ Par = ram.parity \/ ram.psince) /\ \A d \in Chunks : Par[d] # Garbage
+ParityCrcs(i) == {ram.parity[i], ram.before[i]} \ {Empty}
 >>>
 <<<
     IF ram.marked THEN v = ram.L[c] /\ v # Empty /\ (Fresh(c) \/ v = ram.T[c]) ELSE v \in Accepts(c)
@@ -1391,9 +2082,9 @@ ParityGood == (ram.parity = None \/ Par = ram.parity \/ ram.psince) /\ \A d \in 
 ## slice-fresh-rebuilt-by-either-copy SliceDroppedRebuild.cfg NoSilent
 A rebuild of X takes a value the trailing copy accepts while X is fresh, in a stripe not marked (finding 60).
 <<<
-(Solved = ram.t \/ Fresh) ELSE Passes(Solved)
+(v = ram.t \/ Fresh) ELSE Passes(v)}
 ===
-(Solved = ram.t \/ Fresh) ELSE Solved \in {ram.l, ram.t} \ {Empty}
+(v = ram.t \/ Fresh) ELSE v \in {ram.l, ram.t} \ {Empty}}
 >>>
 
 ## sync-discard-drops-the-parity-entry SyncLostMember.cfg AckedGiven
@@ -1409,9 +2100,9 @@ the device lost (finding 55).
 A mark of the stripe gives back the parity of new data at once, not after the resync: a deferred member whose write the
 device lost is not rebuilt.
 <<<
-Marks(r) == [r EXCEPT !.marked = TRUE, !.pent = None]
+Marks(r) == [r EXCEPT !.marked = TRUE, !.stuck = FALSE, !.pent = None, !.ahead = FALSE]
 ===
-Marks(r) == [r EXCEPT !.marked = TRUE, !.pent = None, !.defer = None, !.nent = None]
+Marks(r) == [r EXCEPT !.marked = TRUE, !.stuck = FALSE, !.pent = None, !.ahead = FALSE, !.defer = None, !.nent = None]
 >>>
 
 ## sync-log-of-a-deferred-stripe SyncNew.cfg ClearAfterParity
@@ -1591,20 +2282,57 @@ Cancels(r) == (r.wout \cup r.wmarks) \ Group(r.gen)
 Cancels(r) == {}
 >>>
 
+## resume-publication-not-read-back SliceMendCacheLostNew.cfg WrittenSound
+A resume that has written the places of a publication serves after its flush, and reads none of them back: the place it took the block from was a write the drive had
+lost, the cache is gone since, and the flush succeeds with nothing left (point 3 of D63, 167).
+<<<
+FixShown == ram.sent = {} \/ \E x \in ram.sent : View(x) = TBlock(ram.w.gen, ram.w.bit, ram.tbl)
+===
+FixShown == TRUE
+>>>
+
+## resume-reads-back-a-place-it-has-not-written SliceMendCacheLostUnread.cfg WrittenSound
+A resume reads back any place of the group, also the one that was good before it, which says nothing of those it has written: they are gone with the cache, and once that
+place does not read the publication is nowhere (point 3 of D63, 167).
+<<<
+FixShown == ram.sent = {} \/ \E x \in ram.sent : View(x) = TBlock(ram.w.gen, ram.w.bit, ram.tbl)
+===
+FixShown == ram.sent = {} \/ \E x \in Group(ram.w.gen) : View(x) = TBlock(ram.w.gen, ram.w.bit, ram.tbl)
+>>>
+
 ## mend-not-flushed SliceTornUnreadNew.cfg WrittenSound
 A resume serves once its writes are sent, before a flush makes them durable.
 <<<
-       /\ \/ Flush("fix") /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
+       /\ \/ /\ FixShown /\ Flush("fix") /\ UNCHANGED hist
 ===
-       /\ \/ UNCHANGED <<dev, vol, n>> /\ ram' = [ram EXCEPT !.pc = "idle", !.w.dirty = FALSE, !.wgood = ram.w.gen] /\ UNCHANGED hist
+       /\ \/ /\ FixShown /\ UNCHANGED <<dev, vol, n>> /\ UNCHANGED hist
+>>>
+
+## bad-parity-drops-the-change SliceGivenBatchMisdirected.cfg AstrayGiven
+Of two parities one fails its CRC, as a write of the data has gone astray onto it, and the change is dropped for the good one too: the data is not below, and neither
+parity gives it (point 6 of D37, 163).
+<<<
+    /\ IF BadPars = Pars THEN
+===
+    /\ IF BadPars # {} THEN
+>>>
+
+## strict-does-not-read-the-data-back SliceGivenSplitCacheLost.cfg OneGivenBut91
+At the level strict a sync reads back the pair after its first flush, but neither the data nor the parity: the drive had lost its cache with both, and the flush succeeds
+as nothing is left (point 2 of D63, 165).
+<<<
+          /\ Split => /\ ram.kept # None => View("data") = ram.kept
+                      /\ ram.pkept # None => \A x \in DOMAIN ram.pkept : View(x) = ram.pkept[x]
+===
+
 >>>
 
 ## delta-on-damaged-parity SliceMisdirectedBitmaps.cfg LogSound
 A delta goes onto a parity that fails its CRC, damaged by a write misdirected onto it, instead of the stripe being marked.
 <<<
-    /\ IF ~ram.pent.whole /\ View("par") = Bad
+BadPars == IF ram.pent.whole THEN {} ELSE {x \in Pars : View(x) = Bad \/ (Cardinality(Pars) > 1 /\ View(x) # ram.pent.old)}
 ===
-    /\ IF FALSE
+BadPars == {}
 >>>
 
 ## cancel-without-the-end BitmapsWrittenUnreadLost.cfg Newest
@@ -1637,9 +2365,9 @@ one write back lost, the flush after it acknowledged, and a rebuild gives the ol
 A sync publishes the table of the generations of the entries only with a change of the bitmap of written chunks, so after a
 rewrite the CRC before stays in force past the ack: a write of data lost and a crash, and the old data passes (D59, D61).
 <<<
-    /\ IF IF Held(ram) THEN ram.w.dirty /\ ~ram.first ELSE ram.w.dirty \/ ram.edirty
+       ELSE IF IF Held(ram) THEN ram.w.dirty /\ ~ram.first ELSE ram.w.dirty \/ ram.edirty
 ===
-    /\ IF IF Held(ram) THEN ram.w.dirty /\ ~ram.first ELSE ram.w.dirty
+       ELSE IF IF Held(ram) THEN ram.w.dirty /\ ~ram.first ELSE ram.w.dirty
 >>>
 
 ## generation-per-block SliceTornEntriesNew.cfg NoSilent
@@ -1663,9 +2391,9 @@ with two CRCs in force loses the one its data passes, and a plain crash fails a 
                              !.ep = Top(e), !.tbl = c.eg, !.clears = ~ro]
 >>>
 
-## refused-fua-not-a-flush SliceFuaRefusedOld.cfg LogSound
+## refused-fua-not-a-flush SliceOtherRefused.cfg AckedAvailable
 The flush of an emulated FUA refused fails the write it was for and nothing else: the kept entries, which it may have dropped, are not
-written again (112). The parity dropped under a clear of the log comes a step before the data acknowledged (AckedAvailable).
+written again, and data a later flush acknowledges is nowhere (112).
 <<<
 AfterFua(r) == Refused(r)
 ===
@@ -1675,17 +2403,18 @@ AfterFua(r) == r
 ## refused-pair-fresh SliceFuaRefusedOld.cfg AckedAvailable
 A chunk whose pair was refused passes as a fresh one, by its new CRC alone, though its data was never sent.
 <<<
-!.since = TRUE, !.unsure = TRUE]
+!.since = TRUE, !.unsure = TRUE, !.owed = TRUE]
 ===
-!.since = TRUE]
+!.since = TRUE, !.owed = TRUE]
 >>>
 
-## refused-pair-published SliceFuaRefusedOld.cfg AckedAvailable
-The generation of a pair that was refused is published by the next sync, which takes the CRC before out of force.
+## refused-block-without-the-mark SlicePairRefused.cfg OneGiven
+The block of a pair that was refused goes again with a new generation, which is published, but without the mark for the chunk in doubt: the CRC
+before goes out of force, though its data is still there (152).
 <<<
-    /\ ram' = [Marked(AfterFua(ram)) EXCEPT !.pc = "idle", !.job = None, !.eg = @ + 1, !.l = ram.job.val, !.t = ram.job.prev,
+OfX(gen) == E(ram.l, ram.t, Unsettled \/ (ram.since /\ ram.unsure), gen)
 ===
-    /\ ram' = [Marked(AfterFua(Written(ram))) EXCEPT !.pc = "idle", !.job = None, !.l = ram.job.val, !.t = ram.job.prev,
+OfX(gen) == E(ram.l, ram.t, Unsettled, gen)
 >>>
 
 ## refused-log-taken-fua SliceFuaRefusedOld.cfg LogSound
@@ -1706,11 +2435,17 @@ AfterFua(r) == r
 >>>
 
 ## copies-refused-fua-not-a-flush CopiesFuaRefusedNew.cfg Kept
-As refused-fua-not-a-flush, in the block: the pair of a first write back, sent with no FUA, is not written again (112).
+As refused-fua-not-a-flush, in the block: the pair of a first write back, sent with no FUA, is not written again (112). Nor is it
+read back (D68), which would find it gone too: either of the two rules is enough here, of the data only the first tells.
 <<<
 AfterFua(r) == Refused(r)
 ===
 AfterFua(r) == r
+>>>
+<<<
+IsBlock == ~ram.loose \/ \E x \in Copy \ out : \A c \in Chunks : View(x, c) # Bad /\ View(x, c).g = ram.gen
+===
+IsBlock == TRUE
 >>>
 
 ## pair-taken-by-one-copy CopiesFuaRefusedNew.cfg Kept
@@ -1725,9 +2460,14 @@ ram' = [r EXCEPT !.job.step = "data"]
 After a refused flush only the pairs of first write backs are written again, not a block whose entries were zeroed: its generation
 is published though the drive may have dropped it, and its neighbours read stale (116).
 <<<
-Refused(r) == [r EXCEPT !.redo = @ \/ r.loose]
+Refused(r) == [r EXCEPT !.redo = @ \/ r.loose, !.missed = FALSE]
 ===
-Refused(r) == [r EXCEPT !.redo = r.first # {}]
+Refused(r) == [r EXCEPT !.redo = r.first # {}, !.missed = FALSE]
+>>>
+<<<
+IsBlock == ~ram.loose \/ \E x \in Copy \ out : \A c \in Chunks : View(x, c) # Bad /\ View(x, c).g = ram.gen
+===
+IsBlock == TRUE
 >>>
 
 ## loose-not-handed-over CopiesReload.cfg KeptOld
@@ -1737,6 +2477,320 @@ though the drive may have dropped it, and a chunk nobody wrote reads stale (116)
 !.gave = ram.gave, !.loose = ram.loose,
 ===
 !.gave = ram.gave,
+>>>
+
+## copies-failed-block-not-written-again CopiesBesideRefused.cfg SettledBelow
+After a write back that failed the next sync does not write the block again: a neighbour written since stands in it with the generation of
+the failed one, above the table, and both its CRCs stay in force on the device after RAM has settled it.
+<<<
+Fails(r, S) == [r EXCEPT !.redo = TRUE, !.job = None,
+===
+Fails(r, S) == [r EXCEPT !.job = None,
+>>>
+
+## copies-older-copy-alone-in-a-stripe-marked CopiesOlderAlone.cfg CopiesSound
+In a stripe marked a rebuild takes a value by a block of which one copy alone reads: that one missed two writes, its CRC is of the data
+before, and so is the parity a crash has left (D42, point 4).
+<<<
+    THEN /\ ram.bad = {} /\ v # Empty
+===
+    THEN /\ v # Empty
+>>>
+
+## copies-generation-of-an-unread-copy-not-counted CopiesUnreadRefused.cfg CopiesSound
+The next generation is counted from the copies that read: the one that does not has the same from a write back a crash cut short, misses the
+new write, and reads again, two blocks of one generation that differ (D55).
+<<<
+    LET all == {dev[x][c] : x \in Copy, c \in Chunks} \cup {vol[x][c] : x \in Copy, c \in Chunks}
+               \cup {n.cached[x][c] : x \in Copy, c \in Chunks}
+===
+    LET all == {dev[x][c] : x \in Copy \ out, c \in Chunks} \cup {vol[x][c] : x \in Copy \ out, c \in Chunks}
+               \cup {n.cached[x][c] : x \in Copy \ out, c \in Chunks}
+>>>
+
+## copies-served-while-the-parity-waits CopiesSplitNew.cfg NoSilent
+At the level strict a flush from above is completed by the sync that still holds the block back for the parity: a crash takes what it
+promised.
+<<<
+/\ Drained /\ ram.wait = {} /\ \A c
+===
+/\ Drained /\ \A c
+>>>
+
+## copies-chunk-written-carries-the-mark CopiesLost.cfg CopiesSound
+The entry of the chunk being written back carries the mark that both its CRCs count: no publication takes the one before out of force, and
+a lost write is read as the data before.
+<<<
+(r.since \ r.failed) \cup Under, gen)]
+===
+(r.since \ r.failed), gen)]
+>>>
+
+## copies-written-back-twice-before-a-flush CopiesBatchOld.cfg Kept
+A chunk is written back again with no flush since the last time: a crash amid the new pair keeps it and drops the data of the first, and no
+CRC accepts what is below both.
+<<<
+Ready(c) == c \notin ram.since \cup ram.zero /\
+===
+Ready(c) == c \notin ram.zero /\
+>>>
+
+## copies-zeroed-not-read-back CopiesZeroLost.cfg KeptAtRest
+The block in which a sync zeroed entries is not read back after its last flush: the device had lost its cache, and the next publication
+makes stale the entries of the whole block (121).
+<<<
+/\ ram' = [Unpinned(ram) EXCEPT !.loose = ~IsBlock, !.redo = @ \/ ~IsBlock]
+===
+/\ ram' = [Unpinned(ram) EXCEPT !.loose = FALSE]
+>>>
+
+## copies-pair-missed-twice-goes-on CopiesPairLostTwice.cfg KeptAtRest
+A pair that is not there after its flush a second time is taken for written, and the data goes: the cache lost twice, and the table makes
+stale the entries of the whole block (117).
+<<<
+                    ELSE Fails(Refused(ram), Under)
+===
+                    ELSE [ram EXCEPT !.job.step = "data", !.loose = FALSE, !.missed = FALSE]
+>>>
+
+## copies-unread-block-taken-for-empty CopiesUnreadBoth.cfg Kept
+With neither copy of the block read it is taken for one with no entries, and the next write of it takes the CRCs of all its chunks.
+<<<
+[r EXCEPT !.new = [c \in Chunks |-> IF out = Copy THEN None ELSE e(c).v],
+===
+[r EXCEPT !.new = [c \in Chunks |-> e(c).v],
+>>>
+
+## copies-unread-copy-not-counted-bad CopiesOlderTwo.cfg CopiesSound
+A block loaded from one copy alone does not say so: in a stripe marked a rebuild trusts what may be the older one (D42, point 4).
+<<<
+              !.bad = out \cup {x \in Copy : \E c \in Chunks : View(x, c) = Bad}, !.gen = Largest(r)]
+===
+              !.gen = Largest(r)]
+>>>
+
+## copies-owed-block-not-handed-over CopiesFlushZero.cfg KeptOld
+The next table does not know that the block has to be written again after a refused flush.
+<<<
+!.first = ram.first, !.redo = ram.redo, !.zero = ram.zero,
+===
+!.first = ram.first, !.zero = ram.zero,
+>>>
+
+## copies-refused-flush-forgotten CopiesFlushZero.cfg KeptOld
+A refused flush does not have the block written again, though it may have dropped it (116).
+<<<
+Refused(r) == [r EXCEPT !.redo = @ \/ r.loose, !.missed = FALSE]
+===
+Refused(r) == [r EXCEPT !.missed = FALSE]
+>>>
+
+## copies-settle-taken-by-neither-published CopiesBothCrashes.cfg Kept
+The generation of a settle whose pair neither copy took is published: every entry of the block is below the table.
+<<<
+ram' = IF NoneTaken(e) THEN [r EXCEPT !.redo = TRUE] ELSE Ripe(r)
+    /\ UNCHANGED <<env, hist>>
+SettleRefused
+===
+ram' = Ripe(r)
+    /\ UNCHANGED <<env, hist>>
+SettleRefused
+>>>
+
+## copies-crc-before-of-any-data CopiesLostThree.cfg CopiesSound
+The CRC before of a rewrite is that of whatever lies there, also where neither of the two in force accepts it: after a crash data long out of date passes.
+<<<
+Prior(c) == IF Two(c) /\ View("data", c) \in {ram.new[c], ram.old[c]} THEN
+===
+Prior(c) == IF Two(c) THEN
+>>>
+
+## copies-split-taken-by-neither-copy CopiesBothStrict.cfg Kept
+At the level strict the data goes though neither copy of its pair was taken.
+<<<
+ram' = IF r.bad = Copy THEN Fails(r, Under) ELSE [r EXCEPT !.job.step = "last"]
+===
+ram' = [r EXCEPT !.job.step = "last"]
+>>>
+
+## copies-split-generation-used-twice CopiesFlushStrict.cfg NoTie
+At the level strict a flush refused between the two copies leaves the generation as it was, and the next block has the one the leading copy has already.
+<<<
+Fails(Refused([ram EXCEPT !.gen = IF Half THEN @ + 1 ELSE @]), Under)
+===
+Fails(Refused(ram), Under)
+>>>
+
+## copies-neighbours-zeroed CopiesDiscardsTwo.cfg Kept
+The sync zeroes the entries of the whole block, not of the chunks discarded alone.
+<<<
+[ram EXCEPT !.new = [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE @[c]],
+                                 !.old = [c \in Chunks |-> IF c \in ram.zero THEN Empty ELSE @[c]]] IN
+===
+[ram EXCEPT !.new = NoEntries, !.old = NoEntries] IN
+>>>
+<<<
+Zeroes == ram.zero # {} /\ Known
+===
+Zeroes == ram.zero # {} /\ Known
+NoEntries == [c \in Chunks |-> Empty]
+>>>
+
+## copies-acknowledged-with-the-block-not-written CopiesBothData.cfg CopiesSound
+A sync that cannot write the block again, as neither copy takes it, completes the flush from above.
+<<<
+[Sent(ram, FALSE, e) EXCEPT !.pc = "idle", !.serving = FALSE] /\ hist' = Answer(FALSE)
+===
+[Sent(ram, FALSE, e) EXCEPT !.pc = "idle", !.serving = FALSE] /\ hist' = Answer(TRUE)
+>>>
+
+## copies-owed-block-taken-for-written CopiesBothData.cfg Kept
+A sync goes on though neither copy took the block written again, and publishes its generation.
+<<<
+IF NoneTaken(e) THEN ram' = [Sent(ram, FALSE, e) EXCEPT !.pc = "idle", !.serving = FALSE] /\ hist' = Answer(FALSE)
+            ELSE ram'
+===
+ram'
+>>>
+
+## copies-owed-block-not-waited-for CopiesRedoReload.cfg KeptOld
+The block written again with no FUA is taken for one on the medium: a flush refused after it leaves nothing owed.
+<<<
+ELSE ram' = [Ripe(Sent(ram, FALSE, e)) EXCEPT !.pc = "flush", !.redo = FALSE]
+===
+ELSE ram' = [Ripe(Sent(ram, TRUE, e)) EXCEPT !.pc = "flush", !.redo = FALSE]
+>>>
+
+## copies-shut-table-taken-for-new CopiesOpenFlush.cfg KeptOld
+The table after one that was shut reads the bitmap of the device, not the one the shut table had taken over with a clear not durable.
+<<<
+ram' = IF ram.took THEN Follows(TRUE) ELSE
+===
+ram' =
+>>>
+
+## copies-shut-table-writes CopiesOpen.cfg SettledBelow
+A table whose resume could not flush the device is taken for one that may write (D50).
+<<<
+                  !.shut = shut, !.took
+===
+                  !.took
+>>>
+
+## copies-given-value-stays-for-the-next-write CopiesOpen.cfg CopiesSound
+What a table shut gave a read is kept over a write back of the chunk: the new data passes no CRC.
+<<<
+                          !.gave = [c \in Chunks |-> IF c \in S THEN None ELSE @[c]]]
+===
+                          !.gave = @]
+>>>
+
+## copies-written-back-with-the-block-unread CopiesUnreadBoth.cfg Kept
+A write back goes though neither copy of the block has been read: its pair takes the CRCs of all the other chunks.
+<<<
+StartWriteBack(S) ==
+    /\ Works /\ Known
+===
+StartWriteBack(S) ==
+    /\ Works
+>>>
+
+## copies-owed-block-makes-no-sync-due CopiesRestsFua.cfg temporal
+A block that only waits to be written again makes no sync due, so it waits for other work (156).
+<<<
+    /\ Works /\ (SyncDue \/ ram.redo)
+===
+    /\ Works /\ SyncDue
+>>>
+
+## copies-damaged-entry-not-counted-bad CopiesOlderDamage.cfg CopiesSound
+A copy with an entry damaged does not count as bad: in a stripe marked a rebuild trusts the other alone, which may be the older one.
+<<<
+!.bad = out \cup {x \in Copy : \E c \in Chunks : View(x, c) = Bad}, !.gen
+===
+!.bad = out, !.gen
+>>>
+
+## copies-crc-before-of-a-value-given CopiesOpenDataUnread.cfg Kept
+With two CRCs left in force that no settle could take, the CRC before of a rewrite is the newer, though the data there passes the other.
+<<<
+Prior(c) == IF Two(c) /\ View("data", c) \in {ram.new[c], ram.old[c]} THEN View("data", c) ELSE ram.new[c]
+===
+Prior(c) == ram.new[c]
+>>>
+
+## copies-published-without-reading-back CopiesCacheMarked.cfg KeptAtRest
+A sync publishes the generation of a block that went with no FUA and that neither copy shows (121).
+<<<
+    /\ \/ /\ IsBlock /\ FirstOk
+          /\ \E h
+===
+    /\ \/ /\ FirstOk
+          /\ \E h
+>>>
+
+## copies-shut-table-forgets-what-it-gave CopiesShutLost.cfg CopiesSound
+A table shut does not keep which version it gave a read: once the cache of the drive lets the lost write go, the old data passes (94).
+<<<
+Given(c, v) == IF Two(c) THEN [ram EXCEPT !.gave[c] = v] ELSE ram
+===
+Given(c, v) == ram
+>>>
+
+## copies-flush-before-the-settle-of-a-value-given CopiesShutLostCrash.cfg CopiesSound
+A flush from above is completed while a chunk waits for its settle whose version a table shut gave a read: after a crash the version before is read with no error.
+<<<
+ /\ \A c \in Chunks : ram.gave[c] = None \/ ~SettleDue(c)]
+===
+]
+>>>
+
+## copies-owed-block-forgotten-by-the-last-flush CopiesBothZeroTwo.cfg SettledBelow
+The last flush of a sync takes a block for written that neither copy took with its zeroed entries (152).
+<<<
+!.loose = ~IsBlock, !.redo = @ \/ ~IsBlock]
+===
+!.loose = ~IsBlock, !.redo = ~IsBlock]
+>>>
+
+## copies-zeroed-block-taken-by-neither-published CopiesBothZeroTwo.cfg Kept
+The generation of a block with zeroed entries that neither copy took is published.
+<<<
+[IF NoneTaken(e) THEN [Sent(r, FALSE, e) EXCEPT !.redo = TRUE] ELSE Ripe(Sent(r, FALSE, e)) EXCEPT !.pc = "last"]
+===
+[Ripe(Sent(r, FALSE, e)) EXCEPT !.pc = "last"]
+>>>
+
+## copies-block-missed-twice-acknowledged CopiesCacheTwiceNew.cfg NoSilent
+The flush from above is completed though neither copy shows the block, written again, for the second time (121).
+<<<
+       \/ /\ ~IsBlock /\ ram.missed /\ FirstOk
+          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE]
+          /\ hist' = Answer(FALSE)
+===
+       \/ /\ ~IsBlock /\ ram.missed /\ FirstOk
+          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE]
+          /\ hist' = Answer(TRUE)
+>>>
+
+## copies-publication-takes-away CopiesAskBoth.cfg PublishedGiven
+The generation of a settle whose pair neither copy took is published: seen as the publication goes, before any crash.
+<<<
+ram' = IF NoneTaken(e) THEN [r EXCEPT !.redo = TRUE] ELSE Ripe(r)
+    /\ UNCHANGED <<env, hist>>
+SettleRefused
+===
+ram' = Ripe(r)
+    /\ UNCHANGED <<env, hist>>
+SettleRefused
+>>>
+
+## copies-pinned-area-read-again CopiesAskCache.cfg KeptAcked
+An area with chunks written since the last flush is read again from the device, its marks kept: what the cache has lost of it is taken for what is there.
+<<<
+/\ Up /\ ram.job = None /\ (ram.shut \/ (ram.since = {} /\ ram.zero = {}))
+===
+/\ Up /\ ram.job = None
 >>>
 
 ## publication-not-read-back SliceCacheLostNew.cfg WrittenSound
@@ -1756,6 +2810,33 @@ IsThere == Over(vol.W, dev.W) = PubW /\ Over(vol.X, dev.X) = PubX
 IsThere == TRUE
 >>>
 
+## bitmap-stray-block-counts BitmapsStrayPublication.cfg WrittenSound
+A resume takes the block of the largest generation wherever it lies: a write of a publication that never was whole has gone astray onto a place of the other group, below
+what the cache gives for it, and once the cache is gone it is the newest (point 3 of D57, 170).
+<<<
+        /\ LET valid == {i \in Copy \ out : Valid(Held(i)) /\ (Kind = "written" => i \in Group(Held(i).gen))}
+===
+        /\ LET valid == {i \in Copy \ out : Valid(Held(i))}
+>>>
+
+## bitmap-resume-not-read-back BitmapsRestartCacheLost.cfg WrittenSound
+A resume that has written the copies of a publication serves after its flush and reads none of them back: the copy it took the block from was a write the device had
+lost, the cache is gone since, and the flush succeeds with nothing left (point 3 of D63, 167).
+<<<
+FixShown == ram.sent = {} \/ \E i \in ram.sent : Held(i) = Block(ram.gen, ram.bits)
+===
+FixShown == TRUE
+>>>
+
+## bitmap-resume-lost-twice-serves BitmapsRestartCacheLostAgain.cfg WrittenSound
+What a resume wrote does not show after the flush, is written again and does not show again, and the table serves all the same, where it is to open again as after a
+refused flush (point 3 of D63, 167).
+<<<
+          \/ ~FixShown /\ ram.again /\ FlushOk /\ ram' = [Start(0, {}, 1, FALSE, FALSE) EXCEPT !.pc = "off"]
+===
+          \/ ~FixShown /\ ram.again /\ FlushOk /\ ram' = [ram EXCEPT !.pc = "idle", !.dirty = FALSE, !.wgood = ram.gen, !.again = FALSE, !.sent = {}]
+>>>
+
 ## bitmap-not-read-back BitmapsCacheLost.cfg WrittenSound
 The same of the block of the bitmap with its places (115).
 <<<
@@ -1767,23 +2848,27 @@ IsThere == TRUE
 ## publication-lost-twice-acknowledged SliceCacheLostTwice.cfg WrittenSound
 No place shows the block after it was published again, and the sync goes on as if one did: the device had lost its cache twice (117).
 <<<
-       \/ /\ ~IsThere /\ ram.again /\ Flush("flush2")
-          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE, !.sent = {}, !.again = FALSE]
+       \/ /\ ~IsThere /\ ram.again /\ Flush(IF Half THEN "split" ELSE "flush2")
+          /\ ram' = [Refused(ram) EXCEPT !.pc = "idle", !.serving = FALSE, !.sent = {}, !.again = FALSE, !.half = FALSE]
           /\ hist' = Failed(hist)
-       \/ /\ IsThere /\ Flush("flush2")
 ===
-       \/ /\ IsThere \/ ram.again
-          /\ Flush("flush2")
+>>>
+<<<
+       \/ /\ IsThere /\ ~Half /\ Flush("flush2")
+===
+       \/ /\ (IsThere \/ ram.again) /\ ~Half /\ Flush("flush2")
 >>>
 
 ## sync-publication-lost-twice-acknowledged SyncCacheLostTwice.cfg NoSilent
 The same in the sync of a stripe (117).
 <<<
-       \/ ~IsThere /\ ram.again /\ FlushOk("flush2") /\ GivesUp /\ hist' = Answer(FALSE)
-       \/ /\ IsThere /\ FlushOk("flush2")
+       \/ ~IsThere /\ ram.again /\ FlushOk(Half) /\ GivesUp /\ hist' = Answer(FALSE)
 ===
-       \/ /\ IsThere \/ ram.again
-          /\ FlushOk("flush2")
+>>>
+<<<
+       \/ /\ Half = "flush2" /\ IsThere /\ FlushOk(Half)
+===
+       \/ /\ Half = "flush2" /\ (IsThere \/ ram.again) /\ FlushOk(Half)
 >>>
 
 ## bitmap-lost-twice-acknowledged BitmapsCacheLost.cfg WrittenSound
@@ -1795,10 +2880,10 @@ The same of the block of the bitmap with its places (117).
        \/ (IsThere \/ ram.again) /\ FlushOk /\ ram' = [ram EXCEPT !.pc = "ack", !.dirty = FALSE, !.wgood = ram.gen, !.again = FALSE] /\ UNCHANGED hist
 >>>
 
-## bits-and-table-in-two-blocks SyncCacheLostTwice.cfg NoSilent
+## bits-and-table-in-two-blocks SyncLieTwice.cfg NoSilent
 The bits of the chunks and the generations of their entries are two blocks of the header, and a crash keeps the first and drops the second (118).
 <<<
-X |-> IF w THEN Over(vol.X, dev.X) ELSE dev.X, par |->
+X |-> IF w THEN Over(v.X, dev.X) ELSE dev.X,
 ===
-X |-> dev.X, par |->
+X |-> dev.X,
 >>>

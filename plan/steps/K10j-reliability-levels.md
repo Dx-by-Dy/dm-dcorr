@@ -19,7 +19,7 @@ On 2026-12-22, the user's answers to the draft of the table of D60:
 7. At `strict` only (the user, 2026-12-23): what was written since the last good flush read back after the first flush of a sync, against a cache lost with
    nothing told ([D63](../../docs/en/DECISIONS.md#d63-the-publication-read-back-after-its-flush-before-the-ack), point 2); and the pair written in turn, a flush for each copy, against a lie of the flush
    of an emulated FUA (114), unless [the matrix](K10i-fault-matrix.md) finds a way with no flush more. Both run in copies of the slice. The publication is
-   read back at every level.
+   read back at every level. Since 2026-12-24 the pairs of all that is written to stripes at rest have there one flush after each copy, and the data one before the parities ([D68](../../docs/en/DECISIONS.md#d68-every-pair-goes-before-any-data-all-under-one-flush), `Split` in the models).
 
 The work, its plan presented first:
 
@@ -47,7 +47,7 @@ What it must not promise:
 - A lie of a flush does not show while the drive has power, as its cache answers the reads (D54): only after a loss of power. So a count
   of zero is no proof that the drive is honest.
 - It tells after the fact. The floor of D60 holds at every level all the same, and what a level gives up is still given up the first time.
-- The advice is `strict` only where `strict` helps, as against a lie (96, 98). For a bad cable or a drive that restarts it is the cable,
+- The advice is `strict` only where `strict` helps, as against a lie (96, 114; 98 is closed at every level since 2026-12-24). For a bad cable or a drive that restarts it is the cable,
   the power or the drive; which level helps against which is taken from the matrix.
 
 Counters in `dmsetup status`, a line in the kernel log and an event once at the threshold; the driver never changes the level by itself.
@@ -63,3 +63,27 @@ does what it looks for, on the emulated drive, and one with an honest drive, whe
 ## Expected
 
 Not estimated yet: depends on how much of D54 to D59 is in the driver by then.
+
+## How `optimize` is to be chosen, and whether it is needed (the user, 2026-12-25; only planned, nothing measured for it)
+
+Each step of a mechanism taken out by itself, and two things asked of it: what breaks without it, and what it costs on a drive.
+
+1. **What breaks.** Every step has its mutation, with the question it breaks and the faults the configuration needs for it. From these a table by step: a crash alone, one fault, two; and wrong data with no error, a read error, a protection lost, or only a wait. A step with no mutation gets one first.
+2. **What it costs.** With no driver, by a program that sends the writes of the order, as for the price of D68: the whole order less one step, and the data alone with one step more, as two steps may share a flush and then neither costs anything by itself. For 1, 32 and 512 rewrites under a flush, with one parity and two, on the NVMe drive and the HDD, all in turn in every round. The program is written, `price10.c` in `~/.cache/dcorr-tla/price-r4`, not used but for a trial of six seconds.
+3. **Together**: rule, what breaks without it, what it costs. A step may leave `optimize` only if it saves time that is worth having and guards against no more than the floor of D60 allows.
+
+The steps with a cost on the drive before the ack:
+
+| Step | What it guards against, by the table of D60 | May it go |
+| --- | --- | --- |
+| The flush between the pairs and the data | a crash alone | no |
+| The second copy of a pair | one fault | no |
+| The pairs read back | one fault, the cache lost | no |
+| The publication, its flush | a crash alone, as it takes the CRC before out of force | no |
+| Two of its three places; its read back | one fault | no |
+| The log: a wait for both copies of the bit, at the first write to a stripe clean in it | a protection lost, one fault | yes; with a drive that writes both at once it may save nothing |
+| The parity before the ack, deferred in place of it | the protection of the stripe until the catch-up | yes, `defer_parity` does it already |
+
+**What it looks like now**, reasoned: under the floor `optimize` can leave off almost nothing on the drive beside what `defer_parity` leaves off at any level. Then either there are two levels, `strict` and `balanced`, and that parameter; or the floor is lower at `optimize`, a read error or a protection lost after one fault allowed there, wrong data without an error never. The user decides once the table is there.
+
+Open: whether the kept entries (D56), which cost memory and not time on the drive, belong to the same choice; and whether a level nobody would choose is worth its runs of the models and of the farm.

@@ -297,3 +297,100 @@ first flush, and the image still tells of them.
 
 **Added on 2026-12-23, in the day.** For the half of 96 with a first write back there is a pair too: the write alone, and the write with a discard after it, each acknowledged under
 the lie. The model checker gave both, with one image ([the step](K10i-sync-and-format.md#96-with-a-first-write-back-no-way-without-a-flush-more-2026-12-23)).
+
+## How many flushes stand how many lies (ours, 2026-12-26)
+
+The user's question: can it be shown that two flushes that lie ask for more than any other pair of faults? It can. What they ask for is one flush, not many.
+
+**Claim.** Let *t* be the first moment from which a crash can leave an image that gives the new value: at a first write and a discard the publication, at a rewrite the data, which goes after its pair. A protocol that gives no wrong data without an error after *f* flushes that lie and a crash has at least *f* + 1 flushes between *t* and the ack. The format, the copies, the versions and the CRCs do not change it.
+
+**Why.** Two runs. *A*: at most *f* flushes between *t* and the ack, each of them lies, and the power goes right after the ack. *B*: no fault, and the power goes just before *t*.
+
+1. The host cannot tell A from a run on a good drive: a flush that lies answers as one that does not, and the cache gives the reads. So it does what it would do then, the ack too, and no rule that looks and decides helps.
+2. A crash may drop all that is in the cache. In A that is all since the last flush before *t*, so it can leave the image that B leaves.
+3. A resume sees the medium alone, so it gives the same after both. After B that is the value before, with no error: no image before *t* gives the new one, and a crash alone costs nothing (point 1 of D49). After A it is wrong, as the new value was acknowledged, and nothing tells.
+
+So the copies sent between the same two flushes are one copy against a lie, as in section 4.
+
+**It is exact.** With *f* + 1 flushes one is honest, and it makes durable all that was sent before it. Run in copies of the models the same day (`third-flush.patch`), one write or discard and a crash, in the model of the sync:
+
+| Flushes from the publication to the ack | Lies it stands | One more |
+| --- | --- | --- |
+| 1, `balanced` | None: whole, 17,722 states | 1: wrong data, 5,417 |
+| 2, `strict` | 1: whole, 66,361 | 2: wrong data, 7,173 |
+| 3, a trial | 2: whole, 142,748 | 3: wrong data, 12,513 |
+
+In the slice the four pairs of two lies that break `strict` break in the trial as they did before, and with a third flush are whole: 28,750, 150,518, 6,238 and 33,700 states; three lies break that, 11,103.
+
+Asked there at its widest, any two lies at any of fourteen places, a restart of the host and a crash, by what a reader can see: with three flushes whole, 1,900,085 states for a chunk written before and 365,211 for one never written; with two both break, 70,088 and 138,496. In the sync any two lies are whole with no restart, 354,083 states; with one they break it still, 135,198, as a publication is one thing there: a restart between its halves leaves the resume nothing to write again, where the slice has it write the third place, under a flush more. The trial is kept as `third-flush.patch` beside the scripts of the runs.
+
+**The other kinds of faults ask for no flush more.** Two things set a lie apart: it takes all that is in the cache at once, every copy with it, and the host cannot see it while the power is on. Each other kind lacks one of the two.
+
+| Fault | What it takes | Whether the host sees it | What stands it | Flushes more |
+| --- | --- | --- | --- | --- |
+| A write lost or astray, damage, a place that does not read, a block torn | One place, astray two | Not always | A copy in the same batch, a version in each | None |
+| A write or a flush refused | All of the cache, at worst | Told at once | Written again | None, but where it happens |
+| The cache lost with nothing told | All of the cache | By a read back after the flush | The read back, and written again | None, a read |
+| A flush that lies | All of the cache | No | Another flush | One for each lie, at every ack |
+
+So of all pairs two lies alone need a third flush after the publication; for each other the two of `strict` are enough, as far as the pairs of D49 were run.
+
+**What goes with it.**
+
+- *The same count at each link of a rewrite.* Three things have to be durable before the next one goes: the pair before the data, the data before the publication, the publication before the ack. One flush for each makes the three waits of `balanced`, two for each the six of `strict`. For two lies only the last link needs a third, seven and not nine: at the first two they leave an error and not wrong data, which point 2 of D49 allows. So it was in the trial, whose third flush is over the publication alone.
+- *The price.* By the acks measured with D68, three waits and six ([RESEARCH](../../docs/en/RESEARCH.md)), a wait is some 2.5 ms on the NVMe drive with one rewrite. So a third flush would make some 17.7 ms of the 15.2 of `strict`, a sixth more, and some 55 of 52 with 512. By division, not measured.
+- *There is no end to it.* Each further lie costs one more at every ack, and no number stands a drive that always lies. Two in a row are more likely one property of a drive than two accidents.
+- *After a restart of the host* the law holds in a second place: between the data the restart left in the cache of the drive and an ack with nothing to publish stand the flush of the resume and the first of the next sync, two, so one lie. By the contract of the models two break it (76,169 states, [the pairs](K10i-open-findings.md)); a reader cannot see that one, as a read there waits for a settle with FUA.
+- *What it rests on*: that a lie cannot be seen. A read that surely comes from the medium would change it, and Linux gives none (D54). A barrier of another kind for the second half, a write with FUA beside a flush, does not change the count, but makes it less likely that both lie for one reason. A thought for [the limits](K10i-limits.md), 10.
+
+## What each of the three waits of `balanced` is for (ours, 2026-12-26)
+
+The user's questions: is a lie the only fault that is paid with a wait for the drive and not with more data, and can two of the three steps of a rewrite go under one flush? Each wait was left out in turn in a copy of the slice (`join.patch`): one parity, a chunk written before and one never written, two writes or discards, a crash, no fault but where it is said.
+
+| Under one flush | What a crash alone may leave | Acknowledged data lost, a read fails | Wrong data with no error |
+| --- | --- | --- | --- |
+| The pair and the data | The new data and its parity under the CRC of before; the old data is nowhere | 172,228 states; never written, 118,407 | None: whole, 722,122 and 383,482 |
+| The data and the publication | A publication that takes the new CRC alone, over the old data | 164,402; 94,403 | None: whole, 1,156,885 and 453,397 |
+| The publication and the ack | The publication before: zeros after a first write, the old data after a discard | | 24,815; 35,662 |
+
+So none of the three can go, and a loss of power with no fault at all shows it.
+
+*For a rewrite the third wait is not for the crash.* Left out, rewrites alone are whole with a crash, 376,249 states, as both CRCs in force accept what may be there. With one write lost the old data passes after the ack with no error, 469,279. For a first write the crash needs it, 23,930. So at a rewrite the first two waits are for the crash, and the third for a write that is lost.
+
+That answers the first question: a lost write is paid with both, the second CRC and the generation, and a wait at each rewrite; a refused flush and a lost cache with a wait only where they happen; a lie is the only fault that no data stands, only a wait.
+
+## Metadata that check data written over in place (ours, 2026-12-26)
+
+The user's question: whatever the metadata are, as long as they are not written atomically with the data, does a flush have to part them, as one crash is enough for a mismatch else? Yes, under two conditions more, and the whole order of a rewrite follows from the same step taken three times. Reasoned; the runs above agree.
+
+**The class.** A place holds the value *a*, acknowledged; *b* is written over it. The metadata lie elsewhere. After a crash a resume has to give *a* or *b* and not an error.
+
+1. *In place*: once *b* lands, *a* cannot be had from anything that the same batch leaves as it is, also after the faults that have to be stood.
+2. *Not atomic*: of two writes with no flush between them a crash may leave either alone.
+3. *A check*: the metadata of a value reject some other contents of the place. Else they say nothing of the data.
+
+**Claim.** The metadata that accept *b* are durable before *b* is sent: a flush, or a write with FUA, parts them.
+
+**Why.** Without it a crash may leave *b* under the metadata of *a*. The value *a* is nowhere, so the resume has to give *b*. But the metadata of *a* were written before *b* was known, so they would have to accept whatever may be written, and then they check nothing, against 3.
+
+**What follows, by the same step.**
+
+- *The metadata written ahead accept both.* A crash may come before the data: *a* under the new metadata, *b* nowhere. So two CRCs in an entry are no choice of ours: it is the least that can go ahead.
+- *A lost write needs a second change of them.* While both are accepted, *a* passes also after the ack of *b*, where the drive has lost the write. So before the ack the metadata have to take *a* out of force.
+- *That change goes after the data, with a flush between*: else a crash may leave *a* under metadata that accept *b* alone, and neither can be given.
+- *And it is durable before the ack*: else a lost write and a crash give *a* with no error.
+
+So a protocol of this class that finds a lost write has three waits before the ack of a rewrite, one that does not two. `balanced` has three, so none is to be saved in this class. Each "durable before" asks for *f* + 1 flushes where *f* may lie, so nothing acknowledged is lost with 3(*f* + 1): the six of `strict`.
+
+**Each condition is needed**; without it there are stores that do with less:
+
+| Without | Who does so | What it costs |
+| --- | --- | --- |
+| In place | A journal, copy on write (ZFS, btrfs): the old is still there, so a mismatch means "not written", and the flush is needed only before the root changes; with a checksum over the whole not even there (OptFS, section 7) | The writes of the copy or the cleaning, and the place moves |
+| In place, by a parity left as it is | The second option of D68, two parities: the old data comes from them | A parity spent on the crash, so one less for a fault |
+| Not atomic | A CRC in the sector itself (520 bytes, the protection information of NVMe) | A drive that has it; and a lost write is not seen, as the old sector passes its own CRC |
+| A check | md RAID with no checksums | Damage is not seen |
+
+OptFS says the first of these from the other side: what was overwritten in place cannot be brought back, "even if there is a checksum mismatch" (4.3.5, section 7).
+
+To do for the article: the claim written out with a resume as a function of the medium; whether a drive that keeps the order of writes with no wait changes more than the word "wait"; and a look whether somebody has it.

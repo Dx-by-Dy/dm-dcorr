@@ -171,7 +171,10 @@ After a crash or a power loss each sector reads back its old or its new data, ne
 - **State:** Partly.
 - **Limits:** a crash together with a lost metadata block of the other copy fails the chunks that were in flight; a
   crash in the ack window leaves a stale CRC accepted, see [Integrity and
-  durability](TODO.md#integrity-and-durability).
+  durability](TODO.md#integrity-and-durability). A chunk written for the first time, its write lost by the drive, may read
+  an error after a crash before the ack of a flush ([143](FINDINGS.md)). A sector the drive was writing as the power went,
+  or as it refused the write, and left neither old nor new, reads an error after the crash, though its parity is whole
+  ([164](FINDINGS.md)).
 - **Mechanisms:** [Contract with the layer above](ARCHITECTURE.md#contract-with-the-layer-above),
   [Flushes](ARCHITECTURE.md#flushes), [Synchronization](ARCHITECTURE.md#synchronization).
 - **Decisions:** [D5](DECISIONS.md#d5-a-write-cut-short-by-a-crash-two-crcs),
@@ -462,6 +465,7 @@ Failures that come together, those the driver passes over without a word in bold
 | More than m of them | The reads over those sectors fail, `rebuild_failed` | Lost there | [`test_rebuild.py`](../../tests/test_rebuild.py): `test_more_erasures_at_one_offset_than_parities_fail_only_that_sector` |
 | Damage in a stripe with deferred members, D above 0 | Rebuilt up to m − D members not deferred, and any deferred one; beyond that the reads fail | Whole, or lost | [`test_rebuild.py`](../../tests/test_rebuild.py): `test_a_member_not_deferred_has_the_deferred_ones_among_its_unknowns`, `test_a_deferred_member_is_rebuilt_from_the_parity_of_new_data`; [`test_defer.py`](../../tests/test_defer.py): `test_members_that_fail_their_crc_at_the_catch_up_beyond_m_minus_d_leave_the_stripe_stuck` |
 | A crash, and damage in a stripe written at it | Rebuilt only if both copies of the CRC accept the value; else the reads fail | Whole, or lost | [`test_rebuild.py`](../../tests/test_rebuild.py): `test_a_resync_rebuilds_a_member_only_where_both_copies_of_the_crc_accept` |
+| The place the drive was writing left neither old nor new, as the power goes, or by a write it refuses and then a crash | `crc_mismatches`; the reads over it fail, `rebuild_failed` | **Lost there, also what a flush acknowledged before**, though its parity is whole | Not tested, see [TODO.md](TODO.md#integrity-and-durability) |
 | A crash, and a metadata block that then fails in one copy | The reads of a chunk in flight at the crash fail if its data matches only that copy | Kept below: it reads again once the block does | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_a_block_rebuilt_from_one_copy_keeps_its_neighbours_readable` |
 | A metadata block that fails in both copies | The reads and the write backs of its 64 chunks fail | Below, with nothing to check it, until the block reads again | [`test_lower_errors.py`](../../tests/test_lower_errors.py): `test_failed_metadata_sector_fails_only_the_chunks_of_its_block`, `test_write_fails_when_its_metadata_block_does_not_read` |
 | A block of the bitmap of written chunks invalid in both copies | `read_only_blocks`; the writes there fail, `refused_writes` | Whole, its range read only | [`test_bitmap.py`](../../tests/test_bitmap.py): `test_a_block_invalid_in_both_copies_makes_its_range_read_only` |
@@ -499,7 +503,8 @@ Within what the driver protects from, the states in which data is lost, or reads
 - **A stripe with deferred members before its catch-up** (D39): its other members are protected against m − D
   members lost, not m, as its parity on the device still encodes the old data of the deferred ones; and the new data
   of those is protected by the parity of new data while RAM lives, after a crash only detected by its CRC until the
-  resync recomputes the stripe. See [D39](DECISIONS.md#d39-deferred-parity), point 4.
+  resync recomputes the stripe. So if the drive has lost the write of a deferred member and a crash comes, neither its new
+  data nor the data before is given, though that is still on the device. See [D39](DECISIONS.md#d39-deferred-parity), point 4.
 - **Both copies of a piece of metadata**: a metadata block failed in both copies fails the chunks it describes; a
   block of the bitmap of written chunks invalid in both copies makes its range read only; the superblocks of groups 0
   and 1 both lost leave the device unable to start. See [Integrity and
@@ -510,8 +515,15 @@ Within what the driver protects from, the states in which data is lost, or reads
   [Integrity and durability](TODO.md#integrity-and-durability).
 - **Damage in a stripe written at a crash, before its resync**: its parity may be behind its data, so a member lost
   then is rebuilt only if a value both copies of its CRC accept comes out, which a parity behind does not give; the
-  resync runs at once at the first resume to keep that time short. See
+  resync runs at once at the first resume to keep that time short. A write the drive has lost and still gives from its
+  cache is such damage too, which nobody sees before the crash: with two parities it is lost where the crash catches its
+  chunk and another of its stripe being written ([91](FINDINGS.md)). See
   [FR11](#fr11-a-crash-leaves-no-protection-wrong) and [the story of one chunk](DIAGRAMS.md#the-story-of-one-chunk).
+- **A sector the drive leaves neither old nor new**, as the power goes amid a write or by a write it refuses, before a
+  crash: a read of it fails, and what was there is lost, also what a flush acknowledged, with two parities too. See
+  [Integrity and durability](TODO.md#integrity-and-durability).
+- **A table read only after a crash that cut a sync** gives what the last write of the bitmap says, though it may be in one place of three, which it cannot write again: if that place stops reading later, a chunk discarded or first written just before
+  the crash may read otherwise under the next table. See [Integrity and durability](TODO.md#integrity-and-durability).
 - **A lost write**, after a crash between its write back and the sync after it, or lost together with both copies of
   its metadata, passes as the old data; after two crashes, one just after a discard and one after the next write back,
   as the data discarded. See [FR3](#fr3-a-lost-write-is-caught).

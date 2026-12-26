@@ -74,6 +74,7 @@ decisions stay here for their reasoning. "The user" is the author of the project
 | [D65](#d65-a-reload-takes-over-the-entries-its-suspend-failed-to-write) | 2026-12-23 | A reload takes over the entries its suspend failed to write, those that failed and the kept ones, beside the bitmap and the pin marks, whatever the next table may do; one read only or shut fails the flushes from above while it holds any; a removal still loses them | Checked by the model checker; not in the code |
 | [D66](#d66-a-stripe-operation-waits-for-a-sync-after-a-write-back-that-failed) | 2026-12-23 | A stripe operation that reads the members, the resync among them, waits for a sync while a write back of one of them has failed since the last one, as the drive may have taken that data into its cache alone; then the member is settled in place first | Checked by the model checker; not in the code |
 | [D67](#d67-a-rebuild-tries-each-discarded-member-both-ways) | 2026-12-23 | In a stripe to recompute a rebuild tries each discarded member as zeros and by its data below, in every choice of them, one with a tombstone also as an unknown, the CRC of the member lost deciding; how many values it may try is set with the driver, once the CRC and its width are chosen | Checked by the model checker; not in the code |
+| [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush) | 2026-12-24 | In a stripe at rest every pair, of the chunks and of their parities, goes before any data, all with no FUA under one flush, one copy of each block read back; then the data with the parities; at `strict` a flush after each copy, and one over the data. With it, for every order: both CRCs of a parity in force while its stripe waits for its resync, the bits of parity slots by slot, and every other chunk of a stripe marked tried as an unknown | Checked by the model checker; not in the code |
 
 ## D1. Tests run in a VM; crashes are replayed from a log
 
@@ -944,12 +945,23 @@ or in order with the sets.
    up before its job, after a failed sync or write of the log, marks its stripe too, as its delta or the parity of
    new data may hold it already, and a stripe operation of the stripe is given up with it. A stripe to recompute
    whose data members all have their bit clear has zeros for its parity: the bits of its parity slots are cleared,
-   as by a discard, and nothing is written.
+   as by a discard, and nothing is written. Since 2026-12-25 (163) one old parity that fails its CRC does not take the change from the
+   others: each parity whose old value is good is written first, with its pair, then the stripe is marked for the sake of the bad one, and only with
+   none good is the change dropped. Dropped for all, the good ones stay as the stripe was before, and a write gone astray onto a parity, one fault
+   that takes two places, leaves a member nothing gives, though the stripe has two parities.
 7. **A stripe that cannot be recomputed**, as a member not in the cache fails its CRC and cannot be rebuilt from
    the parity on the device (D42, point 4), writes its data back without parity, keeps its bit set, and is tried
    again after one of its members is written. A write back without parity taken while the stripe was stuck goes on
    if another ends and unsticks it first: the stripe stays marked, and its resync recomputes it. A reconstruct-write
    chosen for speed that meets such a member falls back to read-modify-write.
+   Since 2026-12-25 (159) a stripe is given up by its resync alone, a catch-up that cannot compute it only marking it, and not
+   before the resync has tried once more without the parity of new data, if the stripe has any: its member, discarded since or
+   written again with the same data, is an unknown with it, and the parity on the device may encode it as it is. A stripe marked
+   again is always one to be tried: after a discard and any write back of a member, also one refused, as the drive may have taken
+   the data all the same. So is one of which a sync has written kept data or a kept parity, after a refused flush or a lost cache
+   ([D56](#d56-kept-entries-the-data-and-the-parity-written-back-stay-in-ram-until-a-flush-covers-them)), as RAM alone may have had what was missing; and one whose table resumes, the same table too, as the CRCs are
+   read anew then. *Left*: where the kept entries were let go, after a third refusal in a row, a sync that ends well puts the CRC before of a parity in force again (point 6 of [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush)), and with two parities
+   that may give a chunk damaged besides; the stripe is not tried again for it, until it is written or the table resumes. No data is lost by it. One rule in place of the one on the kept entries would cover both, a stripe given up tried again at the end of each sync that covered a write of it: with the next change of `Sync.tla`.
 8. **The sync**, after the flush of the lower device and the first copies of the bitmap of written chunks (see
    [Flushes](ARCHITECTURE.md#flushes)), clears the bits of the stripes that wait for nothing: nothing to recompute,
    no parity entry, no stripe operation and no dirty data entry. Clearing the bit of a stripe about to be written back
@@ -1082,7 +1094,10 @@ or in a pool of its own; the catch-up bound in time, or only ordered.
 4. **Two levels of protection**, new terms. Strict protection: m − D for the data a stripe held before its deferred
    writes, as its parity on the device still encodes the old values of at most D members; the new data is protected
    by the parity of new data while RAM lives, and after a crash only detected by its CRC. Eventual protection: m,
-   once the stripe is caught up.
+   once the stripe is caught up. So a deferred member whose write the drive has lost has neither its new data after a
+   crash nor the data before, which is still on the device under a CRC no longer in force (seen on 2026-12-24,
+   `KnownSyncDeferLost.cfg`); to hold its generation back in a sync of a barrier (103, 154) would not close it, as the sync
+   that acknowledges publishes it all the same.
 5. **At the first error of a group** (a failed write, a read that fails, a CRC mismatch met by the protocol) the
    group goes to D = 0 until the table is replaced, a resume of the same table keeping it: no new member is
    deferred, and the stripes deferred already are caught up first, so strict protection rises to m. New term: group
@@ -1383,6 +1398,9 @@ and set by a failed write, break FreshRight. A stripe operation that rebuilt a m
 read-modify-write met it again and marked the stripe to recompute, without end, and the simulation of `Live.cfg`
 found the loop (Settles). In steps: the stripes without deferred members at a read, then the deferred ones, a stripe to recompute and the
 stripe operations.
+
+**Since [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush)**, in the models only, a rebuild in a stripe marked tries every other member as an unknown too, as far as there are parities, whether it passes its CRC or not and whatever its bit says: a crash
+between the data of one and its parities leaves new data beside parities of the old, or none beside parities of the new (144).
 
 ## D43. Discard and write zeroes with parity
 
@@ -2061,7 +2079,15 @@ numbers in [FINDINGS.md](FINDINGS.md):
   only a version of the copies, which the format does not have: weighed again with versions in the format, beside the read
   back after a flush, which does not reach the medium (TODO). Since
   [D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks), in the
-  slice on 2026-12-22, the copy lost reads stale by the table of generations: a read error, no wrong data, point 2 kept.
+  slice on 2026-12-22, the copy lost reads stale by the table of generations once that generation is published: a read error, no
+  wrong data, point 2 kept. A restart of the host before that sync leaves a case of it, seen in the model of the copies on 2026-12-24:
+  neither copy has come to the medium, both lost, or one lost and one refused, the cache of the drive gives the lost one to the next
+  table, a flush is acknowledged with nothing to publish, and the power goes. The old data is back then. Nobody can have read the new
+  one, as a read of such a chunk waits for its settle, whose pair goes with FUA (run on 2026-12-25 in a copy of the contract where a value counts from the first read after the resume on: whole,
+  589,982 states with both copies lost and 1,262,820 with one lost and one refused), so the limit stands and has no rule. In the slice since
+  2026-12-25, at `strict` as below it: `KnownTwoLostRestart.cfg`, 60,517 and 77,568 states. A third road to it, below `strict` alone, was found on 2026-12-26 by two faults of two causes: a write with FUA of another chunk, refused, drops one copy from the cache, the other is durable and read back, and after the restart a write gone astray lands on it (`NoSilent` at 5,681,115 states). Asked by itself: 209,830 states to the same history; by what a reader can see whole, 1,377,441; at `strict` whole by both contracts, 1,195,916 and 1,340,736.
+  Another case of the same kind, seen on 2026-12-25 in the copies: one copy of a pair lost, and the write that repairs the data in place gone astray over the other copy. The medium has the old data, a copy that accepts it and one that is invalid, as a crash amid the first
+  rewrite leaves it, where the old data is right: no rule tells the two apart (1,041,226 states at `strict`, 2,074,805 below it).
 - 91 to 93, found on 2026-12-22 by a check of availability, and 83: one lost write, of the data, of a copy of the CRC, and a
   crash make data a flush acknowledged unreadable, never wrong, against point 1. To decide after a research on what can be
   checked of a drive whose acknowledgements are not trusted (TODO).
@@ -2072,12 +2098,62 @@ numbers in [FINDINGS.md](FINDINGS.md):
   dying drive: a parity that is not that of its stripe in a stripe clean in the log. No wrong data (run), so point 2 is kept, but the
   protection of the stripe is lost unseen: closed in the models by [D66](#d66-a-stripe-operation-waits-for-a-sync-after-a-write-back-that-failed)
   on 2026-12-23, not in the driver yet.
+- 121, found on 2026-12-24, is the cache of the drive lost once with a block of entries in it that went with no FUA: every chunk of the block then fails its reads, those at rest among them,
+  point 1. 143 and 144, found the day after, are one lost write and one crash that lose data a flush had acknowledged: the bits of the parity slots held back with the generation of their block, and a chunk whose first write a crash cut
+  not tried as an unknown, in the order of [D61](#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) too. All three closed in the models by [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush),
+  not in the driver yet.
+- 134, found on 2026-12-24 by a search over all 78 pairs of twelve faults in the model of the sync, two parities, one write and a crash: with the last flush of a sync lying a second fault gives
+  the old data of a rewrite after its ack, with no error. In the order of [D61](#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) the second is the write of the data lost, the cache lost, or the
+  first flush lying too, and in that of [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush) the same, or a write gone astray: below `strict`, with one parity and one write, 169 configurations of pairs were run on 2026-12-25 and 26, 150 whole, 9 not broken in 200 s, 10 broken, each with a flush that lies; with two parities and a restart of the host 91, 13 whole, 73 not broken in 300 s, 5 broken, the same pairs. The publication is lost then, and the medium is as a crash right before it
+  leaves it, so nothing on it tells. Against point 2; a limit below `strict`, whose publication split under two flushes stands all three. Run on 2026-12-25 with a write or a
+  discard and a crash: with one parity whole, the lost write in 252,448 states, any two of the cache lost and the flushes that lie, but for the two of one publication, in 345,463 and 330,283; with two parities the lost write in
+  1,874,632, the others by `SyncSplitLieTwice.cfg`. The two of one publication, both of its halves, leave nothing of it on the medium: a first write or a discard reads as before it, with no error, a rewrite does not (96, `KnownSyncSplitLieTwice.cfg`). A limit of `strict`, two lies in a row.
+- *Every pair of faults asked of the models*, 2026-12-25, for wrong data with no error: each kind of fault with each other and with itself, by one write or discard (two in the bitmaps and the copies) and a crash, with a restart of the host and without. The counts are in [the table below](#the-pairs-of-faults-asked-2026-12-25); what broke:
+  two lies over the two halves of one publication (96, `KnownSyncSplitLieTwice.cfg`), at `strict` the only pair a reader can see in the slice, the sync and the change of the table; in the copies, with two writes and a restart of the host, at both levels, one copy of a pair lost and the repair of the data gone astray over the other (beside 76, above), and 171; below `strict` the last flush of a sync lying, alone (96) or beside a second fault (134); the cache lost with one place of a publication on the medium, which then does not read or is overwritten ([D63](#d63-the-publication-read-back-after-its-flush-before-the-ack));
+  the flush of a resume lying and then what was published before it lost (172); both writes of one change of the log lost (89, next). 167 to 172 were found so.
+- 172, found on 2026-12-25 by those pairs, below `strict`: a first write or a discard is published, all three places still in the cache of the drive as the host restarts; the flush of the resume lies, and a read gives what was published. Then the cache is lost, or the next flush lies or is refused: nothing is left to publish, so the next flush from above is acknowledged, and after a crash the chunk is as before the write.
+  It is 96 with the flush of a resume in place of that of a sync, and takes a second fault. Against point 2; a limit below `strict`, which stands it (run). A way, reasoned alone: the first sync after a resume publishes the bitmap once more.
+- *What a reader can see.* The contract of the models has a value promised as soon as the table is up after a restart of the host (`RamLost`, the user's choice of 2026-12-17), though nobody can know which value the device holds before a read, and a read of a chunk with both CRCs in force waits for its settle. In a copy of the contract where a value counts from the first read on, 76 with a restart holds, above, and so do the pairs at `strict` that broke by `RamLost` alone, the flush of a resume lying before the cache is lost or a flush refused or lying.
+  So by what a reader can see `strict` stands any two of these sixteen kinds, by one write or discard, but for two lies over one publication (96), as far as the runs went: 47 of 392 pairs had not broken as their time was up. The stricter contract stays the one of the models, as with one fault all holds by it.
 - 89, of the same kind: both writes of one change of a block of the log lost leave the log as before the change, so after a
   crash a stripe written to is not marked; its protection lost, not wrong data, by
   [D55](#d55-the-log-a-write-back-waits-for-both-copies-of-its-bit-a-copy-invalid-sets-every-bit-of-its-block). A limit too.
 - Limits decided earlier fall short of point 1: a crash and a metadata block lost for good in the other copy fail the
   chunks in flight, and damage in a stripe a crash caught being written is not always rebuilt (D42, point 4). They
-  stay limits until K10i weighs them again.
+  stay limits until K10i weighs them again, with [every other limit](../../plan/steps/K10i-limits.md), before the format.
+
+#### The pairs of faults asked, 2026-12-25
+
+For wrong data with no error, by the last answer of each configuration; the times are of the processor, the states in millions. What has not broken in its time has not passed. In copies of the models, by the other session; the scripts and the answers are with [the research of the open findings](../../plan/steps/K10i-open-findings.md).
+
+| Asked | Level | Pairs | Whole | Not broken as the time was up | Broken |
+| --- | --- | --- | --- | --- | --- |
+| The slice, one parity, fourteen kinds | `strict` | 392 | 337 | 47, 120 to 300 s, 1.3 to 11.7 | 8: 96 by two lies |
+| The same, the flush of a resume or an emulated FUA lying beside each | `strict` | 120 | 111 | 5, 120 to 240 s, 1.8 to 6.4 | 4: by `RamLost` alone |
+| The same, each two lies | `strict` | 112 | 108 | | 4: 96 by two lies |
+| The slice, one parity, fourteen kinds, no flush of a sync lying | below | 338 | 286 | 43, 200 to 300 s, 1.0 to 8.5 | 9: D63 (8), 76 by `RamLost` alone (1) |
+| The same, a flush of a sync lying | below | 54 | 19 | 1, 120 s, 2.8 | 34: 96 alone (27), 134 (7) |
+| The same, the flush of a resume or an emulated FUA lying beside each | below | 120 | 100 | 6, 120 s, 1.0 to 2.0 | 14: 96 and 134 (8), 172 (6) |
+| By what a reader can see, those that broke by `RamLost` or were left out as 76 | `strict` | 41 | 26 | 15, 200 to 300 s, 4.6 to 7.9 | |
+| The same | below | 44 | 21 | 15, 200 to 300 s, 2.7 to 6.8 | 8: 172 (6), 96 (1), 134 (1) |
+| The sync, one parity | `strict` | 169 | 147 | 16, 200 s, 2.4 to 5.2 | 6: 96 by two lies |
+| The same, each two lies | `strict` | 42 | 40 | | 2: 96 by two lies |
+| The sync, one parity | below | 169 | 150 | 9, 200 s, 2.3 to 5.7 | 10: 134 |
+| The sync, two parities, a restart of the host; it says little | below | 91 | 13 | 73, 300 s, 1.9 to 5.7 | 5: 134 |
+| The sync, the flush of a resume lying beside each of thirteen | both | 63 | 45 | 5 | 13: 134 (3), by `RamLost` alone or by one entry for a whole publication in that model (10) |
+| The change of the table, one parity, thirteen kinds | `strict` | 91 | 91 | | |
+| The same | below | 91 | 86 | | 5: 134 |
+| The bitmap of written chunks, two writes | | 56 | 47 | 4, 120 s, 1.5 to 3.8 | 5: D63 (4), the limit of [D57](#d57-the-bitmap-of-written-chunks-published-a-new-generation-into-three-places-of-the-other-of-two-groups) beside 170 (1) |
+| The same, three writes, one chunk | | 56 | 51 | 2, 200 s, 5.2 and 5.4 | 3: D63 (2), that limit of D57 (1) |
+| The log, two writes | | 56 | 50 | | 6: 89 |
+| The log with 89 left out, three writes, two crashes | | 50 | 48 | 2, 8.3 and 10.1 | |
+| The copies, one chunk, two writes, a crash | both | 150 | 149 | | 1: no kept entries in that model |
+| The same with a restart of the host | both | 150 | 57 | 76, 120 s, 1.0 to 4.0 | 17: that one, by `RamLost` (16) |
+| Of them by what a reader can see, a write lost or astray | both | 66 | 29 | 29, 120 s, 1.4 to 5.0 | 8: beside 76, above (6), 171 (2) |
+
+One fault with a block of entries torn by sectors at the crash, every question of the slice: 112 configurations, 99 whole, 13 not broken in 300 s at 0.7 to 9.1 million states.
+*On which text*: all of it is of the models as they are here, but for one line in the slice, the rule of 170, which it gets with its next change. A third had first been answered on a text of the days before, which was seen only once the table was made. Some 890 were asked again in the night of 2026-12-26: 735 passed or broke as they had, 62 that had not ended are whole, and one of them broke, by 76. Of the 2,370 there are 1,935 whole, 146 broken as the table says, and 289 not ended.
+Hardly asked: pairs with two writes, 127 of 392 in the slice, 60 whole, 65 not broken in 120 to 300 s at 0.5 to 9.3 million states, and 2 broken, by two lies over one publication (96); and 122 of 676 in the sync, 52 whole and 70 not broken at 0.9 to 10.7 (2026-12-26, 16:20). The copies on two chunks at random alone, 20 s each, which proves little, and with no write astray: with a crash 125 pairs gave an answer, 1 broken, by what that model leaves out, the kept entries; with a restart of the host 165, 11 broken, all by 76 under the contract of the models.
 
 **Why.** The models cost seconds and go on giving what they are asked; the fixes, and the code they leave, are what
 costs. The rule spends them where faults do meet, and keeps the rest written down instead of forgotten.
@@ -2607,11 +2683,12 @@ fits the blocks of the bitmaps, which have a generation and are few, one for 127
    refused write or flush the next publication goes into the same group again and the last whole one stays untouched. No
    read back and no second copy: one flush less before the ack than D54. Since 2026-12-23 one place of each block is read back
    after the flush, against a cache lost with nothing told ([D63](#d63-the-publication-read-back-after-its-flush-before-the-ack)).
-3. A resume takes the block of the largest generation among the copies read, even of one. If its group is not whole or a copy
+3. A resume takes the block of the largest generation among the copies read, even of one, and since 2026-12-25 (170) counts a block only at a place of the group its generation tells, as by point 1 it lives nowhere else: one of a write gone astray may lie there. If its group is not whole or a copy
    did not read, before the table serves it writes that block, with its generation, into every place of its group that does
    not read as it, an unread one too, as it may hide a refused publication of a larger generation, leaving those that match;
    and it cancels every place of the other group that did not read, with a block that never passes, as it may hide one too;
-   then a flush, refused, the resume opens again. With no copy read it opens again; a table shut opens only with nothing to
+   then a flush, refused, the resume opens again, and since 2026-12-25 one place of the block read back
+   ([D63](#d63-the-publication-read-back-after-its-flush-before-the-ack), point 3). With no copy read it opens again; a table shut opens only with nothing to
    write.
 
 **What it closes**, in the models: one copy lost and the other torn (37, 80, 81 again, `SliceLostWritten.cfg`,
@@ -2625,6 +2702,8 @@ copies unread at one resume, two faults of one cause, which two places a group d
   the next resume writing both again where it reads the first: cheap, as it comes at a resume with a copy unread only; to be
   decided.
 - Three lost writes of one publication: the old group stays, the bits of the last one unseen.
+- A place that does not read at a resume, whose write the drive had lost and lands on another place of its group after the resume has read that and before the cancel, two faults: zeros or the data of before (the bitmaps, 3,013,057 states, 2026-12-25). To be closed with the next change of the resume in the models, for four writes more at such a resume alone: the cancel of [D58](#d58-a-cancel-is-two-writes-with-fua-in-turn-the-mark-t-then-end) goes to every place of that group, not to the one that did not read, and after the flush of the resume and the read back of [D63](#d63-the-publication-read-back-after-its-flush-before-the-ack), not before
+  them, as it takes the last whole publication away. Run in a copy of the bitmaps: the smallest whole in 264,334 states, broken at 84,701 without it; the order before the flush loses what a place unread and a lost write leave today (1,466,219).
 - The entries (83, 91 to 94, 76), the next part of the work: a generation in each block of entries, its copy in a table
   published by this rule.
 
@@ -2795,18 +2874,22 @@ C4 RAM or writes in the background:
 | --- | --- | --- | --- | --- | --- |
 | The barrier, the settle, the flush of a resume (D50), a CRC on the device before the data | P0 | — | on | on | on |
 | Both copies of the CRC before the data, with the CRC before in force beside it (D61) | P1 (36, 83, 92 to 94, 99, 102) | C3, the second write with FUA at each rewrite; C0, 16 or 24 bits an entry | on | on | on |
+| Every pair before any data, under one flush, in a stripe at rest ([D68](#d68-every-pair-goes-before-any-data-all-under-one-flush)) | P0, and P4 at `strict` (114) | C3, the waits before an ack: four with D61 | a flush after each copy of the pairs, and one over the data: six with the publication split | three | three |
+| The parity of any write back but a deferred one waits for a flush after its data ([D68](#d68-every-pair-goes-before-any-data-all-under-one-flush)) | P4 (the data, and at a first write back a block of entries stale with the chunks at rest in it) | C3, a flush | on | off | off |
+| A block of entries written with no FUA read back after its flush, before any data goes over it or its generation is published (D68, points 2 and 5) | P1 (121) | C3, a read of 4 KiB for each such block | on | on | on |
 | The publication of the bitmap of written chunks (D57) | P1 (37, 80, 81) | C0, C2 | on | on | on |
 | The writes of a resume (D57, point 3), the cancel (D58), a block of the log with a copy invalid set whole (D55, point 2) | P1, P3 | C1 | on | on | on |
 | A generation in every sector of a block of entries (D59, point 1) | P3 (76), P1 (99) | C0 | on | on | on |
 | The table of generations published in every sync that wrote entries (D59, point 2; D61 takes the CRC before out of force by it) | P1, P3 (76) | C3, C4 | on | on | on |
 | One place of each block published read back before the ack (D63, point 1) | P1 (115) | C3, a read of 4 KiB for each block published | on | on | on |
+| One place of each block a resume has written read back before the table serves (D63, point 3) | P3 (167) | C1 | on | on | on |
 | A write with FUA that fails counts as a refused flush (D62) | P1 (112, 113, 116) | C1 | on | on | on |
 | What was written since the last good flush read back after the first flush of a sync (D63, point 2) | P2 (115) | C3, as much read as written | on | off | off |
-| The pair written in turn, a flush for each copy | P4 (114) | C3, a flush a street rewritten, on a drive with no FUA, 38% more time for one on the HDD of the host and none with 32 at once; on its NVMe drive, which has a FUA and needs it not, twice the time ([measured](RESEARCH.md#the-price-of-d61-and-of-the-read-back-measured-2026-12-23)) | on, if the matrix finds nothing cheaper | off | off |
+| The pair written in turn, a flush for each copy | P4 (114) | C3, a flush a street rewritten, on a drive with no FUA, 38% more time for one on the HDD of the host and none with 32 at once; on its NVMe drive, which has a FUA and needs it not, twice the time ([measured](RESEARCH.md#the-price-of-d61-and-of-the-read-back-measured-2026-12-23)) | on, where D68 leaves a pair with FUA | off | off |
 | A write back waits for both copies of its bit in the log (D55, point 1) | P2 (52) | C2, C3 under fsync | on | on | to settle |
 | Kept entries (D56) | P2 (53, 74) | C4 | on | on | to settle |
-| The publication split under two flushes | P4 (96) | C3, a flush in a sync that publishes | on | off | off |
-| A flush between the parity and the clear of the log (98) | P4 | C3, a flush | on | off | off |
+| The publication split under two flushes, two of its three places before the first (168) | P4 (96), one lie, not two in a row over both halves ([D49](#d49-how-many-faults-at-once-the-driver-stands)) | C3, a flush in a sync that publishes | on | off | off |
+| The bit of a stripe leaves the log only in a sync that has published the generation of its parities (98; [D59](#d59-a-generation-in-each-block-of-entries-its-copy-in-a-table-published-with-the-bitmap-of-written-chunks), [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush), point 8) | P4 | nothing: the flush of that publication is the second one over the parities. Until 2026-12-24 a flush of its own at `strict` | on | on | on |
 | A resume that settles nothing before a second flush (97) | P4 | C1 | on | on | on |
 | Deferred parity, D | the strict protection, m − D | saves writes | 0 | 0 | to settle |
 
@@ -2849,17 +2932,35 @@ acknowledged with no CRC (83, 92, 93), a fault D49 has to cover.
    read or rebuilt is written again in place with FUA, as it may be in the cache of the drive only, then the pair with its CRC
    alone (94, 97, 102). A table read only or shut writes nothing and keeps in RAM which version it gave. The next table lets a
    read pass by that version only, but keeps both CRCs of the entry in the block, which it writes for the neighbours too; a write
-   over such a chunk takes the CRC its data passes as the one before (111).
+   over such a chunk takes the CRC its data passes as the one before (111). A sync completes no flush from above while a chunk waits for its
+   settle whose version such a table gave a read (157, since 2026-12-25): the flush covers what was read, and until the settle both
+   CRCs are in force on the device.
 6. *A sync of a barrier* leaves a chunk whose parity is only in RAM as the last publication had it: fresh, its generation and,
-   at its first write back, its bit not published (103).
+   at its first write back, its bit not published (103). Since 2026-12-24 it does so with every chunk of the stripe written since the
+   last sync, while a parity entry of the stripe is only in RAM, also with one whose own parity is written (154): the sync makes the data
+   of the others durable, and the parity on the device is of the stripe no more. It costs no write; a chunk to be written back again
+   may wait for one sync more. So before a sync that a write back waits for the worker writes the parity entries that wait, of every
+   stripe with a chunk in the block of entries, as the generation held back is that of the whole block.
 7. *The parity of a stripe operation* goes after the pair of its chunk is durable (104).
 8. *The resync after a discard* waits until the clear of the bit is durable; a flush from above does not wait for that
    resync, a suspend does (91 in part). After a write back that failed every stripe operation waits for a sync, since
    [D66](#d66-a-stripe-operation-waits-for-a-sync-after-a-write-back-that-failed).
-9. *Old data that fails its CRC* is rebuilt and written in place with FUA before a write back goes over it (91 in part).
-10. *A write back that failed* does not publish its generation, until the block is written again with the mark.
+9. *Old data that fails its CRC* is rebuilt and written in place with FUA before a write back goes over it (91 in part). Since
+    2026-12-25 the parity entries of the stripe that are in RAM only are written first, not dropped with the mark of the stripe (162): another
+    chunk of it has been written since, the parity on the device is of the stripe before that, and the one in RAM may be all that gives the old
+    data. Else one damage and a crash lose data a flush has acknowledged. No write more, only their order; the same in the order of
+    [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush).
+10. *A write back that failed* does not publish its generation. Since 2026-12-24 the next sync writes its block again before its first
+    flush, with a new generation and the mark for the chunks in doubt alone, and publishes that one (152): the block is on the device with the entries
+    of the others written since, and until a generation above theirs is published both their CRCs stay in force there, after RAM has
+    settled for one. So the next table would take the old data of one whose write the drive has lost. A block of entries of parities goes
+    again in the same way after a refused write of a parity, so that the stripes of the 55 others do not wait in the log for a write that
+    may never come. *Why a new generation*: with the one of the write that failed two blocks of one generation that differ by a mark may be on
+    the device, one in each copy, and nothing tells which counts. A block written again after a refused flush ([D62](#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again), point 3) gets a new one for the same reason.
 11. *A clear of a bit read at a resume* counts as not durable until the first sync, as the flush of the resume may lie, so the
     first write to a chunk after a resume waits for one sync (109).
+
+**Since [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush)** what is written to a stripe at rest goes with every pair before any data, under one flush; points 1 and 4 are for the other stripes.
 
 **It replaces** point 1 of D54 for the trailing copies, which no sync writes any more, and point 2 of D54; and in D59 the two
 generations of a block, one for the pair now. Point 4 of D42 stays: eased, it gives the old data after the new (105).
@@ -2902,6 +3003,7 @@ take the failure for a refused flush wherever it comes.
    the stripe marked, both CRCs in force, the chunk not fresh, the generation of that pair not published.
 3. RAM remembers of a block of entries that it was last written with no FUA, for a first write back or to zero entries, until a flush covers it.
    After a refused flush such a block is written again by the next sync before its generation is published, and the next table is told so.
+   Since [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush) a pair that went under one flush with others is none of them, as it has been read back by then.
 
 **What it closes**, in the models: 112 in the slice, the sync, the copies and the change of the table (`SliceFuaRefusedOld.cfg`,
 `SliceFuaRefusedNew.cfg`, `SyncFuaRefused.cfg`, `SyncFuaRefusedNew.cfg`, `TableFuaRefused.cfg`), 113 and 116 in the copies (`CopiesFuaRefusedNew.cfg`,
@@ -2930,25 +3032,30 @@ the drive may have written it to the medium alone, so it lowers the odds and clo
    place. With none the block is published again, once; with none again the sync fails as by a refused flush, so that no flush from above waits
    for ever (117). In the models only.
 2. At the level `strict` it also reads back what was written since the last good flush, after its first flush, and writes all of it again if any is
-   not there. In the models with the levels ([plan](../../plan/steps/K10j-reliability-levels.md)).
+   not there. In the models of the sync and of the slice since 2026-12-25 (165).
+3. At every level, since 2026-12-25 (167), a resume reads back one of the places it has written of each block, after its flush and before the table serves; one that was good before says nothing of those. The place it took the block from may be a write the drive has lost and gives from its cache alone: with the cache lost after the
+   resume has written the others, the flush succeeds with nothing left, and the table would serve a publication that is nowhere. With none there the block goes again, once; with none again the resume opens again, as after a refused flush. A resume that fails gives nothing to anyone.
+
+Since [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush) one copy of each block of entries written with no FUA is read back too, at every level, after the flush that covers it, before any data goes over it and before its generation is published (121).
 
 The read backs of [D54](#d54-the-order-of-the-sync-both-copies-of-the-bitmap-and-the-trailing-copies-before-the-ack-each-copy-of-the-bitmap-read-back) were dropped as blind: a drive that lies about a flush, or lost one write, answers them from its cache. This fault is another:
 the cache is gone, so the read comes from the medium and gives what was there before.
 
 **What it closes**, in the models: the wrong data of 115 (`SliceCacheLostOld.cfg`, `SliceCacheLostNew.cfg`, `SyncCacheLost.cfg`), the cache lost twice too
-(`SliceCacheLostTwice.cfg`, `SyncCacheLostTwice.cfg`, `BitmapsCacheLost.cfg`), after a discard with [D64](#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header) (118). Point 2 closes the rest, in a copy of the slice. That a place may not read
+(`SliceCacheLostTwice.cfg`, `SyncCacheLostTwice.cfg`, `BitmapsCacheLost.cfg`), and by point 3 with a write of one place lost before a restart of the host (167, `SliceMendCacheLostNew.cfg`, `SliceMendCacheLostOld.cfg`), after a discard with [D64](#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header) (118). Point 2 closes the rest, in a copy of the slice. That a place may not read
 at the read back is not in the models: it counts as one that does not show the block, which they have (reasoned).
 
 **What it does not close.** Without point 2 data a sync acknowledges may be lost with the cache before its first flush, a read of it failing
 (`KnownCacheLost.cfg`, `KnownSyncCacheLost.cfg`), a limit below `strict`. A lying flush (96, 98, 114). The cache lost with one place of the three on the medium already, which then does not read at a resume, two faults of two
 causes: zeros for data acknowledged (run in a copy of the slice). To read back all three places would close it, three reads for one; it goes with the
-pairs of [the matrix](../../plan/steps/K10i-fault-matrix.md).
+pairs of [the matrix](../../plan/steps/K10i-fault-matrix.md). At `strict` it is closed, as two places go before the first flush of a publication and the third after it, so a lost cache leaves two (`SliceMendCacheLostUnread.cfg`, 168).
 
 **Cost.** Point 1: a read of 4 KiB for each block published, at once; one costs about 3% of a write and a flush on the drives of the host
 ([measured](RESEARCH.md#a-read-back-after-a-flush-measured-2026-12-21)). A sync publishes a block for each 77 MiB of
 slots it wrote to ([D64](#d64-the-bits-of-the-chunks-and-the-generations-of-their-entries-in-one-block-of-the-header)), so writes far apart have many:
 0.06 ms for one block, 0.12 for 16 and 0.86 for 256 on the NVMe drive of the host, 0.32, 1.2 and 17 on its HDD, which is 1% of the time to the ack for one
-and a fifth to a quarter of the publication for 256 ([measured](RESEARCH.md#the-price-of-d61-and-of-the-read-back-measured-2026-12-23)). Point 2: as much read as was written.
+and a fifth to a quarter of the publication for 256 ([measured](RESEARCH.md#the-price-of-d61-and-of-the-read-back-measured-2026-12-23)). Point 2: as much read as was written. Point 3: a read of 4 KiB for each block a resume has to mend, one caught amid its publication;
+nothing in ordinary work, so at every level, by point 3 of [D60](#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees).
 
 **Not in the driver yet.**
 
@@ -3137,6 +3244,10 @@ And of a member with a tombstone: an unknown only together with the others, or e
    CRC, whose function and width are still to be chosen (34, D61), so the bound is counted and measured with the driver. It is to be one on the number of values, the likely choices first,
    not on the number of members: that takes in the choices of the parities, which have no bound today either.
 
+Since [D68](#d68-every-pair-goes-before-any-data-all-under-one-flush) every other member is tried as an unknown as well, also one that passes its CRC and one whose bit is clear. That multiplies T: with none discarded, one member lost and both parities good it is 31 values a sector at 30 + 2 and 9 at 8 + 2,
+in place of 2. The generation does not tell which of them need it: a member a crash left new beside parities of the old is settled, and the next sync publishes its generation
+while its stripe still waits for the resync, so after a second crash it is not above the table any more (reasoned).
+
 **What it closes**, in the models: 35, also after a crash, and the exception of D44 of a tombstone that hides damage. In a stripe that met only discards since it was at rest, a member lost is
 rebuilt whenever the parities suffice for what is lost of what they encode.
 
@@ -3171,3 +3282,77 @@ value no CRC accepts in the model, as the CRC is ideal there.
 
 **Not in the driver yet**: the four tries of D44 are in `cache_rebuild_chunk`. From one choice to the next one member changes, so walked in that order each costs one addition of its data and one CRC of the
 sector (reasoned, not measured).
+
+## D68. Every pair goes before any data, all under one flush
+
+**Why a choice was needed.** Before the ack a rewrite in the order of [D61](#d61-both-copies-of-the-crc-before-the-data-with-the-crc-before-beside-it) waits four times: for its pair, both copies of its block of
+entries, with FUA; for the pairs of its parities, with FUA; for the flush of the data and the parities; for that of the publication. On a drive with no FUA the first two are flushes of the whole cache
+too. In random rewrites of 4 KiB at 30 + 2 they were two thirds of all writes with FUA, 176,009 of 258,061 for 65,536 rewrites, the log the
+other third (counted on 2026-12-13 with the driver of that day, `tools/write-cost.py`). The pairs of the parities have a wait of their own only because they go after the data; and every write back waits for FUAs of its own, where one flush would do for all that a pass writes.
+
+**Options.**
+
+1. D61 as it is: four waits.
+2. The pair, the data and the pairs of the parities in one batch with no FUA, where two parities on the device give the old data; the parities held back until a flush has covered it: three waits.
+3. Every pair, of the chunks and of their parities, and a flush; the data with the parities, and a flush; the publication, and a flush: three waits.
+4. As 3, with a FUA for each pair, all of a write back at once, in place of the first flush.
+5. As 2, the parities in one batch with the publication: two waits.
+
+**Chosen**, on 2026-12-24, the user's choice: the third, at every level of [D60](#d60-three-levels-of-reliability-over-one-format-above-a-floor-of-guarantees). The two sessions that worked on it that night had chosen the second first, and it stood in the models till noon. There a crash may leave data
+without its CRC, and such a chunk then hangs on the parities, their entries, the CRC before in them, the generation of their block, their bits, and on a repair: six holes in half a day, 123, 124, 137, 138, 141 and 142, each in one of these ([the step](../../plan/steps/K10i-sync-and-format.md#every-pair-before-any-data-in-place-of-r4-2026-12-24)). In the third a CRC
+in force is on the device before the data, always, as in D61. In place of points 1 and 4 of D61, where a stripe is at rest:
+
+1. *A stripe is at rest* when it is in the log and not marked, nothing of it has been written that no flush has covered, none of its chunks is deferred, no parity entry of it waits, and the old data of the chunks to write and the old parities are read and accepted by their CRCs.
+   It may have one parity or more, and one of its chunks or several may be written, first write backs among them. *Elsewhere*, in a stripe marked or with a chunk deferred, the order of D61 stays, each pair with FUA. *Why at rest*: the CRCs of the new parities go before any data, so
+   these are computed before that; and a pair of a parity written over one no flush has covered would have as its CRC before that of a parity a crash may drop.
+2. *The pairs*, of all the chunks that a pass of the worker writes back and of all the parities of their stripes, both copies of each block of entries, go in one batch with no FUA, then one flush. The CRC before in the pair of a parity is that of the parity on the device. Then one copy
+   of each of these blocks is read back, the other if the first does not show it. Where the write of one copy is refused the write back goes on with the other, which the flush covers and the read back shows, and the next write of the block mends the first; with neither taken it is given up. Point 2 of [D62](#d62-a-write-with-fua-that-fails-counts-as-a-refused-flush-and-a-block-it-may-have-dropped-is-written-again) is for a pair with FUA alone, whose refusal may have dropped the other copy too. What is not there goes again, once; if it is not there again, or the flush is refused, the write backs are given up as with a FUA refused: their stripes marked, the generations not published (point 10 of D61). *Why
+   the read back*: the drive may have lost its cache before the flush, with nothing told, and new data would go over the CRC before (121). It is no blind one: the cache is gone, so it reads the medium.
+3. *The data and the parities* go then, in no order, the parities whole in RAM since point 2. The next sync covers them with its first flush, publishes, and flushes again before the ack.
+4. *No sync comes between* points 2 and 3. The generation of a block of entries is published only once the data of every chunk written in it has been sent, and that of a block of entries of parities only once every parity has: its 56 parities, of 56 stripes, have one generation, so while
+   any of them is in RAM only a sync leaves that block as the last publication had it. *Why*: a publication takes the CRC before out of force, and that is still the one of what is on the device.
+5. *Any other block of entries last written with no FUA*, of a first write back in a stripe marked, or one whose entries were zeroed after a discard, is read back in the same way after the flush that covers it and before its generation is published (121). Not there, it goes again with all
+   that is kept, once; then the sync fails as by a refused flush (117).
+6. *The entries of the parities of a stripe that waits for its resync* keep both their CRCs in force, by the mark of point 2 of D61, whoever their block is written for (138). *Why*: after a crash the parity on the device may still be the old one, and it may be all that gives a chunk whose
+   write the drive has lost; published for another stripe, the generation would leave it with no CRC. The mark, and not the generation held back, which would keep the 55 other stripes in the log as long, for good beside one that cannot be resynced.
+7. *The bits of the parity slots* in the bitmap of written chunks go by slot, as soon as a flush has covered the parity, whatever becomes of the generation of their block (143). *Why*: held back with it they are clear on the device after an ack; the next table takes the parities for zeros,
+   and a chunk whose write the drive has lost is given by nothing. A bit set over a generation held back does no harm, as both CRCs of the entry count then.
+8. *The bit of a stripe leaves the log* only in a sync that has published the generation of its parities, so that two flushes stand over them before the clear (98).
+9. *A rebuild in a stripe marked* tries every other chunk as an unknown, as far as there are parities, whether it passes its CRC or not and whatever its bit says, beside the choices of [D67](#d67-a-rebuild-tries-each-discarded-member-both-ways) (144). *Why*: a crash between the data of a
+   chunk and its parities leaves new data that passes beside parities of the old, or a first write back dropped, its bit clear, beside parities that have it; taken for known, either spoils the rebuild of another. A discard in such a stripe waits for no resync then, as the chunk discarded is tried too (137).
+10. *A parity that a flush has covered* is known to RAM by its new CRC alone, whether the generation of its block has been published or is held back (150). *Why*: the CRC before accepts only what is below a write the drive has lost. Taken for good, the old parity would go into the next one, a parity
+   of nothing with a good CRC. *Not taken*: the mark of a parity written since kept until its generation is published; it holds back the next write of that parity, and two stripes of one block, each with a parity waiting, would hold each other back for good.
+11. *The CRC before in the pair of a parity* is that of the parity on the device, in the order of D61 too. Where RAM has two, after a crash, a restart of the host or a refused write, the parity is read first, in a resync as well, which needs it for nothing else (151). *Why*: the newer of the two may be of
+   a parity that never came to the device. The pair written with it takes the CRC of the one there out of force, and a crash before the parity itself is written leaves the stripe a parity short, though it may be needed for a chunk whose write the drive has lost. One that passes neither CRC is damaged and has none to keep.
+
+Points 6 to 11 are not of this order: D61 needs them as well, all but 9 as soon as a parity has an entry of its own, 9 with two parities. 6, 7 and 9 were run in it with two parities, and without each of them one lost write and one crash lose acknowledged data. 8 was run in it with one parity and with two: without it the first flush of a sync lies, and the stripe leaves the log with its new parity in the cache alone (`ClearAfterParity` at 149,324 and 2,468,263 states). So were 10 with one parity, `ParityOfData` at 12,858 states after one lost write of a parity, and 11 with two, where one lost write, a restart of the host and a crash lose acknowledged data (79,127 states). Point 7 breaks with one parity too (run); for point 6 that is reasoned, as with one parity such a history often ends in the limit below. Point 9 narrows the limit of [REQUIREMENTS](REQUIREMENTS.md), damage in a
+stripe written at a crash, at m ≥ 2, and does not end it: where a crash caught two chunks of one stripe a third is one unknown too many for two parities. How far that can be moved is for [the matrix](TODO.md#integrity-and-durability).
+
+**At `strict`** each copy of the pairs has a flush of its own and is read back after it, each by itself (169: one read after both finds the second given by the cache alone, where the first went with it), the parities wait for a flush over the data, and the publication goes in two halves, two of its three places and a flush, then the third (96, 168): six waits for a rewrite, where D61 with each pair in turn has seven. No data goes after its pair, nor a table after data, on the word of one flush,
+so one that lies leaves no data without a CRC. The parity of any write back but a deferred one waits so. And the first flush of a sync there has all that was written since the last good one read back, the data and the parities too (point 2 of [D63](#d63-the-publication-read-back-after-its-flush-before-the-ack), 165). *Not taken*: a flush sent twice, which the user turned down on 2026-12-22 for the publication: a drive that ignored one may well ignore the next, and with two copies the second flush has something to
+write. *A limit*: a write back with its parity deferred has no such wait, so with D > 0 at that level (D60 has 0) one flush stands alone over it.
+
+**Below `strict` one lying flush costs**, never wrong data by itself but by 96. Over the pairs: a crash may leave the chunks of that pass with no CRC, on a drive with a FUA of its own too, where with D61 that was a limit of drives with none (114). Over the data and the parities: they are gone together, as with D61.
+
+**What it gives up against the second option.** After one loss of the cache with nothing told between the data and the next flush the data is gone with the parities, as with D61 (115); there they went after it, and gave it. And one wait at `strict`.
+
+**What it closes**, in the models: 121; 98, for every stripe whose parity has its entry; and at a first write back in a stripe at rest a first flush of the sync that lies no longer makes stale the entries of the chunks at rest in the same block, as the pair has a flush of its own (`CopiesLieFirst.cfg`); in a stripe marked it still does (`KnownCopiesLieFirst.cfg`).
+
+**What it does not.** 91. 164, a place the drive leaves neither old nor new as it writes it: the data that was there is lost, as in the order of D61 (both run in a copy of the model). The lying flush of 96. 114 and 115, as above. With the last flush of a sync lying and a second fault a read may give the old data with no error, as with D61 (134).
+
+**What it costs.** Nothing in the format. The old parities are read before the data goes, the same reads at another time, and the new ones stay in RAM from point 2 to point 3. A block of 4 KiB is read back for each block of entries. A chunk of a stripe written since the last sync goes in the order of D61, or
+waits for the sync: of rewrites at random over 2 GiB at 30 + 2 two meet in one of its 17,476 stripes about once in 165 writes (simulated). By point 11 the resync of a stripe left by a crash reads its parities too, where both their CRCs are in force: m chunks beside the k it reads anyway.
+
+The time, [measured](RESEARCH.md#the-price-of-a-rewrite-in-one-batch-measured-2026-12-24) on the NVMe drive of the host with no driver, two runs, to the ack of a flush from above: 7.8 and 7.7 ms for one rewrite against 14.9 and 15.0 in the order of D61, 9.8 against 20.9 and 20.5 for 32, and 42 and 39 against 148 and 150 for 512.
+With one parity 4.2 and 7.7 ms against 10.1 and 14.9, and for 512 20 and 25 against 53 and 125. At `strict`, measured in the night of 2026-12-25, 15.2 ms for one rewrite, 18 for 32 and 52 for 512 with two parities, against 27, 35 and 268 in the order of D61 at that level, so about what D61 takes below it; on the HDD no difference for one rewrite and a fifth less for 32 and for 512.
+Below `strict` the HDD gains less than the NVMe drive, as there the places visited decide, the same in both orders: 9 to 15% off for 32 rewrites and 512, 1.9 s against 2.1 and 25.6 against 30.2 with two parities, and nothing sure for one.
+
+**Not taken** beside options 1 and 2. *The fourth*, a FUA for each pair: it gives up nothing of D61, as 114 stays a limit of drives with no FUA, but takes 10.1 ms for one rewrite and 113 to 117 for 512. *The fifth*, two waits: 5.1 ms for one, and no gain at 512 nor on the HDD; every crash could leave old data under a
+new table, which then stands only on the word of the parities. *For later*: a stripe marked under the same flush as the others ([TODO_OPTIMIZATION](TODO_OPTIMIZATION.md)).
+
+**Checked.** In `model/ChunkSlice.tla`, `model/Copies.tla`, `model/Sync.tla` and `model/Table.tla`, 2026-12-24 to 26. A stripe at rest is written back so in every configuration of these, so all of them were run again. Of the 503 configurations of all the models 468 have ended whole on the text of now, with nothing broken, the
+largest 492,159,882 states of the parity, 376,845,082 of the slice and 365,162,063 of the sync; 25 break by a limit that is named, as they should; and 9 are simulated only, as before, 7 of the parity and 2 of the slice. One is not whole: `SyncGivenThreeWritesDamage.cfg`, stopped at 220,537,658 states with a queue that grew. It is there for a hole of the second option (137) and waits for a larger host.
+Made for this order are `SliceBatch*.cfg`, `CopiesBatch*.cfg`, `SyncBatch*.cfg` and `TableBatch*.cfg`, with one fault and crashes, some with two faults; `SliceGiven*.cfg` and `SyncGiven*.cfg`, which ask that every member is given, not one that was acknowledged alone; `SyncTrust*.cfg`, whether RAM trusts what is on the device only; and those of `strict`, `*Split*.cfg`.
+Each rule of points 1, 2 and 4 to 11 and of `strict` has a mutation that breaks a configuration without it, named beside the rule in [PROTOCOL](PROTOCOL.md); point 3 asks for no order. *Seven configurations were narrowed* to end on the two hosts, six to values of the writes in turn and one to refusals within a suspend ([the plan](../../plan/steps/K10i-fault-matrix.md)). Pairs of faults: [D49](#d49-how-many-faults-at-once-the-driver-stands). No byte of the format is in these models, nor the driver.
+
+**Not in the driver yet**: it goes with D54 to D67, in place of a part of D61. How the wait for a repair in place ends where the drive refuses it every time is open, as with the settle of D61 ([TODO](TODO.md#integrity-and-durability)); past two refusals no guarantee is owed ([D49](#d49-how-many-faults-at-once-the-driver-stands)).
